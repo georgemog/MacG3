@@ -1,0 +1,3 @@
+[submodule "sw/g3cpu/pearpc"]
+	path = sw/g3cpu/pearpc
+	url = https://github.com/sebastianbiallas/pearpc

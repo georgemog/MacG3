@@ -1,0 +1,63 @@
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index ad599f7..ad822c5 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -51,6 +51,19 @@ Debugger *gDebugger;
+ static FILE *gGenericTraceLog = NULL;
+ static uint64 gGenericTraceCount = 0;
+ 
++/* MacG3 Phase 0: guest instruction counter + wall clock for MIPS report */
++#include <time.h>
++static uint64 gMacG3Ops = 0;
++static struct timespec gMacG3Start;
++void ppc_macg3_report()
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    double secs = (now.tv_sec - gMacG3Start.tv_sec) + (now.tv_nsec - gMacG3Start.tv_nsec) * 1e-9;
++    fprintf(stderr, "[MacG3] %llu guest instructions in %.3f s = %.2f MIPS\n",
++            (unsigned long long)gMacG3Ops, secs, secs > 0 ? gMacG3Ops / secs / 1e6 : 0.0);
++}
++
+ static bool gSinglestep = false;
+ 
+ //uint32 gBreakpoint2 = 0x11b3acf4;
+@@ -114,13 +127,16 @@ void ppc_cpu_run()
+     gDebugger->mAlwaysShowRegs = true;
+     PPC_CPU_TRACE("execution started at %08x\n", gCPU.pc);
+ 
+-    gGenericTraceLog = fopen("trace_generic.log", "w");
++    /* MacG3: trace log only on request (it skews benchmarks and writes to cwd) */
++    if (getenv("PEARPC_TRACE_GENERIC"))
++        gGenericTraceLog = fopen("trace_generic.log", "w");
+     if (gGenericTraceLog) {
+         setvbuf(gGenericTraceLog, NULL, _IOFBF, 256 * 1024);
+     }
+ 
+     uint ops = 0;
+     gCPU.effective_code_page = 0xffffffff;
++    clock_gettime(CLOCK_MONOTONIC, &gMacG3Start);
+     //	ppc_fpu_test();
+     //	return;
+     while (true) {
+@@ -143,6 +159,7 @@ void ppc_cpu_run()
+         }
+         ppc_exec_opc();
+         ops++;
++        gMacG3Ops++;
+ 
+         if (gGenericTraceLog && (ops % 10000) == 0) {
+             gGenericTraceCount++;
+diff --git a/src/cpu/cpu_generic/ppc_dec.cc b/src/cpu/cpu_generic/ppc_dec.cc
+index f468db0..941f4f5 100644
+--- a/src/cpu/cpu_generic/ppc_dec.cc
++++ b/src/cpu/cpu_generic/ppc_dec.cc
+@@ -102,6 +102,8 @@ static void ppc_opc_special()
+ 	}
+ 	if (gCPU.current_opc == 0x00333304) {
+ 		// exit: r3 = exit code
++		extern void ppc_macg3_report();
++		ppc_macg3_report();
+ 		exit(gCPU.gpr[3]);
+ 	}
+ 	fprintf(stderr, "[PPC/DEC] Bad opcode: %08x (%u:%u)\n",

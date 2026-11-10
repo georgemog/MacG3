@@ -1,0 +1,125 @@
+diff --git a/configure.ac b/configure.ac
+index aef5387..2e99642 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -21,7 +21,7 @@ AC_ARG_ENABLE(debug,
+ AC_ARG_ENABLE(cpu,
+ 	[  --enable-cpu            choose cpu (generic, jitc_x86, jitc_x86_64, or jitc_aarch64) [default=<YOUR-ARCH> or generic]],,enable_cpu="")
+ AC_ARG_ENABLE(ui,
+-	[  --enable-ui             choose ui (beos, gtk, qt, sdl, win32, or x11) [system-specific defaults]],,enable_ui="no")
++	[  --enable-ui             choose ui (beos, gtk, qt, sdl, win32, x11, or none) [system-specific defaults]],,enable_ui="no")
+ 
+ PPC_CFLAGS="-Wundef -Wall -fsigned-char"
+ PPC_CXXFLAGS="-Wundef -Wall -Woverloaded-virtual -std=c++11 -fsigned-char"
+@@ -464,6 +464,9 @@ sdl)
+ ;;
+ win32)
+ ;;
++none)
++	dnl headless-only build (MacG3/MiSTer): no windowing system
++;;
+ *)
+ 	AC_MSG_ERROR([Invalid parameter to --enable-ui: '$enable_ui'. Run './configure --help' for a list of valid parameters.])
+ ;;
+@@ -479,6 +482,7 @@ AM_CONDITIONAL(USE_UI_BEOS, test x$UI_DIR = xbeos)
+ AM_CONDITIONAL(USE_UI_SDL, test x$UI_DIR = xsdl)
+ AM_CONDITIONAL(USE_UI_WIN32, test x$UI_DIR = xwin32)
+ AM_CONDITIONAL(USE_UI_X11, test x$UI_DIR = xx11)
++AM_CONDITIONAL(USE_UI_NONE, test x$UI_DIR = xnone)
+ 
+ dnl Checks for some functions.
+ AC_CHECK_FUNCS([gettimeofday memset setenv])
+@@ -603,6 +607,7 @@ src/system/ui/qt/Makefile
+ src/system/ui/sdl/Makefile
+ src/system/ui/win32/Makefile
+ src/system/ui/x11/Makefile
++src/system/ui/none/Makefile
+ src/tools/Makefile
+ ])
+ AC_OUTPUT
+diff --git a/src/system/ui/Makefile.am b/src/system/ui/Makefile.am
+index aaaa77d..d0a4c2d 100644
+--- a/src/system/ui/Makefile.am
++++ b/src/system/ui/Makefile.am
+@@ -24,9 +24,13 @@ if USE_UI_X11
+ THE_UI_DIR=x11
+ endif
+ 
++if USE_UI_NONE
++THE_UI_DIR=none
++endif
++
+ EXTRA_DIST = gui.h
+ 
+ SUBDIRS = $(THE_UI_DIR)
+-EXTRA_SUBDIRS = beos qt gtk win32 sdl x11
++EXTRA_SUBDIRS = beos qt gtk win32 sdl x11 none
+ 
+ AM_CPPFLAGS = -I ../..
+diff --git a/src/system/ui/none/Makefile.am b/src/system/ui/none/Makefile.am
+new file mode 100644
+index 0000000..de722c2
+--- /dev/null
++++ b/src/system/ui/none/Makefile.am
+@@ -0,0 +1,7 @@
++AUTOMAKE_OPTIONS = foreign
++
++noinst_LIBRARIES = libui.a
++
++libui_a_SOURCES = sysnone.cc
++
++AM_CPPFLAGS = -I ../../..
+diff --git a/src/system/ui/none/sysnone.cc b/src/system/ui/none/sysnone.cc
+new file mode 100644
+index 0000000..2ed0d36
+--- /dev/null
++++ b/src/system/ui/none/sysnone.cc
+@@ -0,0 +1,48 @@
++/*
++ *	PearPC
++ *	sysnone.cc - "none" UI for headless-only builds (no X11/SDL).
++ *
++ *	MacG3: lets PearPC link on targets without a windowing system
++ *	(MiSTer/DE10-Nano). Only `--headless` / `headless = 1` runs work.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#include <cstdlib>
++
++#include "system/display.h"
++#include "system/keyboard.h"
++#include "system/mouse.h"
++#include "system/ui/gui.h"
++#include "tools/data.h"
++#include "tools/snprintf.h"
++
++void sys_gui_init()
++{
++}
++
++bool sys_gui_open_file_dialog(String &ret, const String &title, const String &filespec, const String &filespecname, const String &home, bool existing)
++{
++	return false;
++}
++
++int sys_gui_messagebox(const String &title, const String &text, int buttons)
++{
++	return 0;
++}
++
++void initUI(const char *title, const DisplayCharacteristics &aCharacteristics, int redraw_ms, const KeyboardCharacteristics &keyConfig, bool fullscreen)
++{
++	ht_printf("this PearPC was built with --enable-ui=none: run with --headless\n");
++	exit(1);
++}
++
++void doneUI()
++{
++}
++
++void runUI()
++{
++}

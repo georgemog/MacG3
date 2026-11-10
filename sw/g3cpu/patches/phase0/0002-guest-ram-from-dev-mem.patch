@@ -1,0 +1,47 @@
+diff --git a/src/cpu/cpu_generic/ppc_mmu.cc b/src/cpu/cpu_generic/ppc_mmu.cc
+index 3ade182..e4e6172 100644
+--- a/src/cpu/cpu_generic/ppc_mmu.cc
++++ b/src/cpu/cpu_generic/ppc_mmu.cc
+@@ -27,6 +27,10 @@
+ 
+ #include <cstdlib>
+ #include <cstring>
++#include <cstdio>
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <unistd.h>
+ #include "system/arch/sysendian.h"
+ #include "tools/snprintf.h"
+ #include "debug/tracers.h"
+@@ -763,6 +767,31 @@ bool ppc_init_physical_memory(uint size)
+ 	if (size < 64*1024*1024) {
+ 		PPC_MMU_ERR("Main memory size must >= 64MB!\n");
+ 	}
++	/*
++	 * MacG3: PEARPC_DEVMEM_BASE=<phys addr> puts guest RAM in an mmap'd
++	 * /dev/mem window (e.g. the MiSTer FPGA-reserved DDR) instead of malloc.
++	 * PEARPC_DEVMEM_SYNC=1 opens /dev/mem with O_SYNC.
++	 */
++	const char *devmem = getenv("PEARPC_DEVMEM_BASE");
++	if (devmem) {
++		unsigned long base = strtoul(devmem, NULL, 0);
++		int fd = open("/dev/mem", O_RDWR | (getenv("PEARPC_DEVMEM_SYNC") ? O_SYNC : 0));
++		if (fd < 0) {
++			perror("[MacG3] open /dev/mem");
++			return false;
++		}
++		void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)base);
++		close(fd);
++		if (p == MAP_FAILED) {
++			perror("[MacG3] mmap /dev/mem");
++			return false;
++		}
++		memset(p, 0, size);
++		fprintf(stderr, "[MacG3] guest RAM: %u MiB at /dev/mem PA 0x%08lx -> %p\n", size >> 20, base, p);
++		gMemory = (byte*)p;
++		gMemorySize = size;
++		return true;
++	}
+ 	gMemory = (byte*)malloc(size);
+ 	gMemorySize = size;
+ 	return gMemory != NULL;

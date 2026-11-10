@@ -1,0 +1,13 @@
+diff --git a/src/cpu/cpu_generic/ppc_mmu.cc b/src/cpu/cpu_generic/ppc_mmu.cc
+index 3ade182..cdfd05c 100644
+--- a/src/cpu/cpu_generic/ppc_mmu.cc
++++ b/src/cpu/cpu_generic/ppc_mmu.cc
+@@ -593,7 +593,7 @@ inline int FASTCALL ppc_read_effective_half(uint32 addr, uint16 &result)
+ 	return r;
+ }
+ 
+-inline int FASTCALL ppc_read_effective_byte(uint32 addr, uint8 &result)
++int FASTCALL ppc_read_effective_byte(uint32 addr, uint8 &result)
+ {
+ 	uint32 p;
+ 	int r;
