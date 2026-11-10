@@ -165,6 +165,73 @@ Hand-written A32 code in an anonymous RWX mapping, timed with `CLOCK_MONOTONIC`.
    `fmadd` costs ≈ 3.5 cycles throughput. FPSCR access costs ≈ 6 cycles per pair, so mirror the rounding mode only on
    `mtfsf*` / `mtfsb*` / `mtfsfi`, never per FP instruction.
 
+## Bare-metal option (after Emu68-A964 / BigMig)
+
+**Status: evaluation only, not measured on MacG3.** Source: the READMEs of
+[Emu68-A964](https://github.com/raparici/Emu68-A964) (0.9.354) and
+[BigMig-Emu68A9](https://github.com/raparici/BigMig-Emu68A9), plus Emu68-A964's `src/pistorm/amiga_memmap.h` and
+`src/de10nano/start_de10nano.c`, read 2026-11-10.
+
+### What BigMig does
+- Linux boots with **`maxcpus=1`**. That argument comes from the core's `<core>.txt` file next to the `.rbf`, which is
+  MiSTer's standard per-core boot-argument mechanism (its second line keeps a user `u-boot.txt` `v=` line from
+  overriding it). Loading the core reloads Linux, so the board restarts once. Any other core gets both CPUs back.
+- BigMig's own Main (installed as a second binary, `main=MiSTer_BigMig`) starts `/media/fat/linux/Emu68.img`
+  **bare-metal on core #1**. That firmware has its own MMU tables, L1/L2 maintenance, UART and timers, and takes
+  core #1 out of reset via the system manager's CPU1 start address and the reset manager.
+- The JIT and guest RAM live in a DDR carve-out mapped **cacheable** (`MMU_CACHED 0x4c06`). The carve-out starts at
+  0x28000000 (image load address and core #1 entry), with more regions up to 0x3FFFFFFF.
+- The FPGA is reached through an **AXI seam** at 0xC0000000 (`MMU_DEVICE`, strongly ordered). BigMig's `sys/` enables
+  the bridge that stock MiSTer leaves unused. Unmapped guest regions are `MMU_TRAP`: the access aborts and the handler
+  forwards it over the seam.
+- Core #1 and Main share a few uncached pages (0x27FF3000–0x27FF5FFF) for settings, status, doorbells and data rings.
+- Two PL310 L2 ways are locked for translated code; they report about 18% faster in BlitzQuake.
+- The JIT runs the core **big-endian (BE8)**.
+- Reported speed: SysInfo 837–842 "MIPS" at 1.2 GHz. That is a 68k SysInfo number, not comparable to guest
+  MIPS here, but it is the only existing ARMv7 JIT on this board.
+
+### What it would fix for MacG3
+
+| Phase 0 finding | Bare-metal answer |
+|---|---|
+| 2: `/dev/mem` reserved DDR is uncached (2.72 vs 6.83 MIPS, 147 vs 5.4 ns per access) | Map the carve-out cacheable in our own page tables. No `g3mem` kernel driver. FPGA DMA still has to go through the ACP for coherency. |
+| 3: Main_MiSTer pins to CPU1; no `isolcpus`; 1 kHz tick | With `maxcpus=1` Linux runs only on core 0 (Main's CPU1 affinity request has nowhere to go). Core #1 has no scheduler, no tick and no other processes. |
+| 7: `REV` on every guest access | In BE8 a big-endian PPC guest needs no swap: guest loads/stores become plain `LDR`/`STR`. Only the few pages shared with Main (little-endian) need swapping. |
+| H2F not instantiated in stock `sys/` | Start from BigMig's seam (`sys/`, `seam.sdc`). Their measured chip-RAM access over the seam, including Agnus arbitration, is 607 ns. |
+| 4: MMIO round trip | Map guest MMIO windows as device memory over the bridge, or trap to a slow path. Both fit PLAN's soft-TLB "IO marker" design. |
+| J5 tuning | L2 way lock for the translation cache; no Linux interference in timing. |
+
+### What it costs
+- **Freestanding PearPC.** The bare-metal build has no glibc, pthreads, files or C++ exceptions. The CPU core uses
+  `String`, `gConfig`, `ht_printf` and `sys_mutex`, which need replacing. Emu68 uses tiny-stl and the tlsf allocator.
+  Keep the Linux userland build (this document's build) for development, qemu-arm CI, lock-step validation and the
+  `pearpc_legacy` test bench; add a bare-metal target for the product, as Emu68 does with its `raspi`/`virt` targets.
+- **Big-endian host build of PearPC.** `system/arch/sysendian.h` has the hooks, but BE8 is untested.
+- **Debugging** is UART or JTAG only: no gdb, no `perf`. The Linux build has to carry correctness work.
+- **Interrupts:** keep polling a coherent word, or route FPGA IRQs through the GIC to core #1. Linux owns the GIC
+  distributor, so routing needs care.
+- **Kernel/clock:** BigMig is validated on Linux 5.15.1. It reports that the 6.18 CPU-frequency driver gates the
+  bridge clock during clock changes. Avoid ARM clock changes while running, or apply them only at reset.
+- **Boot path:** one board restart on core load (the `.txt` mechanism), plus a Main_MiSTer support module that
+  loads and starts the firmware (PLAN's `sw/main_support`).
+- **Licences:** Emu68 and most of Emu68-A964 are MPL-2.0, which may be combined with GPL. PearPC is GPL-2.
+  Don't take Emu68-A964's GPL-3.0-or-later files (ZZ9000, uaesnd, `a3d_be_soft.c`).
+- **Address map:** BigMig uses 0x27000000–0x3FFFFFFF. That doesn't matter, since only one core is ever loaded, but
+  copying its constants means re-checking each one against the Rage 128 VRAM option and Main's own regions.
+
+### Track C note
+Emu68-A964 keeps Emu68's translator, written against an **A64 encoder interface**, and implements that interface in
+A32: single instructions in `shims/`, multi-word sequences in `emit/`, encoder headers in `superinc/`. The same
+approach could port PearPC's `cpu_jitc_aarch64` with less rewriting than a new emitter. The hard part is 31 vs 16
+registers; their register allocator shows one solution. Worth a short evaluation before J1 starts.
+
+### Recommendation
+Treat bare-metal on core #1 as the **product configuration**, and the Linux process as the development and test
+configuration. Phase 1's `BusBackend` and JIT ABI should not assume a Linux process: no syscalls in the hot path,
+no `mmap`/`/dev/mem` in the core, and platform start-up behind its own layer. The first measurement to make is
+`test_bench.elf` on the interpreter, bare-metal BE8 with cached carve-out RAM. Expected: at or above the 6.83 MIPS
+`malloc` figure.
+
 ## Proposed J5 target
 
 **J5 exit: ≥ 60 guest MIPS on `test/test_bench.elf`** (≈ 9× the 6.83 MIPS interpreter), measured with
@@ -185,5 +252,5 @@ PLAN's "≥ 5× interpreter" (= 34 MIPS) is too low to call the JIT done.
 | H2F (and LW-H2F) AXI read/write latency | NOT MEASURED (proxy above) | Minimal test core: Template_MiSTer + `cyclonev_hps_interface_hps2fpga_light_weight` / `hps2fpga` atom with a register file (MiSTer `sys/sysmem.sv` currently sets `hps2fpga` `port_size_config = 2'b11`, i.e. unused). Requires switching the running core. |
 | Device-register write latency | NOT MEASURED | Same test core (posted vs non-posted writes). |
 | ACP / F2H DMA throughput | DEFERRED to Phase 3 | F2H bridge + ACP AXI master RTL (`fpga2hps` also unused in `sys/`). |
-| Cacheable reserved-DDR mapping | NOT MEASURED | `g3mem` kernel driver (Finding 2). Expected to match the `malloc` numbers. |
+| Cacheable reserved-DDR mapping | NOT MEASURED | `g3mem` kernel driver (Finding 2), or bare-metal core #1 with its own MMU map (see Bare-metal option). Expected to match the `malloc` numbers. |
 | `perf` profiling | Kernel supports HW perf events; no `perf` binary on the MiSTer | Cross-build `perf` (or `perf_event_open` in-process) before J5 tuning. |
