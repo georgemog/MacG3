@@ -79,15 +79,31 @@ Hardware to build in RTL:
 
 ## 3. System architecture on DE10-Nano
 
+**Two run configurations (decided 2026-11-10 after `docs/baseline.md` "Bare-metal option"):**
+
+| | **Product: bare-metal on core #1** | **Development/test: Linux process** |
+|---|---|---|
+| How it runs | Core's `MacG3.txt` boots Linux with `maxcpus=1` (one board restart on core load); a Main_MiSTer support module loads the `g3cpu` firmware image and starts it on core #1 (system-manager CPU1 start address + reset manager), as BigMig/Emu68-A964 does | `g3cpu` userland process pinned to CPU0 (Main_MiSTer pins itself to CPU1) |
+| Guest RAM | DDR carve-out mapped write-back cacheable in g3cpu's own MMU tables | `g3mem` kernel module (`remap_pfn_range`, cacheable) or `malloc` |
+| Host endianness | **BE8** candidate: big-endian guest RAM needs no `REV` (decide after Phase 1b measurement) | little-endian, `LDR+REV` |
+| Scheduler/tick | none: core #1 runs only g3cpu | Linux tick on the CPU (no `isolcpus` on the stock cmdline) |
+| Console/debug | UART, JTAG | gdb, `perf`, qemu-arm CI, lock-step validator, `pearpc_legacy` test bench |
+
+Both share the CPU core, the JIT and the `BusBackend` (`mister` backend). Everything that needs an OS (RAM mapping,
+ROM loading, console, start-up) sits behind a small **platform layer** (`platform/linux`, `platform/baremetal`); the CPU
+core and the JIT hot path contain no syscalls, `mmap` or `/dev/mem`.
+
 ```
   HPS (Cortex-A9 ×2, 800 MHz, Linux)                      FPGA fabric (Cyclone V 5CSEBA6)
  ┌───────────────────────────────────────┐               ┌───────────────────────────────────────┐
- │ core1 (isolcpus, SCHED_FIFO):          │  H2F AXI      │ bus bridge: AXI slave → PPC 60x-like   │
- │   ppc750 emulator (PearPC CPU)         │──────────────▶│ internal bus (BE byte lanes)           │
+ │ core1 (bare-metal g3cpu firmware;      │  H2F AXI      │ bus bridge: AXI slave → PPC 60x-like   │
+ │   dev build: Linux process on CPU0)    │  seam         │ internal bus (BE byte lanes)           │
+ │   ppc750 emulator (PearPC CPU + JIT)   │──────────────▶│                                        │
  │   - RAM/ROM: direct pointers           │  MMIO for     │   Grackle │ Paddington (PIC, DBDMA,     │
  │   - MMIO: volatile bridge loads/stores │  all I/O +    │   ESCC, sound, NVRAM) │ Cuda+VIA        │
  │   - IRQ: polls cached shared word      │  VRAM aperture│   CMD646 ATA │ Rage 128 (regs, 2D eng.) │
- │ core0: Main_MiSTer (OSD, files, input) │◀──────────────│ IRQ mirror → writes line state to DDR   │
+ │ core0: Linux (maxcpus=1) + Main_MiSTer │◀──────────────│ IRQ mirror → writes line state to DDR   │
+ │   ⇄ core1 via shared uncached mailbox  │               │                                        │
  └──────────────┬────────────────────────┘  F2H→ACP      │ DMA masters (DBDMA, CMD646, sound,      │
                 │ L1/L2 (SCU)               (coherent)    │   Rage host-data) via F2H AXI → ACP     │
         ┌───────▼──────────────────────────────────────┐ │ Rage 128 ⇄ SDRAM board: 16 MB VRAM      │
@@ -98,9 +114,11 @@ Hardware to build in RTL:
 Key decisions:
 
 1. **Guest RAM lives in HPS DDR3, cacheable for the ARM.** RAM access is the emulator's hot path; anything slower than
-   a cached load kills performance. Reserve 64–256 MB in the MiSTer FPGA DDR region, `mmap` it in the emulator,
-   point `gMemory` at it. Byte order stays big-endian in memory (PearPC already does this), so FPGA DMA sees
-   native Mac byte order.
+   a cached load kills performance. Reserve 64–256 MB in the MiSTer FPGA DDR region. Product: map it write-back
+   cacheable in the bare-metal firmware's own page tables. Dev build: map it through the `g3mem` kernel module
+   (plain `/dev/mem` is uncached on ARM: 2.7 vs 6.8 MIPS, Phase 0). Point `gMemory` at it. Byte order stays
+   big-endian in memory (PearPC already does this), so FPGA DMA sees native Mac byte order; on a BE8 host the
+   emulator then needs no byte swaps at all.
 2. **All DMA masters go through the ACP** (F2H AXI → Accelerator Coherency Port) so DBDMA descriptor fetches, ATA
    buffers, sound and 2D-engine reads/writes are coherent with the A9 caches. No software cache maintenance.
 3. **16 MB VRAM in the MiSTer SDRAM module**, owned by the Rage 128 block (scanout, 2D engine, CPU aperture).
@@ -115,14 +133,21 @@ Key decisions:
    PearPC's `ppc_machine_check_exception`).
 6. **Interrupts without syscalls:** Paddington PIC output (and Cuda/NMI) is mirrored by the FPGA into a 32-bit word in
    coherent DDR via ACP. The emulator polls it once per dispatch block (a cached load) and calls
-   `ppc_cpu_raise/cancel_ext_exception`. No Linux IRQ path.
-7. **Timebase/decrementer stay in the CPU emulator** (they are CPU-internal on a 750), paced to ARM wall clock
-   (`CNTVCT`-equivalent / `clock_gettime` with private timer) at bus/4 (e.g. 66.8 MHz bus → 16.7 MHz TB).
-   A free-running FPGA counter exported via MMIO is the fallback if drift shows up.
+   `ppc_cpu_raise/cancel_ext_exception`. No Linux IRQ path, and it works the same bare-metal (no GIC routing needed;
+   Linux owns the GIC distributor).
+7. **Timebase/decrementer stay in the CPU emulator** (they are CPU-internal on a 750), paced to ARM wall clock at
+   bus/4 (e.g. 66.8 MHz bus → 16.7 MHz TB). Source: the Cortex-A9 **global timer** (MMIO in the SCU private region,
+   readable with plain loads bare-metal; dev build reads it via a mapping or falls back to `clock_gettime`). The A9
+   has no `CNTVCT`. A free-running FPGA counter exported via MMIO is the fallback if drift shows up.
 8. **Disk images via standard MiSTer `hps_io` sector interface**, serviced by Main_MiSTer — FPGA ATA controller
-   requests sectors like every other MiSTer core. Emulator process does no file I/O.
-9. **Emulator process** (`g3cpu`) is launched by a small Main_MiSTer support module when the core loads; it owns
-   core 1. Main_MiSTer keeps core 0 for OSD, input, disk I/O.
+   requests sectors like every other MiSTer core. The emulator does no file I/O.
+9. **Launch:** a small Main_MiSTer support module (`sw/main_support`) loads the boot ROM into the carve-out, loads the
+   `g3cpu` firmware image and starts core #1 when the core loads (product), or spawns the `g3cpu` process on CPU0
+   (dev). Core 0 keeps Linux + Main_MiSTer for OSD, input, disk I/O. Core 0 ⇄ core 1 talk through a few shared
+   uncached mailbox pages (settings, status, doorbells, log ring), as BigMig does.
+10. **FPGA seam:** start from BigMig's `sys/` changes that enable the H2F AXI bridge at 0xC0000000 (stock MiSTer
+   leaves it unused) and its `seam.sdc`. Avoid ARM clock changes while running: BigMig reports the 6.18 kernel's
+   CPU-frequency driver gates the bridge clock (fine on the current 5.15.1).
 
 ## 4. Repository layout
 
@@ -131,7 +156,8 @@ MacG3/
   rtl/            grackle, paddington (pic, dbdma, escc, sound, nvram), cmd646, cuda_via, rage128 (+ sdram vram ctrl), bus_bridge, irq_mirror
   sys/            MiSTer framework (from Template_MiSTer)
   MacG3.qpf/.qsf  Quartus 17.0 project (built on build box)
-  sw/g3cpu/       Emulator: PearPC fork (git submodule) + bus backends + cpu_jitc_armv7
+  sw/g3cpu/       Emulator: PearPC fork (git submodule) + bus backends + cpu_jitc_armv7 + platform/{linux,baremetal}
+  sw/kernel/g3mem/ Linux module: cacheable mapping of the guest-RAM carve-out (dev build)
   sw/main_support/ Main_MiSTer patch (launch g3cpu, ROM/disk mounting)
   sim/            Verilator co-sim: PearPC CPU + Verilated FPGA peripherals in one process
   tests/          PPC test ELFs, ROM boot milestones, trace compares
@@ -143,7 +169,7 @@ MacG3/
 **Assumption (2026-11-10): the PearPC interpreter on a Cortex-A9 is too slow for a usable Mac, so an ARMv7 JIT is
 on the critical path from the start.** Work runs in two parallel tracks once the bus seam (Phase 1) exists:
 
-- **Track C (CPU, software):** ARMv7 JIT, Phase J1–J5. Developed and tested against PearPC's own legacy device
+- **Track C (CPU, software):** Phase 1b bare-metal firmware, then ARMv7 JIT, Phase J1–J5. Developed and tested against PearPC's own legacy device
   models (used only as a test bench, never in the product), so it does not wait for any RTL.
 - **Track H (hardware, RTL):** Phases 2–6, developed in Verilator co-sim with the interpreter, then on MiSTer.
 
@@ -155,6 +181,7 @@ opcodes, and the CPU used in Verilator co-sim (deterministic, easy to debug). Th
 wk:      0    4    8    12   16   20   24   28   32   36   40
 Phase 0  ██
 Phase 1    ██
+Phase 1b      ███ (bare-metal core #1, parallel with J1)
 Track C       J1──J2────J3────J4──────J5 (tuning, ongoing) ───────▶
 Track H       2 co-sim/chipset ──────3 HW──4 storage──5 Rage 128 ─────6 input/sound
                                                  ▲ JIT required here (Mac OS boot)
@@ -178,25 +205,50 @@ Track H       2 co-sim/chipset ──────3 HW──4 storage──5 Rage
   writes), `poll_irq()`, `ram_ptr`, `rom_ptr`.
   Backends: `pearpc_legacy` (existing devices — JIT test bench + regression), `verilator`, `mister`.
 - Route `io_mem_*`, `gMemory`, PIC raise/cancel through it. Fast path for RAM unchanged.
-- **`g3mem` kernel module** (from Phase 0 finding): maps the FPGA-reserved DDR guest-RAM region into `g3cpu` as normal
+- **No Linux assumptions** in the CPU core, `BusBackend` MMIO paths or JIT ABI: no syscalls in the hot path, no
+  `mmap`/`/dev/mem` in the core; RAM/ROM providers and start-up behind the platform layer (Linux implementation now,
+  bare-metal in Phase 1b). Endianness-neutral memory access macros so a BE8 host build drops the swaps.
+- **`g3mem` kernel module** (from Phase 0 finding; dev/test configuration — the product maps the carve-out itself): maps the FPGA-reserved DDR guest-RAM region into `g3cpu` as normal
   write-back cacheable memory (`remap_pfn_range`), exposes its PA for the FPGA's ACP master. Built against the MiSTer
   kernel (5.15.1, Arm GNU 10.2). Fallback: CMA-backed buffer after raising `mem=`. Exit check: interpreter on the
   mapping matches `malloc` speed (≈6.8 MIPS).
-- **CPU core placement:** Main_MiSTer pins itself to CPU1; run `g3cpu` on CPU0 (or move Main to CPU0 via
-  `sw/main_support`). Evaluate `isolcpus`/`nohz_full` on the MiSTer kernel cmdline.
-- **Define the JIT ABI up front** so both CPU cores share it: soft-TLB layout (EA page → host pointer, separate R/W/X,
-  IO marker bit), C slow-path helpers (`mmu_walk`, `bus_read/write`, `raise_exception`), IRQ poll word address,
-  timebase source.
+- **CPU core placement (dev build):** Main_MiSTer pins itself to CPU1; run `g3cpu` on CPU0. Record
+  `isolcpus`/`nohz_full` findings for the dev build only — the product sidesteps them (`maxcpus=1`, bare-metal core #1).
+- **Define the JIT ABI up front** so both CPU cores and both run configurations share it: soft-TLB layout (EA page →
+  host pointer, separate R/W/X, IO marker bit), C slow-path helpers (`mmu_walk`, `bus_read/write`, `raise_exception`),
+  IRQ poll word address, timebase source (A9 global timer), host byte order (LE+`REV` or BE8 plain loads).
 - Remove HLE PROM / OSI / gcard paths from the production build (HLE PROM stays in `pearpc_legacy` test bench only);
   reset vector `0xFFF00100` into real ROM; PVR = real 750 (`0x00080202`); HID0/HID1/L2CR/ICTC/THRM as the ROM expects
   (L2CR probe must succeed or be faked sensibly).
 - **Exit:** test ELFs pass on `pearpc_legacy`; emulator starts executing the B&W boot ROM and logs first MMIO accesses.
+
+### Phase 1b — Bare-metal g3cpu on core #1 (2–4 wks, Track C, parallel with J1)
+Product configuration from `docs/baseline.md` "Bare-metal option" (after Emu68-A964 / BigMig).
+- **Freestanding CPU core build:** replace `String`, `gConfig`, `ht_printf`, `sys_mutex`, C++ exceptions and libc
+  file/thread use in the CPU core + `mister` backend (tiny-stl / tlsf-style allocator, as Emu68). The Linux build
+  stays the development, CI, lock-step and `pearpc_legacy` target.
+- **`platform/baremetal`:** start-up on core #1, own MMU tables (carve-out write-back cacheable, H2F seam at
+  0xC0000000 strongly ordered, mailbox pages uncached, everything else trap), L1/L2 maintenance, UART console,
+  A9 global timer, exception vectors for aborts.
+- **Big-endian (BE8) host build** of the interpreter: `sysendian.h` has the hooks but is untested on BE. Keep an LE
+  bare-metal build too, to compare.
+- **Boot path:** `MacG3.txt` with `maxcpus=1`; Main_MiSTer support module loads ROM + firmware image into the
+  carve-out and releases core #1; mailbox protocol (status, log ring, stop/reset doorbell).
+- **Exit:** `test_bench.elf` runs bare-metal on core #1 with cached carve-out RAM and reports MIPS over UART/mailbox:
+  **≥ 6.83 MIPS** (the Linux `malloc` figure), LE and BE8 numbers recorded; 11 `test/` ELFs pass bare-metal.
+  Decide BE8 vs LE for the JIT (open decision 4).
 
 ### Track C — ARMv7 JIT (`cpu_jitc_armv7`), 12–16 wks, starts after Phase 1
 
 Basis: PearPC `src/cpu/cpu_jitc_aarch64` (~19k lines: `jitc.cc` translation cache/dispatcher, `aarch64asm.cc` emitter,
 `jitc_mmu.S`, `jitc_debug.cc` lock-step validator, per-group `ppc_*.cc` translators). Keep its structure and
 translation-cache design; rewrite the emitter and register model for 32-bit ARM.
+
+**Before J1 (≤ 1 wk): evaluate Emu68-A964's approach** — it keeps Emu68's translator written against an A64 encoder
+interface and implements that interface in A32 (`shims/` single instructions, `emit/` sequences, `superinc/`
+encoder headers). Applied to `cpu_jitc_aarch64` this could replace "rewrite the emitter" with "implement the encoder
+interface in A32", leaving the 31→16 register mapping as the hard part (their allocator is one solution). Only
+MPL-2.0 files may be reused; Emu68-A964's GPL-3.0-or-later files (ZZ9000, uaesnd, `a3d_be_soft.c`) stay out.
 
 Design:
 - **ISA mode:** ARM (A32) encodings first — simpler emitter, A9 runs them well. Thumb-2 later only if I-cache pressure
@@ -206,8 +258,9 @@ Design:
   cmp+branch fusion; XER[CA] onto ARM C flag where it stays live.
 - **Translation unit:** per guest 4 KB physical page, basic blocks within it, direct block linking (patched branches),
   indirect branches (`bclr`/`bcctr`) via small hash lookup.
-- **Memory fast path:** inline soft-TLB probe → host pointer → `LDR`+`REV` (guest RAM stays big-endian). Miss, IO, or
-  unaligned-cross-page → C helper (BAT/page-table walk, bus backend for MMIO). Guarded/IO pages never cached in TLB.
+- **Memory fast path:** inline soft-TLB probe → host pointer → `LDR`+`REV` on an LE host, plain `LDR` on a BE8 host
+  (guest RAM stays big-endian). Miss, IO, or unaligned-cross-page → C helper (BAT/page-table walk, bus backend for
+  MMIO). Guarded/IO pages never cached in TLB.
 - **Self-modifying code:** write-protect translated pages in the soft-TLB (store path checks a "has code" bit),
   invalidate page translations on hit; `icbi`/`isync` also invalidate. `__clear_cache` after each emit batch.
 - **FPU:** PPC FPRs held in memory with VFPv3-D32 (32 × double regs) used as a block-local cache. Cortex-A9 has
@@ -221,9 +274,10 @@ Design:
 - **Fallback:** any untranslated opcode emits a call to the interpreter's handler for that instruction, so the JIT
   can grow incrementally while always running full workloads.
 
-Test bench: `pearpc_legacy` backend running headless on the DE10-Nano (serial console, no UI), plus `qemu-arm` on the
-Quartus/Linux box for fast CI of correctness (not performance). Lock-step mode (adapted `jitc_debug.cc`) compares
-JIT state with the interpreter after every block.
+Test bench: `pearpc_legacy` backend running headless on the DE10-Nano as a Linux process (serial console, no UI),
+plus `qemu-arm` on the Quartus/Linux box for fast CI of correctness (not performance). Lock-step mode (adapted
+`jitc_debug.cc`) compares JIT state with the interpreter after every block. Performance gates (J2, J5) are measured
+in the product configuration (bare-metal core #1) once Phase 1b exits; Linux-process numbers are recorded alongside.
 
 | Stage | Content | Exit |
 |---|---|---|
@@ -231,7 +285,7 @@ JIT state with the interpreter after every block.
 | **J2** (3 wks) | Load/store fast path + soft-TLB, string/multiple ops, `lwarx/stwcx.`, SMC invalidation, direct block linking + inline indirect-branch hash (no C dispatcher round trip), batched `__clear_cache` | Linux PPC (PearPC legacy) boots to shell over serial on DE10-Nano; **≥ 25 MIPS** on `test_bench.elf` |
 | **J3** (3 wks) | VFP FPU translation, lazy FPSCR, precise-FMA option; CR/XER flag fusion | FP test suite (e.g. TestFloat-style vectors, PearPC `test/`) matches interpreter |
 | **J4** (3 wks) | Supervisor/MMU completeness, precise exceptions, DEC/IRQ timing, MMIO helper path through `BusBackend` | Mac OS X 10.3 / Darwin boot in `pearpc_legacy`; 24 h lock-step soak without divergence |
-| **J5** (ongoing) | Register caching, hot-path tuning with `perf`, Thumb-2 evaluation, MMIO shadow-page integration | **≥ 60 guest MIPS** on `test_bench.elf` (≈9× interpreter), stretch 100 MIPS (set by Phase 0) |
+| **J5** (ongoing) | Register caching, hot-path tuning with `perf` (Linux build), Thumb-2 evaluation, MMIO shadow-page integration, PL310 L2 way lock for the translation cache (bare-metal; BigMig reports ≈18%) | **≥ 60 guest MIPS** on `test_bench.elf` (≈9× interpreter), stretch 100 MIPS (set by Phase 0) |
 
 Integration: Phase 3 hardware bring-up may start on the interpreter; JIT (J4 level) switched in for Phase 4 so
 Mac OS boots on real hardware at usable speed. Interpreter remains selectable from the OSD for debugging.
@@ -247,9 +301,10 @@ Mac OS boots on real hardware at usable speed. Interpreter remains selectable fr
 - **Exit:** in sim, boot ROM passes POST, reaches OF 3 (`ok` prompt) on ESCC serial; PRAM/RTC work.
 
 ### Phase 3 — Hardware bring-up on MiSTer (2–4 wks, Track H)
-- Template_MiSTer integration: H2F AXI slave bridge, F2H→ACP master port + arbiter, IRQ mirror, SDRAM-board
-  controller (VRAM) with arbitration: scanout > 2D engine > CPU aperture.
-- Linux side: reserve DDR, `g3cpu` with `mister` backend, core-1 isolation, Main_MiSTer launcher + ROM load from OSD.
+- Template_MiSTer integration: H2F AXI slave bridge (start from BigMig's `sys/` seam + `seam.sdc`), F2H→ACP master
+  port + arbiter, IRQ mirror, SDRAM-board controller (VRAM) with arbitration: scanout > 2D engine > CPU aperture.
+- HPS side: carve-out reserved, `g3cpu` with `mister` backend — first as a Linux process on CPU0 (g3mem RAM, easy
+  debugging), then bare-metal on core #1 (Phase 1b firmware, `maxcpus=1`); Main_MiSTer launcher + ROM load from OSD.
   CPU core selectable: interpreter / JIT.
 - ESCC routed to MiSTer UART (USER port) and/or a virtual tty for OF console.
 - Build on Quartus box (`quartus_sh --flow compile MacG3`), track ALMs and slack (target fabric clock ~66–100 MHz).
@@ -319,6 +374,11 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 | New World boot path (OF 3 loads Mac OS ROM file from disk) | Needs working ATA + HFS+ before any Toolbox runs | ATA early; serial OF console for debug |
 | ACP bandwidth/coherency corner cases | DMA corruption | Single ACP arbiter, 64-bit bursts, stress tests in Phase 3 |
 | ROM licensing | Distribution | User-supplied ROM, never shipped |
+| Freestanding/bare-metal port of PearPC core (String, gConfig, printf, mutexes, exceptions) | Phase 1b slips | Keep Linux build as fallback product; port only CPU core + `mister` backend, not devices/PROM |
+| BE8 host build untested in PearPC | Subtle endian bugs | LE bare-metal build kept; lock-step BE8 vs LE interpreter on test ELFs |
+| Bare-metal debugging (UART/JTAG only, no gdb/`perf`) | Slow bring-up | Correctness work stays on the Linux build; mailbox log ring; same binary logic in both configurations |
+| Kernel CPU-frequency driver gating the H2F bridge clock (reported on 6.18) | Hangs on newer kernels | Stay on 5.15.1; no clock changes while running |
+| Third-party licences (Emu68 MPL-2.0 ok with GPL-2; Emu68-A964 has GPL-3.0+ files) | Licence conflict | Reuse MPL-2.0 parts only; record provenance per file |
 
 ## 8. References
 - PearPC (CPU core, device behaviour): github.com/sebastianbiallas/pearpc
@@ -328,6 +388,8 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 - Linux: `drivers/macintosh/via-cuda.c`, `arch/powerpc/platforms/powermac/`, `drivers/ata/pata_cmd64x.c`
 - Motorola MPC106 user manual; PowerPC 750 user manual; Zilog Z85C30 manual; Apple DBDMA docs
 - MiSTer Template_MiSTer, Main_MiSTer (support modules, hps_io)
+- Emu68-A964 (github.com/raparici/Emu68-A964) and BigMig-Emu68A9 (github.com/raparici/BigMig-Emu68A9): bare-metal
+  ARMv7 JIT on DE10-Nano core #1, `maxcpus=1` boot, H2F seam, BE8, A64-encoder-on-A32 shims (see `docs/baseline.md`)
 
 ## 9. Open decisions
 ~~Machine~~ — decided: B&W G3 (2026-11-10).
@@ -336,3 +398,6 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 1. RAM size default (64 MB vs 256 MB — ACP/DDR region sizing).
 2. JIT FP mode default: fast (mul+add) vs precise FMA helper.
 3. VRAM backing: SDRAM board (default) vs DDR3 (higher 32 bpp modes).
+4. Bare-metal host byte order: BE8 (no `REV`, untested in PearPC) vs LE — decide at Phase 1b exit from measurements.
+5. Product configuration bare-metal core #1 (recommended, `docs/baseline.md`) vs Linux process — confirm at Phase 1b
+   exit; the Linux process remains the fallback.
