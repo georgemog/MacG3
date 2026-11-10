@@ -168,12 +168,22 @@ Track H       2 co-sim/chipset ──────3 HW──4 storage──5 Rage
 - JIT feasibility micro-benchmarks on A9: cost of `__clear_cache` after code emit, branch-to-generated-code overhead,
   `REV`/`REV16` byte-swap load/store sequences, VFP double throughput, executable `mmap` (W^X handling) on MiSTer kernel.
 - **Exit:** numbers in `docs/baseline.md`; JIT performance target fixed (see J5).
+- **Result (done 2026-11-10, `5847560`):** interpreter **6.83 guest MIPS** (≈1/40–1/60 of a real 750); `/dev/mem` mapping of
+  reserved DDR is **uncached** (2.7 MIPS, ~150 ns/access) → needs a kernel driver; Main_MiSTer pins itself to CPU1;
+  `__clear_cache` ≈3.1 µs/KB + 2.4 µs/call; C dispatcher ≈28 cyc/block vs ≈11 linked; `REV` cheap; no FMA confirmed.
+  H2F latency and ACP throughput not measured (need test core → Phase 3). See `docs/baseline.md`.
 
 ### Phase 1 — Emulator refactor: cut at the bus, JIT-ready (1–2 wks)
 - Introduce `BusBackend` interface: `read(pa,size)`, `write(pa,data,size)`, `write_burst()` (posted VRAM aperture
   writes), `poll_irq()`, `ram_ptr`, `rom_ptr`.
   Backends: `pearpc_legacy` (existing devices — JIT test bench + regression), `verilator`, `mister`.
 - Route `io_mem_*`, `gMemory`, PIC raise/cancel through it. Fast path for RAM unchanged.
+- **`g3mem` kernel module** (from Phase 0 finding): maps the FPGA-reserved DDR guest-RAM region into `g3cpu` as normal
+  write-back cacheable memory (`remap_pfn_range`), exposes its PA for the FPGA's ACP master. Built against the MiSTer
+  kernel (5.15.1, Arm GNU 10.2). Fallback: CMA-backed buffer after raising `mem=`. Exit check: interpreter on the
+  mapping matches `malloc` speed (≈6.8 MIPS).
+- **CPU core placement:** Main_MiSTer pins itself to CPU1; run `g3cpu` on CPU0 (or move Main to CPU0 via
+  `sw/main_support`). Evaluate `isolcpus`/`nohz_full` on the MiSTer kernel cmdline.
 - **Define the JIT ABI up front** so both CPU cores share it: soft-TLB layout (EA page → host pointer, separate R/W/X,
   IO marker bit), C slow-path helpers (`mmu_walk`, `bus_read/write`, `raise_exception`), IRQ poll word address,
   timebase source.
@@ -218,10 +228,10 @@ JIT state with the interpreter after every block.
 | Stage | Content | Exit |
 |---|---|---|
 | **J1** (3 wks) | ARM emitter, dispatcher, translation cache, integer ALU/logic/rotate, branches, CR ops; everything else via interpreter fallback | `test/` ELFs pass; lock-step clean over 10⁹ instructions |
-| **J2** (3 wks) | Load/store fast path + soft-TLB, string/multiple ops, `lwarx/stwcx.`, SMC invalidation, block linking | Linux PPC (PearPC legacy) boots to shell over serial on DE10-Nano |
+| **J2** (3 wks) | Load/store fast path + soft-TLB, string/multiple ops, `lwarx/stwcx.`, SMC invalidation, direct block linking + inline indirect-branch hash (no C dispatcher round trip), batched `__clear_cache` | Linux PPC (PearPC legacy) boots to shell over serial on DE10-Nano; **≥ 25 MIPS** on `test_bench.elf` |
 | **J3** (3 wks) | VFP FPU translation, lazy FPSCR, precise-FMA option; CR/XER flag fusion | FP test suite (e.g. TestFloat-style vectors, PearPC `test/`) matches interpreter |
 | **J4** (3 wks) | Supervisor/MMU completeness, precise exceptions, DEC/IRQ timing, MMIO helper path through `BusBackend` | Mac OS X 10.3 / Darwin boot in `pearpc_legacy`; 24 h lock-step soak without divergence |
-| **J5** (ongoing) | Register caching, hot-path tuning with `perf`, Thumb-2 evaluation, MMIO shadow-page integration | ≥ 5× interpreter MIPS (target set in Phase 0; aim ≈ 100+ guest MIPS on A9 @ 800 MHz) |
+| **J5** (ongoing) | Register caching, hot-path tuning with `perf`, Thumb-2 evaluation, MMIO shadow-page integration | **≥ 60 guest MIPS** on `test_bench.elf` (≈9× interpreter), stretch 100 MIPS (set by Phase 0) |
 
 Integration: Phase 3 hardware bring-up may start on the interpreter; JIT (J4 level) switched in for Phase 4 so
 Mac OS boots on real hardware at usable speed. Interpreter remains selectable from the OSD for debugging.
@@ -298,7 +308,7 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| **CPU speed** (real G3 is 233–300 MHz; interpreter on 800 MHz A9 ≈ 1/10–1/20 of that) | OS usable or not | ARMv7 JIT on the critical path from week ~3 (Track C); isolated core; RAM fast path |
+| **CPU speed** (real G3 is 233–300 MHz; measured interpreter 6.8 MIPS ≈ 1/40–1/60 of that) | OS usable or not | ARMv7 JIT on the critical path from week ~3 (Track C); isolated core; RAM fast path |
 | JIT correctness (SMC, precise exceptions, MMU context switches) | Random crashes in Mac OS | Lock-step vs interpreter, 24 h soak gates, interpreter fallback per opcode, OSD switch to interpreter |
 | No FMA on Cortex-A9 (VFPv3) | ≤1 ulp differences in `fmadd` family | Default fast mode; precise soft-float helper mode selectable |
 | ARMv7 register pressure (16 GPRs) | JIT slower than aarch64 design | Block-local allocation, flag fusion, profile-driven tuning (J5) |
