@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 08:00:58 +0000
+Subject: [PATCH] MacG3: ROM window sized to the image (up to 8 MB, ends at
+ 0xffffffff)
+
+A 4 MB OldWorld ROM (Beige G3, Grackle/Heathrow) maps at 0xffc00000 with
+its reset vector at image offset 0x300100. Images up to 1 MB still get
+a 1 MB window at 0xfff00000, padded below with 0xff.
+
+Also correct the bus_trace comment: the config parser rejects negative
+values, so there is no 'log everything' setting other than a large N.
+---
+ src/io/bus/bus.cc | 30 +++++++++++++++++-------------
+ src/io/bus/bus.h  |  1 +
+ 2 files changed, 18 insertions(+), 13 deletions(-)
+
+diff --git a/src/io/bus/bus.cc b/src/io/bus/bus.cc
+index 219b09c..0fcdd8a 100644
+--- a/src/io/bus/bus.cc
++++ b/src/io/bus/bus.cc
+@@ -46,8 +46,9 @@ static BusBackend *gBusBackends[] = {
+ #define BUS_DEFAULT_BACKEND "pearpc_legacy"
+ 
+ /*
+- *	MMIO trace: bus_trace = N logs the first N MMIO accesses (and every
+- *	access when N < 0) with the guest PC.
++ *	MMIO trace: bus_trace = N logs the first N MMIO accesses with the
++ *	guest PC. PearPC's config parser rejects negative values, so use a
++ *	large N to log everything.
+  */
+ static int gBusTraceLeft = 0;
+ 
+@@ -162,20 +163,23 @@ bool bus_rom_load_file(const char *path, BusBackend *b)
+ 	fseek(f, 0, SEEK_END);
+ 	long len = ftell(f);
+ 	fseek(f, 0, SEEK_SET);
+-	if (len <= 0 || len > (long)BUS_ROM_SIZE_DEFAULT || (len & 0xfff)) {
+-		fprintf(stderr, "[MacG3] ROM '%s': size %ld must be a multiple of 4 KB and <= 1 MB\n", path, len);
++	if (len <= 0 || len > (long)BUS_ROM_SIZE_MAX || (len & 0xfff)) {
++		fprintf(stderr, "[MacG3] ROM '%s': size %ld must be a multiple of 4 KB and <= 8 MB\n", path, len);
+ 		fclose(f);
+ 		return false;
+ 	}
+ 	/*
+-	 *	The ROM always occupies the top of the address space; a smaller
+-	 *	image is placed so that it ends at 0xffffffff (reset vector
+-	 *	0xfff00100 must then be inside it: synthetic test ROMs are
+-	 *	1 MB as well, mostly 0xff).
++	 *	The ROM always occupies the top of the address space: the image
++	 *	is placed so that it ends at 0xffffffff. The window is at least
++	 *	1 MB (reset vector 0xfff00100 must be inside it; a smaller image
++	 *	is padded below with 0xff) and otherwise the image size rounded
++	 *	up to 1 MB, e.g. 4 MB at 0xffc00000 for an OldWorld (Beige G3)
++	 *	ROM.
+ 	 */
+-	byte *buf = (byte *)malloc(BUS_ROM_SIZE_DEFAULT);
+-	memset(buf, 0xff, BUS_ROM_SIZE_DEFAULT);
+-	if (fread(buf + BUS_ROM_SIZE_DEFAULT - len, 1, len, f) != (size_t)len) {
++	uint32 win = ((uint32)len + BUS_ROM_SIZE_DEFAULT - 1) & ~(uint32)(BUS_ROM_SIZE_DEFAULT - 1);
++	byte *buf = (byte *)malloc(win);
++	memset(buf, 0xff, win);
++	if (fread(buf + win - len, 1, len, f) != (size_t)len) {
+ 		fprintf(stderr, "[MacG3] short read on ROM '%s'\n", path);
+ 		fclose(f);
+ 		free(buf);
+@@ -183,8 +187,8 @@ bool bus_rom_load_file(const char *path, BusBackend *b)
+ 	}
+ 	fclose(f);
+ 	b->rom_ptr = buf;
+-	b->rom_pa = BUS_ROM_PA_DEFAULT;
+-	b->rom_size = BUS_ROM_SIZE_DEFAULT;
++	b->rom_pa = (uint32)(0x100000000ULL - win);
++	b->rom_size = win;
+ 	b->rom_host_pa = 0;
+ 	fprintf(stderr, "[MacG3] ROM: %s (%ld KB) at PA %08x\n", path, len >> 10, b->rom_pa);
+ 	return true;
+diff --git a/src/io/bus/bus.h b/src/io/bus/bus.h
+index 849b300..d91a708 100644
+--- a/src/io/bus/bus.h
++++ b/src/io/bus/bus.h
+@@ -50,6 +50,7 @@
+ 
+ #define BUS_ROM_PA_DEFAULT	0xfff00000
+ #define BUS_ROM_SIZE_DEFAULT	(1024 * 1024)	/* B&W G3 boot ROM: 1 MB */
++#define BUS_ROM_SIZE_MAX	(8 * 1024 * 1024)	/* Grackle ROM space 0xff800000-0xffffffff */
+ 
+ struct BusBackend {
+ 	const char *name;

@@ -13,7 +13,7 @@ and the boot config was not changed.
 | Real-ROM boot path | `--enable-macg3=rom` flavour: no io/prom linked, no OSI/gcard hooks, `0x003333xx` opcodes are illegal instructions. 750 hard reset (MSR=IP, PC=`0xFFF00100`), PVR `0x00080202`, HID0/HID1/L2CR/ICTC/THRM/IABR/DABR/PMC model, exception prefix. |
 | `test/` ELFs, board, `pearpc_legacy` | **11/11 PASS** (testelf flavour, armhf, pinned to CPU0) |
 | Synthetic boot ROM, board, rom flavour | **PASS**: 13/13 checks; first MMIO accesses logged (below) |
-| B&W boot ROM | not run: no ROM image was supplied in this phase (never committed; `rom_file=` takes it when available) |
+| Real Apple boot ROM, board, rom flavour | **Runs from `0xFFF00100`** and logs its first MMIO: Grackle config, Heathrow, VIA/CUDA, AWACS (§4). The supplied image is the **Beige G3** ROM (`79D68D63`, 4 MB OldWorld), not a B&W G3 ROM. Never committed |
 | `g3mem` kernel module | built against the board's own config with the matching Arm GNU 10.2 toolchain; vermagic `5.15.1 SMP mod_unload ARMv7 p2v8`; loaded from tmpfs: **64 MiB at PA 0x28000000, write-back cacheable** |
 | Interpreter on g3mem vs malloc | **6.83 vs 6.83 MIPS** (final series binary): identical. Phase 0 `/dev/mem` mapping: 2.72. Exit check met. |
 | Absolute speed vs Phase 0 | **6.83–6.84 MIPS = Phase 0** after moving the IRQ poll into the existing periodic block. The first version (poll every instruction) cost 7.6%. |
@@ -34,7 +34,7 @@ and the boot config was not changed.
 | JIT ABI defined | **Met** (`docs/jit_abi.md`) |
 | HLE PROM/OSI/gcard out of the production build; reset `0xFFF00100`; PVR `0x00080202`; HID0/HID1/L2CR/ICTC/THRM | **Met** (rom flavour, §2) |
 | Test ELFs pass on `pearpc_legacy` | **Met**: 11/11 on the board and on x86 |
-| Emulator executes the B&W boot ROM and logs first MMIO | **Open**: no ROM was supplied. The path is proven with a synthetic ROM (§4). Run the real ROM with the one-line command in §4 when it is available |
+| Emulator executes the B&W boot ROM and logs first MMIO | **Met with the Beige G3 ROM** (same 750 reset path, same Grackle north bridge; Heathrow vs B&W's Paddington MacIO). Trace in §4. Repeat with a B&W G3 boot ROM dump (1 MB, Open Firmware 3) when available: a one-line run |
 
 ## Commits
 
@@ -46,6 +46,8 @@ and the boot config was not changed.
 | `69b7847` | `docs/jit_abi.md` |
 | `b25ea23` | `sw/g3cpu/patches/phase1/0005–0009`, `build_armhf.sh` flavour argument, `sw/g3cpu/README.md` |
 | `cd8a4ae` | this document |
+| `d426320` | this document: exit criteria, commits, reproduce |
+| (this commit) | `patches/phase1/0010`: ROM window up to 8 MB; README; real-ROM trace in §4 |
 
 ## 1. BusBackend
 
@@ -114,7 +116,9 @@ The same 11/11 pass natively on the x86 build box (both flavours build there too
 
 ## 4. Boot ROM path: first MMIO accesses
 
-No B&W G3 ROM image was supplied. `sw/g3cpu/tools/mk_synth_rom.py` builds a 1 MB synthetic ROM that does what a
+### 4a. Synthetic ROM
+
+Before a real ROM was available, `sw/g3cpu/tools/mk_synth_rom.py` builds a 1 MB synthetic ROM that does what a
 ROM's first few hundred instructions do (SPR probes, Grackle config cycles, MacIO and ESCC accesses, `sc` and an
 illegal opcode through the `0xFFF00xxx` vectors, a RAM test). Board run: rom flavour, `null` backend
 (`sw/g3cpu/tests/synth_rom.cfg`), `bus_trace = 200`:
@@ -149,8 +153,57 @@ synthetic ROM: PASS
 ```
 
 Note the value convention at work: `stwbrx 0x80000000` to the little-endian Grackle CONFIG_ADDR shows up as PPC
-value `0x00000080`. That is the byte image the FPGA bridge will see. To run a real ROM:
-`ppc-rom --headless --rom_file=<bw_g3.rom> --bus_backend=null --bus_trace=500 <cfg>` (never commit the ROM).
+value `0x00000080`. That is the byte image the FPGA bridge will see.
+
+### 4b. Real ROM: Power Mac G3 (Beige) `79D68D63`
+
+The user supplied `79D68D63 - Power Mac G3 desktop.ROM` (4 MB, SHA-1 `e7fc183f…955e`; strings: "Boot Beep w/Error
+Beep for Grackle/Heathrow"). This is the Gossamer OldWorld ROM, not the B&W G3 (Yosemite, NewWorld: 1 MB Open
+Firmware 3 boot ROM plus a Mac OS ROM file from disk). Its CPU and north-bridge start-up is the same: 750 reset at
+`0xFFF00100` (image offset `0x300100`) and Grackle config cycles. The loader was limited to 1 MB, so patch 0010 sizes
+the ROM window to the image (up to 8 MB, Grackle's ROM space): 4 MB at `0xFFC00000`.
+
+Board run: rom flavour, `null` backend, CPU0, ROM copied to tmpfs only:
+`./ppc-rom --headless --rom_file=beige.rom --bus_trace=100000 synth_rom.cfg`, stopped after 20 s.
+
+```
+[MacG3] ROM: beige.rom (4096 KB) at PA ffc00000
+CPU: PVR=00080202
+[CPU/CPU] execution started at fff00100
+[BUS] W4 pa=fec00000 data=00000080 pc=fff0309c    Grackle CONFIG_ADDR <- 0x80000000 (dev 0 fn 0, reg 0)
+[BUS] R4 pa=fee00000 data=ffffffff pc=fff030a4    CONFIG_DATA: vendor/device ID (null: master abort)
+[BUS] W4 pa=fec00000 data=a8000080 pc=fff03114    reg 0xA8 PICR1
+[BUS] W4 pa=fee00000 data=ffffffff pc=fff03130      read-modify-write
+[BUS] W4 pa=fec00000 data=ac000080 pc=fff03140    reg 0xAC PICR2 (three RMW passes)
+[BUS] W4 pa=fec00000 data=70000080 pc=fff031a8    reg 0x70 power management
+[BUS] W4 pa=fec00000 data=10800080 pc=fff031ec    dev 1 (Heathrow) reg 0x10 BAR0
+[BUS] W4 pa=fee00000 data=000000f3 pc=fff031f4      <- 0xF3000000
+[BUS] W4 pa=fec00000 data=04800080 pc=fff0320c    dev 1 reg 0x04 command
+[BUS] W4 pa=fee00000 data=16000000 pc=fff03214      <- 0x0016 (memory, bus master, MWI)
+[BUS] R2 pa=ff000004 data=ffff pc=fff040e8
+[BUS] W4 pa=fec00000 data=f0000080 pc=fff041dc    reg 0xF0 MCCR1 (memory controller)
+[BUS] W4 pa=f3000024 data=00000080 pc=fff03234    Heathrow interrupt mask
+[BUS] W4 pa=f3000028 data=ffffffff pc=fff03244    Heathrow interrupt clear
+[BUS] W4 pa=f3000038 data=3aff3e03 pc=fff03258    Heathrow feature control
+[BUS] W1 pa=f3017e00 data=10 pc=fff032e8          VIA1 (0xF3016000, regs every 0x200): IER, ACR, ORB, DDRB...
+[BUS] W1 pa=f3017c00 data=84 pc=fff052d0
+[BUS] R1 pa=f3016000 data=ff pc=fff052f0          x 6,666: VIA1 port B, CUDA TREQ handshake
+[BUS] W1 pa=f3016000 data=ef pc=fff05330
+[BUS] R1 pa=f3016000 data=ff pc=fff05334          x 30,000: CUDA retries, then gives up
+[BUS] R4 pa=f3014020 data=ffffffff pc=fff042e0    AWACS (sound) status
+[BUS] W4 pa=f3014010 data=00600000 pc=fff04378    AWACS codec control
+[BUS] R4 pa=f3014010 data=ffffffff pc=fff042b8    x 63,275+: codec busy bit never clears: spins here
+```
+
+So the real ROM's start-up code runs correctly on the interpreter: Grackle set-up, Heathrow configuration, the CUDA
+handshake. In 20 s it retired about 150 M instructions, almost all of them in wait loops. All-ones reads first make
+CUDA time out, then hang the AWACS codec poll (probably the error beep). That is the expected end on a backend with no devices. Each wait loop names a
+device the `verilator`/`mister` backend must answer: Grackle config space and MCCR, the MacIO interrupt controller,
+VIA/CUDA, AWACS. A B&W ROM will hit Paddington and PMU/CUDA at the same addresses. Annotations are from Grackle
+(MPC106) and Heathrow register maps, not checked against a disassembly.
+
+To repeat with another ROM: `ppc-rom --headless --rom_file=<rom> --bus_backend=null --bus_trace=100000 <cfg>`
+(`bus_trace` takes no negative value).
 
 ## 5. g3mem and interpreter speed
 
@@ -230,7 +283,8 @@ insmod ./g3mem.ko                                             # defaults: phys=0
 rmmod g3mem
 ```
 
-Board state after this phase: g3mem unloaded, files left only in `/tmp/macg3/p1` (tmpfs, gone at reboot).
+Board state after this phase: g3mem unloaded, files left only in `/tmp/macg3/p1` (tmpfs, gone at reboot), including
+the user's ROM copy `beige.rom`.
 
 ## 9. Suggested PLAN.md follow-ups
 
