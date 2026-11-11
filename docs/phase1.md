@@ -20,6 +20,7 @@ and the boot config was not changed.
 | Absolute speed vs Phase 0 | **6.83–6.84 MIPS = Phase 0** after moving the IRQ poll into the existing periodic block. The first version (poll every instruction) cost 7.6%. |
 | CPU placement | `g3cpu` pins itself to CPU0 (`host_cpu`, default 0). Findings below. |
 | A9 global timer | enabled by Linux, **199.996 MHz**, 34 ns per read from user space: the timebase source in the JIT ABI |
+| Guest timebase | `timebase = host` (rom default): TB = A9 global timer / 12 = 16.667 MHz, DEC as a real-time deadline; `icount` (testelf default) unchanged. Board check: five 1 s `mftb` intervals in 4.02 s wall for 4 gaps, three 1 s DEC interrupts ~1 s apart (§4c). 6.85 MIPS host / 6.88 icount |
 | JIT ABI | `docs/jit_abi.md` |
 
 ## Exit criteria (PLAN.md Phase 1)
@@ -48,7 +49,10 @@ and the boot config was not changed.
 | `b25ea23` | `sw/g3cpu/patches/phase1/0005–0009`, `build_armhf.sh` flavour argument, `sw/g3cpu/README.md` |
 | `cd8a4ae` | this document |
 | `d426320` | this document: exit criteria, commits, reproduce |
-| (this commit) | `patches/phase1/0010`: ROM window up to 8 MB; README; real-ROM trace in §4 |
+| `a471e38` | `patches/phase1/0010`: ROM window up to 8 MB; README; real-ROM trace in §4 |
+| `f5dbb1a` | PLAN.md retargeted to Beige G3 + ATI Rage Pro |
+| `fd59b31` | board files moved to `/media/fat/macg3` |
+| (this commit) | `patches/phase1/0011`: host timebase + `mttbl/mttbu`; `tools/mk_tb_rom.py`, `tests/tbtest.sh`; §4c |
 
 ## 1. BusBackend
 
@@ -206,6 +210,35 @@ VIA/CUDA, AWACS. A B&W ROM will hit Paddington and PMU/CUDA at the same addresse
 To repeat with another ROM: `ppc-rom --headless --rom_file=<rom> --bus_backend=null --bus_trace=100000 <cfg>`
 (`bus_trace` takes no negative value).
 
+Rerun with patch 0011 (`ppc-rom-0011`) in both timebase modes, trace summarised through a pipe (`/media/fat` is
+mounted `sync`, so writing a trace file there throttles the emulator): same 56 distinct accesses, same end at the
+AWACS codec poll, in `icount` and `host` mode. This early ROM code does not depend on the TB rate.
+
+### 4c. Timebase (patch 0011)
+
+`timebase = host`: TB = global timer / 12 (16.667 MHz, Beige G3 bus 66.8 MHz / 4, `docs/jit_abi.md` §7); DEC is a
+deadline in global-timer units checked every 256 instructions in the periodic block; `mttbl/mttbu` now implemented
+(upstream had none). `timebase = icount` keeps upstream's TB = instructions / 10.
+
+`tools/mk_tb_rom.py` builds a ROM that spins on `mftb` for 16,666,667 ticks five times, then takes three DEC
+interrupts of 16,666,667 ticks. `tests/tbtest.sh ./ppc-rom-0011 host` on the board, markers timestamped from
+`/proc/uptime` (50 ms polling):
+
+```
+[MacG3] timebase: A9 global timer
+169978.01 TB marker 1      TB = 0x00ff1054
+169979.04 TB marker 2      TB = 0x01fdc622
+169980.08 TB marker 3
+169980.98 TB marker 4
+169982.03 TB marker 5      TB = 0x04fb4063   (4 intervals in 4.02 s)
+169983.11 DEC interrupt 1
+169984.03 DEC interrupt 2
+~169984.98 DEC interrupt 3 + done marker
+```
+
+`test_bench.elf`, CPU0, binary with 0011: **6.88 MIPS** (`icount`), **6.85 MIPS** (`host`). The extra test in the
+64-instruction block and one global-timer read per 256 instructions cost < 0.5 %.
+
 ## 5. g3mem and interpreter speed
 
 `sw/kernel/g3mem/`: misc device `/dev/g3mem`, `ioctl(G3MEM_IOC_INFO)` returns `{phys, size, flags}`, `mmap` →
@@ -280,7 +313,7 @@ the pinned submodule; `HOST=native` for x86). g3mem: `sw/kernel/g3mem/build.sh`.
 cd /media/fat/macg3/p1
 test/run_tests.sh ./ppc-testelf                               # 11 test ELFs, testelf flavour
 insmod ./g3mem.ko                                             # defaults: phys=0x28000000, 64 MiB
-./ppc-testelf --bus_ram=g3mem test/test_bench.cfg             # MIPS on g3mem RAM
+./ppc-testelf --headless --bus_ram=g3mem test/test_bench.cfg  # MIPS on g3mem RAM
 ./ppc-rom2 --headless --rom_file=synth.rom synth_rom.cfg      # synthetic ROM, null backend
 ./ppc-rom2 --headless --rom_file=beige.rom --bus_trace=100000 synth_rom.cfg   # Beige G3 ROM (stop with Ctrl-C)
 rmmod g3mem

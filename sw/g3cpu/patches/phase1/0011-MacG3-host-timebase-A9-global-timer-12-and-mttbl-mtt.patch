@@ -1,0 +1,375 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 08:20:12 +0000
+Subject: [PATCH] MacG3: host timebase (A9 global timer / 12) and mttbl/mttbu
+
+New config key timebase = icount | host (default: icount in the testelf
+flavour, host in the rom flavour).
+
+- icount: upstream behaviour, TB = ptb / 10 per retired instruction.
+  Deterministic; used for lock-step, co-sim and the test ELFs.
+- host: TB = global timer / 12 = 16.667 MHz (Beige G3: 66.8 MHz bus / 4).
+  DEC is a deadline in global-timer units, checked every 256
+  instructions in the existing periodic block, so the per-instruction
+  path is unchanged. pdec is parked so it never fires.
+
+All TB/DEC SPR accesses go through ppc_tb_read/ppc_tb_write_lo/hi and
+ppc_dec_read/ppc_dec_write. mttbl/mttbu (SPR 284/285) are implemented
+(upstream had no handler). The platform layer gets
+bus_platform_gt_init/read: /dev/mem mapping of the SCU page on ARM
+Linux, CLOCK_MONOTONIC_RAW in 5 ns units otherwise.
+---
+ src/cpu/cpu_generic/ppc_cpu.cc   | 105 +++++++++++++++++++++++++++++--
+ src/cpu/cpu_generic/ppc_cpu.h    |  19 ++++++
+ src/cpu/cpu_generic/ppc_opc.cc   |  39 +++---------
+ src/io/bus/bus.h                 |  11 ++++
+ src/io/bus/bus_platform_linux.cc |  60 ++++++++++++++++++
+ 5 files changed, 199 insertions(+), 35 deletions(-)
+
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index 30e8846..30ef340 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -199,6 +199,19 @@ void ppc_cpu_run()
+          * instructions, deterministic (instruction count only).
+          */
+         if ((ops & 63) == 0) {
++            /*
++             * timebase = host: DEC expiry from host time, checked every
++             * 256 instructions (<= ~40 us at 6.8 MIPS). One global-timer
++             * read (~27 cycles) per 256 instructions: < 0.1%. In this mode
++             * pdec is parked far away so the per-instruction path above
++             * never fires.
++             */
++            if (gTimebaseHost && (ops & 255) == 0 &&
++                (sint64)(bus_platform_gt_read() - gDecDeadline) >= 0) {
++                gDecDeadline += 0x100000000ULL * GT_PER_TB;
++                gCPU.exception_pending = true;
++                gCPU.dec_exception = true;
++            }
+             if (__builtin_expect(*gBusIrqWord != gBusIrqSeen, 0)) {
+                 gBusIrqSeen = *gBusIrqWord;
+                 if (gBusIrqSeen) {
+@@ -461,11 +474,14 @@ void ppc_set_singlestep_nonverbose(bool v)
+ #include "configparser.h"
+ #include "ppc_mmu.h"
+ 
++static void ppc_timebase_init();
++
+ bool ppc_cpu_init()
+ {
+     memset(&gCPU, 0, sizeof gCPU);
+     gCPU.pvr = gConfig->getConfigUInt(CPU_KEY_PVR);
+     gCPU.hid[SPR750_HID1] = gConfig->getConfigUInt("cpu_hid1");
++    ppc_timebase_init();
+ 
+     ppc_dec_init();
+     // initialize srs (mostly for prom)
+@@ -490,6 +506,89 @@ void ppc_cpu_init_config()
+     gConfig->acceptConfigEntryIntDef("cpu_pvr", 0x000c0201);
+ #endif
+     gConfig->acceptConfigEntryIntDef("cpu_hid1", PPC_HID1_750_DEFAULT);
++#ifdef MACG3_ROM_BOOT
++    gConfig->acceptConfigEntryStringDef("timebase", "host");
++#else
++    gConfig->acceptConfigEntryStringDef("timebase", "icount");
++#endif
++}
++
++/*
++ *	MacG3 timebase helpers (see ppc_cpu.h). All TB/DEC SPR accesses go
++ *	through these.
++ */
++bool gTimebaseHost = false;
++uint64 gTbBase = 0;
++uint64 gDecDeadline = 0;
++
++/* pdec value that the per-instruction decrement never reaches in host mode */
++#define PDEC_PARKED	0xffffffffffffffffULL
++
++uint64 ppc_tb_read()
++{
++    if (gTimebaseHost) return (bus_platform_gt_read() - gTbBase) / GT_PER_TB;
++    return gCPU.ptb / TB_TO_PTB_FACTOR;
++}
++
++static void ppc_tb_write(uint64 tb)
++{
++    if (gTimebaseHost) {
++        gTbBase = bus_platform_gt_read() - tb * GT_PER_TB;
++    } else {
++        gCPU.ptb = tb * TB_TO_PTB_FACTOR;
++    }
++    gCPU.tb = tb;
++}
++
++void ppc_tb_write_lo(uint32 v)
++{
++    ppc_tb_write((ppc_tb_read() & 0xffffffff00000000ULL) | v);
++}
++
++void ppc_tb_write_hi(uint32 v)
++{
++    ppc_tb_write((ppc_tb_read() & 0xffffffffULL) | ((uint64)v << 32));
++}
++
++uint32 ppc_dec_read()
++{
++    if (gTimebaseHost) {
++        /* ticks left until the 0 -> -1 transition, minus one */
++        sint64 left = (sint64)(gDecDeadline - bus_platform_gt_read());
++        gCPU.dec = (uint32)(left / GT_PER_TB) - 1;
++    } else {
++        gCPU.dec = gCPU.pdec / TB_TO_PTB_FACTOR;
++    }
++    return gCPU.dec;
++}
++
++void ppc_dec_write(uint32 v)
++{
++    gCPU.dec = v;
++    if (gTimebaseHost) {
++        /* the exception fires when DEC passes 0 -> 0xffffffff: v + 1 ticks from now */
++        gDecDeadline = bus_platform_gt_read() + ((uint64)v + 1) * GT_PER_TB;
++        gCPU.pdec = PDEC_PARKED;
++    } else {
++        gCPU.pdec = (uint64)v * TB_TO_PTB_FACTOR;
++    }
++}
++
++static void ppc_timebase_init()
++{
++    String tb;
++    gConfig->getConfigString("timebase", tb);
++    if (tb == "host") {
++        bus_platform_gt_init();
++        gTimebaseHost = true;
++    } else if (tb == "icount") {
++        gTimebaseHost = false;
++    } else {
++        PPC_CPU_ERR("timebase = '%s': use 'icount' or 'host'\n", tb.contentChar());
++    }
++    ppc_tb_write(0);
++    ppc_dec_write(0xffffffff);
++    fprintf(stderr, "[MacG3] timebase: %s\n", gTimebaseHost ? "host (global timer / 12 = 16.667 MHz)" : "icount (ptb / 10)");
+ }
+ 
+ /*
+@@ -510,10 +609,8 @@ void ppc_cpu_reset_750()
+     gCPU.hid[SPR750_HID1] = hid1;
+     gCPU.msr = MSR_IP;
+     gCPU.pc = 0xfff00100;
+-    gCPU.tb = 0;
+-    gCPU.ptb = 0;
+-    gCPU.dec = 0xffffffff;
+-    gCPU.pdec = (uint64)0xffffffff * TB_TO_PTB_FACTOR;
++    ppc_tb_write(0);
++    ppc_dec_write(0xffffffff);
+     gCPU.effective_code_page = 0xffffffff;
+     ppc_mmu_tlb_invalidate();
+ }
+diff --git a/src/cpu/cpu_generic/ppc_cpu.h b/src/cpu/cpu_generic/ppc_cpu.h
+index 7d2d268..074e9de 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.h
++++ b/src/cpu/cpu_generic/ppc_cpu.h
+@@ -29,6 +29,25 @@
+ 
+ #define TB_TO_PTB_FACTOR	10
+ 
++/*
++ *	MacG3 timebase (docs/jit_abi.md section 7).
++ *	timebase = icount: TB/DEC advance per retired instruction (ptb/pdec,
++ *	  upstream behaviour, deterministic: lock-step, co-sim, test ELFs).
++ *	timebase = host: TB/DEC follow host real time, TB = global timer /
++ *	  GT_PER_TB = 200 MHz / 12 = 16.667 MHz (Beige G3: 66.8 MHz bus / 4;
++ *	  the Old World ROM calibrates against the VIA, which runs in real
++ *	  time). DEC expiry is checked in the interpreter's periodic block.
++ */
++#define GT_PER_TB	12
++extern bool   gTimebaseHost;
++extern uint64 gTbBase;		/* global-timer value at TB = 0 */
++extern uint64 gDecDeadline;	/* global-timer value at which DEC goes 0 -> -1 */
++uint64 ppc_tb_read();
++void   ppc_tb_write_lo(uint32 v);
++void   ppc_tb_write_hi(uint32 v);
++uint32 ppc_dec_read();
++void   ppc_dec_write(uint32 v);
++
+ #define PPC_MODEL "ppc_model"
+ #define PPC_CPU_MODEL "ppc_cpu"
+ #define PPC_CLOCK_FREQUENCY PPC_MHz(10)
+diff --git a/src/cpu/cpu_generic/ppc_opc.cc b/src/cpu/cpu_generic/ppc_opc.cc
+index 5fa0e40..3bfbdc6 100644
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -367,11 +367,7 @@ void ppc_opc_mfspr()
+         switch (spr1) {
+         case 18: gCPU.gpr[rD] = gCPU.dsisr; return;
+         case 19: gCPU.gpr[rD] = gCPU.dar; return;
+-        case 22: {
+-            gCPU.dec = gCPU.pdec / TB_TO_PTB_FACTOR;
+-            gCPU.gpr[rD] = gCPU.dec;
+-            return;
+-        }
++        case 22: gCPU.gpr[rD] = ppc_dec_read(); return;
+         case 25: gCPU.gpr[rD] = gCPU.sdr1; return;
+         case 26: gCPU.gpr[rD] = gCPU.srr[0]; return;
+         case 27: gCPU.gpr[rD] = gCPU.srr[1]; return;
+@@ -379,16 +375,8 @@ void ppc_opc_mfspr()
+         break;
+     case 8:
+         switch (spr1) {
+-        case 12: {
+-            gCPU.tb = gCPU.ptb / TB_TO_PTB_FACTOR;
+-            gCPU.gpr[rD] = gCPU.tb;
+-            return;
+-        }
+-        case 13: {
+-            gCPU.tb = gCPU.ptb / TB_TO_PTB_FACTOR;
+-            gCPU.gpr[rD] = gCPU.tb >> 32;
+-            return;
+-        }
++        case 12: gCPU.tb = ppc_tb_read(); gCPU.gpr[rD] = gCPU.tb; return;
++        case 13: gCPU.tb = ppc_tb_read(); gCPU.gpr[rD] = gCPU.tb >> 32; return;
+         case 16: gCPU.gpr[rD] = gCPU.sprg[0]; return;
+         case 17: gCPU.gpr[rD] = gCPU.sprg[1]; return;
+         case 18: gCPU.gpr[rD] = gCPU.sprg[2]; return;
+@@ -490,16 +478,8 @@ void ppc_opc_mftb()
+     switch (spr2) {
+     case 8:
+         switch (spr1) {
+-        case 12: {
+-            gCPU.tb = gCPU.ptb / TB_TO_PTB_FACTOR;
+-            gCPU.gpr[rD] = gCPU.tb;
+-            return;
+-        }
+-        case 13: {
+-            gCPU.tb = gCPU.ptb / TB_TO_PTB_FACTOR;
+-            gCPU.gpr[rD] = gCPU.tb >> 32;
+-            return;
+-        }
++        case 12: gCPU.tb = ppc_tb_read(); gCPU.gpr[rD] = gCPU.tb; return;
++        case 13: gCPU.tb = ppc_tb_read(); gCPU.gpr[rD] = gCPU.tb >> 32; return;
+         }
+         break;
+     }
+@@ -628,12 +608,7 @@ void ppc_opc_mtspr()
+         switch (spr1) {
+             /*		case 18: gCPU.gpr[rD] = gCPU.dsisr; return;
+ 		case 19: gCPU.gpr[rD] = gCPU.dar; return;*/
+-        case 22: {
+-            gCPU.dec = gCPU.gpr[rS];
+-            gCPU.pdec = gCPU.dec;
+-            gCPU.pdec *= TB_TO_PTB_FACTOR;
+-            return;
+-        }
++        case 22: ppc_dec_write(gCPU.gpr[rS]); return;
+         case 25:
+             if (!ppc_mmu_set_sdr1(gCPU.gpr[rS], true)) {
+                 PPC_OPC_ERR("cannot set sdr1\n");
+@@ -651,6 +626,8 @@ void ppc_opc_mtspr()
+         case 19:
+             gCPU.sprg[3] = gCPU.gpr[rS];
+             return;
++        case 28: ppc_tb_write_lo(gCPU.gpr[rS]); return;	/* mttbl (SPR 284) */
++        case 29: ppc_tb_write_hi(gCPU.gpr[rS]); return;	/* mttbu (SPR 285) */
+             /*		case 26: gCPU.gpr[rD] = gCPU.ear; return;
+ 		case 31: gCPU.gpr[rD] = gCPU.pvr; return;*/
+         }
+diff --git a/src/io/bus/bus.h b/src/io/bus/bus.h
+index d91a708..0f0e519 100644
+--- a/src/io/bus/bus.h
++++ b/src/io/bus/bus.h
+@@ -144,6 +144,17 @@ int bus_write_burst(uint32 pa, const byte *src, uint32 len);
+ byte *bus_ram_alloc(const char *source, uint32 size, uint64 &ram_pa);
+ /* Pin the emulator thread to a host CPU (-1: leave alone) */
+ void bus_platform_place(int cpu);
++/*
++ *	Host time source for the guest timebase (docs/jit_abi.md section 7):
++ *	the Cortex-A9 global timer, 64-bit, PERIPHCLK = 200 MHz at an 800 MHz
++ *	CPU clock. bus_platform_gt_init() maps it (Linux: /dev/mem page at
++ *	PERIPHBASE 0xfffec000, needs root) and falls back to
++ *	clock_gettime(CLOCK_MONOTONIC_RAW) scaled to the same 200 MHz units.
++ *	Returns true when the real global timer is used.
++ */
++#define BUS_GT_HZ	200000000ULL
++bool   bus_platform_gt_init();
++uint64 bus_platform_gt_read();
+ /* Load a ROM image file into a freshly allocated buffer */
+ bool bus_rom_load_file(const char *path, BusBackend *b);
+ /* ROM image config key value ("" = none) */
+diff --git a/src/io/bus/bus_platform_linux.cc b/src/io/bus/bus_platform_linux.cc
+index bd51645..4bfbd76 100644
+--- a/src/io/bus/bus_platform_linux.cc
++++ b/src/io/bus/bus_platform_linux.cc
+@@ -23,6 +23,7 @@
+ #include <sys/mman.h>
+ #include <sys/ioctl.h>
+ #include <sched.h>
++#include <time.h>
+ 
+ #include "system/types.h"
+ #include "bus.h"
+@@ -127,3 +128,62 @@ void bus_platform_place(int cpu)
+ 	}
+ 	fprintf(stderr, "[MacG3] g3cpu pinned to host CPU%d\n", cpu);
+ }
++
++
++/*
++ *	Guest timebase source: Cortex-A9 global timer (SCU private region,
++ *	PERIPHBASE 0xfffec000 on Cyclone V; counter at +0x200/+0x204, control
++ *	at +0x208). Linux enables it (control bit 0 = 1, measured 199.996 MHz,
++ *	34 ns per read through /dev/mem). The bare-metal platform reads it
++ *	with plain loads. Fallback: CLOCK_MONOTONIC_RAW in 5 ns units.
++ */
++#define GT_PERIPHBASE	0xfffec000UL
++#define GT_COUNT_LO	(0x200 / 4)
++#define GT_COUNT_HI	(0x204 / 4)
++#define GT_CONTROL	(0x208 / 4)
++
++static volatile uint32 *gGt = NULL;
++
++static uint64 gt_from_clock()
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
++	/* ns -> 200 MHz ticks */
++	return ((uint64)ts.tv_sec * 1000000000ULL + (uint64)ts.tv_nsec) / (1000000000ULL / BUS_GT_HZ);
++}
++
++bool bus_platform_gt_init()
++{
++	if (gGt) return true;
++#if defined(__arm__)
++	int fd = open("/dev/mem", O_RDONLY | O_SYNC);
++	if (fd >= 0) {
++		void *p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, GT_PERIPHBASE);
++		close(fd);
++		if (p != MAP_FAILED) {
++			volatile uint32 *g = (volatile uint32 *)p;
++			if (g[GT_CONTROL] & 1) {
++				gGt = g;
++				fprintf(stderr, "[MacG3] timebase: A9 global timer\n");
++				return true;
++			}
++			munmap(p, 4096);
++		}
++	}
++#endif
++	fprintf(stderr, "[MacG3] timebase: CLOCK_MONOTONIC_RAW (no global timer access)\n");
++	return false;
++}
++
++uint64 bus_platform_gt_read()
++{
++	if (!gGt) return gt_from_clock();
++	uint32 hi, lo, hi2;
++	hi = gGt[GT_COUNT_HI];
++	do {
++		lo = gGt[GT_COUNT_LO];
++		hi2 = hi;
++		hi = gGt[GT_COUNT_HI];
++	} while (hi != hi2);
++	return ((uint64)hi << 32) | lo;
++}

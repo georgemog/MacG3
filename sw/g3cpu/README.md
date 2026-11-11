@@ -65,6 +65,7 @@ script copies the source.
 | `host_cpu` | `0` | pin to this host CPU (Main_MiSTer owns CPU1); `-1` = don't pin |
 | `cpu_pvr` | `0x00080202` (rom) / `0x000c0201` (testelf) | PVR |
 | `cpu_hid1` | `0x80000000` | HID1 PLL_CFG (3× bus) |
+| `timebase` | `host` (rom) / `icount` (testelf) | `host`: TB/DEC in real time, TB = A9 global timer / 12 = 16.667 MHz (Beige G3 bus 66.8 MHz / 4; `/dev/mem` mapping as root, else `CLOCK_MONOTONIC_RAW`). `icount`: TB = retired instructions / 10, deterministic (lock-step, co-sim, test ELFs) |
 
 The Phase 0 environment variable `PEARPC_DEVMEM_BASE` still works with `bus_ram = malloc`.
 
@@ -85,4 +86,7 @@ The Phase 0 environment variable `PEARPC_DEVMEM_BASE` still works with `bus_ram 
 - `tools/mk_synth_rom.py OUT.rom`: synthetic 1 MB boot ROM, a stand-in for the
   user-supplied Beige G3 ROM (which is never committed). `--check LOG` verifies a
   `bus_trace` log. Config: `tests/synth_rom.cfg`.
+- `tools/mk_tb_rom.py OUT.rom`: 1 MB ROM that checks TB and DEC against wall
+  clock; `tests/tbtest.sh <ppc-rom> [host|icount]` runs it and timestamps
+  the markers (expect ~1 s apart with `host`).
 - `bench/`: Phase 0 micro-benchmarks.

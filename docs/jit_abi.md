@@ -197,6 +197,9 @@ ctx = (MSR.IR << 3) | (MSR.DR << 2) | (MSR.PR << 1) | MSR.FP        // 16 contex
     multiply). `mttbl/mttbu` adjust `tb_base`.
   - `mtdec v`: `dec_deadline = gt_now + (v + 1) * 12`. `mfdec`: `(dec_deadline − gt_now) / 12` (helper).
   - The ratio is a build constant (`GT_PER_TB`), so another bus speed is a one-line change.
+  - **Implemented in the interpreter** (patch 0011, `timebase = host`, default in the rom flavour): DEC expiry
+    checked every 256 instructions in the periodic block; the per-instruction `pdec` path is parked. Platform
+    hooks `bus_platform_gt_init/read`. Verified on the board with `tools/mk_tb_rom.py` (§4c of `docs/phase1.md`).
   - DEC poll at the same points as the IRQ poll: one 64-bit compare of `gt_now` against `dec_deadline`.
     Reading the global timer is the only part of the poll that touches a device page. Do it only at
     backward branches and dispatcher exits, never per block.
