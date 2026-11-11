@@ -1,0 +1,198 @@
+# Phase 1: emulator refactor, cut at the bus, JIT-ready
+
+Done 2026-11-11 on the project's DE10-Nano/MiSTer (kernel `5.15.1 #7`, NeXT-Color core loaded with Main_MiSTer
+busy on CPU1, as in Phase 0). All board work ran from tmpfs (`/tmp/macg3/p1`). Nothing was written to the SD card,
+and the boot config was not changed.
+
+## Summary
+
+| Item | Result |
+|---|---|
+| BusBackend seam | `src/io/bus/` in the PearPC fork: `pearpc_legacy` (works), `null` (works), `verilator` and `mister` (documented stubs). `io_mem_*`, guest RAM allocation and PIC raise/cancel all go through it. RAM fast path unchanged. |
+| Fork carrying | **Patch series** on the pinned upstream submodule: `sw/g3cpu/patches/phase1/0005–0009` after Phase 0's `0001–0004`. Rationale in `sw/g3cpu/README.md`. |
+| Real-ROM boot path | `--enable-macg3=rom` flavour: no io/prom linked, no OSI/gcard hooks, `0x003333xx` opcodes are illegal instructions. 750 hard reset (MSR=IP, PC=`0xFFF00100`), PVR `0x00080202`, HID0/HID1/L2CR/ICTC/THRM/IABR/DABR/PMC model, exception prefix. |
+| `test/` ELFs, board, `pearpc_legacy` | **11/11 PASS** (testelf flavour, armhf, pinned to CPU0) |
+| Synthetic boot ROM, board, rom flavour | **PASS**: 13/13 checks; first MMIO accesses logged (below) |
+| B&W boot ROM | not run: no ROM image was supplied in this phase (never committed; `rom_file=` takes it when available) |
+| `g3mem` kernel module | built against the board's own config with the matching Arm GNU 10.2 toolchain; vermagic `5.15.1 SMP mod_unload ARMv7 p2v8`; loaded from tmpfs: **64 MiB at PA 0x28000000, write-back cacheable** |
+| Interpreter on g3mem vs malloc | **6.83 vs 6.83 MIPS** (final series binary): identical. Phase 0 `/dev/mem` mapping: 2.72. Exit check met. |
+| Absolute speed vs Phase 0 | **6.83–6.84 MIPS = Phase 0** after moving the IRQ poll into the existing periodic block. The first version (poll every instruction) cost 7.6%. |
+| CPU placement | `g3cpu` pins itself to CPU0 (`host_cpu`, default 0). Findings below. |
+| A9 global timer | enabled by Linux, **199.996 MHz**, 34 ns per read from user space: the timebase source in the JIT ABI |
+| JIT ABI | `docs/jit_abi.md` |
+
+## 1. BusBackend
+
+Interface (`src/io/bus/bus.h`), one C-style vtable plus pointers, so the JIT can use the pointers inline:
+
+```c
+struct BusBackend {
+    const char *name;
+    void  (*init_config)();  bool (*init)();  void (*done)();
+    byte *(*alloc_ram)(uint32 size, uint64 &ram_pa);       // guest RAM provider
+    int   (*read)(uint32 pa, uint64 &data, int size);       // MMIO, PPC significance
+    int   (*write)(uint32 pa, uint64 data, int size);
+    int   (*write_burst)(uint32 pa, const byte *src, uint32 len);   // posted aperture writes
+    uint32 (*poll_irq)();
+    byte *ram_ptr; uint32 ram_size; uint64 ram_pa;
+    byte *rom_ptr; uint32 rom_pa, rom_size; uint64 rom_host_pa;
+    volatile uint32 *irq_word;                              // level-sensitive INT
+};
+```
+
+- **Value convention:** values are what `lwz` would load (PPC byte significance); backends own byte lanes. Upstream
+  devices expected byte-reversed values, so `pearpc_legacy` swaps at its edge. `io_mem_*` survive as thin wrappers
+  with the old convention for the JIT glue only.
+- **CPU side** (`ppc_mmu.cc`): RAM check first (unchanged), then the ROM window (`gBusRom*`: direct pointer for
+  data and code fetch), then `bus_read/bus_write`. Guest RAM comes from `gBus->alloc_ram()`.
+- **IRQ:** `pic.cc` no longer calls the CPU. It drives a level word (`bus_legacy_set_irq`), and the interpreter
+  polls `*gBusIrqWord` (§5). This is the same model the FPGA IRQ mirror will use.
+- **Tracing:** `bus_trace = N` logs the first N MMIO accesses with the guest PC. Lock-step replay
+  (`gIOReadReplay`) moved into `bus_read/bus_write`.
+- **No Linux in the seam:** after `docs/baseline.md`'s bare-metal recommendation (now in `PLAN.md`), everything
+  that needs a syscall sits in `bus_platform_linux.cc` (RAM via `malloc`/g3mem/`/dev/mem`, CPU pinning). A bare-metal
+  build replaces that one file.
+
+## 2. Build flavours
+
+| | testelf | rom |
+|---|---|---|
+| HLE PROM (io/prom, Forth, boot loaders) | linked | **not linked** (`nm`: no `prom_*`) |
+| `0x00333301..04` | host calls | illegal instruction → program exception |
+| `sc` gcard OSI, gcard BAT | yes | no |
+| Start | PROM loads ELF | 750 hard reset at `0xFFF00100`, MSR = `0x40` |
+| PVR default | `0x000c0201` (upstream) | `0x00080202` |
+
+750 implementation registers (both flavours; kept in `gCPU.hid[]` so the struct layout is unchanged):
+
+| SPR | Behaviour |
+|---|---|
+| HID0 (1008) | stored; ICFI/DCFI/BHTCLR self-clear |
+| HID1 (1009) | read-only PLL_CFG, `cpu_hid1` default `0x80000000` (3×) |
+| L2CR (1017) | read-back; L2IP always reads 0 (instant global invalidate). No L2 is modelled. |
+| ICTC (1019) | stored |
+| THRM1–3 (1020–1022) | thermal assist with a constant 45 °C junction: TIV/TIN computed from threshold and TID when THRM3[E] and THRMn[V] are set |
+| IABR/DABR (1010/1013) | stored (upstream treated writes as fatal); breakpoints not emulated |
+| MMCR0/1, PMC1–4, SIA | stored, no counting |
+| Exceptions | MSR[IP] and MSR[ME] kept, LE ← ILE, vector `0xFFF00000 + off` while MSR[IP]=1 (upstream cleared the whole MSR and always vectored low) |
+
+## 3. Test results (board, armhf, `pearpc_legacy`, testelf flavour, CPU0)
+
+```
+test_loop PASS  test_alu PASS  test_mem PASS  test_dsi PASS  test_branch_loop PASS  test_fpu_exc PASS
+test_fpu_arith PASS  test_altivec PASS  test_crlogical PASS  test_defflags PASS  test_mid_block PASS
+=== Results: 11 passed, 0 failed, 0 skipped ===
+```
+
+The same 11/11 pass natively on the x86 build box (both flavours build there too).
+
+## 4. Boot ROM path: first MMIO accesses
+
+No B&W G3 ROM image was supplied. `sw/g3cpu/tools/mk_synth_rom.py` builds a 1 MB synthetic ROM that does what a
+ROM's first few hundred instructions do (SPR probes, Grackle config cycles, MacIO and ESCC accesses, `sc` and an
+illegal opcode through the `0xFFF00xxx` vectors, a RAM test). Board run: rom flavour, `null` backend
+(`sw/g3cpu/tests/synth_rom.cfg`), `bus_trace = 200`:
+
+```
+[MacG3] bus backend: null
+[MacG3] ROM: synth.rom (1024 KB) at PA fff00000
+CPU: PVR=00080202
+[DBG] starting client PC=fff00100...
+[BUS] W4 pa=f3ff0000 data=00000040 pc=fff04008    MSR at reset = IP
+[BUS] W4 pa=f3ff0004 data=00080202 pc=fff04010    PVR
+[BUS] W4 pa=f3ff0008 data=80000000 pc=fff04018    HID1
+[BUS] W4 pa=f3ff000c data=00000000 pc=fff0402c    HID0 after ICFI|DCFI
+[BUS] W4 pa=f3ff0010 data=00200000 pc=fff04048    L2CR after L2I, L2IP polled clear
+[BUS] W4 pa=f3ff0014 data=cf000001 pc=fff04064    THRM1 TIN|TIV
+[BUS] W4 pa=fec00000 data=00000080 pc=fff04078    Grackle CONFIG_ADDR <- 0x80000000 (stwbrx)
+[BUS] R4 pa=fee00000 data=ffffffff pc=fff04080    CONFIG_DATA (no device: master abort)
+[BUS] W4 pa=f3ff0018 data=ffffffff pc=fff04084
+[BUS] W4 pa=fec00000 data=a8000080 pc=fff0408c    CONFIG_ADDR <- 0x800000a8 (PICR1)
+[BUS] R4 pa=fee00000 data=ffffffff pc=fff04094
+[BUS] W4 pa=f3ff001c data=ffffffff pc=fff04098
+[BUS] R4 pa=f3000034 data=ffffffff pc=fff040a0    MacIO register
+[BUS] W4 pa=f3ff0020 data=ffffffff pc=fff040a4
+[BUS] W1 pa=f3013020 data=00 pc=fff040b4          ESCC A control
+[BUS] W1 pa=f3013030 data=47 pc=fff040bc          ESCC A data 'G'
+[BUS] W1 pa=f3013030 data=33 pc=fff040c4          ESCC A data '3'
+[BUS] W4 pa=f3ff0024 data=00000001 pc=fff040d0    sc via 0xfff00c00
+[BUS] W4 pa=f3ff0028 data=00080000 pc=fff040dc    0x00333304 -> program exc (ILL)
+[BUS] W4 pa=f3ff002c data=12345678 pc=fff040f4    RAM PA 0x1000
+[BUS] W4 pa=f3ff00fc data=600dc0de pc=fff04100    done
+synthetic ROM: PASS
+```
+
+Note the value convention at work: `stwbrx 0x80000000` to the little-endian Grackle CONFIG_ADDR shows up as PPC
+value `0x00000080`. That is the byte image the FPGA bridge will see. To run a real ROM:
+`ppc-rom --headless --rom_file=<bw_g3.rom> --bus_backend=null --bus_trace=500 <cfg>` (never commit the ROM).
+
+## 5. g3mem and interpreter speed
+
+`sw/kernel/g3mem/`: misc device `/dev/g3mem`, `ioctl(G3MEM_IOC_INFO)` returns `{phys, size, flags}`, `mmap` →
+`remap_pfn_range` with the default (write-back, write-allocate, shareable) `vm_page_prot`. It refuses PFNs the
+kernel owns. Parameters `phys` (default 0x28000000), `size` (64 MiB), `mode=reserved|cma`, readable in
+`/sys/module/g3mem/parameters/`. The CMA fallback (`dma_alloc_pages`, cacheable) is implemented but not needed:
+remap works. The board has `CmaTotal: 0 kB`, so `mode=cma` would also need a `cma=` boot argument.
+
+Build (`sw/kernel/g3mem/build.sh`): the board kernel uses `STACKPROTECTOR_PER_TASK` through a GCC plugin, so the
+module is built with the **same Arm GNU 10.2-2020.11** toolchain (`~/toolchains/` on the build box), against
+MiSTer-devel/Linux-Kernel_MiSTer prepared with the board's own `/proc/config.gz` (diff vs tree: only
+`CONFIG_HID_VADER4`). `modules_prepare` only; MODVERSIONS is off.
+
+```
+g3mem: /dev/g3mem: 64 MiB at PA 0x28000000 (reserved DDR, write-back cacheable)
+```
+
+`test_bench.elf` (1,036,179,152 guest instructions), `--memory_size=64M`, CPU0, same board load:
+
+| Binary | RAM | MIPS |
+|---|---|---|
+| Phase 0 `ppc` | malloc | 6.83, 6.83 |
+| Phase 1 (poll every insn) | malloc | 6.31, 6.32 |
+| Phase 1 (poll every insn) | **g3mem** | **6.31, 6.32** |
+| Phase 0 (`docs/baseline.md`) | `/dev/mem` (uncached) | 2.72 |
+| Phase 1, IRQ poll removed (experiment) | malloc | 6.87, 6.86, 6.86 |
+| Phase 1, separate `(ops & 63)` poll test | malloc | 6.62, 6.62, 6.61 |
+| **Phase 1 final** (poll inside upstream's periodic block, every 64 insns) | malloc | **6.83, 6.84; series binary 6.83** |
+| **Phase 1 final** | **g3mem** | **6.83; series binary 6.83** |
+
+The A9 interpreter loop is tight enough (≈ 117 cycles per guest instruction, but register-starved) that one extra
+global-pointer load plus a compare per instruction cost 7.6%, and even a separate counter test cost 3.6%. Upstream
+already tests `ops & 0x3ffff` every instruction for its progress print. Narrowing that mask to 63 and polling
+inside it adds no per-instruction work (patch 0009).
+
+**g3mem = malloc**: the cacheable mapping removes the Phase 0 uncached penalty entirely.
+
+## 6. CPU placement (Linux dev/test configuration)
+
+- `g3cpu` pins itself to **CPU0** (`sched_setaffinity`, config `host_cpu`). Main_MiSTer's main thread is on CPU1
+  (affinity mask 2) and its offload thread on CPU0 (mask 1).
+- **All device interrupts land on CPU0** (`/proc/irq/*/smp_affinity` = 3, but the GIC delivers to CPU0). Measured
+  rates: dwc2 USB ≈ 8,500/s, MiSTer_fb ≈ 70/s, eth0 ≈ 14/s, plus the local timer (`twd`) at 1,000/s on each CPU.
+  The emulator on CPU0 therefore shares its core with ~9.5k IRQs/s and Main's offload thread.
+- Kernel options (board `/proc/config.gz`): `CONFIG_HZ_PERIODIC=y`, `CONFIG_NO_HZ_FULL` **not set** →
+  `nohz_full=` has no effect on this kernel; the 1 kHz tick cannot be stopped on either CPU. `CONFIG_CPU_ISOLATION=y`
+  → `isolcpus=0` would keep other tasks off CPU0 but not the tick or the IRQs. `PREEMPT_NONE`, `HZ=1000`.
+- Options for the dev build, none applied (boot config untouched): `isolcpus=0` in the core's `.txt`; move the USB
+  IRQ to CPU1 at runtime (`/proc/irq/50/smp_affinity`). Neither removes the tick. The product configuration
+  sidesteps all of this: Linux at `maxcpus=1`, bare-metal g3cpu on core #1 with no scheduler, tick or IRQs.
+
+## 7. Decisions and deviations
+
+- **Patch series, not a fork branch** (`sw/g3cpu/README.md`).
+- **PLAN.md edited** (commit `c68991a`, at the user's request) to fold in the bare-metal product configuration
+  and Phase 1b. That changed this phase: g3mem and CPU placement are dev-build items, and the seam has no Linux
+  calls.
+- IRQ: level-sensitive with re-raise after `rfi` (upstream latched one interrupt per PIC event). The interpreter polls every 64 retired instructions (≈ 10 µs at 6.8 MIPS), deterministically. The JIT polls at block exits and backward branches.
+- MMIO to an address no legacy device decodes is still fatal (`ppc_machine_check_exception` is a hard error upstream).
+  Real Grackle master-abort semantics (all-ones, optional machine check) are for the `mister`/`verilator` backends.
+  Use `null` to watch a ROM.
+
+## 8. Suggested PLAN.md follow-ups
+
+- Phase 3/§3: route the FPGA's IRQ mirror to the poll word as planned. In the dev build, consider moving the dwc2
+  IRQ off the emulator core.
+- Track C J1: the interpreter's IRQ poll cost shows how tight the A9 loop is. Every per-instruction memory access
+  matters, so the JIT's poll stays at block exits and backward branches (`docs/jit_abi.md` §6).
+- Phase 1b exit: compare LE vs BE8 interpreter on `test_bench.elf`, then decide open decision 4.
+- §2/§3: B&W G3 bus is 100 MHz, so TB = 25 MHz = global timer / 8 (PLAN's 66.8 MHz example is Beige G3).
