@@ -232,6 +232,7 @@ Track H       2 co-sim/chipset ──────3 HW──4 storage──5 Rage
 
 ### Phase 1b — Bare-metal g3cpu on core #1 (2–4 wks, Track C, parallel with J1)
 Product configuration from `docs/baseline.md` "Bare-metal option" (after Emu68-A964 / BigMig).
+Task-level plan, core-reservation mechanism, carve-out map and mailbox protocol: `docs/phase1b_plan.md`.
 - **Freestanding CPU core build:** replace `String`, `gConfig`, `ht_printf`, `sys_mutex`, C++ exceptions and libc
   file/thread use in the CPU core + `mister` backend (tiny-stl / tlsf-style allocator, as Emu68). The Linux build
   stays the development, CI, lock-step and `pearpc_legacy` target.
