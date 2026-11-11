@@ -1,8 +1,9 @@
-# MacG3 — MiSTer Power Macintosh G3 (Blue & White) core
+# MacG3 — MiSTer Power Macintosh G3 (Beige, "Gossamer") core
 
 **Approach:** the PowerPC 750 CPU is emulated in software on the DE10-Nano's ARM HPS, using PearPC's CPU core.
 Everything else (memory controller/PCI host, I/O ASIC, interrupt controller, ADB/PRAM microcontroller, storage, video, sound)
-is real hardware in the Cyclone V fabric. The Mac runs Apple's own ROM; no high-level emulated firmware. Graphics: ATI Rage 128 GL with 16 MB SDRAM.
+is real hardware in the Cyclone V fabric. The Mac runs Apple's own ROM; no high-level emulated firmware. Graphics: ATI 3D Rage Pro
+(the Beige G3's onboard chip) with up to 6 MB VRAM.
 
 Reviewed: `github.com/sebastianbiallas/pearpc` @ `2e27a1f` (Jul 2026, PearPC 0.6pre, ~33 kLoC of CPU + device code
 plus ~19 kLoC aarch64 JIT).
@@ -20,62 +21,67 @@ plus ~19 kLoC aarch64 JIT).
 | Interrupt seam | `ppc_cpu_raise_ext_exception()` / `cancel` called from `io/pic/pic.cc` | Replaced by FPGA IRQ line state. |
 | HLE Open Firmware (C++ Forth/FCode, device tree, BootX/yaboot loader) | `io/prom/*` (~8k lines) | **Drop.** Runs firmware in host code, violates "only CPU emulated". Real Apple ROM replaces it. Keep only for bare-metal test ELFs during bring-up. |
 | Magic opcodes (`0x00333301..04`, PROM trap, `sc` gcard OSI hook) | `ppc_dec.cc`, `ppc_opc.cc:770` | Drop from production build; keep `0x00333303/04` for test ELFs. |
-| Devices: Heathrow PIC, Cuda/ADB, NVRAM, MacIO DBDMA (partial), CMD646 IDE, gcard, RTL8139/3c90x, USB stub | `io/pic`, `io/cuda`, `io/nvram`, `io/macio`, `io/ide`, ... | **Behavioural spec only** for RTL. PearPC's machine is a *virtual* Mac (fake framebuffer card, CMD646 IDE, HLE OF) — it cannot boot a real ROM, so its device set is incomplete. |
+| Devices: Heathrow PIC, Cuda/ADB, NVRAM, MacIO DBDMA (partial), CMD646 IDE, gcard, RTL8139/3c90x, USB stub | `io/pic`, `io/cuda`, `io/nvram`, `io/macio`, `io/ide`, ... | **Behavioural spec only** for RTL. PearPC's machine is a *virtual* Mac (fake framebuffer card, CMD646 IDE, HLE OF) — it cannot boot a real ROM, so its device set is incomplete. Its ATA/ATAPI command state machine is reusable for Heathrow ATA; its CMD646 PCI/PRD DMA front end is not. |
 | Test ELFs + lock-step validation hooks (`gIOReadReplay`, `test/`) | `test/` | Reuse for CPU regression on ARM and in co-sim. |
 
 Useful coincidence: PearPC's address map is already Grackle-era Mac shaped — Grackle-style PCI config at `0xFEC00000/0xFEE00000`,
-Heathrow-class MacIO BAR at `0x80800000` (PIC `+0x00`, Cuda `+0x16000`), PCI mem at `0x80000000`, and CMD646 IDE — the B&W G3 chipset.
+Heathrow-class MacIO (PIC `+0x00`, Cuda `+0x16000`), PCI mem at `0x80000000`. The real Beige G3 ROM programs Heathrow's
+BAR to `0xF3000000` (Phase 1 trace, `docs/phase1.md` §4b).
 
 ## 2. Target machine
 
-**Requirement: ATI Rage 128 graphics with 16 MB SDRAM.** That is the onboard configuration of the
-**Power Macintosh G3 Blue & White ("Yosemite", 1999)** — Rage 128 GL, 16 MB SDRAM. The Beige G3 never shipped
-with a Rage 128 (Rage II+/Pro only). Two ways to meet the requirement:
+**Power Macintosh G3 desktop/minitower (Beige, "Gossamer", 1997–99)**, with its onboard **ATI 3D Rage Pro**.
 
-| | **A. Blue & White G3 — CHOSEN** | B. Beige G3 + Rage 128 PCI card |
+**Decision (2026-11-11): Beige G3 + Rage Pro**, replacing the B&W G3 + Rage 128 choice of 2026-11-10. Reasons:
+
+| | **Beige G3 — CHOSEN** | Blue & White G3 (was chosen) |
 |---|---|---|
-| Graphics | Rage 128 GL 16 MB onboard (on the PCI/AGP-style bus, own FCode in boot ROM) | Rage 128 PCI card; needs the card's expansion ROM (FCode + ndrv) supplied by user |
-| Firmware | New World: 1 MB boot ROM (OF 3.x) loads "Mac OS ROM" file from disk | Old World 4 MB ROM (Toolbox + OF 2.0f1) |
-| OS range | Mac OS 8.5.1–9.2.2, Mac OS X 10.0–10.4 | Mac OS 8.6/9 (ATI driver), OS X 10.0–10.2 |
-| Chipset | Grackle + **Paddington** (Heathrow derivative) + **CMD646 ATA** + OHCI USB + FireWire, one ADB port via Cuda | Grackle + Heathrow (ATA in Heathrow), MESH, SWIM3 |
-| PearPC overlap | High: PearPC already models **CMD646 IDE**, Heathrow-class PIC, Cuda, Grackle-style config | Medium |
+| Firmware | **Old World 4 MB ROM**: Toolbox + OF 2.0f1 in ROM. Boots Mac OS straight from ROM | New World: 1 MB boot ROM (OF 3) must drive ATA, read HFS+ and load the "Mac OS ROM" file before any Toolbox runs |
+| ROM in hand | **Yes**: `79D68D63` (user-supplied, never committed). Already runs on the board to Cuda/AWACS (Phase 1) | No dump available |
+| Chipset | Grackle + **Heathrow** (PIC, DBDMA, ESCC, **ATA**, MESH SCSI, SWIM3, AWACS-interface sound) + Cuda/ADB | Grackle + Paddington + CMD646 ATA + OHCI USB + FireWire |
+| Input | **ADB** keyboard/mouse via Cuda: MiSTer USB HID → ADB on the HPS side | USB expected (one ADB port) |
+| Video | **ATI 3D Rage Pro** (Rev B/C onboard; Rev A had Rage II+), 2 MB SGRAM, 6 MB max. FCode/driver support in the ROM (`ATY,mach64_3DUPro`, `ATY,mach64_3DU`) | Rage 128 GL, 16 MB |
+| Bus / timebase | 66.8 MHz → TB 16.7 MHz | 100 MHz → TB 25 MHz |
+| OS range | Mac OS 8.0–9.2.2; Mac OS X 10.0–10.2.8 officially | Mac OS 8.5.1–9.2.2, Mac OS X 10.0–10.4 |
+| RTL size | Smaller: no USB/FireWire/CMD646, Rage Pro 2D is simpler than Rage 128 | Larger |
 
-**Decision (2026-11-10): A — Blue & White G3.** Option B kept only for reference. Firmware/OS are user-supplied (boot ROM dump + Mac OS install media).
-USB and FireWire are deferred: the B&W ADB port (via Cuda) carries keyboard/mouse, so USB is only needed later.
+What is given up: Mac OS X 10.3/10.4, USB and FireWire. Firmware and OS stay user-supplied (ROM image + Mac OS install
+media). One ROM (`$77D` family) covers all three Beige revisions; the RTL models the Rage Pro (Rev B/C) board.
 
 Hardware to build in RTL:
 
 | Block | Real part | Function |
 |---|---|---|
-| Host bridge / memory ctrl | Motorola MPC106 **Grackle** | PCI config space, memory-config regs the ROM probes for RAM sizing, ROM decode at `0xFFF00000`, PCI arbitration |
-| I/O ASIC | Apple **Paddington** | PIC (2×32 sources), **DBDMA** engine (channel programs in RAM), ESCC serial (Z85C30), sound DMA, NVRAM, feature control regs |
-| ATA | **CMD646** (PCI, bus-master) | Ultra ATA ch0/ch1; spec: PearPC `ide.cc`/`cd.cc` (already CMD646) |
+| Host bridge / memory ctrl | Motorola MPC106 **Grackle** | PCI config space (Map B, `0xFEC00000/0xFEE00000`), PICR1/PICR2, MCCR memory-config regs the ROM probes for RAM sizing, ROM decode `0xFFC00000–0xFFFFFFFF`, PCI arbitration |
+| I/O ASIC | Apple **Heathrow** (PCI dev 0x10, BAR `0xF3000000`) | PIC (2×32 sources, mask/clear at `+0x24/+0x28`), feature control (`+0x38`), **DBDMA** engine, ESCC serial (Z85C30, `+0x13000`), sound DMA, NVRAM, VIA (`+0x16000`) |
+| ATA | **Heathrow ATA** (`/pci/mac-io/ide@20000`) | ATA/ATAPI taskfile, PIO + multiword DMA through a DBDMA channel; HDD + CD-ROM. Command state machine from PearPC `ide.cc`/`cd.cc` |
 | ADB/PRAM/RTC/power | **Cuda** (68HC05) via 6522 VIA | ADB kbd/mouse, PRAM, RTC, power/reset, I²C. Do behaviourally from PearPC `cuda.cc` + Linux `via-cuda.c`; option later: real HC05 core + dumped firmware |
-| Video | **ATI Rage 128 GL, 16 MB SDRAM** | See §2a |
-| Sound | Burgundy/Screamer-class codec behind Paddington sound DMA (confirm per board rev) | 16-bit stereo out → MiSTer audio; input optional |
-| Deferred | OHCI USB, FireWire (TI/Lucent PHY+link), Ethernet | Later phases; stub PCI config so OF/OS don't hang |
+| Video | **ATI 3D Rage Pro**, 6 MB VRAM | See §2a |
+| Sound | AWACS-interface codec at Heathrow `+0x14000` (Burgundy/Screamer class: confirm part from ROM device tree) + sound DBDMA | 16-bit stereo out → MiSTer audio; input optional |
+| Stubs | MESH SCSI (`/pci/mac-io/mesh`), SWIM3 floppy, Ethernet (none onboard) | "No device" behaviour so ROM/OS probes finish |
 
-### 2a. ATI Rage 128 GL, 16 MB SDRAM
+### 2a. ATI 3D Rage Pro, 6 MB VRAM
 
-- **PCI function:** vendor `0x1002`, Rage 128 GL device ID matching the B&W (take exact ID/revision from boot ROM device
-  tree dump), BAR0 = 64 MB-aligned linear framebuffer aperture (16 MB VRAM, big-endian aperture swappers),
-  BAR1 = I/O, BAR2 = 16 KB MMIO register block, expansion-ROM BAR (B&W carries the Rage 128 FCode in the boot ROM).
-- **Register model** (ref: Linux `aty128fb`, XFree86 `r128` driver, DingusPPC `atirage128`-family work):
-  CRTC_GEN_CNTL/H/V timing, DAC + 256-entry palette (8 bpp), 15/16/24/32 bpp, PLL (PPLL/MPLL/XCLK) with lock bits,
-  MEM_CNTL (report 16 MB SDRAM, 128-bit), CONFIG_MEMSIZE, BIOS/scratch regs, GEN_INT_CNTL/STATUS (VBLANK IRQ → PIC),
-  hardware cursor (64×64, 2 bpp), DDC/I²C (fake EDID), surface/aperture byte-swap control.
-- **2D GUI engine** (required — Mac OS ATI driver accelerates QuickDraw): solid fill, screen→screen blit with ROP3,
-  host-data blits (mono expand, colour), clipping, GUI_STAT FIFO/idle, PM4/CCE micro-engine minimal (driver may use
-  PIO path only — trace it first).
-- **3D engine** (setup engine, texturing, Z) used by RAVE/OpenGL/QuickTime: **stretch goal**, likely does not fit
-  alongside everything else on the 5CSEBA6. Report idle/no-op cleanly so drivers fall back to software.
-- **16 MB VRAM backing = MiSTer SDRAM add-on board** (dedicated, no DDR3 contention, deterministic scanout).
+- **PCI function:** vendor `0x1002`, Rage Pro device ID/revision as the Beige board reports them (take from the ROM's
+  device tree / FCode match, `ATY,mach64_3DUPro`). Mach64-family layout: BAR0 = 16 MB aperture (two 8 MB halves,
+  little- and big-endian views of the framebuffer, with the register block at the top of each half), BAR1 = I/O,
+  BAR2 = register block. Exact offsets from Linux `atyfb` and the Rage Pro register reference.
+- **Register model** (ref: Linux `atyfb` (mach64), XFree86 `ati`/`mach64` driver, DingusPPC `atirage` model):
+  CRTC_H/V_TOTAL_DISP, SYNC_STRT_WID, CRTC_OFF_PITCH, CRTC_GEN_CNTL (pixel depth), DAC (DAC_W_INDEX/DAC_DATA/DAC_CNTL,
+  256-entry palette), PLL via CLOCK_CNTL indirect registers, MEM_CNTL + CONFIG_STAT0 (report SGRAM, 6 MB), GEN_TEST_CNTL,
+  BUS_CNTL, hardware cursor (CUR_*), CRTC_INT_CNTL (VBLANK IRQ → PIC), DDC/monitor sense (fake), scratch registers.
+- **2D GUI engine** (Mac OS ATI driver accelerates QuickDraw): solid fill, screen→screen blit with ROP (DP_MIX),
+  host-data blits via HOST_DATA (mono expand, colour), clipping (SC_*), FIFO_STAT/GUI_STAT idle. Trace which engine
+  paths the Mac OS driver issues before building them.
+- **3D setup engine, texturing, Z, scaler/overlay:** stretch; report idle/absent cleanly so RAVE/QuickTime fall back to software.
+- **VRAM backing = MiSTer SDRAM add-on board** (dedicated, no DDR3 contention, deterministic scanout). 6 MB is the
+  Beige maximum; the controller is sized for 8 MB (Rage Pro limit) so the size is a build/config option.
   - Bandwidth: 16-bit SDRAM @ ~133 MHz ≈ 266 MB/s peak. 1024×768×16bpp@60 = ~94 MB/s scanout → fine;
     1024×768×32bpp ≈ 189 MB/s → too tight with 2D engine and CPU traffic. v1: 32 bpp up to 800×600, 16 bpp up to
-    1024×768 (filter mode list in fake EDID / mode table).
+    1024×768 (filter the mode list via monitor sense/DDC).
   - Option: DDR3-backed VRAM (FPGA DDR region) for higher 32 bpp modes, selectable at synthesis.
   - CPU access path: ARM writes go over H2F full bridge as posted 64-bit writes (fast enough); ARM reads are slow
-    (~µs) — mitigated because QuickDraw on Rage 128 mostly uses the engine; measure framebuffer-read hot spots.
+    (~µs). The Rage Pro driver uses the 2D engine for most QuickDraw work; measure framebuffer-read hot spots.
 
 ## 3. System architecture on DE10-Nano
 
@@ -99,14 +105,14 @@ core and the JIT hot path contain no syscalls, `mmap` or `/dev/mem`.
  │ core1 (bare-metal g3cpu firmware;      │  H2F AXI      │ bus bridge: AXI slave → PPC 60x-like   │
  │   dev build: Linux process on CPU0)    │  seam         │ internal bus (BE byte lanes)           │
  │   ppc750 emulator (PearPC CPU + JIT)   │──────────────▶│                                        │
- │   - RAM/ROM: direct pointers           │  MMIO for     │   Grackle │ Paddington (PIC, DBDMA,     │
+ │   - RAM/ROM: direct pointers           │  MMIO for     │   Grackle │ Heathrow (PIC, DBDMA, ATA,  │
  │   - MMIO: volatile bridge loads/stores │  all I/O +    │   ESCC, sound, NVRAM) │ Cuda+VIA        │
- │   - IRQ: polls cached shared word      │  VRAM aperture│   CMD646 ATA │ Rage 128 (regs, 2D eng.) │
+ │   - IRQ: polls cached shared word      │  VRAM aperture│   Rage Pro (regs, CRTC, 2D engine)      │
  │ core0: Linux (maxcpus=1) + Main_MiSTer │◀──────────────│ IRQ mirror → writes line state to DDR   │
  │   ⇄ core1 via shared uncached mailbox  │               │                                        │
- └──────────────┬────────────────────────┘  F2H→ACP      │ DMA masters (DBDMA, CMD646, sound,      │
+ └──────────────┬────────────────────────┘  F2H→ACP      │ DMA masters (DBDMA: ATA, sound, SCC;    │
                 │ L1/L2 (SCU)               (coherent)    │   Rage host-data) via F2H AXI → ACP     │
-        ┌───────▼──────────────────────────────────────┐ │ Rage 128 ⇄ SDRAM board: 16 MB VRAM      │
+        ┌───────▼──────────────────────────────────────┐ │ Rage Pro ⇄ SDRAM board: 6 MB VRAM       │
         │ DDR3 1 GB: guest RAM (BE), ROM copy          │◀┤ hps_io: disk images, OSD, input, ROM    │
         └──────────────────────────────────────────────┘ └───────────────────────────────────────┘
 ```
@@ -121,22 +127,22 @@ Key decisions:
    emulator then needs no byte swaps at all.
 2. **All DMA masters go through the ACP** (F2H AXI → Accelerator Coherency Port) so DBDMA descriptor fetches, ATA
    buffers, sound and 2D-engine reads/writes are coherent with the A9 caches. No software cache maintenance.
-3. **16 MB VRAM in the MiSTer SDRAM module**, owned by the Rage 128 block (scanout, 2D engine, CPU aperture).
+3. **6 MB VRAM in the MiSTer SDRAM module**, owned by the Rage Pro block (scanout, 2D engine, CPU aperture).
    ARM reaches it through the H2F bridge (posted writes). DDR3-backed VRAM (write-combining mapping for the ARM,
    F2SDRAM scanout) kept as a build option for high-colour/high-res modes (see §2a).
-4. **ROM copied to DDR at boot** and fetched directly by the emulator (ROM code is hot). Grackle still decodes ROM
-   space for completeness; writes/flash cycles go to FPGA.
+4. **ROM copied to DDR at boot** and fetched directly by the emulator (ROM code is hot): 4 MB at `0xFFC00000`.
+   Grackle still decodes ROM space for completeness; writes go to FPGA.
 5. **Everything else is MMIO over the H2F bridge.** A single `bus_read/bus_write(pa, size)` replaces
-   `io_mem_read/write`: a translation table maps guest PA windows (`0x80000000–0x80FFFFFF`, `0xF0000000+`,
+   `io_mem_read/write`: a translation table maps guest PA windows (PCI mem `0x80000000+`, MacIO `0xF3000000+`,
    Grackle config `0xFEC00000/0xFEE00000`) into the bridge window; strongly ordered, sized accesses, byte lanes
    presented in PPC order. Unmapped/ master-abort → FPGA returns error → emulator raises machine check (matches
    PearPC's `ppc_machine_check_exception`).
-6. **Interrupts without syscalls:** Paddington PIC output (and Cuda/NMI) is mirrored by the FPGA into a 32-bit word in
+6. **Interrupts without syscalls:** Heathrow PIC output (and Cuda/NMI) is mirrored by the FPGA into a 32-bit word in
    coherent DDR via ACP. The emulator polls it once per dispatch block (a cached load) and calls
    `ppc_cpu_raise/cancel_ext_exception`. No Linux IRQ path, and it works the same bare-metal (no GIC routing needed;
    Linux owns the GIC distributor).
 7. **Timebase/decrementer stay in the CPU emulator** (they are CPU-internal on a 750), paced to ARM wall clock at
-   bus/4 (e.g. 66.8 MHz bus → 16.7 MHz TB). Source: the Cortex-A9 **global timer** (MMIO in the SCU private region,
+   bus/4 (Beige G3: 66.8 MHz bus → 16.7 MHz TB). Source: the Cortex-A9 **global timer** (MMIO in the SCU private region,
    readable with plain loads bare-metal; dev build reads it via a mapping or falls back to `clock_gettime`). The A9
    has no `CNTVCT`. A free-running FPGA counter exported via MMIO is the fallback if drift shows up.
 8. **Disk images via standard MiSTer `hps_io` sector interface**, serviced by Main_MiSTer — FPGA ATA controller
@@ -153,7 +159,7 @@ Key decisions:
 
 ```
 MacG3/
-  rtl/            grackle, paddington (pic, dbdma, escc, sound, nvram), cmd646, cuda_via, rage128 (+ sdram vram ctrl), bus_bridge, irq_mirror
+  rtl/            grackle, heathrow (pic, dbdma, escc, ata, sound, nvram, mesh/swim3 stubs), cuda_via, rage_pro (+ sdram vram ctrl), bus_bridge, irq_mirror
   sys/            MiSTer framework (from Template_MiSTer)
   MacG3.qpf/.qsf  Quartus 17.0 project (built on build box)
   sw/g3cpu/       Emulator: PearPC fork (git submodule) + bus backends + cpu_jitc_armv7 + platform/{linux,baremetal}
@@ -183,7 +189,7 @@ Phase 0  ██
 Phase 1    ██
 Phase 1b      ███ (bare-metal core #1, parallel with J1)
 Track C       J1──J2────J3────J4──────J5 (tuning, ongoing) ───────▶
-Track H       2 co-sim/chipset ──────3 HW──4 storage──5 Rage 128 ─────6 input/sound
+Track H       2 co-sim/chipset ──────3 HW──4 storage──5 Rage Pro ─────6 input/sound
                                                  ▲ JIT required here (Mac OS boot)
 ```
 
@@ -220,7 +226,9 @@ Track H       2 co-sim/chipset ──────3 HW──4 storage──5 Rage
 - Remove HLE PROM / OSI / gcard paths from the production build (HLE PROM stays in `pearpc_legacy` test bench only);
   reset vector `0xFFF00100` into real ROM; PVR = real 750 (`0x00080202`); HID0/HID1/L2CR/ICTC/THRM as the ROM expects
   (L2CR probe must succeed or be faked sensibly).
-- **Exit:** test ELFs pass on `pearpc_legacy`; emulator starts executing the B&W boot ROM and logs first MMIO accesses.
+- **Exit:** test ELFs pass on `pearpc_legacy`; emulator starts executing the boot ROM and logs first MMIO accesses.
+- **Result (done 2026-11-11, `docs/phase1.md`):** 11/11 test ELFs; Beige G3 ROM `79D68D63` runs from `0xFFF00100`
+  through Grackle, Heathrow and Cuda set-up on the `null` backend; g3mem = malloc = 6.83 MIPS.
 
 ### Phase 1b — Bare-metal g3cpu on core #1 (2–4 wks, Track C, parallel with J1)
 Product configuration from `docs/baseline.md` "Bare-metal option" (after Emu68-A964 / BigMig).
@@ -284,21 +292,23 @@ in the product configuration (bare-metal core #1) once Phase 1b exits; Linux-pro
 | **J1** (3 wks) | ARM emitter, dispatcher, translation cache, integer ALU/logic/rotate, branches, CR ops; everything else via interpreter fallback | `test/` ELFs pass; lock-step clean over 10⁹ instructions |
 | **J2** (3 wks) | Load/store fast path + soft-TLB, string/multiple ops, `lwarx/stwcx.`, SMC invalidation, direct block linking + inline indirect-branch hash (no C dispatcher round trip), batched `__clear_cache` | Linux PPC (PearPC legacy) boots to shell over serial on DE10-Nano; **≥ 25 MIPS** on `test_bench.elf` |
 | **J3** (3 wks) | VFP FPU translation, lazy FPSCR, precise-FMA option; CR/XER flag fusion | FP test suite (e.g. TestFloat-style vectors, PearPC `test/`) matches interpreter |
-| **J4** (3 wks) | Supervisor/MMU completeness, precise exceptions, DEC/IRQ timing, MMIO helper path through `BusBackend` | Mac OS X 10.3 / Darwin boot in `pearpc_legacy`; 24 h lock-step soak without divergence |
+| **J4** (3 wks) | Supervisor/MMU completeness, precise exceptions, DEC/IRQ timing, MMIO helper path through `BusBackend` | Mac OS X 10.2 / Darwin boot in `pearpc_legacy`; 24 h lock-step soak without divergence |
 | **J5** (ongoing) | Register caching, hot-path tuning with `perf` (Linux build), Thumb-2 evaluation, MMIO shadow-page integration, PL310 L2 way lock for the translation cache (bare-metal; BigMig reports ≈18%) | **≥ 60 guest MIPS** on `test_bench.elf` (≈9× interpreter), stretch 100 MIPS (set by Phase 0) |
 
 Integration: Phase 3 hardware bring-up may start on the interpreter; JIT (J4 level) switched in for Phase 4 so
 Mac OS boots on real hardware at usable speed. Interpreter remains selectable from the OSD for debugging.
 
-### Phase 2 — Co-sim + core chipset RTL → Open Firmware prompt (6–10 wks, Track H)
+### Phase 2 — Co-sim + core chipset RTL → ROM POST and boot-device search (6–10 wks, Track H)
 - `sim/`: Verilator model of the FPGA top (bus bridge + peripherals), linked into the emulator via `verilator` backend
   (interpreter CPU for determinism). DMA masters write a C++ RAM model shared with the CPU. Trace logging of every MMIO access.
-- RTL, in order the ROM touches them: Grackle (config regs, mem-ctrl regs, PICR1/2, error regs) → ROM decode →
-  Paddington feature/ID regs + **PIC** (spec: PearPC `pic.cc`) → **Cuda/VIA** (spec: PearPC `cuda.cc`: VIA shift
-  register handshake, ADB, PRAM, RTC, autopoll) → NVRAM → **ESCC** (polling mode minimum) → **DBDMA** core →
-  PCI config stubs for USB/FireWire/Rage 128 so OF's PCI probe completes.
+- RTL, in the order the Beige ROM touches them (Phase 1 trace): Grackle (config regs, PICR1/2, power management,
+  MCCR memory-config, error regs) → ROM decode → Heathrow config/BAR, feature control + **PIC** (spec: PearPC `pic.cc`)
+  → **Cuda/VIA** (spec: PearPC `cuda.cc`: VIA shift-register handshake, ADB, PRAM, RTC, autopoll) → AWACS codec
+  register ready/busy → NVRAM → **ESCC** (polling mode minimum) → **DBDMA** core → stubs for MESH, SWIM3 and the Rage
+  Pro PCI config so the probes finish.
 - Diff MMIO traces against a reference emulator running the same ROM to find where behaviour diverges.
-- **Exit:** in sim, boot ROM passes POST, reaches OF 3 (`ok` prompt) on ESCC serial; PRAM/RTC work.
+- **Exit:** in sim, the ROM passes POST (no error beep), the Toolbox starts and searches for a boot device; OF 2 `ok`
+  prompt on ESCC serial with NVRAM `auto-boot? false`; PRAM/RTC work.
 
 ### Phase 3 — Hardware bring-up on MiSTer (2–4 wks, Track H)
 - Template_MiSTer integration: H2F AXI slave bridge (start from BigMig's `sys/` seam + `seam.sdc`), F2H→ACP master
@@ -306,42 +316,44 @@ Mac OS boots on real hardware at usable speed. Interpreter remains selectable fr
 - HPS side: carve-out reserved, `g3cpu` with `mister` backend — first as a Linux process on CPU0 (g3mem RAM, easy
   debugging), then bare-metal on core #1 (Phase 1b firmware, `maxcpus=1`); Main_MiSTer launcher + ROM load from OSD.
   CPU core selectable: interpreter / JIT.
-- ESCC routed to MiSTer UART (USER port) and/or a virtual tty for OF console.
+- ESCC routed to MiSTer UART (USER port) and/or a virtual tty for the OF console.
 - Build on Quartus box (`quartus_sh --flow compile MacG3`), track ALMs and slack (target fabric clock ~66–100 MHz).
-- **Exit:** same OF prompt on real hardware, over serial.
+- **Exit:** same POST/boot-device search and OF prompt on real hardware, over serial.
 
 ### Phase 4 — Storage (3–5 wks, Track H; needs JIT ≥ J4)
-- **CMD646** PCI bus-master ATA (PRD tables in RAM via ACP), ATA + ATAPI state machine — PearPC `ide.cc`/`cd.cc`
-  already model this exact chip, so they are a near-direct RTL spec. Backed by `hps_io` sector requests; HDD image + CD ISO.
-- New World boot: OF 3 reads the "Mac OS ROM" file from the HFS+ System Folder and jumps into it.
-- **Exit:** OF `dir hd:,\` lists HFS+ volume; Mac OS ROM file loads and Mac OS 9 boot starts (happy Mac) on the JIT —
-  screen via serial/OF trace until video.
+- **Heathrow ATA**: taskfile registers, ATA + ATAPI state machine (PearPC `ide.cc`/`cd.cc` as the command-level spec),
+  PIO first, then multiword DMA through its DBDMA channel (descriptors in RAM via ACP). Backed by `hps_io` sector
+  requests; HDD image + CD ISO.
+- Old World boot: the Toolbox in ROM loads the System file from the HFS/HFS+ volume. No OF disk path needed.
+- **Exit:** Mac OS 9 (and 8.x) boot starts from an HDD image or CD (happy Mac) on the JIT — screen via serial/trace until video.
 
-### Phase 5 — Video: ATI Rage 128 GL, 16 MB SDRAM (8–12 wks, Track H, biggest RTL block)
-- Spec in §2a. Order: PCI config + BARs + expansion ROM → MMIO register file → PLL/CRTC/DAC → scanout from SDRAM-board
-  VRAM into MiSTer `ascal` → OF 3 FCode driver brings up console (`screen` device) → Mac OS Rage 128 ndrv/accelerator.
-- 8/16/32 bpp + CLUT, hardware cursor, DDC (fake EDID with mode list limited by VRAM bandwidth), VBLANK IRQ.
-- 2D GUI engine after pixels: solid fill, screen→screen blit + ROP3, host-data mono/colour expand, clipping, GUI_STAT.
-  Trace which engine paths the Mac OS driver uses (PIO vs CCE/PM4) before building CCE.
-- 3D engine: stub (idle, no-op) so RAVE/OpenGL fall back to software; real 3D is post-v1 and probably needs a bigger FPGA.
-- **Exit:** OF console on screen; Mac OS 9 Finder at 640×480 → 1024×768 (16 bpp) / 800×600 (32 bpp); depth switching
-  in Monitors control panel; accelerated window drags.
+### Phase 5 — Video: ATI 3D Rage Pro, 6 MB VRAM (6–9 wks, Track H, biggest RTL block)
+- Spec in §2a. Order: PCI config + BARs → register file (both aperture views) → PLL/CRTC/DAC → scanout from
+  SDRAM-board VRAM into MiSTer `ascal` → ROM's ATI driver brings up the screen (grey/happy Mac) → Mac OS ATI
+  accelerator extension.
+- 8/16/32 bpp + CLUT, hardware cursor, monitor sense/DDC (mode list limited by VRAM bandwidth), VBLANK IRQ.
+- 2D GUI engine after pixels: solid fill, screen→screen blit + ROP, host-data mono/colour expand, clipping, GUI_STAT.
+- 3D engine: stub (idle) so RAVE/QuickTime fall back to software; real 3D is post-v1.
+- **Exit:** Mac OS 9 Finder at 640×480 → 1024×768 (16 bpp) / 800×600 (32 bpp); depth switching in Monitors control
+  panel; accelerated window drags.
 
 ### Phase 6 — Input & sound (3–4 wks, Track H)
-- ADB keyboard + mouse from MiSTer USB HID → Cuda ADB devices on the B&W ADB port (keymap table, mouse deltas, autopoll).
-- Sound: Paddington sound DBDMA channels + codec register model (confirm B&W codec part from ROM device tree) → MiSTer audio.
-- **Exit:** startup chime; usable desktop; System 9 alert sounds and game audio.
+- ADB keyboard + mouse from MiSTer USB HID → Cuda ADB devices (keymap table, mouse deltas, autopoll).
+- Sound: Heathrow sound DBDMA channels + AWACS-interface codec register model (confirm the Beige codec part from the
+  ROM device tree) → MiSTer audio.
+- **Exit:** startup chime; usable desktop; alert sounds and game audio.
 
 ### Phase 7 — System performance tuning (ongoing)
 - JIT J5 work continues against real Mac OS workloads on hardware (profile with `perf` on core 1).
 - MMIO latency mitigations: shadow read-only/idempotent registers in RAM-mapped status pages written by the FPGA
-  (e.g. VIA timers, PIC status, ATA status, Rage GUI_STAT), so hot polling loops don't hit the bridge; JIT emits
+  (e.g. VIA timers, PIC status, ATA status, AWACS status, Rage Pro GUI_STAT), so hot polling loops don't hit the bridge; JIT emits
   direct loads for shadowed registers.
 - DDR3 contention tuning (ACP burst sizes, scanout priority).
-- **Exit targets:** Mac OS 9 interactive; OS X 10.2–10.4 boots (slow is acceptable).
+- **Exit targets:** Mac OS 8/9 interactive; OS X 10.2 boots (slow is acceptable).
 
 ### Phase 8 — Extras
-- USB (OHCI) and FireWire; Ethernet; Mac OS X/Linux validation; save/restore of NVRAM/PRAM to SD; other B&W ROM revisions.
+- MESH SCSI (CD/Zip images), SWIM3 floppy, Ethernet (PCI card model), Rage Pro 3D, Mac OS X/Linux validation;
+  save/restore of NVRAM/PRAM to SD; other Beige board/ROM revisions (Rev A Rage II+).
 
 ## 6. Resource estimate (Cyclone V 5CSEBA6: 41,910 ALMs, 553 M10K)
 
@@ -350,12 +362,12 @@ Mac OS boots on real hardware at usable speed. Interpreter remains selectable fr
 | MiSTer `sys` (ascal, hps_io, audio) | 8–10k |
 | AXI bridges, ACP arbiter, IRQ mirror | 2–3k |
 | Grackle | 1.5k |
-| Paddington: PIC, DBDMA (≈6 ch), ESCC, sound, NVRAM | 5–7k |
-| CMD646 ATA (bus-master) | 2k |
+| Heathrow: PIC, DBDMA (≈8 ch), ESCC, sound, NVRAM, MESH/SWIM3 stubs | 5–7k |
+| Heathrow ATA (PIO + DBDMA) | 1.5k |
 | Cuda/VIA | 1–1.5k |
-| ATI Rage 128 (regs, CRTC, PLL, cursor, 2D GUI engine, SDRAM ctrl) | 10–14k |
-| *(Rage 128 3D setup/texture/Z — stretch)* | *15k+, does not fit* |
-| **Total** | **≈30–40k** — fits without the Rage 128 3D engine; 3D is out of budget |
+| ATI Rage Pro (regs, CRTC, PLL, cursor, 2D GUI engine, SDRAM ctrl) | 7–10k |
+| *(Rage Pro 3D setup/texture/Z — stretch)* | *10k+, probably does not fit* |
+| **Total** | **≈26–34k** — fits without the 3D engine, with more margin than the B&W/Rage 128 plan |
 
 No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (ARM RAM traffic + scanout + DMA).
 
@@ -368,10 +380,11 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 | No FMA on Cortex-A9 (VFPv3) | ≤1 ulp differences in `fmadd` family | Default fast mode; precise soft-float helper mode selectable |
 | ARMv7 register pressure (16 GPRs) | JIT slower than aarch64 design | Block-local allocation, flag fusion, profile-driven tuning (J5) |
 | MMIO round-trip on H2F (~sub-µs reads) in ROM/driver polling loops | Slowdown | Shadow status pages in coherent DDR; posted writes; profile hottest registers |
-| Undocumented hardware behaviour the ROM depends on | Hangs during POST/boot | Co-sim trace diff vs DingusPPC; Linux drivers (`via-cuda.c`, `pmac` PIC, `atyfb`, `dbdma`) as ground truth |
-| Rage 128 complexity (2D engine, CCE/PM4) | Schedule | Unaccelerated framebuffer first; implement only engine ops the Mac OS driver issues (trace them in an emulator) |
+| Undocumented hardware behaviour the ROM depends on | Hangs during POST/boot | Co-sim trace diff vs DingusPPC/QEMU `g3beige`; Linux drivers (`via-cuda.c`, `pmac` PIC, `atyfb`, `dbdma`, `pata_macio`) as ground truth |
+| Rage Pro 2D engine coverage | Schedule | Unaccelerated framebuffer first; implement only engine ops the Mac OS driver issues (trace them in an emulator) |
 | SDRAM-board VRAM bandwidth | 32 bpp limited to ≤800×600 | Mode filtering; DDR3-backed VRAM build option |
-| New World boot path (OF 3 loads Mac OS ROM file from disk) | Needs working ATA + HFS+ before any Toolbox runs | ATA early; serial OF console for debug |
+| Beige OF 2.0f1 is weak; ROM revision differences (Rev A Rage II+ vs Rev B/C Rage Pro) | ROM may expect the other video chip | Match the device ID the ROM's Rev B/C path expects; Rage II+ is a later option |
+| Mac OS X limited to 10.2.8 on Beige | Smaller OS X range | Accepted (2026-11-11); Mac OS 8/9 is the target |
 | ACP bandwidth/coherency corner cases | DMA corruption | Single ACP arbiter, 64-bit bursts, stress tests in Phase 3 |
 | ROM licensing | Distribution | User-supplied ROM, never shipped |
 | Freestanding/bare-metal port of PearPC core (String, gConfig, printf, mutexes, exceptions) | Phase 1b slips | Keep Linux build as fallback product; port only CPU core + `mister` backend, not devices/PROM |
@@ -382,17 +395,17 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 
 ## 8. References
 - PearPC (CPU core, device behaviour): github.com/sebastianbiallas/pearpc
-- DingusPPC — runs real Old/New World ROMs; Grackle, Heathrow/Paddington-family, ATI Rage family, Cuda (device behaviour reference)
-- QEMU `g3beige`/`mac99` (Grackle, Heathrow, Cuda, CMD646); MAME Mac PCI drivers
-- Linux `aty128fb`, XFree86/Xorg `r128` driver, ATI Rage 128 register reference (Rage 128 programming guide)
-- Linux: `drivers/macintosh/via-cuda.c`, `arch/powerpc/platforms/powermac/`, `drivers/ata/pata_cmd64x.c`
+- DingusPPC — runs real Old World ROMs incl. the Beige G3; Grackle, Heathrow, ATI Rage family, Cuda, AWACS (device behaviour reference)
+- QEMU `g3beige` (Grackle, Heathrow, Cuda, MacIO IDE); MAME Mac PCI drivers
+- Linux `atyfb` (mach64/Rage Pro), XFree86/Xorg `ati`/`mach64` driver, ATI Rage Pro register reference
+- Linux: `drivers/macintosh/via-cuda.c`, `arch/powerpc/platforms/powermac/`, `drivers/ata/pata_macio.c`, `sound/ppc/awacs.c`
 - Motorola MPC106 user manual; PowerPC 750 user manual; Zilog Z85C30 manual; Apple DBDMA docs
 - MiSTer Template_MiSTer, Main_MiSTer (support modules, hps_io)
 - Emu68-A964 (github.com/raparici/Emu68-A964) and BigMig-Emu68A9 (github.com/raparici/BigMig-Emu68A9): bare-metal
   ARMv7 JIT on DE10-Nano core #1, `maxcpus=1` boot, H2F seam, BE8, A64-encoder-on-A32 shims (see `docs/baseline.md`)
 
 ## 9. Open decisions
-~~Machine~~ — decided: B&W G3 (2026-11-10).
+~~Machine~~ — decided: Beige G3 + ATI Rage Pro (2026-11-11; was B&W G3 + Rage 128, 2026-11-10).
 ~~JIT timing~~ — decided: ARMv7 JIT early, parallel Track C (2026-11-10).
 
 1. RAM size default (64 MB vs 256 MB — ACP/DDR region sizing).

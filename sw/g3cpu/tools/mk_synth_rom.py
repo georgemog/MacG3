@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a tiny synthetic 1 MB "boot ROM" for the MacG3 rom-flavour g3cpu.
 
-Stand-in for the real (user-supplied, never committed) B&W G3 boot ROM. It
+Stand-in for the real (user-supplied, never committed) Beige G3 boot ROM. It
 exercises what the first few hundred instructions of a real ROM do:
 
   * reset at 0xfff00100 with MSR[IP]=1 (vectors at 0xfff00000)
@@ -11,7 +11,7 @@ exercises what the first few hundred instructions of a real ROM do:
   * THRM1/THRM3 thermal assist probe
   * Grackle PCI config cycles (CONFIG_ADDR 0xfec00000 / CONFIG_DATA 0xfee00000,
     little-endian via stwbrx/lwbrx): host bridge ID and PICR1
-  * a MacIO/Paddington register read (0xf3000034)
+  * a MacIO (Heathrow) register read (0xf3000034)
   * ESCC channel A byte writes (0xf3013020/30)
   * `sc` and an illegal opcode (0x00333304, the test-ELF exit opcode, must be
     illegal in the rom flavour) -> exceptions through the 0xfff00xxx vectors

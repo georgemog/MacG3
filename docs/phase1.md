@@ -34,7 +34,7 @@ and the boot config was not changed.
 | JIT ABI defined | **Met** (`docs/jit_abi.md`) |
 | HLE PROM/OSI/gcard out of the production build; reset `0xFFF00100`; PVR `0x00080202`; HID0/HID1/L2CR/ICTC/THRM | **Met** (rom flavour, §2) |
 | Test ELFs pass on `pearpc_legacy` | **Met**: 11/11 on the board and on x86 |
-| Emulator executes the B&W boot ROM and logs first MMIO | **Met with the Beige G3 ROM** (same 750 reset path, same Grackle north bridge; Heathrow vs B&W's Paddington MacIO). Trace in §4. Repeat with a B&W G3 boot ROM dump (1 MB, Open Firmware 3) when available: a one-line run |
+| Emulator executes the boot ROM and logs first MMIO | **Met**: Beige G3 ROM, which is now the target machine (PLAN.md, 2026-11-11). Trace in §4b |
 
 ## Commits
 
@@ -293,4 +293,5 @@ the user's ROM copy `beige.rom`.
 - Track C J1: the interpreter's IRQ poll cost shows how tight the A9 loop is. Every per-instruction memory access
   matters, so the JIT's poll stays at block exits and backward branches (`docs/jit_abi.md` §6).
 - Phase 1b exit: compare LE vs BE8 interpreter on `test_bench.elf`, then decide open decision 4.
-- §2/§3: B&W G3 bus is 100 MHz, so TB = 25 MHz = global timer / 8 (PLAN's 66.8 MHz example is Beige G3).
+- ~~§2/§3: B&W G3 timebase~~: superseded. Target is now the Beige G3 (66.8 MHz bus); TB = global timer / 12
+  (`docs/jit_abi.md` §7). PLAN.md updated 2026-11-11: Beige G3 + ATI Rage Pro, Heathrow ATA, no USB/FireWire.

@@ -126,7 +126,7 @@ assume cached GPRs (`r4–r9`) are written back, unless the table says the JIT s
 | `jit_load{8,16,32}` | `uint64 jit_load32(uint32 ea, uint32 pc)` | no | Value in `r0`, status in `r1` (AAPCS returns `uint64` in `r0:r1`). Handles miss → walk → RAM/ROM, MMIO → `bus_read()`, misaligned. `r1≠0` → exception queued, exit block. |
 | `jit_load64` | `uint32 jit_load64(uint32 ea, uint32 pc, uint64 *out)` | no | FP doubleword; returns status. |
 | `jit_store{8,16,32,64}` | `uint32 jit_store32(uint32 ea, uint32 val, uint32 pc)` | no | MMIO → `bus_write()`; `TLB_CODE` → invalidate translations for the PA page, set `exit_reason = SMC` when the current block's page is hit; ROM → `bus_write()`. Returns status. |
-| `jit_store_burst` | `uint32 jit_store_burst(uint32 ea, uint32 len, uint32 pc)` | yes (`stmw`/`stswi`) | multi-word stores to MMIO pages → `bus_write_burst()` (Rage 128 aperture). |
+| `jit_store_burst` | `uint32 jit_store_burst(uint32 ea, uint32 len, uint32 pc)` | yes (`stmw`/`stswi`) | multi-word stores to MMIO pages → `bus_write_burst()` (Rage Pro aperture). |
 | `bus_read` / `bus_write` | `int bus_read(uint32 pa, uint64 &data, int size)` (C++) | — | **not called from generated code directly**; only through the `jit_load/store` helpers, which own the PA, size and value convention (PPC significance, `io/bus/bus.h`). |
 | `jit_raise_exception` | `void jit_raise_exception(uint32 type, uint32 flags, uint32 a, uint32 pc)` | yes | program/FP-unavailable/sc/trap: calls `ppc_exception()`, sets `exit_reason`; caller branches to the exit stub. |
 | `jit_interp` | `void jit_interp(uint32 opc, uint32 pc)` | **yes, reload after** | runs the interpreter handler for one instruction (fallback for untranslated opcodes). Sets `exit_reason` if it changed control flow, MSR, or raised an exception. |
@@ -162,7 +162,7 @@ ctx = (MSR.IR << 3) | (MSR.DR << 2) | (MSR.PR << 1) | MSR.FP        // 16 contex
 ## 6. IRQ poll word
 
 - The `BusBackend` exports `volatile uint32 *irq_word`: non-zero = external interrupt line asserted, level-sensitive
-  (Paddington PIC output). Backends never call into the CPU. `pearpc_legacy` writes the word from the PIC model,
+  (Heathrow PIC output). Backends never call into the CPU. `pearpc_legacy` writes the word from the PIC model,
   `mister` points it at a word the FPGA IRQ mirror writes through the ACP (coherent, so it is a cached load), and
   `verilator` updates it when the model steps.
 - **Poll points:** every block exit to the dispatcher, every backward direct branch (loops), and after `mtmsr`/`rfi`
@@ -187,12 +187,16 @@ ctx = (MSR.IR << 3) | (MSR.DR << 2) | (MSR.PR << 1) | MSR.FP        // 16 contex
 
 - **Product / real-time mode:** guest TB/DEC come from the Cortex-A9 **global timer** (SCU private peripheral,
   64-bit up-counter at PERIPHBASE + 0x200; PERIPHBASE = 0xFFFEC000 on Cyclone V). It is clocked at PERIPHCLK =
-  CPU clock / 4 = 200 MHz at 800 MHz. The B&W G3 bus is 100 MHz, so TB = bus/4 = 25 MHz = **global timer / 8**,
-  a shift. **Measured on the board (2026-11-11):** enabled by Linux (control = 1), 199.996 MHz, 34 ns (≈ 27 cycles)
+  CPU clock / 4 = 200 MHz at 800 MHz. The Beige G3 bus is 66.8 MHz, so TB = bus/4 ≈ 16.7 MHz. g3cpu uses
+  **TB = global timer / 12 = 16.667 MHz** (a 66.67 MHz bus, 0.25 % from the real board). The Old World ROM
+  calibrates against the VIA timer, which runs in real time in the FPGA, so TB only has to be steady and close.
+  (The earlier B&W G3 target, 100 MHz bus, would have been a /8 shift.) **Measured on the board (2026-11-11):** enabled by Linux (control = 1), 199.996 MHz, 34 ns (≈ 27 cycles)
   per 32-bit read from a Linux process through `/dev/mem` (`sw/g3cpu/bench/gtprobe.c`). It is a plain memory load bare-metal. In the Linux build it is read through a device mapping of the SCU
   page (or `clock_gettime(CLOCK_MONOTONIC_RAW)` as fallback). The A9 has no `CNTVCT`.
-  - `mftb`: `(gt − tb_base) >> 3`. `mttbl/mttbu` adjust `tb_base`.
-  - `mtdec v`: `dec_deadline = gt_now + (v + 1) << 3`. `mfdec`: `(dec_deadline − gt_now) >> 3`.
+  - `mftb`: `(gt − tb_base) / 12` in a C helper (`mftb` is rare; 64-bit divide by a constant compiles to a
+    multiply). `mttbl/mttbu` adjust `tb_base`.
+  - `mtdec v`: `dec_deadline = gt_now + (v + 1) * 12`. `mfdec`: `(dec_deadline − gt_now) / 12` (helper).
+  - The ratio is a build constant (`GT_PER_TB`), so another bus speed is a one-line change.
   - DEC poll at the same points as the IRQ poll: one 64-bit compare of `gt_now` against `dec_deadline`.
     Reading the global timer is the only part of the poll that touches a device page. Do it only at
     backward branches and dispatcher exits, never per block.
@@ -200,7 +204,7 @@ ctx = (MSR.IR << 3) | (MSR.DR << 2) | (MSR.PR << 1) | MSR.FP        // 16 contex
   as the Phase 1 interpreter does today (`ptb++` per instruction, TB = ptb / 10). The JIT adds the block's
   instruction count to `ptb` at block exit. Selected by config `timebase = icount | host`. Lock-step always uses
   `icount`.
-- PVR `0x00080202`, HID1 PLL_CFG = 3× (300 MHz core at 100 MHz bus) are what the ROM sees; nothing relies on
+- PVR `0x00080202`, HID1 PLL_CFG = 3× (200 MHz core at a 66.67 MHz bus; set `cpu_hid1` for 3.5×/4×/4.5× = 233/266/300 MHz) are what the ROM sees; nothing relies on
   them matching host speed.
 
 ## 8. Dispatcher and block exit

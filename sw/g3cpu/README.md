@@ -60,7 +60,7 @@ script copies the source.
 |---|---|---|
 | `bus_backend` | `pearpc_legacy` | `pearpc_legacy`, `null`, `verilator` (stub), `mister` (stub) |
 | `bus_ram` | `malloc` | guest RAM provider: `malloc`, `g3mem` (needs `g3mem.ko`), `devmem:<PA>` (uncached!) |
-| `rom_file` | `""` | boot ROM image, multiple of 4 KB, ≤ 8 MB, placed to end at `0xFFFFFFFF`. The window is the size rounded up to 1 MB, minimum 1 MB (B&W G3 boot ROM 1 MB at `0xFFF00000`; OldWorld 4 MB at `0xFFC00000`). Required by the rom flavour. Never commit a ROM |
+| `rom_file` | `""` | boot ROM image, multiple of 4 KB, ≤ 8 MB, placed to end at `0xFFFFFFFF`. The window is the size rounded up to 1 MB, minimum 1 MB (target Beige G3 Old World ROM: 4 MB at `0xFFC00000`; a 1 MB image such as `synth.rom` gets `0xFFF00000`). Required by the rom flavour. Never commit a ROM |
 | `bus_trace` | `0` | log the first N MMIO accesses (negative values are rejected; use a large N for everything) as `[BUS] R4 pa=... data=... pc=...` |
 | `host_cpu` | `0` | pin to this host CPU (Main_MiSTer owns CPU1); `-1` = don't pin |
 | `cpu_pvr` | `0x00080202` (rom) / `0x000c0201` (testelf) | PVR |
@@ -83,6 +83,6 @@ The Phase 0 environment variable `PEARPC_DEVMEM_BASE` still works with `bus_ram 
 ## Tools
 
 - `tools/mk_synth_rom.py OUT.rom`: synthetic 1 MB boot ROM, a stand-in for the
-  user-supplied B&W ROM (which is never committed). `--check LOG` verifies a
+  user-supplied Beige G3 ROM (which is never committed). `--check LOG` verifies a
   `bus_trace` log. Config: `tests/synth_rom.cfg`.
 - `bench/`: Phase 0 micro-benchmarks.
