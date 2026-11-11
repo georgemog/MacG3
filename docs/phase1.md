@@ -21,6 +21,32 @@ and the boot config was not changed.
 | A9 global timer | enabled by Linux, **199.996 MHz**, 34 ns per read from user space: the timebase source in the JIT ABI |
 | JIT ABI | `docs/jit_abi.md` |
 
+## Exit criteria (PLAN.md Phase 1)
+
+| Criterion | Status |
+|---|---|
+| `BusBackend` with `pearpc_legacy`, `verilator`, `mister` | **Met**: legacy works; verilator/mister are stubs, to be filled in Phases 2–3 |
+| `io_mem_*`, `gMemory`, PIC raise/cancel through the seam, RAM fast path unchanged | **Met** |
+| No Linux assumptions in core/seam/JIT ABI | **Met** for the seam: syscalls only in `bus_platform_linux.cc`. The CPU core still uses `String`/`gConfig`/libc (Phase 1b removes them) |
+| Endianness-neutral memory access | **Partly**: the core keeps using `sysendian.h` (`ppc_*_from_BE`), and the seam passes values in PPC significance. A BE8 build is untested (Phase 1b) |
+| `g3mem` at malloc speed (≈ 6.8 MIPS) | **Met**: 6.83 vs 6.83 |
+| CPU placement: g3cpu on CPU0, isolcpus/nohz_full findings recorded | **Met** (§6); boot config unchanged |
+| JIT ABI defined | **Met** (`docs/jit_abi.md`) |
+| HLE PROM/OSI/gcard out of the production build; reset `0xFFF00100`; PVR `0x00080202`; HID0/HID1/L2CR/ICTC/THRM | **Met** (rom flavour, §2) |
+| Test ELFs pass on `pearpc_legacy` | **Met**: 11/11 on the board and on x86 |
+| Emulator executes the B&W boot ROM and logs first MMIO | **Open**: no ROM was supplied. The path is proven with a synthetic ROM (§4). Run the real ROM with the one-line command in §4 when it is available |
+
+## Commits
+
+| Commit | Content |
+|---|---|
+| `c68991a` | PLAN.md: bare-metal core #1 as the product configuration, Phase 1b |
+| `5e1c84d` | `sw/kernel/g3mem/` module, uapi header, `build.sh` |
+| `9053ec6` | `sw/g3cpu/tools/mk_synth_rom.py`, `tests/synth_rom.cfg`, `bench/gtprobe.c` |
+| `69b7847` | `docs/jit_abi.md` |
+| `b25ea23` | `sw/g3cpu/patches/phase1/0005–0009`, `build_armhf.sh` flavour argument, `sw/g3cpu/README.md` |
+| `cd8a4ae` | this document |
+
 ## 1. BusBackend
 
 Interface (`src/io/bus/bus.h`), one C-style vtable plus pointers, so the JIT can use the pointers inline:
@@ -147,14 +173,15 @@ g3mem: /dev/g3mem: 64 MiB at PA 0x28000000 (reserved DDR, write-back cacheable)
 
 | Binary | RAM | MIPS |
 |---|---|---|
-| Phase 0 `ppc` | malloc | 6.83, 6.83 |
-| Phase 1 (poll every insn) | malloc | 6.31, 6.32 |
-| Phase 1 (poll every insn) | **g3mem** | **6.31, 6.32** |
 | Phase 0 (`docs/baseline.md`) | `/dev/mem` (uncached) | 2.72 |
-| Phase 1, IRQ poll removed (experiment) | malloc | 6.87, 6.86, 6.86 |
-| Phase 1, separate `(ops & 63)` poll test | malloc | 6.62, 6.62, 6.61 |
-| **Phase 1 final** (poll inside upstream's periodic block, every 64 insns) | malloc | **6.83, 6.84; series binary 6.83** |
-| **Phase 1 final** | **g3mem** | **6.83; series binary 6.83** |
+| Phase 0 `ppc` | malloc | 6.83, 6.83 |
+| Phase 1 v1 (poll every insn) | malloc | 6.31, 6.32 |
+| Phase 1 v1 (poll every insn) | g3mem | 6.31, 6.32 |
+| Experiment: IRQ poll removed | malloc | 6.86, 6.86, 6.87 |
+| Experiment: separate `(ops & 63)` poll test | malloc | 6.61, 6.62, 6.62 |
+| **Phase 1 final** (poll inside upstream's periodic block, every 64 insns) | malloc | **6.83, 6.84** |
+| **Phase 1 final** | **g3mem** | **6.83** |
+| **Phase 1 final, built from the committed patch series** | malloc / g3mem | **6.83 / 6.83** (151.67 s / 151.65 s) |
 
 The A9 interpreter loop is tight enough (≈ 117 cycles per guest instruction, but register-starved) that one extra
 global-pointer load plus a compare per instruction cost 7.6%, and even a separate counter test cost 3.6%. Upstream
@@ -188,7 +215,24 @@ inside it adds no per-instruction work (patch 0009).
   Real Grackle master-abort semantics (all-ones, optional machine check) are for the `mister`/`verilator` backends.
   Use `null` to watch a ROM.
 
-## 8. Suggested PLAN.md follow-ups
+## 8. Reproduce
+
+Build box: `sw/g3cpu/build_armhf.sh <out-dir> testelf|rom` (applies the phase0 + phase1 patches to a copy of
+the pinned submodule; `HOST=native` for x86). g3mem: `sw/kernel/g3mem/build.sh`. Board, everything from tmpfs
+(`/tmp/macg3/p1` holds `ppc`, `ppc-rom`, `video.x`, `test/`, `g3mem.ko`, `synth.rom`):
+
+```
+cd /tmp/macg3/p1
+test/run_tests.sh ./ppc                                       # 11 test ELFs, testelf flavour
+insmod ./g3mem.ko                                             # defaults: phys=0x28000000, 64 MiB
+./ppc --bus_ram=g3mem test/test_bench.cfg                     # MIPS on g3mem RAM
+./ppc-rom --headless --bus_backend=null --rom_file=synth.rom --bus_trace=200 synth_rom.cfg
+rmmod g3mem
+```
+
+Board state after this phase: g3mem unloaded, files left only in `/tmp/macg3/p1` (tmpfs, gone at reboot).
+
+## 9. Suggested PLAN.md follow-ups
 
 - Phase 3/§3: route the FPGA's IRQ mirror to the poll word as planned. In the dev build, consider moving the dwc2
   IRQ off the emulator core.
