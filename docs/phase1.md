@@ -1,7 +1,8 @@
 # Phase 1: emulator refactor, cut at the bus, JIT-ready
 
 Done 2026-11-11 on the project's DE10-Nano/MiSTer (kernel `5.15.1 #7`, NeXT-Color core loaded with Main_MiSTer
-busy on CPU1, as in Phase 0). All board work ran from tmpfs (`/tmp/macg3/p1`). Nothing was written to the SD card,
+busy on CPU1, as in Phase 0). Board work ran from tmpfs during the phase; afterwards the files moved to the SD card at `/media/fat/macg3/p1` at the
+user's request (the board's `/tmp` is no longer used). Nothing else was written to the SD card,
 and the boot config was not changed.
 
 ## Summary
@@ -271,20 +272,22 @@ inside it adds no per-instruction work (patch 0009).
 ## 8. Reproduce
 
 Build box: `sw/g3cpu/build_armhf.sh <out-dir> testelf|rom` (applies the phase0 + phase1 patches to a copy of
-the pinned submodule; `HOST=native` for x86). g3mem: `sw/kernel/g3mem/build.sh`. Board, everything from tmpfs
-(`/tmp/macg3/p1` holds `ppc`, `ppc-rom`, `video.x`, `test/`, `g3mem.ko`, `synth.rom`):
+the pinned submodule; `HOST=native` for x86). g3mem: `sw/kernel/g3mem/build.sh`. Board: everything in `/media/fat/macg3/p1` (never `/tmp`). It holds
+`ppc-testelf`, `ppc-rom2` (rom flavour with patch 0010; `ppc-rom` is the pre-0010 build), `video.x`, `test/`,
+`g3mem.ko`, `synth.rom`, `synth_rom.cfg` and the user's `beige.rom` (never committed):
 
 ```
-cd /tmp/macg3/p1
-test/run_tests.sh ./ppc                                       # 11 test ELFs, testelf flavour
+cd /media/fat/macg3/p1
+test/run_tests.sh ./ppc-testelf                               # 11 test ELFs, testelf flavour
 insmod ./g3mem.ko                                             # defaults: phys=0x28000000, 64 MiB
-./ppc --bus_ram=g3mem test/test_bench.cfg                     # MIPS on g3mem RAM
-./ppc-rom --headless --bus_backend=null --rom_file=synth.rom --bus_trace=200 synth_rom.cfg
+./ppc-testelf --bus_ram=g3mem test/test_bench.cfg             # MIPS on g3mem RAM
+./ppc-rom2 --headless --rom_file=synth.rom synth_rom.cfg      # synthetic ROM, null backend
+./ppc-rom2 --headless --rom_file=beige.rom --bus_trace=100000 synth_rom.cfg   # Beige G3 ROM (stop with Ctrl-C)
 rmmod g3mem
 ```
 
-Board state after this phase: g3mem unloaded, files left only in `/tmp/macg3/p1` (tmpfs, gone at reboot), including
-the user's ROM copy `beige.rom`.
+Board state after this phase: g3mem unloaded; all files in `/media/fat/macg3` (Phase 0 tools at the top level,
+Phase 1 in `p1/`), including the user's ROM copy `p1/beige.rom`; nothing left in `/tmp`.
 
 ## 9. Suggested PLAN.md follow-ups
 
