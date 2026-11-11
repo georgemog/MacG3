@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <macg3@localhost>
+Date: Wed, 11 Nov 2026 04:51:44 +0000
+Subject: [PATCH 8/9] MacG3: pin g3cpu to a host CPU (host_cpu, default 0)
+
+Main_MiSTer pins itself to CPU1; the Linux dev/test configuration runs
+the emulator on CPU0. host_cpu = -1 leaves affinity alone. Lives in
+the Linux platform file; the bare-metal product does not use it.
+---
+ src/io/bus/bus.cc                |  2 ++
+ src/io/bus/bus.h                 |  2 ++
+ src/io/bus/bus_platform_linux.cc | 21 +++++++++++++++++++++
+ 3 files changed, 25 insertions(+)
+
+diff --git a/src/io/bus/bus.cc b/src/io/bus/bus.cc
+index 9228814..219b09c 100644
+--- a/src/io/bus/bus.cc
++++ b/src/io/bus/bus.cc
+@@ -107,6 +107,7 @@ void bus_init_config()
+ 	gConfig->acceptConfigEntryIntDef("bus_trace", 0);
+ 	gConfig->acceptConfigEntryStringDef("bus_ram", "malloc");
+ 	gConfig->acceptConfigEntryStringDef("rom_file", "");
++	gConfig->acceptConfigEntryIntDef("host_cpu", 0);
+ 	for (uint i = 0; i < NUM_BACKENDS; i++) {
+ 		if (gBusBackends[i]->init_config) gBusBackends[i]->init_config();
+ 	}
+@@ -123,6 +124,7 @@ bool bus_select(const char *name)
+ 			gConfig->getConfigString("rom_file", s);
+ 			strncpy(gBusRomFile, s.contentChar(), sizeof gBusRomFile - 1);
+ 			fprintf(stderr, "[MacG3] bus backend: %s\n", gBus->name);
++			bus_platform_place(gConfig->getConfigInt("host_cpu"));
+ 			return true;
+ 		}
+ 	}
+diff --git a/src/io/bus/bus.h b/src/io/bus/bus.h
+index 5761177..849b300 100644
+--- a/src/io/bus/bus.h
++++ b/src/io/bus/bus.h
+@@ -141,6 +141,8 @@ int bus_write_burst(uint32 pa, const byte *src, uint32 len);
+  */
+ /* Guest RAM providers: "malloc", "devmem:<PA>" (uncached!), "g3mem" */
+ byte *bus_ram_alloc(const char *source, uint32 size, uint64 &ram_pa);
++/* Pin the emulator thread to a host CPU (-1: leave alone) */
++void bus_platform_place(int cpu);
+ /* Load a ROM image file into a freshly allocated buffer */
+ bool bus_rom_load_file(const char *path, BusBackend *b);
+ /* ROM image config key value ("" = none) */
+diff --git a/src/io/bus/bus_platform_linux.cc b/src/io/bus/bus_platform_linux.cc
+index 88f8c51..bd51645 100644
+--- a/src/io/bus/bus_platform_linux.cc
++++ b/src/io/bus/bus_platform_linux.cc
+@@ -22,6 +22,7 @@
+ #include <unistd.h>
+ #include <sys/mman.h>
+ #include <sys/ioctl.h>
++#include <sched.h>
+ 
+ #include "system/types.h"
+ #include "bus.h"
+@@ -106,3 +107,23 @@ byte *bus_ram_alloc(const char *source, uint32 size, uint64 &ram_pa)
+ 	return p;
+ }
+ 
++
++/*
++ *	Host CPU placement (Linux dev/test configuration).
++ *	Main_MiSTer pins itself to CPU1 (sched_setaffinity in main()), so
++ *	g3cpu takes CPU0: host_cpu = 0 (default); -1 leaves affinity alone.
++ *	The product runs bare-metal on core #1 with Linux at maxcpus=1 and
++ *	does not use this.
++ */
++void bus_platform_place(int cpu)
++{
++	if (cpu < 0) return;
++	cpu_set_t set;
++	CPU_ZERO(&set);
++	CPU_SET(cpu, &set);
++	if (sched_setaffinity(0, sizeof set, &set) < 0) {
++		fprintf(stderr, "[MacG3] sched_setaffinity(CPU%d): %s\n", cpu, strerror(errno));
++		return;
++	}
++	fprintf(stderr, "[MacG3] g3cpu pinned to host CPU%d\n", cpu);
++}

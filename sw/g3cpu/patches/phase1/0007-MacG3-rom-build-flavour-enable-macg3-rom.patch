@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <macg3@localhost>
+Date: Tue, 10 Nov 2026 21:48:22 +0000
+Subject: [PATCH 7/9] MacG3: rom build flavour (--enable-macg3=rom)
+
+Production boot path without HLE firmware:
+- does not link io/prom (HLE Open Firmware, Forth, boot loaders)
+- no PROM OSI entry, no 0x003333xx host-call opcodes (illegal
+  instruction -> program exception), no gcard OSI hook in sc, no gcard
+  BAT
+- CPU starts from the 750 hard-reset state: MSR=IP, PC=0xfff00100,
+  BATs/SDR1/SRs/HID0/L2CR=0, in the ROM image given by rom_file
+- cpu_pvr defaults to 0x00080202 (750 dd2.2), cpu_hid1 to PLL 3x
+
+--enable-macg3=testelf (default) keeps upstream behaviour (HLE PROM,
+test opcodes) for test ELFs and the JIT test bench.
+---
+ configure.ac                   | 17 +++++++++++++++++
+ src/Makefile.am                | 11 +++++++++--
+ src/cpu/cpu_generic/ppc_cpu.cc | 33 +++++++++++++++++++++++++++++++++
+ src/cpu/cpu_generic/ppc_dec.cc | 12 ++++++++++++
+ src/cpu/cpu_generic/ppc_mmu.cc |  4 ++++
+ src/cpu/cpu_generic/ppc_opc.cc |  8 ++++++++
+ src/main.cc                    | 25 +++++++++++++++++++++++++
+ 7 files changed, 108 insertions(+), 2 deletions(-)
+
+diff --git a/configure.ac b/configure.ac
+index 083f16d..660e9d5 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -23,8 +23,24 @@ AC_ARG_ENABLE(cpu,
+ AC_ARG_ENABLE(ui,
+ 	[  --enable-ui             choose ui (beos, gtk, qt, sdl, win32, x11, or none) [system-specific defaults]],,enable_ui="no")
+ 
++AC_ARG_ENABLE(macg3,
++	[  --enable-macg3          MacG3 build flavour: testelf (HLE PROM, test opcodes; default) or rom (real boot ROM, no HLE firmware)],,enable_macg3="testelf")
++
+ PPC_CFLAGS="-Wundef -Wall -fsigned-char"
+ PPC_CXXFLAGS="-Wundef -Wall -Woverloaded-virtual -std=c++11 -fsigned-char"
++
++case "x$enable_macg3" in
++xrom)
++	PPC_CFLAGS="$PPC_CFLAGS -DMACG3_ROM_BOOT"
++	PPC_CXXFLAGS="$PPC_CXXFLAGS -DMACG3_ROM_BOOT"
++	;;
++xtestelf)
++	;;
++*)
++	AC_MSG_ERROR([--enable-macg3 must be rom or testelf])
++	;;
++esac
++AM_CONDITIONAL(MACG3_ROM_BOOT, test "x$enable_macg3" = "xrom")
+ PPC_LDADD=""
+ PPC_LDFLAGS="$LDFLAGS"
+ PPC_CCASFLAGS=""
+@@ -628,6 +644,7 @@ AC_MSG_RESULT([enable debug:                        $enable_debug])
+ AC_MSG_RESULT([enable profiling:                    $enable_profiling])
+ AC_MSG_RESULT([make release build:                  $enable_release])
+ AC_MSG_RESULT([omit frame pointer:                  $enable_fpo])
++AC_MSG_RESULT([MacG3 flavour:                      $enable_macg3])
+ AC_MSG_RESULT([final C compiler flags:              $PPC_CFLAGS])
+ AC_MSG_RESULT([final C++ compiler flags:            $PPC_CXXFLAGS])
+ AC_MSG_RESULT([final linker flags:                  $PPC_LDFLAGS])
+diff --git a/src/Makefile.am b/src/Makefile.am
+index b280182..4f87a95 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -12,10 +12,17 @@ else
+ ppc_RES =
+ endif
+ 
++# MacG3: the rom flavour does not link the HLE Open Firmware (io/prom)
++if MACG3_ROM_BOOT
++PROM_LIBS =
++else
++PROM_LIBS = io/prom/libprom.a \
++io/prom/fs/libfs.a io/prom/fs/hfs/libhfs.a io/prom/fs/hfsplus/libhfsplus.a
++endif
++
+ ppc_LDADD	= io/graphic/libgraphic.a \
+ io/ide/libide.a system/ui/@UI_DIR@/libui.a  \
+-io/libio.a io/bus/libbus.a io/prom/libprom.a \
+-io/prom/fs/libfs.a io/prom/fs/hfs/libhfs.a io/prom/fs/hfsplus/libhfsplus.a \
++io/libio.a io/bus/libbus.a $(PROM_LIBS) \
+ io/pic/libpic.a io/pci/libpci.a io/macio/libmacio.a io/nvram/libnvram.a \
+ io/cuda/libcuda.a io/3c90x/lib3c90x.a io/rtl8139/librtl8139.a io/usb/libusb.a \
+ io/serial/libserial.a cpu/@CPU_DIR@/libcpu.a debug/libdebug.a  \
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index f0c8cd9..c09f0c1 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -455,11 +455,13 @@ void ppc_set_singlestep_nonverbose(bool v)
+ #define CPU_KEY_PVR "cpu_pvr"
+ 
+ #include "configparser.h"
++#include "ppc_mmu.h"
+ 
+ bool ppc_cpu_init()
+ {
+     memset(&gCPU, 0, sizeof gCPU);
+     gCPU.pvr = gConfig->getConfigUInt(CPU_KEY_PVR);
++    gCPU.hid[SPR750_HID1] = gConfig->getConfigUInt("cpu_hid1");
+ 
+     ppc_dec_init();
+     // initialize srs (mostly for prom)
+@@ -478,5 +480,36 @@ bool ppc_cpu_init()
+ 
+ void ppc_cpu_init_config()
+ {
++#ifdef MACG3_ROM_BOOT
++    gConfig->acceptConfigEntryIntDef("cpu_pvr", PPC_PVR_750);
++#else
+     gConfig->acceptConfigEntryIntDef("cpu_pvr", 0x000c0201);
++#endif
++    gConfig->acceptConfigEntryIntDef("cpu_hid1", PPC_HID1_750_DEFAULT);
++}
++
++/*
++ *	MacG3: 750 hard reset state (750 UM table 2-? "Settings after hard
++ *	reset"): MSR = IP (vectors at 0xfff00000), PC = system reset vector
++ *	0xfff00100, BATs/SDR1/SRs/HID0/L2CR = 0, TB = 0, DEC = 0xffffffff.
++ */
++void ppc_cpu_reset_750()
++{
++    for (int i = 0; i < 16; i++) gCPU.sr[i] = 0;
++    for (int i = 0; i < 4; i++) {
++        gCPU.ibatu[i] = gCPU.ibatl[i] = gCPU.dbatu[i] = gCPU.dbatl[i] = 0;
++        gCPU.ibat_bl17[i] = gCPU.dbat_bl17[i] = ~0u;
++    }
++    gCPU.sdr1 = 0;
++    uint32 hid1 = gCPU.hid[SPR750_HID1];
++    for (int i = 0; i < 16; i++) gCPU.hid[i] = 0;
++    gCPU.hid[SPR750_HID1] = hid1;
++    gCPU.msr = MSR_IP;
++    gCPU.pc = 0xfff00100;
++    gCPU.tb = 0;
++    gCPU.ptb = 0;
++    gCPU.dec = 0xffffffff;
++    gCPU.pdec = (uint64)0xffffffff * TB_TO_PTB_FACTOR;
++    gCPU.effective_code_page = 0xffffffff;
++    ppc_mmu_tlb_invalidate();
+ }
+diff --git a/src/cpu/cpu_generic/ppc_dec.cc b/src/cpu/cpu_generic/ppc_dec.cc
+index 941f4f5..955ec3e 100644
+--- a/src/cpu/cpu_generic/ppc_dec.cc
++++ b/src/cpu/cpu_generic/ppc_dec.cc
+@@ -34,6 +34,17 @@
+ #include "ppc_mmu.h"
+ #include "ppc_opc.h"
+ 
++#ifdef MACG3_ROM_BOOT
++/*
++ *	MacG3 rom flavour: no HLE firmware entry, no host-call opcodes.
++ *	Anything that decodes to the "special" slot is an illegal
++ *	instruction, as on a real 750.
++ */
++static void ppc_opc_special()
++{
++	ppc_exception(PPC_EXC_PROGRAM, PPC_EXC_PROGRAM_ILL);
++}
++#else
+ #include "io/prom/promosi.h"
+ 
+ static void ppc_opc_special()
+@@ -112,6 +123,7 @@ static void ppc_opc_special()
+ 
+ 	SINGLESTEP("unknown instruction\n");
+ }
++#endif /* MACG3_ROM_BOOT */
+ 
+ static void ppc_opc_invalid()
+ {
+diff --git a/src/cpu/cpu_generic/ppc_mmu.cc b/src/cpu/cpu_generic/ppc_mmu.cc
+index 9f7efda..ff27f1a 100644
+--- a/src/cpu/cpu_generic/ppc_mmu.cc
++++ b/src/cpu/cpu_generic/ppc_mmu.cc
+@@ -31,7 +31,9 @@
+ #include "system/arch/sysendian.h"
+ #include "tools/snprintf.h"
+ #include "debug/tracers.h"
++#ifndef MACG3_ROM_BOOT
+ #include "io/prom/prom.h"
++#endif
+ #include "io/io.h"
+ #include "ppc_cpu.h"
+ #include "ppc_fpu.h"
+@@ -358,9 +360,11 @@ bool FASTCALL ppc_mmu_set_sdr1(uint32 newval, bool quiesce)
+ 	gCPU.pagetable_hashmask = ((xx<<10)|0x3ff);
+ 	PPC_MMU_TRACE("new pagetable: sdr1 accepted\n");
+ 	PPC_MMU_TRACE("number of pages: 2^%d pagetable_start: 0x%08x size: 2^%d\n", n+13, gCPU.pagetable_base, n+16);
++#ifndef MACG3_ROM_BOOT
+ 	if (quiesce) {
+ 		prom_quiesce();
+ 	}
++#endif
+ 	return true;
+ }
+ 
+diff --git a/src/cpu/cpu_generic/ppc_opc.cc b/src/cpu/cpu_generic/ppc_opc.cc
+index 1015f65..5fa0e40 100644
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -782,6 +782,13 @@ void ppc_opc_rfi()
+  *	sc		System Call
+  *	.621
+  */
++#ifdef MACG3_ROM_BOOT
++void ppc_opc_sc()
++{
++    /* MacG3 rom flavour: no gcard OSI hypercall */
++    ppc_exception(PPC_EXC_SC);
++}
++#else
+ #include "io/graphic/gcard.h"
+ void ppc_opc_sc()
+ {
+@@ -791,6 +798,7 @@ void ppc_opc_sc()
+     }
+     ppc_exception(PPC_EXC_SC);
+ }
++#endif
+ 
+ /*
+  *	sync		Synchronize
+diff --git a/src/main.cc b/src/main.cc
+index d227033..fb886f0 100644
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -36,9 +36,11 @@
+ #include "io/ide/ide.h"
+ #include "io/ide/cd.h"
+ #include "io/cuda/cuda.h"
++#ifndef MACG3_ROM_BOOT
+ #include "io/prom/prom.h"
+ #include "io/prom/promboot.h"
+ #include "io/prom/prommem.h"
++#endif
+ #include "tools/atom.h"
+ #include "tools/data.h"
+ #include "tools/except.h"
+@@ -156,7 +158,9 @@ void tests()
+ 	}*/
+ }
+ 
++#ifndef MACG3_ROM_BOOT
+ #include "io/prom/forth.h"
++#endif
+ void testforth()
+ {
+ #if 0
+@@ -379,7 +383,9 @@ int main(int argc, char *argv[])
+         gConfig->acceptConfigEntryStringDef("memdump_file", "");
+         gConfig->acceptConfigEntryStringDef("framebuffer_dump_file", "");
+ 
++#ifndef MACG3_ROM_BOOT
+         prom_init_config();
++#endif
+         io_init_config();
+         bus_init_config();
+         ppc_cpu_init_config();
+@@ -604,6 +610,21 @@ int main(int argc, char *argv[])
+         ht_printf("CPU: PVR=%08x\n", ppc_cpu_get_pvr(0));
+         ht_printf("%d MiB RAM\n", ppc_get_memory_size() / (1024 * 1024));
+ 
++#ifdef MACG3_ROM_BOOT
++        /*
++         * MacG3 rom flavour: no HLE firmware. The CPU starts from its
++         * hard-reset state at the system reset vector 0xfff00100 inside
++         * the boot ROM supplied by the bus backend (rom_file).
++         */
++        if (!gBusRom) {
++            ht_printf("rom flavour: no boot ROM (set rom_file = \"...\").\n");
++            exit(1);
++        }
++        {
++            extern void ppc_cpu_reset_750();
++            ppc_cpu_reset_750();
++        }
++#else
+         // initialize initial paging (for prom)
+         uint32 PAGE_TABLE_ADDR = gConfig->getConfigUInt("page_table_pa");
+         ht_printf("initializing initial page table at %08x\n", PAGE_TABLE_ADDR);
+@@ -640,6 +661,8 @@ int main(int argc, char *argv[])
+             return 1;
+         }
+ 
++#endif
++
+         // Stash dump paths before deleting config
+         String tmp;
+         gConfig->getConfigString("memdump_file", tmp);
+@@ -652,7 +675,9 @@ int main(int argc, char *argv[])
+         // this was your last chance to visit the config..
+         delete gConfig;
+ 
++#ifndef MACG3_ROM_BOOT
+         ppc_cpu_map_framebuffer(IO_GCARD_FRAMEBUFFER_PA_START, IO_GCARD_FRAMEBUFFER_EA);
++#endif
+ 
+         if (!headless) {
+             gDisplay->print("now starting client...");

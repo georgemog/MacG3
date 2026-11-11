@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <macg3@localhost>
+Date: Tue, 10 Nov 2026 21:48:13 +0000
+Subject: [PATCH 6/9] MacG3: PowerPC 750 SPRs and exception prefix as a boot
+ ROM expects
+
+- HID0 (ICFI/DCFI/BHTCLR self-clear), HID1 read-only PLL_CFG, IABR/DABR
+  stored (no longer fatal), L2CR read-back with L2IP always clear,
+  ICTC, THRM1-3 thermal assist with a constant 45 C junction, MMCR0/1,
+  PMC1-4, SIA. Kept in gCPU.hid[] so the struct layout is unchanged.
+- Exceptions keep MSR[IP] and MSR[ME], LE <- ILE, and vector to
+  0xfff00000 + offset when MSR[IP] is set. MSR[IP] is a supported bit.
+---
+ src/cpu/common.h               |   3 +-
+ src/cpu/cpu_generic/ppc_cpu.h  |  40 ++++++++++
+ src/cpu/cpu_generic/ppc_exc.cc |  10 ++-
+ src/cpu/cpu_generic/ppc_opc.cc | 139 ++++++++++++++++++---------------
+ 4 files changed, 128 insertions(+), 64 deletions(-)
+
+diff --git a/src/cpu/common.h b/src/cpu/common.h
+index 00bca50..9ddb985 100644
+--- a/src/cpu/common.h
++++ b/src/cpu/common.h
+@@ -187,7 +187,8 @@ msr: .83
+ #define MSR_LE		(1<<0)
+ 
+ //#define PPC_CPU_UNSUPPORTED_MSR_BITS (/*MSR_POW|*/MSR_ILE|MSR_BE|MSR_IP|MSR_LE)
+-#define PPC_CPU_UNSUPPORTED_MSR_BITS (~(MSR_POW | MSR_UNKNOWN | MSR_UNKNOWN2 | MSR_VEC | MSR_EE | MSR_PR | MSR_FP | MSR_ME | MSR_FE0 | MSR_SE | MSR_FE1 | MSR_IR | MSR_DR | MSR_RI))
++/* MacG3: MSR[IP] (exception prefix, set at reset) is supported */
++#define PPC_CPU_UNSUPPORTED_MSR_BITS (~(MSR_POW | MSR_UNKNOWN | MSR_UNKNOWN2 | MSR_VEC | MSR_EE | MSR_PR | MSR_FP | MSR_ME | MSR_FE0 | MSR_SE | MSR_FE1 | MSR_IP | MSR_IR | MSR_DR | MSR_RI))
+ 
+ #define MSR_RFI_SAVE_MASK (0x87c0ff73) // was ff73
+ 
+diff --git a/src/cpu/cpu_generic/ppc_cpu.h b/src/cpu/cpu_generic/ppc_cpu.h
+index 2f4c575..7d2d268 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.h
++++ b/src/cpu/cpu_generic/ppc_cpu.h
+@@ -106,6 +106,46 @@ struct PPC_CPU_State {
+ 
+ extern PPC_CPU_State gCPU;
+ 
++/*
++ *	MacG3: 750 implementation SPRs live in gCPU.hid[] (keeps the struct
++ *	layout, which the JIT ABI documents).
++ */
++#define SPR750_HID0	0	/* spr 1008 */
++#define SPR750_HID1	1	/* spr 1009, read-only PLL_CFG */
++#define SPR750_IABR	2	/* spr 1010 */
++#define SPR750_DABR	3	/* spr 1013 */
++#define SPR750_L2CR	4	/* spr 1017 */
++#define SPR750_ICTC	5	/* spr 1019 */
++#define SPR750_THRM1	6	/* spr 1020 */
++#define SPR750_THRM2	7	/* spr 1021 */
++#define SPR750_THRM3	8	/* spr 1022 */
++#define SPR750_MMCR0	9	/* spr 952 */
++#define SPR750_MMCR1	10	/* spr 956 */
++#define SPR750_PMC1	11	/* spr 953 */
++#define SPR750_PMC2	12	/* spr 954 */
++#define SPR750_PMC3	13	/* spr 957 */
++#define SPR750_PMC4	14	/* spr 958 */
++#define SPR750_SIA	15	/* spr 955 */
++
++#define HID0_ICFI	(1 << 11)
++#define HID0_DCFI	(1 << 10)
++#define HID0_BHTCLR	(1 << 2)
++#define L2CR_L2E	(1u << 31)
++#define L2CR_L2I	(1 << 21)
++#define L2CR_L2IP	(1 << 0)
++#define THRM_TIN	(1u << 31)
++#define THRM_TIV	(1 << 30)
++#define THRM_TID	(1 << 2)
++#define THRM_TIE	(1 << 1)
++#define THRM_V		(1 << 0)
++#define THRM3_E		(1 << 0)
++
++#define PPC_750_JUNCTION_TEMP_C	45
++
++/* PVR of the B&W G3's 750 (rev 2.2) and HID1 for PLL_CFG = 3x bus */
++#define PPC_PVR_750		0x00080202
++#define PPC_HID1_750_DEFAULT	0x80000000
++
+ void ppc_cpu_atomic_raise_ext_exception();
+ void ppc_cpu_atomic_cancel_ext_exception();
+ 
+diff --git a/src/cpu/cpu_generic/ppc_exc.cc b/src/cpu/cpu_generic/ppc_exc.cc
+index 06395ca..3d390cb 100644
+--- a/src/cpu/cpu_generic/ppc_exc.cc
++++ b/src/cpu/cpu_generic/ppc_exc.cc
+@@ -112,8 +112,14 @@ bool FASTCALL ppc_exception(uint32 type, uint32 flags, uint32 a)
+ 		return false;
+ 	}
+ 	ppc_mmu_tlb_invalidate();
+-	gCPU.msr = 0;
+-	gCPU.npc = type;
++	/*
++	 *	MacG3 (750 UM 4.2): on any exception MSR[IP] and MSR[ME] are
++	 *	kept, MSR[LE] <- MSR[ILE], everything else cleared. MSR[IP]
++	 *	selects the vector base: 0xfff00000 (boot ROM) or 0.
++	 */
++	uint32 msr = gCPU.msr;
++	gCPU.msr = (msr & (MSR_IP | MSR_ME | MSR_ILE)) | ((msr & MSR_ILE) ? MSR_LE : 0);
++	gCPU.npc = type | ((msr & MSR_IP) ? 0xfff00000 : 0);
+ 	return true;
+ }
+ 
+diff --git a/src/cpu/cpu_generic/ppc_opc.cc b/src/cpu/cpu_generic/ppc_opc.cc
+index a041e0c..1015f65 100644
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -298,6 +298,45 @@ void ppc_opc_mfmsr()
+     PPC_OPC_ASSERT((rA == 0) && (rB == 0));
+     gCPU.gpr[rD] = gCPU.msr;
+ }
++/*
++ *	MacG3: PowerPC 750 implementation-specific SPRs as a real boot ROM
++ *	expects them (750 User's Manual ch. 2.1.2, 10).
++ */
++static uint32 ppc_750_thrm_read(int n)
++{
++	/*
++	 *	Thermal assist unit: report a constant junction temperature.
++	 *	THRMn: TIN(0) TIV(1) THRESHOLD(2-8) TID(29) TIE(30) V(31).
++	 *	When THRM3[E] and THRMn[V] are set, TIV=1 and TIN says whether
++	 *	the temperature crossed the threshold in the TID direction.
++	 */
++	uint32 v = gCPU.hid[SPR750_THRM1 + n] & ~(THRM_TIN | THRM_TIV);
++	if ((gCPU.hid[SPR750_THRM3] & THRM3_E) && (v & THRM_V)) {
++		uint32 threshold = (v >> 23) & 0x7f;
++		bool above = PPC_750_JUNCTION_TEMP_C >= threshold;
++		bool tin = (v & THRM_TID) ? !above : above;
++		v |= THRM_TIV | (tin ? THRM_TIN : 0);
++	}
++	return v;
++}
++
++static void ppc_750_l2cr_write(uint32 v)
++{
++	/*
++	 *	L2CR: no L2 is modelled (data goes straight to RAM), but the
++	 *	register keeps its value so size/clock/enable probes read back
++	 *	what was written. Global invalidate (L2I) completes at once:
++	 *	L2IP (bit 31, in progress) always reads 0.
++	 */
++	gCPU.hid[SPR750_L2CR] = v & ~L2CR_L2IP;
++}
++
++static void ppc_750_breakpoint_warn(const char *name, uint32 v)
++{
++	/* breakpoints are not implemented; clearing them is common */
++	if (v & 3) PPC_OPC_WARN("%s=%08x set: hardware breakpoints are not emulated\n", name, v);
++}
++
+ /*
+  *	mfspr		Move from Special-Purpose Register
+  *	.567
+@@ -379,55 +418,32 @@ void ppc_opc_mfspr()
+         }
+         break;
+     case 29:
++        /* MacG3: 750 performance monitor (MMCR0/1, PMC1-4, SIA) */
+         switch (spr1) {
+-        case 16: gCPU.gpr[rD] = 0; return;
+-        case 17: gCPU.gpr[rD] = 0; return;
+-        case 18: gCPU.gpr[rD] = 0; return;
+-        case 24: gCPU.gpr[rD] = 0; return;
+-        case 25: gCPU.gpr[rD] = 0; return;
+-        case 26: gCPU.gpr[rD] = 0; return;
+-        case 28: gCPU.gpr[rD] = 0; return;
+-        case 29: gCPU.gpr[rD] = 0; return;
+-        case 30: gCPU.gpr[rD] = 0; return;
++        case 24: gCPU.gpr[rD] = gCPU.hid[SPR750_MMCR0]; return;
++        case 25: gCPU.gpr[rD] = gCPU.hid[SPR750_PMC1]; return;
++        case 26: gCPU.gpr[rD] = gCPU.hid[SPR750_PMC2]; return;
++        case 27: gCPU.gpr[rD] = gCPU.hid[SPR750_SIA]; return;
++        case 28: gCPU.gpr[rD] = gCPU.hid[SPR750_MMCR1]; return;
++        case 29: gCPU.gpr[rD] = gCPU.hid[SPR750_PMC3]; return;
++        case 30: gCPU.gpr[rD] = gCPU.hid[SPR750_PMC4]; return;
++        case 16: case 17: case 18: case 22: case 23: gCPU.gpr[rD] = 0; return;
+         }
++        break;
+     case 31:
+         switch (spr1) {
+-        case 16:
+-            //			PPC_OPC_WARN("read from spr %d:%d (HID0) not supported!\n", spr1, spr2);
+-            gCPU.gpr[rD] = gCPU.hid[0];
+-            return;
+-        case 17:
+-            PPC_OPC_WARN("read from spr %d:%d (HID1) not supported!\n", spr1, spr2);
+-            gCPU.gpr[rD] = gCPU.hid[1];
+-            return;
+-        case 18: gCPU.gpr[rD] = 0; return;
+-        case 21: gCPU.gpr[rD] = 0; return;
++        case 16: gCPU.gpr[rD] = gCPU.hid[SPR750_HID0]; return;
++        case 17: gCPU.gpr[rD] = gCPU.hid[SPR750_HID1]; return;
++        case 18: gCPU.gpr[rD] = gCPU.hid[SPR750_IABR]; return;
++        case 21: gCPU.gpr[rD] = gCPU.hid[SPR750_DABR]; return;
+         case 22: gCPU.gpr[rD] = 0; return;
+         case 23: gCPU.gpr[rD] = 0; return;
+-        case 25:
+-            PPC_OPC_WARN("read from spr %d:%d (L2CR) not supported! (from %08x)\n", spr1, spr2, gCPU.pc);
+-            gCPU.gpr[rD] = 0;
+-            return;
+-        case 27:
+-            PPC_OPC_WARN("read from spr %d:%d (ICTC) not supported!\n", spr1, spr2);
+-            gCPU.gpr[rD] = 0;
+-            return;
+-        case 28:
+-            //			PPC_OPC_WARN("read from spr %d:%d (THRM1) not supported!\n", spr1, spr2);
+-            gCPU.gpr[rD] = 0;
+-            return;
+-        case 29:
+-            //			PPC_OPC_WARN("read from spr %d:%d (THRM2) not supported!\n", spr1, spr2);
+-            gCPU.gpr[rD] = 0;
+-            return;
+-        case 30:
+-            //			PPC_OPC_WARN("read from spr %d:%d (THRM3) not supported!\n", spr1, spr2);
+-            gCPU.gpr[rD] = 0;
+-            return;
+-        case 31:
+-            //			PPC_OPC_WARN("read from spr %d:%d (???) not supported!\n", spr1, spr2);
+-            gCPU.gpr[rD] = 0;
+-            return;
++        case 25: gCPU.gpr[rD] = gCPU.hid[SPR750_L2CR]; return;
++        case 27: gCPU.gpr[rD] = gCPU.hid[SPR750_ICTC]; return;
++        case 28: gCPU.gpr[rD] = ppc_750_thrm_read(0); return;
++        case 29: gCPU.gpr[rD] = ppc_750_thrm_read(1); return;
++        case 30: gCPU.gpr[rD] = gCPU.hid[SPR750_THRM3]; return;
++        case 31: gCPU.gpr[rD] = 0; return;
+         }
+     }
+     fprintf(stderr, "unknown mfspr: %i:%i\n", spr1, spr2);
+@@ -684,32 +700,33 @@ void ppc_opc_mtspr()
+         }
+         break;
+     case 29:
++        /* MacG3: 750 performance monitor: stored, counters do not count */
+         switch (spr1) {
++        case 24: gCPU.hid[SPR750_MMCR0] = gCPU.gpr[rS]; return;
++        case 25: gCPU.hid[SPR750_PMC1] = gCPU.gpr[rS]; return;
++        case 26: gCPU.hid[SPR750_PMC2] = gCPU.gpr[rS]; return;
++        case 27: return; /* SIA is read-only */
++        case 28: gCPU.hid[SPR750_MMCR1] = gCPU.gpr[rS]; return;
++        case 29: gCPU.hid[SPR750_PMC3] = gCPU.gpr[rS]; return;
++        case 30: gCPU.hid[SPR750_PMC4] = gCPU.gpr[rS]; return;
+         case 17: return;
+-        case 24: return;
+-        case 25: return;
+-        case 26: return;
+         }
++        break;
+     case 31:
+         switch (spr1) {
+         case 16:
+-            //			PPC_OPC_WARN("write(%08x) to spr %d:%d (HID0) not supported! @%08x\n", gCPU.gpr[rS], spr1, spr2, gCPU.pc);
+-            gCPU.hid[0] = gCPU.gpr[rS];
++            /* HID0: ICFI/DCFI (flash invalidate) and BHTCLR self-clear */
++            gCPU.hid[SPR750_HID0] = gCPU.gpr[rS] & ~(HID0_ICFI | HID0_DCFI | HID0_BHTCLR);
+             return;
+-        case 17: return;
+-        case 18: PPC_OPC_ERR("write(%08x) to spr %d:%d (IABR) not supported!\n", gCPU.gpr[rS], spr1, spr2); return;
+-        case 21: PPC_OPC_ERR("write(%08x) to spr %d:%d (DABR) not supported!\n", gCPU.gpr[rS], spr1, spr2); return;
++        case 17: return; /* HID1 is read-only (PLL_CFG pins) */
++        case 18: gCPU.hid[SPR750_IABR] = gCPU.gpr[rS]; ppc_750_breakpoint_warn("IABR", gCPU.gpr[rS]); return;
++        case 21: gCPU.hid[SPR750_DABR] = gCPU.gpr[rS]; ppc_750_breakpoint_warn("DABR", gCPU.gpr[rS]); return;
+         case 24: PPC_OPC_WARN("write(%08x) to spr %d:%d (?) not supported!\n", gCPU.gpr[rS], spr1, spr2); return;
+-        case 27: PPC_OPC_WARN("write(%08x) to spr %d:%d (ICTC) not supported!\n", gCPU.gpr[rS], spr1, spr2); return;
+-        case 28:
+-            //			PPC_OPC_WARN("write(%08x) to spr %d:%d (THRM1) not supported!\n", gCPU.gpr[rS], spr1, spr2);
+-            return;
+-        case 29:
+-            //			PPC_OPC_WARN("write(%08x) to spr %d:%d (THRM2) not supported!\n", gCPU.gpr[rS], spr1, spr2);
+-            return;
+-        case 30:
+-            //			PPC_OPC_WARN("write(%08x) to spr %d:%d (THRM3) not supported!\n", gCPU.gpr[rS], spr1, spr2);
+-            return;
++        case 25: ppc_750_l2cr_write(gCPU.gpr[rS]); return;
++        case 27: gCPU.hid[SPR750_ICTC] = gCPU.gpr[rS]; return;
++        case 28: gCPU.hid[SPR750_THRM1] = gCPU.gpr[rS]; return;
++        case 29: gCPU.hid[SPR750_THRM2] = gCPU.gpr[rS]; return;
++        case 30: gCPU.hid[SPR750_THRM3] = gCPU.gpr[rS]; return;
+         case 31: return;
+         }
+     }

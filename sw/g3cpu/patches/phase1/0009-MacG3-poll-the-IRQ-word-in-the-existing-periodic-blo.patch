@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <macg3@localhost>
+Date: Wed, 11 Nov 2026 05:36:41 +0000
+Subject: [PATCH 9/9] MacG3: poll the IRQ word in the existing periodic block
+
+Polling *gBusIrqWord every instruction cost 7.6% on the Cortex-A9
+(6.31 vs 6.83 MIPS on test_bench.elf) and a separate every-64 test
+still 3.6%. Narrow upstream's 2^18 progress-print test to 64 and poll
+there: no added per-instruction work (6.83 MIPS, Phase 0 parity),
+interrupt latency <= 64 instructions, still deterministic.
+---
+ src/cpu/cpu_generic/ppc_cpu.cc | 40 +++++++++++++++++++---------------
+ 1 file changed, 22 insertions(+), 18 deletions(-)
+
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index c09f0c1..30e8846 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -185,7 +185,28 @@ void ppc_cpu_run()
+         } else {
+             gCPU.pdec--;
+         }
+-        if ((ops & 0x3ffff) == 0) {
++        /*
++         * MacG3: periodic work every 64 retired instructions (upstream
++         * used this test every 2^18 for a progress print, so narrowing
++         * the mask adds no per-instruction cost; a separate poll test
++         * cost 3.6% on the A9, polling every instruction 7.6%).
++         *
++         * External interrupt = level from the BusBackend (FPGA IRQ
++         * mirror word / legacy PIC output). A change raises or cancels
++         * the ext exception. gBusIrqSeen is cleared when the interrupt
++         * is taken so a line still asserted after rfi is taken again
++         * (level-sensitive like the 750 INT pin). Latency <= 64
++         * instructions, deterministic (instruction count only).
++         */
++        if ((ops & 63) == 0) {
++            if (__builtin_expect(*gBusIrqWord != gBusIrqSeen, 0)) {
++                gBusIrqSeen = *gBusIrqWord;
++                if (gBusIrqSeen) {
++                    ppc_cpu_atomic_raise_ext_exception();
++                } else {
++                    ppc_cpu_atomic_cancel_ext_exception();
++                }
++            }
+             /*			if (pic_check_interrupt()) {
+ 				gCPU.exception_pending = true;
+ 				gCPU.ext_exception = true;
+@@ -220,23 +241,6 @@ void ppc_cpu_run()
+ 
+         gCPU.pc = gCPU.npc;
+ 
+-        /*
+-         * MacG3: the external interrupt is a level from the BusBackend
+-         * (FPGA IRQ mirror word / legacy PIC output). One load per
+-         * instruction; a change raises or cancels the ext exception.
+-         * gBusIrqSeen is cleared when the interrupt is taken so a line
+-         * that is still asserted after rfi is taken again (level-
+-         * sensitive like the real 750 INT pin).
+-         */
+-        if (__builtin_expect(*gBusIrqWord != gBusIrqSeen, 0)) {
+-            gBusIrqSeen = *gBusIrqWord;
+-            if (gBusIrqSeen) {
+-                ppc_cpu_atomic_raise_ext_exception();
+-            } else {
+-                ppc_cpu_atomic_cancel_ext_exception();
+-            }
+-        }
+-
+         if (gCPU.exception_pending) {
+             if (gCPU.stop_exception) {
+                 gCPU.stop_exception = false;

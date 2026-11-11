@@ -1,0 +1,1740 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <macg3@localhost>
+Date: Tue, 10 Nov 2026 17:34:42 +0000
+Subject: [PATCH 5/9] MacG3: BusBackend seam between CPU core and devices
+
+Introduce src/io/bus: a BusBackend interface (alloc_ram, read, write,
+write_burst, poll_irq, ram/rom pointers, irq_word) with backends
+pearpc_legacy (upstream device models, test bench only), null (no
+devices, all-ones reads) and compiling stubs for verilator and mister.
+
+- ppc_mmu.cc: physical non-RAM accesses call bus_read/bus_write with
+  PPC-significance values; RAM fast path unchanged; ROM window
+  (gBusRom*) is direct like RAM for data and code fetch.
+- Guest RAM is allocated by the backend (malloc, g3mem, devmem:<PA>).
+- io.h io_mem_* become thin wrappers over the bus (upstream value
+  convention kept for the JIT glue); device decode moved verbatim to
+  bus_pearpc_legacy.cc.
+- PIC raise/cancel drive a level IRQ word; the generic CPU polls
+  *gBusIrqWord once per instruction (level-sensitive INT).
+- bus_trace = N logs the first N MMIO accesses with guest PC.
+---
+ configure.ac                     |   1 +
+ src/Makefile.am                  |   2 +-
+ src/cpu/cpu_generic/ppc_cpu.cc   |  21 +++
+ src/cpu/cpu_generic/ppc_mmu.cc   |  90 ++++++-------
+ src/io/Makefile.am               |   2 +-
+ src/io/bus/Makefile.am           |   8 ++
+ src/io/bus/bus.cc                | 189 +++++++++++++++++++++++++++
+ src/io/bus/bus.h                 | 158 ++++++++++++++++++++++
+ src/io/bus/bus_mister.cc         |  98 ++++++++++++++
+ src/io/bus/bus_null.cc           |  74 +++++++++++
+ src/io/bus/bus_pearpc_legacy.cc  | 218 +++++++++++++++++++++++++++++++
+ src/io/bus/bus_platform_linux.cc | 108 +++++++++++++++
+ src/io/bus/bus_verilator.cc      |  92 +++++++++++++
+ src/io/bus/g3mem_uapi.h          |  33 +++++
+ src/io/io.cc                     |  47 +------
+ src/io/io.h                      | 192 ++++++---------------------
+ src/io/pic/pic.cc                |   7 +-
+ src/main.cc                      |  19 ++-
+ 18 files changed, 1109 insertions(+), 250 deletions(-)
+ create mode 100644 src/io/bus/Makefile.am
+ create mode 100644 src/io/bus/bus.cc
+ create mode 100644 src/io/bus/bus.h
+ create mode 100644 src/io/bus/bus_mister.cc
+ create mode 100644 src/io/bus/bus_null.cc
+ create mode 100644 src/io/bus/bus_pearpc_legacy.cc
+ create mode 100644 src/io/bus/bus_platform_linux.cc
+ create mode 100644 src/io/bus/bus_verilator.cc
+ create mode 100644 src/io/bus/g3mem_uapi.h
+
+diff --git a/configure.ac b/configure.ac
+index 2e99642..083f16d 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -576,6 +576,7 @@ src/cpu/cpu_jitc_x86_64/Makefile
+ src/cpu/cpu_jitc_aarch64/Makefile
+ src/debug/Makefile
+ src/io/Makefile
++src/io/bus/Makefile
+ src/io/3c90x/Makefile
+ src/io/ide/Makefile
+ src/io/graphic/Makefile
+diff --git a/src/Makefile.am b/src/Makefile.am
+index aa7e58f..b280182 100644
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -14,7 +14,7 @@ endif
+ 
+ ppc_LDADD	= io/graphic/libgraphic.a \
+ io/ide/libide.a system/ui/@UI_DIR@/libui.a  \
+-io/libio.a io/prom/libprom.a \
++io/libio.a io/bus/libbus.a io/prom/libprom.a \
+ io/prom/fs/libfs.a io/prom/fs/hfs/libhfs.a io/prom/fs/hfsplus/libhfsplus.a \
+ io/pic/libpic.a io/pci/libpci.a io/macio/libmacio.a io/nvram/libnvram.a \
+ io/cuda/libcuda.a io/3c90x/lib3c90x.a io/rtl8139/librtl8139.a io/usb/libusb.a \
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index ad822c5..f0c8cd9 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -66,6 +66,9 @@ void ppc_macg3_report()
+ 
+ static bool gSinglestep = false;
+ 
++#include "io/bus/bus.h"
++static uint32 gBusIrqSeen = 0;
++
+ //uint32 gBreakpoint2 = 0x11b3acf4;
+ uint32 gBreakpoint3 = 0xc016ee74 & 0;
+ uint32 gBreakpoint = 0x11b3acf4 & 0;
+@@ -217,6 +220,23 @@ void ppc_cpu_run()
+ 
+         gCPU.pc = gCPU.npc;
+ 
++        /*
++         * MacG3: the external interrupt is a level from the BusBackend
++         * (FPGA IRQ mirror word / legacy PIC output). One load per
++         * instruction; a change raises or cancels the ext exception.
++         * gBusIrqSeen is cleared when the interrupt is taken so a line
++         * that is still asserted after rfi is taken again (level-
++         * sensitive like the real 750 INT pin).
++         */
++        if (__builtin_expect(*gBusIrqWord != gBusIrqSeen, 0)) {
++            gBusIrqSeen = *gBusIrqWord;
++            if (gBusIrqSeen) {
++                ppc_cpu_atomic_raise_ext_exception();
++            } else {
++                ppc_cpu_atomic_cancel_ext_exception();
++            }
++        }
++
+         if (gCPU.exception_pending) {
+             if (gCPU.stop_exception) {
+                 gCPU.stop_exception = false;
+@@ -230,6 +250,7 @@ void ppc_cpu_run()
+                 if (gCPU.ext_exception) {
+                     ppc_exception(PPC_EXC_EXT_INT);
+                     gCPU.ext_exception = false;
++                    gBusIrqSeen = 0;
+                     gCPU.pc = gCPU.npc;
+                     if (!gCPU.dec_exception) {
+                         gCPU.exception_pending = false;
+diff --git a/src/cpu/cpu_generic/ppc_mmu.cc b/src/cpu/cpu_generic/ppc_mmu.cc
+index 8c9815e..9f7efda 100644
+--- a/src/cpu/cpu_generic/ppc_mmu.cc
++++ b/src/cpu/cpu_generic/ppc_mmu.cc
+@@ -28,9 +28,6 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <cstdio>
+-#include <fcntl.h>
+-#include <sys/mman.h>
+-#include <unistd.h>
+ #include "system/arch/sysendian.h"
+ #include "tools/snprintf.h"
+ #include "debug/tracers.h"
+@@ -414,6 +411,11 @@ inline int FASTCALL ppc_direct_physical_memory_handle(uint32 addr, byte *&ptr)
+ 		ptr = &gMemory[addr];
+ 		return PPC_MMU_OK;
+ 	}
++	/* MacG3: boot ROM is directly addressable too (code fetch, dma) */
++	if (addr - gBusRomPA < gBusRomSize) {
++		ptr = &gBusRom[addr - gBusRomPA];
++		return PPC_MMU_OK;
++	}
+ 	return PPC_MMU_FATAL;
+ }
+ 
+@@ -445,7 +447,7 @@ inline int FASTCALL ppc_read_physical_qword(uint32 addr, Vector_t &result)
+ 		VECT_D(result,1) = ppc_dword_from_BE(*((uint64*)(gMemory+addr+8)));
+ 		return PPC_MMU_OK;
+ 	}
+-	return io_mem_read128(addr, (uint128 *)&result);
++	return io_mem_read128(addr, (uint128 *)&result);	/* no AltiVec on 750 */
+ }
+ 
+ inline int FASTCALL ppc_read_physical_dword(uint32 addr, uint64 &result)
+@@ -455,9 +457,11 @@ inline int FASTCALL ppc_read_physical_dword(uint32 addr, uint64 &result)
+ 		result = ppc_dword_from_BE(*((uint64*)(gMemory+addr)));
+ 		return PPC_MMU_OK;
+ 	}
+-	int ret = io_mem_read64(addr, result);
+-	result = ppc_bswap_dword(result);
+-	return ret;
++	if (addr - gBusRomPA < gBusRomSize) {
++		result = ppc_dword_from_BE(*((uint64*)(gBusRom+addr-gBusRomPA)));
++		return PPC_MMU_OK;
++	}
++	return bus_read(addr, result, 8);
+ }
+ 
+ inline int FASTCALL ppc_read_physical_word(uint32 addr, uint32 &result)
+@@ -467,8 +471,13 @@ inline int FASTCALL ppc_read_physical_word(uint32 addr, uint32 &result)
+ 		result = ppc_word_from_BE(*((uint32*)(gMemory+addr)));
+ 		return PPC_MMU_OK;
+ 	}
+-	int ret = io_mem_read(addr, result, 4);
+-	result = ppc_bswap_word(result);
++	if (addr - gBusRomPA < gBusRomSize) {
++		result = ppc_word_from_BE(*((uint32*)(gBusRom+addr-gBusRomPA)));
++		return PPC_MMU_OK;
++	}
++	uint64 r;
++	int ret = bus_read(addr, r, 4);
++	result = (uint32)r;
+ 	return ret;
+ }
+ 
+@@ -479,9 +488,13 @@ inline int FASTCALL ppc_read_physical_half(uint32 addr, uint16 &result)
+ 		result = ppc_half_from_BE(*((uint16*)(gMemory+addr)));
+ 		return PPC_MMU_OK;
+ 	}
+-	uint32 r;
+-	int ret = io_mem_read(addr, r, 2);
+-	result = ppc_bswap_half(r);
++	if (addr - gBusRomPA < gBusRomSize) {
++		result = ppc_half_from_BE(*((uint16*)(gBusRom+addr-gBusRomPA)));
++		return PPC_MMU_OK;
++	}
++	uint64 r;
++	int ret = bus_read(addr, r, 2);
++	result = (uint16)r;
+ 	return ret;
+ }
+ 
+@@ -492,9 +505,13 @@ inline int FASTCALL ppc_read_physical_byte(uint32 addr, uint8 &result)
+ 		result = gMemory[addr];
+ 		return PPC_MMU_OK;
+ 	}
+-	uint32 r;
+-	int ret = io_mem_read(addr, r, 1);
+-	result = r;
++	if (addr - gBusRomPA < gBusRomSize) {
++		result = gBusRom[addr-gBusRomPA];
++		return PPC_MMU_OK;
++	}
++	uint64 r;
++	int ret = bus_read(addr, r, 1);
++	result = (uint8)r;
+ 	return ret;
+ }
+ 
+@@ -629,7 +646,7 @@ inline int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
+ 		*((uint64*)(gMemory+addr)) = ppc_dword_to_BE(data);
+ 		return PPC_MMU_OK;
+ 	}
+-	if (io_mem_write64(addr, ppc_bswap_dword(data)) == IO_MEM_ACCESS_OK) {
++	if (bus_write(addr, data, 8) == BUS_OK) {
+ 		return PPC_MMU_OK;
+ 	} else {
+ 		return PPC_MMU_FATAL;
+@@ -643,7 +660,7 @@ inline int FASTCALL ppc_write_physical_word(uint32 addr, uint32 data)
+ 		*((uint32*)(gMemory+addr)) = ppc_word_to_BE(data);
+ 		return PPC_MMU_OK;
+ 	}
+-	return io_mem_write(addr, ppc_bswap_word(data), 4);
++	return bus_write(addr, data, 4);
+ }
+ 
+ inline int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
+@@ -653,7 +670,7 @@ inline int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
+ 		*((uint16*)(gMemory+addr)) = ppc_half_to_BE(data);
+ 		return PPC_MMU_OK;
+ 	}
+-	return io_mem_write(addr, ppc_bswap_half(data), 2);
++	return bus_write(addr, data, 2);
+ }
+ 
+ inline int FASTCALL ppc_write_physical_byte(uint32 addr, uint8 data)
+@@ -663,7 +680,7 @@ inline int FASTCALL ppc_write_physical_byte(uint32 addr, uint8 data)
+ 		gMemory[addr] = data;
+ 		return PPC_MMU_OK;
+ 	}
+-	return io_mem_write(addr, data, 1);
++	return bus_write(addr, data, 1);
+ }
+ 
+ inline int FASTCALL ppc_write_effective_qword(uint32 addr, Vector_t data)
+@@ -768,33 +785,18 @@ bool ppc_init_physical_memory(uint size)
+ 		PPC_MMU_ERR("Main memory size must >= 64MB!\n");
+ 	}
+ 	/*
+-	 * MacG3: PEARPC_DEVMEM_BASE=<phys addr> puts guest RAM in an mmap'd
+-	 * /dev/mem window (e.g. the MiSTer FPGA-reserved DDR) instead of malloc.
+-	 * PEARPC_DEVMEM_SYNC=1 opens /dev/mem with O_SYNC.
++	 * MacG3: guest RAM comes from the BusBackend (malloc, g3mem driver,
++	 * or /dev/mem; see io/bus/bus.cc). The fast path below is unchanged:
++	 * gMemory/gMemorySize are plain globals pointing at it.
+ 	 */
+-	const char *devmem = getenv("PEARPC_DEVMEM_BASE");
+-	if (devmem) {
+-		unsigned long base = strtoul(devmem, NULL, 0);
+-		int fd = open("/dev/mem", O_RDWR | (getenv("PEARPC_DEVMEM_SYNC") ? O_SYNC : 0));
+-		if (fd < 0) {
+-			perror("[MacG3] open /dev/mem");
+-			return false;
+-		}
+-		void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)base);
+-		close(fd);
+-		if (p == MAP_FAILED) {
+-			perror("[MacG3] mmap /dev/mem");
+-			return false;
+-		}
+-		memset(p, 0, size);
+-		fprintf(stderr, "[MacG3] guest RAM: %u MiB at /dev/mem PA 0x%08lx -> %p\n", size >> 20, base, p);
+-		gMemory = (byte*)p;
+-		gMemorySize = size;
+-		return true;
+-	}
+-	gMemory = (byte*)malloc(size);
++	uint64 pa = 0;
++	gMemory = gBus->alloc_ram(size, pa);
++	if (!gMemory) return false;
+ 	gMemorySize = size;
+-	return gMemory != NULL;
++	gBus->ram_ptr = gMemory;
++	gBus->ram_size = size;
++	gBus->ram_pa = pa;
++	return true;
+ }
+ 
+ uint32  ppc_get_memory_size()
+diff --git a/src/io/Makefile.am b/src/io/Makefile.am
+index 00c5fde..54491be 100644
+--- a/src/io/Makefile.am
++++ b/src/io/Makefile.am
+@@ -4,6 +4,6 @@ AUTOMAKE_OPTIONS = foreign
+ noinst_LIBRARIES = libio.a
+ libio_a_SOURCES = io.cc io.h
+ 
+-SUBDIRS = 3c90x rtl8139 prom graphic pic cuda pci ide macio nvram usb serial
++SUBDIRS = bus 3c90x rtl8139 prom graphic pic cuda pci ide macio nvram usb serial
+ 
+ AM_CPPFLAGS = -I ..
+diff --git a/src/io/bus/Makefile.am b/src/io/bus/Makefile.am
+new file mode 100644
+index 0000000..fe1c0e4
+--- /dev/null
++++ b/src/io/bus/Makefile.am
+@@ -0,0 +1,8 @@
++AUTOMAKE_OPTIONS = foreign
++
++noinst_LIBRARIES = libbus.a
++
++libbus_a_SOURCES = bus.cc bus.h bus_platform_linux.cc g3mem_uapi.h bus_pearpc_legacy.cc bus_null.cc \
++	bus_verilator.cc bus_mister.cc
++
++AM_CPPFLAGS = -I ../..
+diff --git a/src/io/bus/bus.cc b/src/io/bus/bus.cc
+new file mode 100644
+index 0000000..9228814
+--- /dev/null
++++ b/src/io/bus/bus.cc
+@@ -0,0 +1,189 @@
++/*
++ *	PearPC / MacG3
++ *	bus.cc - BusBackend registry, MMIO entry points with tracing and
++ *	         lock-step replay, shared RAM/ROM helpers.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cerrno>
++
++#include "system/types.h"
++#include "configparser.h"
++#include "cpu/cpu.h"
++#include "bus.h"
++
++BusBackend *gBus = NULL;
++
++static volatile uint32 gBusIrqNever = 0;
++volatile uint32 *gBusIrqWord = &gBusIrqNever;
++
++char gBusRomFile[256];
++
++byte *gBusRom = NULL;
++uint32 gBusRomPA = 0;
++uint32 gBusRomSize = 0;
++
++/* lock-step replay (see io.h); defined in io.cc */
++extern bool gIOReadReplay;
++extern uint32 gIOReadCacheAddr;
++extern uint32 gIOReadCacheData;
++extern bool gIOReadCacheValid;
++
++static BusBackend *gBusBackends[] = {
++	&gBusPearpcLegacy,
++	&gBusNull,
++	&gBusVerilator,
++	&gBusMister,
++};
++#define NUM_BACKENDS (sizeof gBusBackends / sizeof gBusBackends[0])
++
++#define BUS_DEFAULT_BACKEND "pearpc_legacy"
++
++/*
++ *	MMIO trace: bus_trace = N logs the first N MMIO accesses (and every
++ *	access when N < 0) with the guest PC.
++ */
++static int gBusTraceLeft = 0;
++
++static inline void bus_trace(char rw, uint32 pa, uint64 data, int size, int r)
++{
++	if (!gBusTraceLeft) return;
++	if (gBusTraceLeft > 0) gBusTraceLeft--;
++	fprintf(stderr, "[BUS] %c%d pa=%08x data=%0*llx pc=%08x%s\n", rw, size, pa,
++		size * 2, (unsigned long long)data, ppc_cpu_get_pc(0),
++		r == BUS_OK ? "" : (r == BUS_EXC ? " EXC" : " FATAL"));
++}
++
++int bus_read(uint32 pa, uint64 &data, int size)
++{
++	/*
++	 *	Lock-step replay (reference interpreter in JIT validation):
++	 *	don't touch devices, return the value the JIT saw.
++	 */
++	if (gIOReadReplay) {
++		data = (gIOReadCacheValid && gIOReadCacheAddr == pa) ? gIOReadCacheData : 0;
++		return BUS_OK;
++	}
++	int r = gBus->read(pa, data, size);
++	if (r == BUS_OK) {
++		gIOReadCacheAddr = pa;
++		gIOReadCacheData = (uint32)data;
++		gIOReadCacheValid = true;
++	}
++	bus_trace('R', pa, data, size, r);
++	return r;
++}
++
++int bus_write(uint32 pa, uint64 data, int size)
++{
++	if (gIOReadReplay) return BUS_OK;
++	int r = gBus->write(pa, data, size);
++	bus_trace('W', pa, data, size, r);
++	return r;
++}
++
++int bus_write_burst(uint32 pa, const byte *src, uint32 len)
++{
++	if (gIOReadReplay) return BUS_OK;
++	if (gBusTraceLeft) {
++		fprintf(stderr, "[BUS] B%u pa=%08x pc=%08x\n", len, pa, ppc_cpu_get_pc(0));
++		if (gBusTraceLeft > 0) gBusTraceLeft--;
++	}
++	return gBus->write_burst(pa, src, len);
++}
++
++/*
++ *	Registry
++ */
++void bus_init_config()
++{
++	gConfig->acceptConfigEntryStringDef("bus_backend", BUS_DEFAULT_BACKEND);
++	gConfig->acceptConfigEntryIntDef("bus_trace", 0);
++	gConfig->acceptConfigEntryStringDef("bus_ram", "malloc");
++	gConfig->acceptConfigEntryStringDef("rom_file", "");
++	for (uint i = 0; i < NUM_BACKENDS; i++) {
++		if (gBusBackends[i]->init_config) gBusBackends[i]->init_config();
++	}
++}
++
++bool bus_select(const char *name)
++{
++	for (uint i = 0; i < NUM_BACKENDS; i++) {
++		if (strcmp(gBusBackends[i]->name, name) == 0) {
++			gBus = gBusBackends[i];
++			gBusIrqWord = gBus->irq_word ? gBus->irq_word : &gBusIrqNever;
++			gBusTraceLeft = gConfig->getConfigInt("bus_trace");
++			String s;
++			gConfig->getConfigString("rom_file", s);
++			strncpy(gBusRomFile, s.contentChar(), sizeof gBusRomFile - 1);
++			fprintf(stderr, "[MacG3] bus backend: %s\n", gBus->name);
++			return true;
++		}
++	}
++	fprintf(stderr, "[MacG3] unknown bus_backend '%s' (have:", name);
++	for (uint i = 0; i < NUM_BACKENDS; i++) fprintf(stderr, " %s", gBusBackends[i]->name);
++	fprintf(stderr, ")\n");
++	return false;
++}
++
++bool bus_init()
++{
++	if (!gBus->init()) return false;
++	/* a backend may only know its IRQ word after init (mmap) */
++	gBusIrqWord = gBus->irq_word ? gBus->irq_word : &gBusIrqNever;
++	if (gBus->rom_ptr) {
++		gBusRom = gBus->rom_ptr;
++		gBusRomPA = gBus->rom_pa;
++		gBusRomSize = gBus->rom_size;
++	}
++	return true;
++}
++
++void bus_done()
++{
++	if (gBus && gBus->done) gBus->done();
++}
++
++bool bus_rom_load_file(const char *path, BusBackend *b)
++{
++	FILE *f = fopen(path, "rb");
++	if (!f) {
++		fprintf(stderr, "[MacG3] cannot open ROM '%s': %s\n", path, strerror(errno));
++		return false;
++	}
++	fseek(f, 0, SEEK_END);
++	long len = ftell(f);
++	fseek(f, 0, SEEK_SET);
++	if (len <= 0 || len > (long)BUS_ROM_SIZE_DEFAULT || (len & 0xfff)) {
++		fprintf(stderr, "[MacG3] ROM '%s': size %ld must be a multiple of 4 KB and <= 1 MB\n", path, len);
++		fclose(f);
++		return false;
++	}
++	/*
++	 *	The ROM always occupies the top of the address space; a smaller
++	 *	image is placed so that it ends at 0xffffffff (reset vector
++	 *	0xfff00100 must then be inside it: synthetic test ROMs are
++	 *	1 MB as well, mostly 0xff).
++	 */
++	byte *buf = (byte *)malloc(BUS_ROM_SIZE_DEFAULT);
++	memset(buf, 0xff, BUS_ROM_SIZE_DEFAULT);
++	if (fread(buf + BUS_ROM_SIZE_DEFAULT - len, 1, len, f) != (size_t)len) {
++		fprintf(stderr, "[MacG3] short read on ROM '%s'\n", path);
++		fclose(f);
++		free(buf);
++		return false;
++	}
++	fclose(f);
++	b->rom_ptr = buf;
++	b->rom_pa = BUS_ROM_PA_DEFAULT;
++	b->rom_size = BUS_ROM_SIZE_DEFAULT;
++	b->rom_host_pa = 0;
++	fprintf(stderr, "[MacG3] ROM: %s (%ld KB) at PA %08x\n", path, len >> 10, b->rom_pa);
++	return true;
++}
+diff --git a/src/io/bus/bus.h b/src/io/bus/bus.h
+new file mode 100644
+index 0000000..5761177
+--- /dev/null
++++ b/src/io/bus/bus.h
+@@ -0,0 +1,158 @@
++/*
++ *	PearPC / MacG3
++ *	bus.h - BusBackend: the single seam between the PPC CPU core and
++ *	        "everything else" (RAM provider, boot ROM, MMIO, IRQ line).
++ *
++ *	MacG3 emulates ONLY the PowerPC 750 in software. Every device behind
++ *	the 60x bus (Grackle, Paddington, CMD646, Cuda, Rage 128, ...) lives
++ *	behind this interface:
++ *
++ *	  pearpc_legacy  PearPC's own device models (PIC, Cuda, PCI, NVRAM,
++ *	                 IDE, gcard). Test bench only: test ELFs, JIT
++ *	                 lock-step, regression. Never in the product.
++ *	  null           No devices. Every MMIO read returns all-ones (PCI
++ *	                 master abort), writes are dropped. With bus_trace it
++ *	                 logs what a ROM touches first.
++ *	  verilator      (stub) Verilated FPGA top linked in-process (Phase 2).
++ *	  mister         (stub) H2F AXI bridge window + g3mem guest RAM +
++ *	                 FPGA-written IRQ word in coherent DDR (Phase 3).
++ *
++ *	Conventions (all backends):
++ *	  - pa is a 32-bit guest physical address.
++ *	  - Values are in PowerPC (big-endian) significance: a 4-byte read of
++ *	    bytes 12 34 56 78 at pa returns 0x12345678, exactly what lwz would
++ *	    load. The backend is responsible for byte lanes.
++ *	  - size is 1, 2, 4 or 8. pa is naturally aligned for the size except
++ *	    where the CPU core already split the access.
++ *	  - read/write return BUS_OK, BUS_EXC (the backend has already raised
++ *	    a guest machine check / DSI) or BUS_FATAL (emulator bug).
++ *	  - RAM [0, ram_size) and ROM [rom_pa, rom_pa+rom_size) are never
++ *	    passed to read/write by the CPU core: the core accesses them
++ *	    through ram_ptr / rom_ptr directly (the fast path). ROM writes
++ *	    (flash cycles) ARE passed to write().
++ *	  - The IRQ line is level-sensitive. *irq_word != 0 means "INT
++ *	    asserted" (Paddington/Heathrow PIC output). The CPU polls it; a
++ *	    backend never calls into the CPU to raise interrupts.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#ifndef __IO_BUS_BUS_H__
++#define __IO_BUS_BUS_H__
++
++#include "system/types.h"
++
++#define BUS_OK		0	/* == IO_MEM_ACCESS_OK */
++#define BUS_EXC		1	/* == IO_MEM_ACCESS_EXC */
++#define BUS_FATAL	2	/* == IO_MEM_ACCESS_FATAL */
++
++#define BUS_ROM_PA_DEFAULT	0xfff00000
++#define BUS_ROM_SIZE_DEFAULT	(1024 * 1024)	/* B&W G3 boot ROM: 1 MB */
++
++struct BusBackend {
++	const char *name;
++
++	/*
++	 *	lifecycle
++	 *	init_config(): register gConfig keys (called for every
++	 *	               compiled-in backend before the config is read)
++	 *	init():        bring the backend up; called after RAM exists.
++	 *	done():        tear down.
++	 */
++	void (*init_config)();
++	bool (*init)();
++	void (*done)();
++
++	/*
++	 *	RAM provider. Called once by ppc_init_physical_memory().
++	 *	Must return host memory for guest PA [0, size), cacheable,
++	 *	big-endian contents, and fill ram_pa with the host physical
++	 *	address of the buffer if it is physically contiguous (for FPGA
++	 *	DMA via the ACP), or 0 if not.
++	 */
++	byte *(*alloc_ram)(uint32 size, uint64 &ram_pa);
++
++	/*
++	 *	MMIO. See conventions above.
++	 */
++	int (*read)(uint32 pa, uint64 &data, int size);
++	int (*write)(uint32 pa, uint64 data, int size);
++
++	/*
++	 *	Posted burst write of len bytes (PPC byte order, i.e. a plain
++	 *	copy of guest memory contents) starting at pa. Used for frame
++	 *	buffer / VRAM aperture writes (dcbz/stmw/stfd streams). May
++	 *	be implemented as a loop of write(). Returns BUS_*.
++	 */
++	int (*write_burst)(uint32 pa, const byte *src, uint32 len);
++
++	/*
++	 *	Current IRQ line level (0 = deasserted). Equivalent to
++	 *	*irq_word but allows a backend to do work on poll (Verilator:
++	 *	step the model). The JIT inlines the *irq_word load instead.
++	 */
++	uint32 (*poll_irq)();
++
++	/* filled in by init() / alloc_ram() */
++	byte *ram_ptr;
++	uint32 ram_size;
++	uint64 ram_pa;
++
++	byte *rom_ptr;		/* NULL: no ROM (test-ELF build) */
++	uint32 rom_pa;		/* guest PA of ROM (0xfff00000) */
++	uint32 rom_size;
++	uint64 rom_host_pa;	/* host PA of ROM copy, 0 if not contiguous */
++
++	volatile uint32 *irq_word;
++};
++
++extern BusBackend *gBus;
++
++/*
++ *	CPU-side copies of the ROM window (set by bus_init(); the CPU core
++ *	tests "pa - gBusRomPA < gBusRomSize" after the RAM check fails).
++ */
++extern byte *gBusRom;
++extern uint32 gBusRomPA;
++extern uint32 gBusRomSize;
++
++/* Fast IRQ poll pointer (== gBus->irq_word), always valid. */
++extern volatile uint32 *gBusIrqWord;
++
++/* Registry */
++void bus_init_config();			/* all backends + "bus_*" keys */
++bool bus_select(const char *name);	/* sets gBus */
++bool bus_init();			/* gBus->init(), ROM load */
++void bus_done();
++
++/*
++ *	MMIO entry points used by the CPU core (ppc_mmu.cc) and by io.h.
++ *	They add tracing (bus_trace = N logs the first N accesses) and the
++ *	lock-step replay hooks around gBus->read/write.
++ */
++int bus_read(uint32 pa, uint64 &data, int size);
++int bus_write(uint32 pa, uint64 data, int size);
++int bus_write_burst(uint32 pa, const byte *src, uint32 len);
++
++/*
++ *	Shared helpers for backends
++ */
++/* Guest RAM providers: "malloc", "devmem:<PA>" (uncached!), "g3mem" */
++byte *bus_ram_alloc(const char *source, uint32 size, uint64 &ram_pa);
++/* Load a ROM image file into a freshly allocated buffer */
++bool bus_rom_load_file(const char *path, BusBackend *b);
++/* ROM image config key value ("" = none) */
++extern char gBusRomFile[256];
++
++/* Backends (each backend file exports one) */
++extern BusBackend gBusPearpcLegacy;
++extern BusBackend gBusNull;
++extern BusBackend gBusVerilator;
++extern BusBackend gBusMister;
++
++/* pearpc_legacy: PIC output line (replaces ppc_cpu_raise/cancel_ext_exception) */
++void bus_legacy_set_irq(bool asserted);
++
++#endif
+diff --git a/src/io/bus/bus_mister.cc b/src/io/bus/bus_mister.cc
+new file mode 100644
+index 0000000..9b536fd
+--- /dev/null
++++ b/src/io/bus/bus_mister.cc
+@@ -0,0 +1,98 @@
++/*
++ *	PearPC / MacG3
++ *	bus_mister.cc - BusBackend for the real MiSTer core (STUB).
++ *
++ *	Phase 3 plan (PLAN.md section 3):
++ *	  - alloc_ram(): guest RAM from the g3mem driver (bus_ram = "g3mem"):
++ *	    FPGA-reserved DDR mapped write-back cacheable; ram_pa is handed
++ *	    to the FPGA (ACP DMA masters address guest RAM as ram_pa + gpa).
++ *	    Already works today (see bus_ram_alloc()).
++ *	  - ROM: Main_MiSTer loads the user's boot ROM into the g3mem region
++ *	    (top 1 MB) and the FPGA Grackle decodes 0xfff00000 to it; rom_ptr
++ *	    points into the same mapping, rom_host_pa is its PA.
++ *	  - irq_word: a 32-bit word in the g3mem region that the FPGA IRQ
++ *	    mirror writes (via ACP, so the A9's cached copy is coherent)
++ *	    whenever the Paddington PIC output / NMI changes. Bit 0 = INT,
++ *	    bit 1 = NMI (reserved), bits 31:16 = change counter.
++ *	  - read()/write(): volatile 1/2/4/8-byte loads/stores into the
++ *	    mmap'd H2F AXI bridge window (/dev/mem at 0xC0000000, strongly
++ *	    ordered device memory). A small table maps guest PA windows
++ *	    (0x80000000-0x80ffffff MacIO/PCI mem, 0xf0000000+ Rage 128/PCI,
++ *	    0xfec00000 / 0xfee00000 Grackle config) into the bridge window;
++ *	    the FPGA bridge presents PPC byte lanes, so values pass through
++ *	    unswapped. A bridge error status register turns master aborts
++ *	    into guest machine checks (BUS_EXC).
++ *	  - write_burst(): memcpy into the bridge window (posted AXI bursts),
++ *	    for the Rage 128 framebuffer aperture.
++ *	  - poll_irq(): return *irq_word (a cached load).
++ *
++ *	Until the bridge RTL exists every MMIO access fails loudly.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#include <cstdio>
++#include "system/types.h"
++#include "configparser.h"
++#include "bus.h"
++
++static volatile uint32 gMisterIrqFallback = 0;
++
++static int mister_read(uint32 pa, uint64 &data, int size)
++{
++	fprintf(stderr, "[MacG3] mister backend: read%d %08x: H2F bridge not implemented (Phase 3)\n", size, pa);
++	data = 0;
++	return BUS_FATAL;
++}
++
++static int mister_write(uint32 pa, uint64 data, int size)
++{
++	fprintf(stderr, "[MacG3] mister backend: write%d %08x: H2F bridge not implemented (Phase 3)\n", size, pa);
++	return BUS_FATAL;
++}
++
++static int mister_write_burst(uint32 pa, const byte *src, uint32 len)
++{
++	return mister_write(pa, 0, 4);
++}
++
++static uint32 mister_poll_irq()
++{
++	return *gBusMister.irq_word;
++}
++
++static byte *mister_alloc_ram(uint32 size, uint64 &ram_pa)
++{
++	/* the product always uses g3mem; bus_ram may override for testing */
++	String s;
++	gConfig->getConfigString("bus_ram", s);
++	return bus_ram_alloc(s == "malloc" ? "g3mem" : s.contentChar(), size, ram_pa);
++}
++
++static bool mister_init()
++{
++	if (gBusRomFile[0] && !bus_rom_load_file(gBusRomFile, gBus)) return false;
++	fprintf(stderr, "[MacG3] mister backend: MMIO is a stub until the Phase 3 H2F bridge exists\n");
++	return true;
++}
++
++static void mister_done()
++{
++}
++
++BusBackend gBusMister = {
++	"mister",
++	NULL,
++	mister_init,
++	mister_done,
++	mister_alloc_ram,
++	mister_read,
++	mister_write,
++	mister_write_burst,
++	mister_poll_irq,
++	NULL, 0, 0,
++	NULL, 0, 0, 0,
++	&gMisterIrqFallback,
++};
+diff --git a/src/io/bus/bus_null.cc b/src/io/bus/bus_null.cc
+new file mode 100644
+index 0000000..d0de181
+--- /dev/null
++++ b/src/io/bus/bus_null.cc
+@@ -0,0 +1,74 @@
++/*
++ *	PearPC / MacG3
++ *	bus_null.cc - BusBackend with no devices at all.
++ *
++ *	Every MMIO read returns all-ones (what a PCI master abort / empty
++ *	bus returns on Grackle), writes are dropped, the IRQ line is never
++ *	asserted. Used to watch what a boot ROM touches first
++ *	(bus_trace = N) before any device model exists, and as the minimal
++ *	example of the interface.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#include <cstdio>
++#include "system/types.h"
++#include "configparser.h"
++#include "bus.h"
++
++static volatile uint32 gNullIrq = 0;
++
++static int null_read(uint32 pa, uint64 &data, int size)
++{
++	data = size == 8 ? ~0ULL : ((1ULL << (size * 8)) - 1);
++	return BUS_OK;
++}
++
++static int null_write(uint32 pa, uint64 data, int size)
++{
++	return BUS_OK;
++}
++
++static int null_write_burst(uint32 pa, const byte *src, uint32 len)
++{
++	return BUS_OK;
++}
++
++static uint32 null_poll_irq()
++{
++	return gNullIrq;
++}
++
++static byte *null_alloc_ram(uint32 size, uint64 &ram_pa)
++{
++	String s;
++	gConfig->getConfigString("bus_ram", s);
++	return bus_ram_alloc(s.contentChar(), size, ram_pa);
++}
++
++static bool null_init()
++{
++	if (gBusRomFile[0] && !bus_rom_load_file(gBusRomFile, gBus)) return false;
++	return true;
++}
++
++static void null_done()
++{
++}
++
++BusBackend gBusNull = {
++	"null",
++	NULL,
++	null_init,
++	null_done,
++	null_alloc_ram,
++	null_read,
++	null_write,
++	null_write_burst,
++	null_poll_irq,
++	NULL, 0, 0,
++	NULL, 0, 0, 0,
++	&gNullIrq,
++};
+diff --git a/src/io/bus/bus_pearpc_legacy.cc b/src/io/bus/bus_pearpc_legacy.cc
+new file mode 100644
+index 0000000..a8f24b6
+--- /dev/null
++++ b/src/io/bus/bus_pearpc_legacy.cc
+@@ -0,0 +1,218 @@
++/*
++ *	PearPC / MacG3
++ *	bus_pearpc_legacy.cc - BusBackend over PearPC's own device models.
++ *
++ *	TEST BENCH ONLY (test ELFs, ARMv7 JIT lock-step, regression). The
++ *	address decode below is upstream io.h's io_mem_read/write, unchanged
++ *	in order and behaviour; only the value convention is adapted:
++ *	upstream devices take/return byte-reversed values for 2/4/8-byte
++ *	accesses (the CPU core used to swap), the BusBackend contract is
++ *	PPC significance, so this file swaps on the way in and out.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#include <cstdio>
++#include <cstring>
++
++#include "system/types.h"
++#include "system/arch/sysendian.h"
++#include "configparser.h"
++#include "cpu/cpu.h"
++#include "cpu/debug.h"
++#include "debug/tracers.h"
++#include "io/io.h"
++#include "io/graphic/gcard.h"
++#include "io/pic/pic.h"
++#include "io/pci/pci.h"
++#include "io/cuda/cuda.h"
++#include "io/nvram/nvram.h"
++#include "bus.h"
++
++static volatile uint32 gLegacyIrq = 0;
++
++void bus_legacy_set_irq(bool asserted)
++{
++	gLegacyIrq = asserted ? 1 : 0;
++}
++
++static inline uint64 legacy_swap(uint64 v, int size)
++{
++	switch (size) {
++	case 2: return ppc_bswap_half((uint16)v);
++	case 4: return ppc_bswap_word((uint32)v);
++	case 8: return ppc_bswap_dword(v);
++	default: return v & 0xff;
++	}
++}
++
++static int legacy_write32(uint32 addr, uint32 data, int size)
++{
++	if (addr >= IO_GCARD_FRAMEBUFFER_PA_START && addr < IO_GCARD_FRAMEBUFFER_PA_END) {
++		gcard_write(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_PCI_PA_START && addr < IO_PCI_PA_END) {
++		pci_write(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_PIC_PA_START && addr < IO_PIC_PA_END) {
++		pic_write(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_CUDA_PA_START && addr < IO_CUDA_PA_END) {
++		cuda_write(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_NVRAM_PA_START && addr < IO_NVRAM_PA_END) {
++		nvram_write(addr, data, size);
++		return BUS_OK;
++	}
++	// PCI and ISA must be checked at last
++	if (addr >= IO_PCI_DEVICE_PA_START && addr < IO_PCI_DEVICE_PA_END) {
++		pci_write_device(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_ISA_PA_START && addr < IO_ISA_PA_END) {
++		/* upstream: should raise exception here, but linux dont like this */
++		isa_write(addr, data, size);
++		return BUS_OK;
++	}
++	if (gBus->rom_ptr && addr - gBus->rom_pa < gBus->rom_size) {
++		IO_CORE_WARN("ROM write ignored: %08x <- %08x (from %08x)\n", addr, data, ppc_cpu_get_pc(0));
++		return BUS_OK;
++	}
++	IO_CORE_WARN("no one is responsible for address %08x (write: %08x from %08x)\n", addr, data, ppc_cpu_get_pc(0));
++	SINGLESTEP("");
++	ppc_machine_check_exception();
++	return BUS_EXC;
++}
++
++static int legacy_read32(uint32 addr, uint32 &data, int size)
++{
++	if (addr >= IO_GCARD_FRAMEBUFFER_PA_START && addr < IO_GCARD_FRAMEBUFFER_PA_END) {
++		gcard_read(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_PCI_PA_START && addr < IO_PCI_PA_END) {
++		pci_read(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_PIC_PA_START && addr < IO_PIC_PA_END) {
++		pic_read(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_CUDA_PA_START && addr < IO_CUDA_PA_END) {
++		cuda_read(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_NVRAM_PA_START && addr < IO_NVRAM_PA_END) {
++		nvram_read(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr == 0xff000004) {
++		// upstream: "wtf?"
++		data = 1;
++		return BUS_OK;
++	}
++	// PCI and ISA must be checked at last
++	if (addr >= IO_PCI_DEVICE_PA_START && addr < IO_PCI_DEVICE_PA_END) {
++		pci_read_device(addr, data, size);
++		return BUS_OK;
++	}
++	if (addr >= IO_ISA_PA_START && addr < IO_ISA_PA_END) {
++		isa_read(addr, data, size);
++		return BUS_OK;
++	}
++	IO_CORE_WARN("no one is responsible for address %08x (read from %08x)\n", addr, ppc_cpu_get_pc(0));
++	SINGLESTEP("");
++	ppc_machine_check_exception();
++	return BUS_EXC;
++}
++
++static int legacy_read(uint32 pa, uint64 &data, int size)
++{
++	if (size == 8) {
++		uint64 d;
++		if ((pa >= IO_GCARD_FRAMEBUFFER_PA_START) && (pa < IO_GCARD_FRAMEBUFFER_PA_END)) {
++			gcard_read64(pa, d);
++			data = legacy_swap(d, 8);
++			return BUS_OK;
++		}
++		IO_CORE_ERR("no one is responsible for address %08x (read64 from %08x)\n", pa, ppc_cpu_get_pc(0));
++		return BUS_FATAL;
++	}
++	uint32 d = 0;
++	int r = legacy_read32(pa, d, size);
++	data = legacy_swap(d, size);
++	return r;
++}
++
++static int legacy_write(uint32 pa, uint64 data, int size)
++{
++	if (size == 8) {
++		if ((pa >= IO_GCARD_FRAMEBUFFER_PA_START) && (pa < IO_GCARD_FRAMEBUFFER_PA_END)) {
++			gcard_write64(pa, legacy_swap(data, 8));
++			return BUS_OK;
++		}
++		IO_CORE_ERR("no one is responsible for address %08x (write64: %016q from %08x)\n", pa, &data, ppc_cpu_get_pc(0));
++		return BUS_FATAL;
++	}
++	return legacy_write32(pa, (uint32)legacy_swap(data, size), size);
++}
++
++static int legacy_write_burst(uint32 pa, const byte *src, uint32 len)
++{
++	while (len >= 4) {
++		uint32 w = (src[0] << 24) | (src[1] << 16) | (src[2] << 8) | src[3];
++		int r = legacy_write(pa, w, 4);
++		if (r != BUS_OK) return r;
++		pa += 4; src += 4; len -= 4;
++	}
++	while (len--) {
++		int r = legacy_write(pa++, *src++, 1);
++		if (r != BUS_OK) return r;
++	}
++	return BUS_OK;
++}
++
++static uint32 legacy_poll_irq()
++{
++	return gLegacyIrq;
++}
++
++static byte *legacy_alloc_ram(uint32 size, uint64 &ram_pa)
++{
++	String s;
++	gConfig->getConfigString("bus_ram", s);
++	return bus_ram_alloc(s.contentChar(), size, ram_pa);
++}
++
++static bool legacy_init()
++{
++	io_init();
++	if (gBusRomFile[0] && !bus_rom_load_file(gBusRomFile, gBus)) return false;
++	return true;
++}
++
++static void legacy_done()
++{
++	io_done();
++}
++
++BusBackend gBusPearpcLegacy = {
++	"pearpc_legacy",
++	NULL,			/* io_init_config() registers the device keys */
++	legacy_init,
++	legacy_done,
++	legacy_alloc_ram,
++	legacy_read,
++	legacy_write,
++	legacy_write_burst,
++	legacy_poll_irq,
++	NULL, 0, 0,
++	NULL, 0, 0, 0,
++	&gLegacyIrq,
++};
+diff --git a/src/io/bus/bus_platform_linux.cc b/src/io/bus/bus_platform_linux.cc
+new file mode 100644
+index 0000000..88f8c51
+--- /dev/null
++++ b/src/io/bus/bus_platform_linux.cc
+@@ -0,0 +1,108 @@
++/*
++ *	PearPC / MacG3
++ *	bus_platform_linux.cc - guest RAM providers for the Linux userland
++ *	build (development/test configuration).
++ *
++ *	Everything that needs Linux syscalls (open/mmap/ioctl) lives here,
++ *	outside the CPU core and outside the backends' MMIO paths, so a
++ *	bare-metal target (core #1, own MMU map with a cacheable DDR
++ *	carve-out; see docs/baseline.md "Bare-metal option") replaces only
++ *	this file with one that returns its carve-out pointer.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cerrno>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/mman.h>
++#include <sys/ioctl.h>
++
++#include "system/types.h"
++#include "bus.h"
++#include "g3mem_uapi.h"
++
++/*
++ *	Guest RAM providers
++ */
++static byte *ram_from_devmem(unsigned long base, uint32 size, bool sync)
++{
++	int fd = open("/dev/mem", O_RDWR | (sync ? O_SYNC : 0));
++	if (fd < 0) {
++		perror("[MacG3] open /dev/mem");
++		return NULL;
++	}
++	void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)base);
++	close(fd);
++	if (p == MAP_FAILED) {
++		perror("[MacG3] mmap /dev/mem");
++		return NULL;
++	}
++	fprintf(stderr, "[MacG3] guest RAM: %u MiB at /dev/mem PA 0x%08lx -> %p (UNCACHED on ARM)\n",
++		size >> 20, base, p);
++	return (byte *)p;
++}
++
++static byte *ram_from_g3mem(uint32 size, uint64 &ram_pa)
++{
++	int fd = open(G3MEM_DEVICE, O_RDWR);
++	if (fd < 0) {
++		fprintf(stderr, "[MacG3] open %s: %s (is g3mem.ko loaded?)\n", G3MEM_DEVICE, strerror(errno));
++		return NULL;
++	}
++	struct g3mem_info info;
++	if (ioctl(fd, G3MEM_IOC_INFO, &info) < 0) {
++		perror("[MacG3] G3MEM_IOC_INFO");
++		close(fd);
++		return NULL;
++	}
++	if (size > info.size) {
++		fprintf(stderr, "[MacG3] g3mem region is %llu MiB, %u MiB requested\n",
++			(unsigned long long)(info.size >> 20), size >> 20);
++		close(fd);
++		return NULL;
++	}
++	void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++	close(fd);
++	if (p == MAP_FAILED) {
++		perror("[MacG3] mmap g3mem");
++		return NULL;
++	}
++	ram_pa = info.phys;
++	fprintf(stderr, "[MacG3] guest RAM: %u MiB from g3mem (%s) PA 0x%08llx -> %p\n",
++		size >> 20, info.flags & G3MEM_FLAG_CMA ? "CMA" : "reserved DDR, cacheable",
++		(unsigned long long)info.phys, p);
++	return (byte *)p;
++}
++
++byte *bus_ram_alloc(const char *source, uint32 size, uint64 &ram_pa)
++{
++	byte *p = NULL;
++	ram_pa = 0;
++	/* Phase 0 compatibility: PEARPC_DEVMEM_BASE overrides "malloc" */
++	const char *env = getenv("PEARPC_DEVMEM_BASE");
++	if (strcmp(source, "malloc") == 0 && env) {
++		unsigned long base = strtoul(env, NULL, 0);
++		p = ram_from_devmem(base, size, getenv("PEARPC_DEVMEM_SYNC") != NULL);
++		ram_pa = base;
++	} else if (strcmp(source, "malloc") == 0) {
++		p = (byte *)malloc(size);
++	} else if (strncmp(source, "devmem:", 7) == 0) {
++		unsigned long base = strtoul(source + 7, NULL, 0);
++		p = ram_from_devmem(base, size, false);
++		ram_pa = base;
++	} else if (strcmp(source, "g3mem") == 0) {
++		p = ram_from_g3mem(size, ram_pa);
++	} else {
++		fprintf(stderr, "[MacG3] unknown bus_ram '%s' (malloc, g3mem, devmem:<PA>)\n", source);
++		return NULL;
++	}
++	if (p) memset(p, 0, size);
++	return p;
++}
++
+diff --git a/src/io/bus/bus_verilator.cc b/src/io/bus/bus_verilator.cc
+new file mode 100644
+index 0000000..c4e5053
+--- /dev/null
++++ b/src/io/bus/bus_verilator.cc
+@@ -0,0 +1,92 @@
++/*
++ *	PearPC / MacG3
++ *	bus_verilator.cc - BusBackend over a Verilated FPGA top (STUB).
++ *
++ *	Phase 2 plan (sim/ in the MacG3 repo):
++ *	  - The Verilated model of the FPGA top (AXI-slave bus bridge,
++ *	    Grackle, Paddington, Cuda/VIA, CMD646, Rage 128, IRQ mirror) is
++ *	    linked into this process. No threads: the model is stepped from
++ *	    read()/write()/poll_irq(), so runs are deterministic.
++ *	  - alloc_ram(): plain host memory; the model's DMA masters (the ACP
++ *	    port in hardware) read/write it through a DPI callback that
++ *	    indexes ram_ptr directly - same big-endian contents as on the
++ *	    board.
++ *	  - read()/write(): drive one AXI read/write on the bridge slave port
++ *	    with byte strobes for the PPC byte lanes, clock the model until
++ *	    RVALID/BVALID, return BUS_OK; on SLVERR/DECERR raise a guest
++ *	    machine check (if HID0[EMCP]/MSR[ME] say so) and return BUS_EXC.
++ *	  - write_burst(): AXI INCR burst (posted).
++ *	  - poll_irq(): advance the model by the number of bus clocks that
++ *	    correspond to the CPU time since the last call (timebase delta x
++ *	    bus/TB ratio), then return the IRQ mirror word the model writes
++ *	    into ram (irq_word points there).
++ *	  - ROM: rom_file loaded into host memory (bus_rom_load_file); the
++ *	    model's Grackle ROM decode reads the same buffer.
++ *
++ *	Until then every access fails loudly, so nothing silently runs
++ *	against a missing model.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#include <cstdio>
++#include "system/types.h"
++#include "bus.h"
++
++static volatile uint32 gVerilatorIrq = 0;
++
++static int verilator_read(uint32 pa, uint64 &data, int size)
++{
++	fprintf(stderr, "[MacG3] verilator backend: read%d %08x: not implemented (Phase 2)\n", size, pa);
++	data = 0;
++	return BUS_FATAL;
++}
++
++static int verilator_write(uint32 pa, uint64 data, int size)
++{
++	fprintf(stderr, "[MacG3] verilator backend: write%d %08x: not implemented (Phase 2)\n", size, pa);
++	return BUS_FATAL;
++}
++
++static int verilator_write_burst(uint32 pa, const byte *src, uint32 len)
++{
++	return verilator_write(pa, 0, 4);
++}
++
++static uint32 verilator_poll_irq()
++{
++	return gVerilatorIrq;
++}
++
++static byte *verilator_alloc_ram(uint32 size, uint64 &ram_pa)
++{
++	fprintf(stderr, "[MacG3] verilator backend is a stub (Phase 2)\n");
++	return NULL;
++}
++
++static bool verilator_init()
++{
++	fprintf(stderr, "[MacG3] verilator backend is a stub (Phase 2)\n");
++	return false;
++}
++
++static void verilator_done()
++{
++}
++
++BusBackend gBusVerilator = {
++	"verilator",
++	NULL,
++	verilator_init,
++	verilator_done,
++	verilator_alloc_ram,
++	verilator_read,
++	verilator_write,
++	verilator_write_burst,
++	verilator_poll_irq,
++	NULL, 0, 0,
++	NULL, 0, 0, 0,
++	&gVerilatorIrq,
++};
+diff --git a/src/io/bus/g3mem_uapi.h b/src/io/bus/g3mem_uapi.h
+new file mode 100644
+index 0000000..ff67da9
+--- /dev/null
++++ b/src/io/bus/g3mem_uapi.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++/*
++ * g3mem - MacG3 guest RAM mapping driver, user ABI.
++ *
++ * Shared verbatim by the kernel module (sw/kernel/g3mem/) and g3cpu
++ * (PearPC fork: src/io/bus/g3mem_uapi.h). Keep both copies identical.
++ *
++ * /dev/g3mem:
++ *   ioctl(G3MEM_IOC_INFO)  -> physical address/size of the region
++ *   mmap(offset 0, len <= size, MAP_SHARED) -> write-back cacheable mapping
++ */
++#ifndef G3MEM_UAPI_H
++#define G3MEM_UAPI_H
++
++#include <linux/types.h>
++#include <linux/ioctl.h>
++
++#define G3MEM_DEVICE "/dev/g3mem"
++
++#define G3MEM_FLAG_CMA		(1u << 0)	/* region is a CMA buffer, not reserved DDR */
++#define G3MEM_FLAG_CACHED	(1u << 1)	/* mapping is normal write-back cacheable */
++
++struct g3mem_info {
++	__u64 phys;	/* host physical address of region start (for FPGA ACP DMA) */
++	__u64 size;	/* bytes */
++	__u32 flags;	/* G3MEM_FLAG_* */
++	__u32 reserved;
++};
++
++#define G3MEM_IOC_MAGIC 'G'
++#define G3MEM_IOC_INFO _IOR(G3MEM_IOC_MAGIC, 1, struct g3mem_info)
++
++#endif
+diff --git a/src/io/io.cc b/src/io/io.cc
+index 20e59cc..09ef1f3 100644
+--- a/src/io/io.cc
++++ b/src/io/io.cc
+@@ -52,52 +52,7 @@ extern "C" uint32 FASTCALL io_mem_read_glue(uint32 addr, int size)
+ extern "C" void FASTCALL io_mem_write_glue(uint32 addr, uint32 data, int size)
+ {
+ //	gCPU.pc = gCPU.current_code_base + gCPU.pc_ofs;
+-
+-//	io_mem_write(addr, data, size);
+-
+-	if (addr >= IO_GCARD_FRAMEBUFFER_PA_START && addr < IO_GCARD_FRAMEBUFFER_PA_END) {
+-		gcard_write(addr, data, size);
+-		return;
+-	}
+-	if (addr >= IO_PCI_PA_START && addr < IO_PCI_PA_END) {
+-		pci_write(addr, data, size);
+-		return;
+-	}
+-	if (addr >= IO_PIC_PA_START && addr < IO_PIC_PA_END) {
+-		pic_write(addr, data, size);
+-		return;
+-	}
+-	if (addr >= IO_CUDA_PA_START && addr < IO_CUDA_PA_END) {
+-		cuda_write(addr, data, size);
+-		return;
+-	}
+-	if (addr >= IO_NVRAM_PA_START && addr < IO_NVRAM_PA_END) {
+-		nvram_write(addr, data, size);
+-		return;		
+-	}
+-	// PCI and ISA must be checked at last
+-	if (addr >= IO_PCI_DEVICE_PA_START && addr < IO_PCI_DEVICE_PA_END) {
+-		pci_write_device(addr, data, size);
+-		return;
+-	}
+-	if (addr >= IO_ISA_PA_START && addr < IO_ISA_PA_END) {
+-		/*
+-		 * should raise exception here...
+-		 * but linux dont like this
+-		 */
+-		isa_write(addr, data, size);
+-		return;
+-		/*if (isa_write(addr, data, size)) {
+-			return IO_MEM_ACCESS_OK;
+-		} else {
+-			ppc_exception(PPC_EXC_MACHINE_CHECK);
+-			return IO_MEM_ACCESS_EXC;
+-		}*/
+-	}
+-	IO_CORE_WARN("no one is responsible for address %08x (write: %08x from %08x)\n", addr, data, ppc_cpu_get_pc(0));
+-	SINGLESTEP("");
+-	ppc_machine_check_exception();	
+-
++	io_mem_write(addr, data, size);
+ }
+ 
+ extern "C" uint64 FASTCALL io_mem_read64_glue(uint32 addr)
+diff --git a/src/io/io.h b/src/io/io.h
+index c8b39fc..ca51539 100644
+--- a/src/io/io.h
++++ b/src/io/io.h
+@@ -34,201 +34,89 @@
+ #include "io/cuda/cuda.h"
+ #include "io/nvram/nvram.h"
+ #include "debug/tracers.h"
++#include "system/arch/sysendian.h"
++#include "io/bus/bus.h"
+ 
+ #define IO_MEM_ACCESS_OK	0
+ #define IO_MEM_ACCESS_EXC	1
+ #define IO_MEM_ACCESS_FATAL	2
+ 
+ // I/O read/write replay for lock-step validation.
+-// When true, io_mem_read returns cached values and io_mem_write is skipped.
++// When true, MMIO reads return cached values and MMIO writes are skipped
++// (implemented in bus_read/bus_write, src/io/bus/bus.cc).
+ extern bool gIOReadReplay;
+ extern uint32 gIOReadCacheAddr;
+ extern uint32 gIOReadCacheData;
+ extern bool gIOReadCacheValid;
+ 
+-static inline int io_mem_write(uint32 addr, uint32 data, int size)
++/*
++ *	MacG3: every MMIO access goes through the BusBackend (io/bus/bus.h).
++ *	The CPU core calls bus_read/bus_write directly (PPC-significance
++ *	values). These io_mem_* wrappers keep upstream's value convention
++ *	(byte-reversed for 2/4/8-byte accesses) for remaining callers
++ *	(the JIT glue in io.cc).
++ */
++static inline uint64 io_mem_swap(uint64 v, int size)
+ {
+-	if (gIOReadReplay) return IO_MEM_ACCESS_OK; // skip I/O writes from reference
+-	if (addr >= IO_GCARD_FRAMEBUFFER_PA_START && addr < IO_GCARD_FRAMEBUFFER_PA_END) {
+-		gcard_write(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_PCI_PA_START && addr < IO_PCI_PA_END) {
+-		pci_write(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_PIC_PA_START && addr < IO_PIC_PA_END) {
+-		pic_write(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_CUDA_PA_START && addr < IO_CUDA_PA_END) {
+-		cuda_write(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_NVRAM_PA_START && addr < IO_NVRAM_PA_END) {
+-		nvram_write(addr, data, size);
+-		return IO_MEM_ACCESS_OK;		
+-	}
+-	// PCI and ISA must be checked at last
+-	if (addr >= IO_PCI_DEVICE_PA_START && addr < IO_PCI_DEVICE_PA_END) {
+-		pci_write_device(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_ISA_PA_START && addr < IO_ISA_PA_END) {
+-		/*
+-		 * should raise exception here...
+-		 * but linux dont like this
+-		 */
+-		isa_write(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-		/*if (isa_write(addr, data, size)) {
+-			return IO_MEM_ACCESS_OK;
+-		} else {
+-			ppc_exception(PPC_EXC_MACHINE_CHECK);
+-			return IO_MEM_ACCESS_EXC;
+-		}*/
++	switch (size) {
++	case 2: return ppc_bswap_half((uint16)v);
++	case 4: return ppc_bswap_word((uint32)v);
++	case 8: return ppc_bswap_dword(v);
++	default: return v;
+ 	}
+-	IO_CORE_WARN("no one is responsible for address %08x (write: %08x from %08x)\n", addr, data, ppc_cpu_get_pc(0));
+-	SINGLESTEP("");
+-	ppc_machine_check_exception();	
+-	return IO_MEM_ACCESS_EXC;
+ }
+ 
+-
+-static inline int io_mem_read_impl(uint32 addr, uint32 &data, int size);
+-
+-static inline int io_mem_read(uint32 addr, uint32 &data, int size)
++static inline int io_mem_write(uint32 addr, uint32 data, int size)
+ {
+-	// In replay mode (reference interpreter), skip all I/O reads.
+-	// Return cached value if available, otherwise return 0.
+-	// The validation mismatch handler will resync from the JIT.
+-	if (gIOReadReplay && addr >= 0x80000000) {
+-		if (gIOReadCacheValid && gIOReadCacheAddr == addr) {
+-			data = gIOReadCacheData;
+-		} else {
+-			data = 0;
+-		}
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	int r = io_mem_read_impl(addr, data, size);
+-	if (r == IO_MEM_ACCESS_OK && !gIOReadReplay) {
+-		gIOReadCacheAddr = addr;
+-		gIOReadCacheData = data;
+-		gIOReadCacheValid = true;
+-	}
+-	return r;
++	return bus_write(addr, io_mem_swap(data, size), size);
+ }
+ 
+-static inline int io_mem_read_impl(uint32 addr, uint32 &data, int size)
++static inline int io_mem_read(uint32 addr, uint32 &data, int size)
+ {
+-	if (addr >= IO_GCARD_FRAMEBUFFER_PA_START && addr < IO_GCARD_FRAMEBUFFER_PA_END) {
+-		gcard_read(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_PCI_PA_START && addr < IO_PCI_PA_END) {
+-		pci_read(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_PIC_PA_START && addr < IO_PIC_PA_END) {
+-		pic_read(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_CUDA_PA_START && addr < IO_CUDA_PA_END) {
+-		cuda_read(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_NVRAM_PA_START && addr < IO_NVRAM_PA_END) {
+-		nvram_read(addr, data, size);
+-		return IO_MEM_ACCESS_OK;		
+-	}
+-	if (addr == 0xff000004) {
+-		// wtf?
+-		data = 1;
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	// PCI and ISA must be checked at last
+-	if (addr >= IO_PCI_DEVICE_PA_START && addr < IO_PCI_DEVICE_PA_END) {
+-		pci_read_device(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	if (addr >= IO_ISA_PA_START && addr < IO_ISA_PA_END) {		
+-		/*
+-		 * should raise exception here...
+-		 * but linux dont like this
+-		 */
+-		isa_read(addr, data, size);
+-		return IO_MEM_ACCESS_OK;
+-		/*if (isa_read(addr, data, size)) {
+-			return IO_MEM_ACCESS_OK;
+-		} else {
+-			ppc_exception(PPC_EXC_MACHINE_CHECK);
+-			return IO_MEM_ACCESS_EXC;
+-		}*/
+-	}
+-	IO_CORE_WARN("no one is responsible for address %08x (read from %08x)\n", addr, ppc_cpu_get_pc(0));
+-	SINGLESTEP("");
+-	ppc_machine_check_exception();
+-	return IO_MEM_ACCESS_EXC;
++	uint64 d;
++	int r = bus_read(addr, d, size);
++	data = (uint32)io_mem_swap(d, size);
++	return r;
+ }
+ 
+ static inline int io_mem_write64(uint32 addr, uint64 data)
+ {
+-	if ((addr >= IO_GCARD_FRAMEBUFFER_PA_START) && (addr < (IO_GCARD_FRAMEBUFFER_PA_END))) {
+-		gcard_write64(addr, data);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	IO_CORE_ERR("no one is responsible for address %08x (write64: %016q from %08x)\n", addr, &data, ppc_cpu_get_pc(0));
+-	return IO_MEM_ACCESS_FATAL;
++	return bus_write(addr, io_mem_swap(data, 8), 8);
+ }
+ 
+ static inline int io_mem_read64(uint32 addr, uint64 &data)
+ {
+-	if ((addr >= IO_GCARD_FRAMEBUFFER_PA_START) && (addr < (IO_GCARD_FRAMEBUFFER_PA_END))) {
+-		gcard_read64(addr, data);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	IO_CORE_ERR("no one is responsible for address %08x (read64 from %08x)\n", addr, ppc_cpu_get_pc(0));
+-	return IO_MEM_ACCESS_FATAL;
++	uint64 d;
++	int r = bus_read(addr, d, 8);
++	data = io_mem_swap(d, 8);
++	return r;
+ }
+ 
++/*
++ *	128-bit (AltiVec) accesses: the 750 has no AltiVec. Kept so the
++ *	generic core still links; split into two 64-bit bus accesses with
++ *	upstream's gcard semantics (h = first dword).
++ */
+ static inline int io_mem_write128(uint32 addr, uint128 *data)
+ {
+-	if ((addr >= IO_GCARD_FRAMEBUFFER_PA_START) && (addr < (IO_GCARD_FRAMEBUFFER_PA_END))) {
+-		gcard_write128(addr, data);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	IO_CORE_ERR("no one is responsible for address %08x (write128: %016q%016q from %08x)\n", addr, data->h, data->l, ppc_cpu_get_pc(0));
+-	return IO_MEM_ACCESS_FATAL;
++	int r = io_mem_write64(addr, data->h);
++	return r ? r : io_mem_write64(addr + 8, data->l);
+ }
+ 
+ static inline int io_mem_write128_native(uint32 addr, uint128 *data)
+ {
+-	if ((addr >= IO_GCARD_FRAMEBUFFER_PA_START) && (addr < (IO_GCARD_FRAMEBUFFER_PA_END))) {
+-		gcard_write128_native(addr, data);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	IO_CORE_ERR("no one is responsible for address %08x (write128: %016q%016q from %08x)\n", addr, data->h, data->l, ppc_cpu_get_pc(0));
+-	return IO_MEM_ACCESS_FATAL;
++	return io_mem_write128(addr, data);
+ }
+ 
+ static inline int io_mem_read128(uint32 addr, uint128 *data)
+ {
+-	if ((addr >= IO_GCARD_FRAMEBUFFER_PA_START) && (addr < (IO_GCARD_FRAMEBUFFER_PA_END))) {
+-		gcard_read128(addr, data);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	IO_CORE_ERR("no one is responsible for address %08x (read128 from %08x)\n", addr, ppc_cpu_get_pc(0));
+-	return IO_MEM_ACCESS_FATAL;
++	int r = io_mem_read64(addr, data->h);
++	return r ? r : io_mem_read64(addr + 8, data->l);
+ }
+ 
+ static inline int io_mem_read128_native(uint32 addr, uint128 *data)
+ {
+-	if ((addr >= IO_GCARD_FRAMEBUFFER_PA_START) && (addr < (IO_GCARD_FRAMEBUFFER_PA_END))) {
+-		gcard_read128_native(addr, data);
+-		return IO_MEM_ACCESS_OK;
+-	}
+-	IO_CORE_ERR("no one is responsible for address %08x (read128 from %08x)\n", addr, ppc_cpu_get_pc(0));
+-	return IO_MEM_ACCESS_FATAL;
++	return io_mem_read128(addr, data);
+ }
+ 
+ void io_init();
+diff --git a/src/io/pic/pic.cc b/src/io/pic/pic.cc
+index 680b269..6530cdd 100644
+--- a/src/io/pic/pic.cc
++++ b/src/io/pic/pic.cc
+@@ -26,6 +26,7 @@
+ #include "cpu/cpu.h"
+ #include "io/cuda/cuda.h"
+ #include "pic.h"
++#include "io/bus/bus.h"
+ #include "debug/tracers.h"
+ #include "system/systhread.h"
+ 
+@@ -41,9 +42,9 @@ static void pic_renew_interrupts()
+ {
+ 	if (((PIC_pending_low | PIC_pending_level) & PIC_enable_low) || (PIC_pending_high & PIC_enable_high)) {
+ //	if (PIC_pending_level & PIC_enable_low) {
+-		ppc_cpu_raise_ext_exception();	
++		bus_legacy_set_irq(true);	/* MacG3: IRQ line via BusBackend */	
+ 	} else {
+-		ppc_cpu_cancel_ext_exception();
++		bus_legacy_set_irq(false);
+ 	}
+ }
+ 
+@@ -181,7 +182,7 @@ void pic_raise_interrupt(int intr)
+ 	if ((mask & ibit) && 
+ 	    (level || !(pending & ibit))) {
+ 		IO_PIC_TRACE("*signal int: %d\n", intr);
+-		ppc_cpu_raise_ext_exception();
++		bus_legacy_set_irq(true);	/* MacG3: IRQ line via BusBackend */
+ 	} else {
+ 		IO_PIC_TRACE("/signal int: %d\n", intr);
+ 	}
+diff --git a/src/main.cc b/src/main.cc
+index 92424cf..d227033 100644
+--- a/src/main.cc
++++ b/src/main.cc
+@@ -31,6 +31,7 @@
+ //#include "cpu_generic/ppc_tools.h"
+ #include "debug/debugger.h"
+ #include "io/io.h"
++#include "io/bus/bus.h"
+ #include "io/graphic/gcard.h"
+ #include "io/ide/ide.h"
+ #include "io/ide/cd.h"
+@@ -380,6 +381,7 @@ int main(int argc, char *argv[])
+ 
+         prom_init_config();
+         io_init_config();
++        bus_init_config();
+         ppc_cpu_init_config();
+         debugger_init_config();
+ 
+@@ -419,6 +421,14 @@ int main(int argc, char *argv[])
+ 
+         headless = gConfig->getConfigInt("headless") != 0;
+ 
++        {
++            String backend;
++            gConfig->getConfigString("bus_backend", backend);
++            if (!bus_select(backend.contentChar())) {
++                exit(1);
++            }
++        }
++
+         ht_printf("This program is free software; you can redistribute it and/or modify\n"
+                   "it under the terms of the GNU General Public License version 2 as published by\n"
+                   "the Free Software Foundation.\n"
+@@ -546,8 +556,11 @@ int main(int argc, char *argv[])
+             memset(gFrameBuffer, 0, gm.width * gm.height * gm.bytesPerPixel);
+         }
+ 
+-        ht_printf("[DBG] io_init...\n");
+-        io_init();
++        ht_printf("[DBG] bus_init...\n");
++        if (!bus_init()) {
++            ht_printf("bus backend '%s' failed to initialize.\n", gBus->name);
++            exit(1);
++        }
+ 
+         if (!headless) {
+             gcard_init_host_modes();
+@@ -667,7 +680,7 @@ int main(int argc, char *argv[])
+             sys_join_thread(cpuThread);
+         }
+ 
+-        io_done();
++        bus_done();
+ 
+     } catch (const std::exception &e) {
+         ht_printf("main() caught exception: %s\n", e.what());
