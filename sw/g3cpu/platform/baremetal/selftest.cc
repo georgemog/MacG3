@@ -115,8 +115,10 @@ static void costs(uint32_t *res)
 	/* sync_icache correctness: write a function, sync, call it */
 	uint32_t *code = (uint32_t *)(uintptr_t)(G3_JIT_BASE + 0x10000);
 	for (int k = 1; k <= 3; k++) {
-		code[0] = 0xe3a00000 | k;	/* mov r0, #k */
-		code[1] = 0xe12fff1e;		/* bx lr */
+		/* BE8: instructions stay little-endian in memory while data
+		   is big-endian, so an emitter must store opcodes swapped */
+		code[0] = le32_swap(0xe3a00000 | k);	/* mov r0, #k */
+		code[1] = le32_swap(0xe12fff1e);	/* bx lr */
 		platform_sync_icache(code, 8);
 		uint32_t r = ((uint32_t (*)(void))code)();
 		if (r != (uint32_t)k) { fw_printf("T2.5 sync_icache: FAIL (got %u want %d)\n", r, k); res[3] = 0; return; }
