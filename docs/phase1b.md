@@ -1,7 +1,8 @@
 # Phase 1b: bare-metal g3cpu on core #1 — results
 
-Status: **exit criteria met on the hotplug development path** (2026-11-12); T1.5 (`maxcpus=1` product boot) still
-waits for the user's OK. Plan: `docs/phase1b_plan.md`.
+Status: **done** (2026-11-12): exit criteria met on the hotplug development path and again in the product
+configuration (T1.5, `maxcpus=1` via `MacG3.txt`). Not done: JTAG (T0.5), the full 8 h soak. Plan:
+`docs/phase1b_plan.md`.
 
 ## Summary
 
@@ -148,6 +149,35 @@ The MMU build reports SCTLR `0x00c5187d` (M, C, Z, I); BE8 builds `0x02c5…` (E
 le/fw_hello.bin`: 200/200 clean, 28.0/29.3/37.1 ms per load→start→stop cycle; 50/50 BE8; no new kernel messages,
 network and USB fine. `g3core info` read ACTLR on CPU0 = `0x4F`, as T0.2 predicted for core #1.
 
+## T1.5 — product path: `MacG3.txt` with `maxcpus=1` (user approved, 2026-11-12)
+
+Main_MiSTer (`menu.cpp` `MENU_CORE_FILE_SELECTED1/2`, `fpga_io.cpp` `fpga_load_rbf(name, cfg)`): when a core is
+**picked in the OSD** and `<core>.txt` sits next to the `.rbf`, Main writes `core="<rbf>"` plus the `.txt` lines as
+U-Boot environment at `0x1FFFF000` and warm-reboots; U-Boot loads the core and boots Linux with that environment.
+`load_core` through `/dev/MiSTer_cmd` passes no `.txt` and does not do this. Installed (modelled on BigMig's
+`.txt` on this board, minus its `sidecar=1`):
+
+```
+/media/fat/_Computer/MacG3.rbf   placeholder = copy of the NeXT core (DDR use only 0x1FF00000 and 0x30000000+)
+/media/fat/_Computer/MacG3.txt:
+v=loglevel=4 maxcpus=1
+scrtest=if test -e mmc 0:$mmc_boot /linux/u-boot.txt;then load mmc 0:$mmc_boot $loadaddr /linux/u-boot.txt;env import -t $loadaddr;setenv v $v maxcpus=1;fi
+```
+
+After the user picked Computer → MacG3: kernel command line `console=ttyS0,115200 loglevel=4 maxcpus=1 maxcpus=1
+loop.max_part=8 mem=511M memmap=513M$511M …` (both `v` and `scrtest` append it; harmless), `nproc` = 1,
+`cpu/online` = 0, `cpu/present` = 0-1, `cpu1/online` = 0, **MPUMODRST = 0x2 (core #1 held in reset since boot)**,
+CPU1STARTADDR = 0 (Linux never wrote it). Carve-out markers stable for 60 s. Then, with no hotplug:
+fw_hello LE and BE8 run; `g3core stress 50`: 50/50 clean (92.6 ms per cycle, now including the whole-L2 clean+invalidate
+before each release); `run-tests`: **11/11 LE, 11/11 BE8**; `test_bench` **7.54 MIPS LE, 7.79 MIPS BE8**, the same as on
+the hotplug path. No kernel messages besides the module's.
+
+**Undo** (corrects the plan's assumption that loading another core gives Linux both CPUs back; Main reboots only for
+a core that has its own `.txt`):
+- now, without a reboot: `echo 1 > /sys/devices/system/cpu/cpu1/online` (`maxcpus=` only limits boot-time onlining);
+- permanently: delete `/media/fat/_Computer/MacG3.txt` (and the placeholder `MacG3.rbf`); any reboot then boots
+  with both CPUs.
+
 ## M2 — runtime self-tests (`g3core selftest`)
 
 | Test | LE | BE8 |
@@ -256,8 +286,9 @@ The bare-metal gain comes from running alone on a core (no tick, IRQs or schedul
 
 ### Proposed plan deltas (`docs/phase1b_plan.md` / `PLAN.md`)
 
-1. T1.5 placeholder `MacG3.rbf`: **not** the Menu core (it zero-fills 0x24000000–0x3FFFFFFF). Use a minimal MacG3 test
-   core with no DDR traffic, or the Phase 3 core.
+1. T1.5 placeholder `MacG3.rbf`: **not** the Menu core (it zero-fills 0x24000000–0x3FFFFFFF). Used: a copy of the
+   NeXT core; later a minimal MacG3 test core or the Phase 3 core. The `.txt` takes effect only when the core is
+   picked in the OSD, and loading another core does not undo `maxcpus=1` (see T1.5).
 2. §1.3: an offlined cpu1 is not in reset on SoCFPGA (`socfpga_cpu_kill` is a no-op); the loader asserts it.
 3. §1.5 step 3: no CP15 errata bits on r3p0; ACTLR = 0x4F (SMP, FW, L1/L2 prefetch, full line of zeros).
 4. §1.5 step 6: core #1 maps only its carve-out and the MPCore private page (read-only). No H2F/LW-H2F windows until
@@ -297,5 +328,5 @@ insmod ./g3mem.ko
 ./g3core stop; rmmod g3mem; echo 1 > /sys/devices/system/cpu/cpu1/online
 ```
 
-Undo for T1.5 (when done): delete `/media/fat/_Computer/MacG3.txt` (or load any other core); the next core load boots
-Linux with both CPUs again.
+Product path: pick Computer → MacG3 in the OSD (reboots with `maxcpus=1`), then `insmod ./g3mem.ko` and the same
+`g3core` commands without the hotplug step. Undo: see T1.5.
