@@ -12,8 +12,9 @@ waits for the user's OK. Plan: `docs/phase1b_plan.md`.
 | Linux process (Phase 1, g3mem, CPU0) | 6.83 MIPS (151.7 s) |
 | 11 `test/` ELFs bare-metal | **11/11 LE, 11/11 BE8** |
 | Beige ROM `79D68D63` bare-metal, `null` backend | first 1000 MMIO accesses **byte-identical** to the Linux build, LE and BE8 |
-| Core #1 release / stop | 0.2–1.8 ms to RUNNING, ~3–10 ms to STOPPED; 200/200 LE + 50/50 BE8 start/stop cycles clean |
+| Core #1 release / stop | 0.2–1.8 ms to RUNNING, ~3–10 ms to STOPPED; 200/200 LE + 50/50 BE8 fw_hello cycles and 200/200 full-firmware cycles clean |
 | Runtime self-tests (M2) | all pass, LE and BE8 (numbers below) |
+| Soak | 25/25 `test_bench` runs exact over ~1 h (LE/BE8 alternating) |
 | PearPC patches | 0012–0017; Linux 11/11 after each. No BE8 patch needed (plan's 0019) |
 | Open decision 4 (BE8 vs LE) | **BE8 for the product firmware**, LE for the Linux dev build, one emitter macro (below) |
 | Open decision 5 (bare-metal vs Linux process) | **Bare-metal core #1 confirmed** as the product configuration |
@@ -208,10 +209,12 @@ cover it.
 1000 lines and are byte-identical (`cmp`), for LE and BE8. The trace covers the Grackle/Heathrow set-up and runs into
 the CUDA handshake loop (`R1 pa=f3016000 data=ff pc=fff052f0`), 16 distinct accesses, as in `docs/phase1.md` §4b.
 
-**T6.2 soak (partial):** `soak.sh` on the board alternates LE/BE8 `test_bench` for 25 runs (~1 h, NeXT core
-loaded, Linux idle on CPU0). First 5 runs (11:45–11:57): all exact (1,036,179,152 instructions), LE 7.54 MIPS, BE8
-7.79 MIPS, no kernel messages. Full result in `/media/fat/macg3/p1b/soak.log` on the board; the plan's 8 h soak and
-the 200× start/stop with the full firmware are still to do.
+**T6.2 soak:** `soak.sh` on the board alternated LE/BE8 `test_bench` for 25 runs, 11:45–12:42 (~1 h, NeXT core
+loaded, Linux idle on CPU0): **25/25 exact** (1,036,179,152 instructions each), every LE run 7.54 MIPS, every BE8 run
+7.79 MIPS (run-to-run spread < 0.03 s in ~135 s), no kernel messages. The plan's full 8 h was not run (shortened; the
+script takes the run count as argument). Start/stop with the full firmware (`tests/stress_full.sh`): 200 cycles of
+load image → start → `test_bench` running ~0.5 s with dirty caches → STOP, LE/BE8 alternating, 12:56–13:00:
+**200/200 clean** (RUNNING then STOPPED, never a forced reset), no kernel messages.
 
 **T6.3 comparison** (`test_bench.elf`, 1,036,179,152 instructions):
 
