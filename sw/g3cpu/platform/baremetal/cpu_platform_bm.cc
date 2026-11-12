@@ -87,6 +87,8 @@ void cpu_platform_poll(uint32 ops)
 {
 	/* every 65536 guest instructions (~10 ms at 6.8 MIPS) */
 	fw_heartbeat();
+	mb_write(G3MB_INSTR_LO, (uint32_t)gCpuOps);	/* live progress for 'g3core status' */
+	mb_write(G3MB_INSTR_HI, (uint32_t)(gCpuOps >> 32));
 	uint32_t db = fw_doorbell();
 	if (db == G3DB_NONE) return;
 	switch (db) {

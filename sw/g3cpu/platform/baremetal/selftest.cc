@@ -131,7 +131,7 @@ static uint32_t sum1m(uint32_t pa)
 {
 	const uint32_t *p = (const uint32_t *)(uintptr_t)pa;
 	uint32_t s = 0;
-	for (uint32_t i = 0; i < (1u << 20) / 4; i++) s = s * 31 + p[i];
+	for (uint32_t i = 0; i < (1u << 20) / 4; i++) s = s * 31 + le32_swap(p[i]);	/* shared data is LE */
 	return s;
 }
 
@@ -179,7 +179,7 @@ extern "C" void fw_main(void)
 		case G3DB_TEST_FILL: {
 			uint32_t *p = (uint32_t *)(uintptr_t)mb_read(G3MB_CFG_TEST_ARG);
 			uint32_t seed = mb_read(RES(9));
-			for (uint32_t i = 0; i < (1u << 20) / 4; i++) p[i] = seed + i * 2654435761u;
+			for (uint32_t i = 0; i < (1u << 20) / 4; i++) p[i] = le32_swap(seed + i * 2654435761u);
 			break;
 		}
 		default:

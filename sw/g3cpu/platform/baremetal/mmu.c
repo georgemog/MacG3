@@ -41,11 +41,22 @@ void mmu_enable(void)
 	map(l1, G3_FW_BASE, G3_MBOX_BASE - G3_FW_BASE, MEM_WBWA);
 	map(l1, G3_MBOX_BASE & 0xFFF00000u, 0x100000, MEM_NC);
 	map(l1, G3_RAM_BASE, G3_RAM_SIZE_MAX, MEM_WBWA | SEC_XN);
-	/* FPGA bridges (Phase 3), HPS peripherals, MPCore private + PL310 */
-	map(l1, G3_H2F_BASE, G3_H2F_SIZE, MEM_SO);
-	map(l1, G3_DEV_LWH2F_BASE, 0x100000, MEM_DEV);
-	map(l1, 0xFFC00000u, 0x200000, MEM_DEV);		/* UARTs, rstmgr, sysmgr */
-	map(l1, 0xFFF00000u, 0x100000, MEM_DEV);		/* SCU/GIC/timers, PL310 */
+	/*
+	 * Devices: only the MPCore private page 0xFFFEC000 (SCU, GIC CPU
+	 * interface, global timer, private timer/watchdog), privileged
+	 * read-only, through a 4 KB-page table. Core #1 only reads the global
+	 * timer (plan section 1.6); everything Linux owns - reset and system
+	 * manager, UARTs, PL310, GIC distributor - stays unmapped so a wild
+	 * core #1 cannot reset or reconfigure the board. FPGA bridges come in
+	 * Phase 3.
+	 */
+	uint32_t *l2 = (uint32_t *)(G3_PT_BASE + 0x4000);	/* 1 KB aligned */
+	for (int i = 0; i < 256; i++) l2[i] = 0;
+	l2[(A9_PERIPH_BASE >> 12) & 0xff] = (A9_PERIPH_BASE & 0xFFFFF000u) |
+		(1u << 9) | (1u << 4) |		/* AP2:AP = 101: privileged read-only */
+		(1u << 2) |			/* B, TEX 000: shareable device */
+		0x2 | 0x1;			/* small page, XN */
+	l1[A9_PERIPH_BASE >> 20] = (uint32_t)l2 | 0x1;		/* page table, domain 0 */
 
 	dsb();
 	uint32_t zero = 0;

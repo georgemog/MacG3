@@ -12,6 +12,8 @@
 #define MACG3_BAREMETAL_MAILBOX_H
 
 #define G3MB_MAGIC		0x424D3347u	/* bytes 'G','3','M','B' */
+/* firmware image header word 1 (data: byte-swapped when read from a BE8 image) */
+#define G3FW_MAGIC		0x57463347u	/* bytes 'G','3','F','W' on LE */
 #define G3MB_VERSION		1u
 
 /* header */

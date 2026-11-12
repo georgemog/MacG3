@@ -36,6 +36,7 @@
 #include <linux/mutex.h>
 #include <linux/ktime.h>
 #include <linux/slab.h>
+#include <linux/swab.h>
 #include <asm/cacheflush.h>
 #include <asm/outercache.h>
 
@@ -169,10 +170,36 @@ static int do_start(struct g3core_start *s)
 	}
 	if (!s->timeout_ms)
 		s->timeout_ms = 100;
+	{	/* image header: word 1 = G3FW_MAGIC (either byte order); core #1
+		   runs with its MMU off at first and could write anywhere */
+		u32 *hdr = memremap(s->entry, 16, MEMREMAP_WB);
+		u32 m;
+
+		if (!hdr)
+			return -ENOMEM;
+		m = hdr[1];
+		memunmap(hdr);
+		if (m != G3FW_MAGIC && swab32(m) != G3FW_MAGIC) {
+			pr_err("g3core: no firmware image at %#x (word 1 = %#x)\n", s->entry, m);
+			return -ENOEXEC;
+		}
+	}
 
 	/* 1. hold core #1 */
 	if (!cpu1_in_reset())
 		cpu1_hold();
+
+	/*
+	 * 2b. Clean + invalidate the L2 over the firmware's whole working
+	 * area (text, page tables, stacks, heap, JIT, ROM, control/boot
+	 * state). A previous run left dirty lines there in the shared PL310;
+	 * the new run writes .bss and its stack with caches off (straight to
+	 * DDR) and would read those stale lines once it turns its caches on.
+	 * Core #1 is in reset, so this cannot race with it. (A range larger
+	 * than the L2 becomes a clean+invalidate by way inside Linux's
+	 * l2c310 driver, which handles the PL310 errata.)
+	 */
+	outer_flush_range(G3_FW_BASE, G3_MBOX_BASE & 0xFFF00000u);
 
 	/* 3. trampoline at PA 0 */
 	memcpy(pa0_saved, pa0, sizeof(pa0_saved));

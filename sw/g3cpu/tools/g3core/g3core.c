@@ -217,7 +217,8 @@ static void load_guest_image(struct runopts *o, uint32_t ram_size)
 	if (len < 64 || h[0] != 0x49473347u || h[1] != 1) die("%s: not a guest image", o->image);
 	uint32_t nw = h[2], np = h[3];
 	if (64 + 4 * (size_t)nw + (size_t)np * 4100 != len || nw * 4 > G3_BOOTSTATE_SIZE || h[4] > ram_size)
-		die("%s: bad sizes", o->image);
+		die("%s: bad sizes (file %zu, %u state words, %u pages, image RAM %u MB, run RAM %u MB)",
+		    o->image, len, nw, np, h[4] >> 20, ram_size >> 20);
 	/* clear guest RAM first (the PROM ran on zeroed memory) */
 	static uint8_t zero[1 << 20];
 	for (uint32_t a = 0; a < ram_size; a += sizeof zero) load(zero, sizeof zero, G3_RAM_BASE + a);
@@ -238,6 +239,14 @@ static int run(struct runopts *o)
 {
 	FILE *out = o->logf ? o->logf : stdout;
 	uint32_t ram_size = o->ram_size ? o->ram_size : G3_RAM_SIZE_DEFAULT;
+	if (o->image && !o->ram_size) {
+		/* a guest image records the RAM size it was captured with */
+		FILE *f = fopen(o->image, "rb");
+		uint32_t h[5];
+		if (f && fread(h, 4, 5, f) == 5 && h[0] == 0x49473347u && h[4] && h[4] <= G3_RAM_SIZE_MAX)
+			ram_size = h[4];
+		if (f) fclose(f);
+	}
 	struct g3core_info info;
 	if (ioctl(fd, G3CORE_IOC_INFO, &info)) die("info: %s", strerror(errno));
 	if (info.cpu1_online) die("cpu1 is online: echo 0 > /sys/devices/system/cpu/cpu1/online");

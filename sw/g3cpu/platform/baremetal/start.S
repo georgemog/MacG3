@@ -31,6 +31,11 @@
 	.section .text.start, "ax"
 	.global _start
 _start:
+	b	entry			@ word 0: branch over the image header
+	.word	G3FW_MAGIC		@ word 1: checked by the loader before release
+	.word	__fw_end - _start	@ word 2: image size (incl. .bss)
+	.word	0
+entry:
 #ifdef __ARMEB__
 	setend	be			@ data accesses big-endian from here on
 #endif
