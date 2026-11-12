@@ -92,3 +92,25 @@ headers). Checked: LE and BE8 (`-mbig-endian`, link `-Wl,--be8`; ELF flags `0x58
 `0x24000000`, and BE8 instruction words stay little-endian in the image. libgcc exists only little-endian, so the
 firmware carries its own small AEABI runtime (division and 64-bit helpers) and uses it in **both** byte orders, so
 the LE/BE8 comparison is like for like.
+
+## Finding: the Menu core zero-fills the carve-out (2026-11-12)
+
+Two whole-board hangs (no kernel oops) and test_bench runs whose carve-out read back all zeros led to this check:
+with **core #1 held in reset**, marker words written with `devmem` across 0x24000000–0x37FFFFFF were zeroed within
+20–150 s, sweeping, while Main's framebuffer area (0x23xxxxxx) kept its contents. The loaded FPGA core was the MiSTer
+**Menu core**. Its RTL (`Menu_MiSTer` `menu.sv` + `rtl/ddram.sv`) runs a background clear engine on the
+FPGA-to-SDRAM port: a byte-wise **zero fill of ARM PA 0x24000000–0x3FFFFFFF**, repeating forever, paused only in
+framebuffer mode (`ddr_pause = FB | fb_own`). It erases the firmware, its page tables and the guest RAM underneath
+a running core #1, which then executes garbage. Every DDR-using core owns some of 0x20000000–0x3FFFFFFF; the NeXT
+core used during Phase 1 only touches 0x1FF00000 (enet bridge) and 0x30000000+ (VRAM), which is why g3mem at
+0x28000000 worked then.
+
+Consequences:
+- **Development:** core #1 work needs an FPGA core that leaves 0x24000000–0x2FFFFFFF alone (NeXT core, or a
+  MacG3 test core), never the Menu core.
+- **Product / T1.5:** the placeholder `MacG3.rbf` must **not** be the Menu core renamed (as the plan suggested).
+  The MacG3 core itself owns the FPGA and its DDR use, so the conflict disappears with the real core.
+- Safety fixes made in response (commit d1766f4): the loader cleans+invalidates the PL310 over the firmware working
+  area before each release; core #1 maps only the MPCore private page (read-only) besides its carve-out, so a wild
+  core #1 can no longer touch the reset/system managers, PL310, UARTs or the FPGA bridge windows; the loader only
+  releases into an image with the `G3FW` header.
