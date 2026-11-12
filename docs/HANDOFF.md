@@ -51,11 +51,47 @@ patch). **Next free: 0018.** The JIT series starts at 0100 (`patches/jit/`).
 | 5 Rage Pro | not started; **method revised** | Software model first (`sim/ragepro/`), RTL checked against it; 5a = registers/display/2D (v1), 5b = 3D (post-v1). Model can start alongside Phase 2 |
 | 3–8 | not started | |
 
-Git: `main` is **4 commits ahead of `origin/main`** (Phase 1b plan, handoff, Rage Pro plan, this update), not
-pushed — the user pushes from their terminal. Phase 1b is 11 commits on `refs/heads/claude/phase1b-baremetal-ebf146`
-(worktree `.claude/worktrees/phase1b-baremetal-ebf146`), **not merged into `main`**; merge only on the user's word.
-It also carries small `PLAN.md` edits (Phase 1b result line) and 8 proposed deltas to `docs/phase1b_plan.md`
-listed at the end of `docs/phase1b.md`.
+Git (checked 2026-11-12): remote is the private repo `https://github.com/georgemog/MacG3`. `main` is **4 commits
+ahead of `origin/main`** (Phase 1b plan, handoff, Rage Pro plan, handoff update) plus this edit, not pushed — the
+user pushes from their terminal. Phase 1b is **13 commits** on `refs/heads/claude/phase1b-baremetal-ebf146`
+(worktree `.claude/worktrees/phase1b-baremetal-ebf146`, forked from `6131b49`), already pushed to
+`origin/claude/phase1b-baremetal-ebf146`, **not merged into `main`**; merge only on the user's word.
+It also carries small `PLAN.md` edits (Phase 1b result line), its own rewrite of this file (**conflicts with
+`main`'s copy on merge**: keep `main`'s and carry over anything newer from the branch), and 8 proposed deltas to
+`docs/phase1b_plan.md` listed at the end of `docs/phase1b.md`.
+
+### Phase 0 carry-overs (still open)
+
+From `docs/baseline.md` "Not measured / follow-ups"; none blocks Phase 2 or J1.
+
+- **H2F / LW-H2F AXI read and write latency: not measured.** Stock MiSTer `sys/` leaves both bridges unused, so it
+  needs a test core (Template_MiSTer + an `hps2fpga_light_weight` register file). The only proxy so far is HPS L4
+  register reads: 186 ns (fpgamgr GPI) and 342 ns (rstmgr). Measure it in Phase 2/3, when the first MacG3 core
+  has the bridge; the JIT MMIO path (J4) and the IRQ-word design depend on the number.
+- **ACP / F2H DMA throughput: deferred to Phase 3**, with the DBDMA RTL.
+- **`perf` on the MiSTer:** the kernel has HW perf events but there is no `perf` binary. Cross-build it before J5 tuning.
+- **J5 target** from Phase 0: >= 60 MIPS on `test_bench.elf`, stretch 100; J2 gate >= 25 MIPS (already in `PLAN.md`).
+  The basis was the Linux 6.83 MIPS; bare-metal starts at 7.5-7.8, so the targets are conservative there.
+- Phase 0 tools: `sw/g3cpu/bench/hpsbench.c` (memory/register latency; read-only on device registers) and
+  `jitbench.c` (`__clear_cache`, call/return, dispatcher, LDR+REV, VFP, RWX mmap). Both are built with the Linaro
+  6.5 cross compiler (`-mfpu=vfpv3`, since GCC 6.5 rejects `vfpv3-d32`) and run pinned with `taskset -c 0`.
+
+### Phase 1 details worth knowing
+
+- Interpreter config: `timebase=host` (TB = A9 global timer / 12, DEC as a deadline checked every 256 instr)
+  is the default in the `rom` flavour, `timebase=icount` (TB = instr/10) in `testelf`. Both give the same
+  `test_bench` speed (6.88 icount / 6.85 host MIPS). `mttbl`/`mttbu` implemented (patch 0011).
+- ROM window sized to the image, up to 8 MB, ending at `0xFFFFFFFF` (patch 0010): the 4 MB Beige ROM maps at
+  `0xFFC00000`, reset vector at image offset `0x300100`.
+- On the `null` backend the Beige ROM ends spinning at `pc 0xfff042b8` after the AWACS codec write — expected;
+  this is where Phase 2's RTL takes over. Full trace and access list in `docs/phase1.md` §4/§4b.
+- `bus_trace=N`: negative values are rejected, use a large N to log everything. Don't write big traces to
+  `/media/fat` (exFAT mounted `sync`, throttles the emulator); pipe through `awk` instead.
+- Phase 1 board files: `/media/fat/macg3/p1/` (`ppc-testelf`, `ppc-rom`, `ppc-rom2`, `ppc-*-0011`, `beige.rom`,
+  `tb.rom`, `tbtest.sh`, logs). Timebase test: `sw/g3cpu/tools/mk_tb_rom.py` + `sw/g3cpu/tests/tbtest.sh`
+  (4 × 1 s TB intervals = 4.02 s wall, 3 DEC IRQs ~1 s apart).
+- Loose ends (not blocking): HID1 PLL default still models 3×; Rage Pro PCI device ID still to be read from the
+  ROM's device tree (ROM names both `ATY,mach64_3DUPro` and `ATY,mach64_3DU`) — Phase 5a's first task.
 
 ## 4. Decisions already made (do not reopen)
 
@@ -159,5 +195,9 @@ Phase 1b session: [phase-1b](#local_2d3ec583-c959-42c6-ba36-8bbd86492178) (idle;
 - The desktop app's PreToolUse hook was timing out on 2026-11-11/12 ("PreToolUse hook did not respond before
   its timeout"), which blocked starting sessions and the task-list/wrap-up tools. If it recurs, restart the app
   or check the configured hooks.
-- `gh` was not authenticated inside the app; push from the user's terminal.
+- `gh` was not authenticated inside the app (keychain not readable, SSH key not on GitHub); `git fetch`/`push`
+  fail here with "could not read Username". Push from the user's terminal, or `gh auth login -h github.com
+  --insecure-storage` in the app.
 - The context7 MCP server failed to connect (keychain credential read failure).
+- The Linux build box (`192.168.1.65`) reported **4 cores / 3.9 GB RAM** during Phase 0, not the 6 cores / 7 GB in
+  the user's global CLAUDE.md. Don't run a g3cpu `make -j` while a Quartus fit is running there.
