@@ -54,7 +54,7 @@ series at **0100** (`sw/g3cpu/patches/jit/`).
 | 2 Co-sim + chipset RTL | not started | Order of blocks taken from the Phase 1 ROM trace (PLAN.md Phase 2) |
 | 3–8 | not started | |
 
-Git: Phase 1b is on branch **`claude/phase1b-baremetal-ebf146`** (13 commits on top of `origin/main`, including the
+Git: Phase 1b is on branch **`claude/phase1b-baremetal-ebf146`** (all commits on top of `origin/main`, including the
 two earlier docs commits `c6a3326`, `6131b49`). **Not pushed and not merged**: pushing from the app failed (keychain
 `-25308`, invalid `gh` token, SSH key not accepted). The user pushes from their terminal:
 `git push -u origin claude/phase1b-baremetal-ebf146`, then merges or opens a PR.
