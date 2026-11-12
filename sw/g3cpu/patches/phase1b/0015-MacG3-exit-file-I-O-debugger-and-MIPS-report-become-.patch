@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Thu, 12 Nov 2026 09:19:28 +0000
-Subject: [PATCH 15/16] MacG3: exit, file I/O, debugger and MIPS report become
+Subject: [PATCH 15/17] MacG3: exit, file I/O, debugger and MIPS report become
  platform hooks
 
 Phase 1b (docs/phase1b_plan.md T3.4). The generic core no longer calls

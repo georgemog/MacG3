@@ -192,6 +192,7 @@ struct runopts {
 	int timebase, wait, quiet;
 	uint32_t pvr, bus_trace, ram_size, hid1;
 	double timeout;
+	FILE *logf;		/* log ring output (default stdout) */
 };
 
 static void cfg_set(struct runopts *o, uint32_t off, uint32_t val)
@@ -203,36 +204,39 @@ static void cfg_set(struct runopts *o, uint32_t off, uint32_t val)
 }
 
 /*
- * Guest image (tools/mk_guest_image.py): header of 16 LE words
- *   'G3GI', version, ram_offset_of_data, data_len, entry_pc, entry_msr,
- *   entry_sdr1, entry_sp, r3, r4, r5, ram_size_min, 0...
- * followed by data_len bytes placed at guest PA ram_offset_of_data.
+ * Guest image (tools/mk_guest_image.sh, patch 0017), little-endian words:
+ *   header[16]: 'G3GI', version 1, state words, page count, ram size, 0...
+ *   state words (cpu/cpu_state_image.h) -> G3_BOOTSTATE_BASE
+ *   per page: guest PA, 4096 bytes -> guest RAM
  */
 static void load_guest_image(struct runopts *o, uint32_t ram_size)
 {
 	size_t len;
 	uint8_t *buf = read_file(o->image, &len);
 	uint32_t *h = (uint32_t *)buf;
-	if (len < 64 || h[0] != 0x49473347u) die("%s: not a guest image", o->image);
-	uint32_t off = h[2], dlen = h[3];
-	if (64 + (size_t)dlen > len || off + dlen > ram_size) die("%s: bad sizes", o->image);
-	/* clear guest RAM first (the HLE PROM ran on zeroed memory) */
+	if (len < 64 || h[0] != 0x49473347u || h[1] != 1) die("%s: not a guest image", o->image);
+	uint32_t nw = h[2], np = h[3];
+	if (64 + 4 * (size_t)nw + (size_t)np * 4100 != len || nw * 4 > G3_BOOTSTATE_SIZE || h[4] > ram_size)
+		die("%s: bad sizes", o->image);
+	/* clear guest RAM first (the PROM ran on zeroed memory) */
 	static uint8_t zero[1 << 20];
 	for (uint32_t a = 0; a < ram_size; a += sizeof zero) load(zero, sizeof zero, G3_RAM_BASE + a);
-	load(buf + 64, dlen, G3_RAM_BASE + off);
-	W(G3MB_CFG_ENTRY_PC, h[4]);
-	W(G3MB_CFG_ENTRY_MSR, h[5]);
-	W(G3MB_CFG_ENTRY_SDR1, h[6]);
-	W(G3MB_CFG_ENTRY_SP, h[7]);
-	W(G3MB_CFG_ENTRY_R3, h[8]);
-	W(G3MB_CFG_ENTRY_R4, h[9]);
-	W(G3MB_CFG_ENTRY_R5, h[10]);
+	load(buf + 64, 4 * nw, G3_BOOTSTATE_BASE);
+	const uint8_t *p = buf + 64 + 4 * nw;
+	for (uint32_t i = 0; i < np; i++, p += 4100) {
+		uint32_t pa;
+		memcpy(&pa, p, 4);
+		if (pa >= ram_size) die("%s: page %#x outside RAM", o->image, pa);
+		load(p + 4, 4096, G3_RAM_BASE + pa);
+	}
+	W(G3MB_CFG_BOOTSTATE, G3_BOOTSTATE_BASE);
 	free(buf);
 }
 
 /* returns the guest exit code (with --wait), else 0 */
 static int run(struct runopts *o)
 {
+	FILE *out = o->logf ? o->logf : stdout;
 	uint32_t ram_size = o->ram_size ? o->ram_size : G3_RAM_SIZE_DEFAULT;
 	struct g3core_info info;
 	if (ioctl(fd, G3CORE_IOC_INFO, &info)) die("info: %s", strerror(errno));
@@ -250,17 +254,26 @@ static int run(struct runopts *o)
 	W(G3MB_CFG_PVR, o->pvr);
 	W(G3MB_CFG_HID1, o->hid1);
 	W(G3MB_CFG_BUS_TRACE, o->bus_trace);
-	W(G3MB_CFG_BUS_BACKEND, G3BUS_NULL);
+	W(G3MB_CFG_BUS_BACKEND, o->flavour == G3FL_TESTELF ? G3BUS_TESTMEM : G3BUS_NULL);
 
 	load_file(o->fw, G3_FW_BASE);
 	for (int i = 0; i < o->nloads; i++) load_file(o->loads[i].path, o->loads[i].pa);
 	if (o->rom) {
 		size_t len;
 		void *buf = read_file(o->rom, &len);
-		if (len > G3_ROM_SIZE || (len & 0xfff)) die("%s: ROM size", o->rom);
-		load(buf, len, G3_ROM_BASE);
+		if (!len || len > G3_ROM_SIZE || (len & 0xfff)) die("%s: ROM size", o->rom);
+		/* as the Linux loader: window = size rounded up to 1 MB, image at
+		   its top (ends at guest 0xffffffff), padding 0xff */
+		uint32_t win = (len + 0xfffff) & ~0xfffffu;
+		if (win > len) {
+			void *pad = malloc(win - len);
+			memset(pad, 0xff, win - len);
+			load(pad, win - len, G3_ROM_BASE);
+			free(pad);
+		}
+		load(buf, len, G3_ROM_BASE + win - len);
 		W(G3MB_CFG_ROM_BASE, G3_ROM_BASE);
-		W(G3MB_CFG_ROM_SIZE, len);
+		W(G3MB_CFG_ROM_SIZE, win);
 		free(buf);
 	}
 	if (o->image) load_guest_image(o, ram_size);
@@ -270,7 +283,7 @@ static int run(struct runopts *o)
 
 	struct g3core_start s = { .entry = G3_FW_BASE, .timeout_ms = 200 };
 	if (ioctl(fd, G3CORE_IOC_START, &s)) {
-		log_drain(stdout);
+		log_drain(out);
 		die("start: %s (state %s after %u us)", strerror(errno), state_name(s.state), s.elapsed_us);
 	}
 	if (!o->quiet) printf("started: state %s after %u us\n", state_name(s.state), s.elapsed_us);
@@ -279,20 +292,149 @@ static int run(struct runopts *o)
 	double t0 = now_s(), lim = o->timeout > 0 ? o->timeout : 600;
 	uint32_t st;
 	for (;;) {
-		log_drain(stdout);
+		log_drain(out);
 		st = R(G3MB_STATE);
 		if (st == G3ST_EXITED || st == G3ST_FAULT || st == G3ST_STOPPED) break;
 		if (now_s() - t0 > lim) { fprintf(stderr, "g3core: timeout\n"); break; }
 		usleep(20000);
 	}
-	log_drain(stdout);
+	log_drain(out);
 	int code = (int)R(G3MB_EXIT_CODE);
 	if (st == G3ST_EXITED && R(G3MB_MIPS_X100))
-		printf("[g3core] exit %d, %.2f MIPS\n", code, R(G3MB_MIPS_X100) / 100.0);
+		fprintf(out, "[g3core] exit %d, %.2f MIPS\n", code, R(G3MB_MIPS_X100) / 100.0);
 	if (st == G3ST_FAULT) { cmd_status(); code = 128; }
 	if (st != G3ST_EXITED && st != G3ST_FAULT) code = 124;
 	stop(o->quiet);
 	return code;
+}
+
+static int doorbell_wait(uint32_t cmd, double timeout)
+{
+	uint32_t seq = R(G3MB_DOORBELL_SEQ) + 1;
+	W(G3MB_DOORBELL, cmd);
+	W(G3MB_DOORBELL_SEQ, seq);
+	double t0 = now_s();
+	while (R(G3MB_ACK_SEQ) != seq)
+		if (now_s() - t0 > timeout) return -1;
+	return 0;
+}
+
+/* M2 self-tests (T2.1-T2.5), see platform/baremetal/selftest.cc */
+static int cmd_selftest(const char *fw)
+{
+	int bad = 0;
+	struct runopts o = { 0 };
+	o.fw = fw;
+	o.flavour = G3FL_SELFTEST;
+	cfg_set(&o, G3MB_CFG_TEST, 1);
+	run(&o);
+	double t0 = now_s();
+	while (R(G3MB_TEST_RESULT + 4 * 7) == 0 && R(G3MB_STATE) == G3ST_RUNNING && now_s() - t0 < 20) {
+		log_drain(stdout);
+		usleep(10000);
+	}
+	usleep(100000);
+	log_drain(stdout);
+	if (R(G3MB_STATE) != G3ST_RUNNING) { cmd_status(); stop(0); return 1; }
+	if (R(G3MB_TEST_RESULT + 4 * 6) != 1 || R(G3MB_TEST_RESULT + 4 * 7) != 1) bad++;
+
+	/* T2.2(a) coherency, no cache maintenance anywhere: CPU0 writes 1 MB
+	   through a cacheable mapping, core #1 checksums it; core #1 fills
+	   1 MB, CPU0 reads it back through the cacheable mapping */
+	const uint32_t pa = G3_RAM_BASE + (48u << 20);
+	uint32_t *m = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, pa - G3_CARVE_BASE);
+	if (m == MAP_FAILED) die("mmap test area: %s", strerror(errno));
+	for (int round = 0; round < 8; round++) {
+		uint32_t seed = 0x1234567u * (round + 1), s = 0;
+		for (uint32_t i = 0; i < (1u << 20) / 4; i++) m[i] = seed ^ (i * 40503u);
+		for (uint32_t i = 0; i < (1u << 20) / 4; i++) s = s * 31 + m[i];
+		W(G3MB_CFG_TEST_ARG, pa);
+		if (doorbell_wait(G3DB_TEST_SUM, 2) || R(G3MB_TEST_RESULT + 4 * 8) != s) {
+			printf("T2.2a round %d: CPU0->core1 checksum MISMATCH (%08x vs %08x)\n", round,
+			       R(G3MB_TEST_RESULT + 4 * 8), s);
+			bad++;
+		}
+		W(G3MB_TEST_RESULT + 4 * 9, seed);
+		if (doorbell_wait(G3DB_TEST_FILL, 2)) { bad++; continue; }
+		uint32_t errs = 0;
+		for (uint32_t i = 0; i < (1u << 20) / 4; i++) errs += m[i] != seed + i * 2654435761u;
+		if (errs) { printf("T2.2a round %d: core1->CPU0 %u words wrong\n", round, errs); bad++; }
+	}
+	printf("T2.2a coherency (8 x 1 MB each way, no flushes): %s\n", bad ? "FAIL" : "PASS");
+	munmap(m, 1 << 20);
+
+	/* T2.2(b) mailbox round trip */
+	const int N = 2000;
+	double best = 1e9, sum = 0;
+	for (int i = 0; i < N; i++) {
+		double a = now_s();
+		if (doorbell_wait(G3DB_TEST_PING, 1)) { bad++; break; }
+		double d = now_s() - a;
+		sum += d; if (d < best) best = d;
+	}
+	printf("T2.2b mailbox round trip: avg %.2f us, min %.2f us (%d pings)\n", sum / N * 1e6, best * 1e6, N);
+	stop(0);
+
+	/* T2.2(c) / T2.3 faults */
+	static const struct { uint32_t test, type; const char *what; } ft[] = {
+		{ 2, G3FAULT_DABT, "data abort (Linux RAM 0x00100000)" },
+		{ 3, G3FAULT_UNDEF, "undefined instruction" },
+		{ 4, G3FAULT_PABT, "prefetch abort (0x10000000)" },
+	};
+	for (int k = 0; k < 3; k++) {
+		struct runopts f = { 0 };
+		f.fw = fw;
+		f.flavour = G3FL_SELFTEST;
+		f.quiet = 1;
+		cfg_set(&f, G3MB_CFG_TEST, ft[k].test);
+		run(&f);
+		double t1 = now_s();
+		while (R(G3MB_STATE) != G3ST_FAULT && now_s() - t1 < 2) usleep(1000);
+		log_drain(stdout);
+		uint32_t type = R(G3MB_FAULT_TYPE);
+		int ok = R(G3MB_STATE) == G3ST_FAULT && type == ft[k].type;
+		if (ft[k].type == G3FAULT_DABT) ok = ok && R(G3MB_FAULT_DFAR) == 0x00100000;
+		if (ft[k].type == G3FAULT_PABT) ok = ok && R(G3MB_FAULT_IFAR) == 0x10000000;
+		printf("T2.3 %-36s: type %u dfsr %08x dfar %08x ifsr %08x ifar %08x pc %08x -> %s\n", ft[k].what,
+		       type, R(G3MB_FAULT_DFSR), R(G3MB_FAULT_DFAR), R(G3MB_FAULT_IFSR), R(G3MB_FAULT_IFAR),
+		       R(G3MB_FAULT_R + 60), ok ? "PASS" : "FAIL");
+		bad += !ok;
+		stop(1);
+	}
+	printf("selftest: %s\n", bad ? "FAIL" : "PASS");
+	return bad ? 1 : 0;
+}
+
+/* T4.3: all guest images in a directory, expected exit 0 */
+static int cmd_run_tests(const char *fw, const char *dir, const char *only)
+{
+	static const char *tests[] = { "test_loop", "test_alu", "test_mem", "test_dsi", "test_branch_loop",
+		"test_fpu_exc", "test_fpu_arith", "test_altivec", "test_crlogical", "test_defflags",
+		"test_mid_block" };
+	int pass = 0, fail = 0;
+	for (unsigned k = 0; k < sizeof tests / sizeof tests[0]; k++) {
+		if (only && strcmp(only, tests[k])) continue;
+		char img[512], logname[600];
+		snprintf(img, sizeof img, "%s/%s.g3gi", dir, tests[k]);
+		snprintf(logname, sizeof logname, "%s/%s.log", dir, tests[k]);
+		struct runopts o = { 0 };
+		o.fw = fw;
+		o.flavour = G3FL_TESTELF;
+		o.image = img;
+		o.wait = 1;
+		o.quiet = 1;
+		o.timeout = 60;
+		o.pvr = 0x000c0201;
+		o.hid1 = 0x80000000;
+		o.logf = fopen(logname, "w");
+		if (!o.logf) die("%s: %s", logname, strerror(errno));
+		int code = run(&o);
+		fclose(o.logf);
+		printf("%-24s %s (exit %d)\n", tests[k], code == 0 ? "PASS" : "FAIL", code);
+		if (code == 0) pass++; else fail++;
+	}
+	printf("\n=== bare-metal results: %d passed, %d failed ===\n", pass, fail);
+	return fail ? 1 : 0;
 }
 
 static uint32_t num(const char *s)
@@ -374,6 +516,10 @@ int main(int argc, char **argv)
 		o.hid1 = 0x80000000;
 		parse_run(argc - 2, argv + 2, &o);
 		return run(&o);
+	} else if (!strcmp(c, "selftest") && argc > 2) {
+		return cmd_selftest(argv[2]);
+	} else if (!strcmp(c, "run-tests") && argc > 3) {
+		return cmd_run_tests(argv[2], argv[3], argc > 4 ? argv[4] : NULL);
 	} else if (!strcmp(c, "stress") && argc > 3) {
 		int n = num(argv[2]), bad = 0;
 		double tmin = 1e9, tmax = 0, tsum = 0;

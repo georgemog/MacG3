@@ -1,0 +1,143 @@
+/*
+ * MacG3 Phase 1b: CPU platform hooks (cpu/cpu_platform.h) for the
+ * bare-metal firmware on core #1: mailbox config, log ring, doorbell,
+ * global timer. Single core, IRQs masked, so cpu_lock is a barrier.
+ */
+#include "fw.h"
+#include "system/types.h"
+#include "cpu/cpu.h"
+#include "cpu/cpu_platform.h"
+#include "cpu/cpu_generic/ppc_cpu.h"
+
+static uint64_t gRunStart;
+
+bool cpu_platform_load_config(CpuConfig &c)
+{
+	c.pvr = mb_read(G3MB_CFG_PVR);
+	c.hid1 = mb_read(G3MB_CFG_HID1);
+	c.timebase_host = mb_read(G3MB_CFG_TIMEBASE) == 1;
+	return true;
+}
+
+void cpu_vlog(int level, const char *fmt, va_list ap) { fw_vprintf(fmt, ap); }
+
+void cpu_log(int level, const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	fw_vprintf(fmt, ap);
+	va_end(ap);
+}
+
+void cpu_lock() { __asm__ volatile("" ::: "memory"); }
+void cpu_unlock() { __asm__ volatile("" ::: "memory"); }
+
+void guest_snapshot()
+{
+	mb_write(G3MB_GUEST_PC, gCPU.pc);
+	mb_write(G3MB_GUEST_MSR, gCPU.msr);
+	for (int i = 0; i < 32; i++) mb_write(G3MB_GUEST_GPR + 4 * i, gCPU.gpr[i]);
+	mb_write(G3MB_GUEST_LR, gCPU.lr);
+	mb_write(G3MB_GUEST_CTR, gCPU.ctr);
+	mb_write(G3MB_GUEST_CR, gCPU.cr);
+	mb_write(G3MB_GUEST_XER, gCPU.xer);
+	mb_write(G3MB_GUEST_SRR0, gCPU.srr[0]);
+	mb_write(G3MB_GUEST_SRR1, gCPU.srr[1]);
+	mb_write(G3MB_GUEST_DAR, gCPU.dar);
+	mb_write(G3MB_GUEST_DSISR, gCPU.dsisr);
+}
+
+static void write_results(int code)
+{
+	uint64_t el = gt_read() - gRunStart;
+	uint64_t ins = gCpuOps;
+	mb_write(G3MB_EXIT_CODE, (uint32_t)code);
+	mb_write(G3MB_INSTR_LO, (uint32_t)ins);
+	mb_write(G3MB_INSTR_HI, (uint32_t)(ins >> 32));
+	mb_write(G3MB_ELAPSED_LO, (uint32_t)el);
+	mb_write(G3MB_ELAPSED_HI, (uint32_t)(el >> 32));
+	/* MIPS*100 = ins / (el / 200e6) / 1e6 * 100 = ins * 20000 / el */
+	uint32_t mips100 = el ? (uint32_t)(ins * 20000 / el) : 0;
+	mb_write(G3MB_MIPS_X100, mips100);
+	uint32_t ms = (uint32_t)(el / (A9_GT_HZ / 1000));
+	fw_printf("[MacG3] %llu guest instructions in %u.%03u s = %u.%02u MIPS\n",
+		  (unsigned long long)ins, ms / 1000, ms % 1000, mips100 / 100, mips100 % 100);
+	guest_snapshot();
+}
+
+/* EXITED/FAULT: keep the core alive until the loader's STOP */
+static void park(uint32_t state) __attribute__((noreturn));
+static void park(uint32_t state)
+{
+	dsb();
+	mb_write(G3MB_STATE, state);
+	for (;;) {
+		uint32_t db = fw_doorbell();
+		if (db == G3DB_STOP) fw_stop(state);
+		if (db != G3DB_NONE) fw_doorbell_ack();
+		fw_heartbeat();
+		gt_delay_us(1000);
+	}
+}
+
+void cpu_platform_run_begin() { gRunStart = gt_read(); }
+void cpu_platform_run_end() {}
+
+void cpu_platform_poll(uint32 ops)
+{
+	/* every 65536 guest instructions (~10 ms at 6.8 MIPS) */
+	fw_heartbeat();
+	uint32_t db = fw_doorbell();
+	if (db == G3DB_NONE) return;
+	switch (db) {
+	case G3DB_STOP:
+		write_results(-1);
+		fw_printf("[MacG3] STOP at pc=%08x\n", gCPU.pc);
+		fw_stop(G3ST_STOPPED);
+	case G3DB_DUMP_STATE:
+		guest_snapshot();
+		fw_doorbell_ack();
+		break;
+	case G3DB_PAUSE:
+		fw_doorbell_ack();
+		mb_write(G3MB_STATE, G3ST_PAUSED);
+		guest_snapshot();
+		for (;;) {
+			uint32_t d = fw_doorbell();
+			if (d == G3DB_RESUME) { fw_doorbell_ack(); break; }
+			if (d == G3DB_STOP) fw_stop(G3ST_STOPPED);
+			if (d != G3DB_NONE) fw_doorbell_ack();
+			gt_delay_us(1000);
+		}
+		mb_write(G3MB_STATE, G3ST_RUNNING);
+		break;
+	default:
+		fw_doorbell_ack();
+		break;
+	}
+}
+
+void cpu_platform_trace_tick() {}
+
+void cpu_platform_debug_enter()
+{
+	guest_snapshot();
+	fw_panic("guest singlestep/breakpoint at pc=%08x", gCPU.pc);
+}
+
+void cpu_platform_console_write(const char *s, uint32 len) { fw_log_write(s, len); }
+
+void cpu_platform_exit(int code)
+{
+	write_results(code);
+	park(G3ST_EXITED);
+}
+
+void cpu_platform_crash(int code)
+{
+	write_results(code);
+	mb_write(G3MB_FAULT_TYPE, G3FAULT_PANIC);
+	park(G3ST_FAULT);
+}
+
+void cpu_platform_abort(int code) { cpu_platform_crash(code); }

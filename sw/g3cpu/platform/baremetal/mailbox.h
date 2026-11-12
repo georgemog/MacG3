@@ -54,6 +54,7 @@
 #define G3MB_CFG_ENTRY_R5	0x084
 #define G3MB_CFG_TEST		0x088	/* firmware self-test selector (M2), 0 = none */
 #define G3MB_CFG_TEST_ARG	0x08C
+#define G3MB_CFG_BOOTSTATE	0x090	/* PA of guest start state words, 0 = use ENTRY_* */
 #define G3MB_CFG_END		0x100
 
 /* guest state snapshot (DUMP_STATE, exit, fault) */
@@ -109,6 +110,10 @@
 #define G3DB_RESUME		3
 #define G3DB_RESET_GUEST	4
 #define G3DB_DUMP_STATE		5
+/* self-test firmware only (M2) */
+#define G3DB_TEST_SUM		16	/* checksum 1 MB at TEST_ARG -> TEST_RESULT[8] */
+#define G3DB_TEST_FILL		17	/* fill 1 MB at TEST_ARG with pattern seed TEST_RESULT[9] */
+#define G3DB_TEST_PING		18	/* acknowledge only (round-trip latency) */
 
 /* flavour */
 #define G3FL_HELLO		0

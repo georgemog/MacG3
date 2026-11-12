@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Thu, 12 Nov 2026 09:21:27 +0000
-Subject: [PATCH 16/16] MacG3: decouple the generic CPU core from PearPC's
+Subject: [PATCH 16/17] MacG3: decouple the generic CPU core from PearPC's
  hosted headers
 
 Phase 1b (docs/phase1b_plan.md T3.5). The core (cpu/cpu_generic, except

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Thu, 12 Nov 2026 09:16:59 +0000
-Subject: [PATCH 13/16] MacG3: cpu_log() replaces ht_printf/fprintf in the
+Subject: [PATCH 13/17] MacG3: cpu_log() replaces ht_printf/fprintf in the
  generic CPU core
 
 Phase 1b (docs/phase1b_plan.md T3.2). New logging hook in
