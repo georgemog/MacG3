@@ -208,7 +208,10 @@ cover it.
 1000 lines and are byte-identical (`cmp`), for LE and BE8. The trace covers the Grackle/Heathrow set-up and runs into
 the CUDA handshake loop (`R1 pa=f3016000 data=ff pc=fff052f0`), 16 distinct accesses, as in `docs/phase1.md` §4b.
 
-**T6.2:** see "Soak" below.
+**T6.2 soak (partial):** `soak.sh` on the board alternates LE/BE8 `test_bench` for 25 runs (~1 h, NeXT core
+loaded, Linux idle on CPU0). First 5 runs (11:45–11:57): all exact (1,036,179,152 instructions), LE 7.54 MIPS, BE8
+7.79 MIPS, no kernel messages. Full result in `/media/fat/macg3/p1b/soak.log` on the board; the plan's 8 h soak and
+the 200× start/stop with the full firmware are still to do.
 
 **T6.3 comparison** (`test_bench.elf`, 1,036,179,152 instructions):
 
