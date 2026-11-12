@@ -1,0 +1,281 @@
+/*
+ * MacG3 — ATI 3D Rage Pro software model
+ * sim/ragepro/ragepro.h
+ *
+ * C++ model of the ATI 3D Rage Pro (mach64 GT family) as found on the
+ * Beige Power Mac G3 (Gossamer) motherboard.
+ *
+ * PCI identity: vendor 0x1002 (ATI), device 0x4749 (GI = Rage Pro BGA PCI33),
+ * ASIC revision 0x5C (UMC R3B/D/P-A4).  Chip ID chosen from known Gossamer
+ * hardware; first ROM-trace run should verify via ATY,mach64_3DUPro FCode.
+ *
+ * Memory map (Mach64 GT linear aperture, BAR0 = 16 MB):
+ *   [0x000000, 0x7FFBFF]  little-endian framebuffer (LE aperture)
+ *   [0x7FFC00, 0x7FFFFF]  LE register window (1 KB alias to reg[0..0x3FC])
+ *   [0x800000, 0xFFFBFF]  big-endian framebuffer (BE aperture)
+ *   [0xFFFC00, 0xFFFFFF]  BE register window (same 1 KB, PPC native byte order)
+ * BAR2 = 4 KB register block (full 2 KB register space + padding).
+ *
+ * 3D engine (Phase 5b, post-v1): absent/idle — returns 0 on reads.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 as
+ * published by the Free Software Foundation.
+ */
+#pragma once
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+/* ---- PCI identity ---- */
+#define RAGEPRO_PCI_VENDOR      0x1002u         /* ATI Technologies */
+#define RAGEPRO_PCI_DEVICE      0x4749u         /* 3D Rage Pro, BGA, PCI33 */
+#define RAGEPRO_PCI_REVISION    0x5Cu           /* UMC R3B/D/P-A4 */
+#define RAGEPRO_PCI_CLASS       0x030000u       /* VGA-compatible controller */
+/* PCI device slot on Gossamer bus 0 — verify from ROM device tree */
+#define RAGEPRO_PCI_DEV         17u
+
+/* ---- Memory sizes ---- */
+#define RAGEPRO_VRAM_SIZE       (6u * 1024u * 1024u)
+#define RAGEPRO_BAR0_SIZE       (16u * 1024u * 1024u)   /* LE+BE aperture */
+#define RAGEPRO_BAR0_HALF       (8u  * 1024u * 1024u)   /* each aperture half */
+#define RAGEPRO_BAR0_REG_OFF    0x7FFC00u               /* reg window in each half */
+#define RAGEPRO_BAR1_SIZE       256u                     /* I/O, 256 bytes */
+#define RAGEPRO_BAR2_SIZE       (4u * 1024u)            /* register MMIO */
+
+/* ---- Register file ---- */
+/* 2 KB = 512 dwords, covering byte offsets 0x000-0x7FC.             */
+/* Indexed as reg[(byte_offset >> 2)] = reg[dword_index].            */
+#define RAGEPRO_REG_DWORDS      512u
+#define RAGEPRO_REG_SIZE        (RAGEPRO_REG_DWORDS * 4u)  /* 2 KB */
+
+/* ---- Register byte offsets (from mach64.h / ATI Rage Pro docs) ---- */
+/* Accelerator CRTC */
+#define R_CRTC_H_TOTAL_DISP     0x0000
+#define R_CRTC_H_SYNC_STRT_WID  0x0004
+#define R_CRTC_V_TOTAL_DISP     0x0008
+#define R_CRTC_V_SYNC_STRT_WID  0x000C
+#define R_CRTC_VLINE_CRNT       0x0010
+#define R_CRTC_OFF_PITCH        0x0014
+#define R_CRTC_INT_CNTL         0x0018
+#define R_CRTC_GEN_CNTL         0x001C
+/* Scratch / clock */
+#define R_DSP_CONFIG            0x0020
+#define R_SCRATCH_REG0          0x0080
+#define R_SCRATCH_REG1          0x0084
+#define R_SCRATCH_REG2          0x0088
+#define R_SCRATCH_REG3          0x008C
+#define R_CLOCK_CNTL            0x0090  /* PLL indirect: addr at byte+1, data at byte+2 */
+/* Config */
+#define R_BUS_CNTL              0x00A0
+#define R_MEM_CNTL              0x00B0
+/* DAC */
+#define R_DAC_REGS              0x00C0  /* 4 bytes: W_INDEX, DATA, MASK, R_INDEX */
+#define R_DAC_W_INDEX           0x00C0
+#define R_DAC_DATA              0x00C1
+#define R_DAC_MASK              0x00C2
+#define R_DAC_R_INDEX           0x00C3
+#define R_DAC_CNTL              0x00C4
+/* Test/debug */
+#define R_GEN_TEST_CNTL         0x00D0
+#define R_CNFG_CNTL             0x00DC
+#define R_CNFG_CHIP_ID          0x00E0
+#define R_CNFG_STAT0            0x00E4
+/* 2D engine — destination */
+#define R_DST_OFF_PITCH         0x0100
+#define R_DST_X                 0x0104
+#define R_DST_Y                 0x0108
+#define R_DST_Y_X               0x010C
+#define R_DST_WIDTH             0x0110
+#define R_DST_HEIGHT            0x0114
+#define R_DST_HEIGHT_WIDTH      0x0118  /* write triggers engine */
+#define R_DST_X_WIDTH           0x011C  /* write triggers engine */
+#define R_DST_BRES_LNTH         0x0120
+#define R_DST_BRES_ERR          0x0124
+#define R_DST_BRES_INC          0x0128
+#define R_DST_BRES_DEC          0x012C
+#define R_DST_CNTL              0x0130
+/* 2D engine — source */
+#define R_SRC_OFF_PITCH         0x0180
+#define R_SRC_X                 0x0184
+#define R_SRC_Y                 0x0188
+#define R_SRC_Y_X               0x018C
+#define R_SRC_WIDTH1            0x0190
+#define R_SRC_HEIGHT1           0x0194
+#define R_SRC_HEIGHT1_WIDTH1    0x0198
+#define R_SRC_X_START           0x019C
+#define R_SRC_Y_START           0x01A0
+#define R_SRC_Y_X_START         0x01A4
+#define R_SRC_CNTL              0x01B4
+/* Host data */
+#define R_HOST_DATA0            0x0200
+#define R_HOST_DATAF            0x023C
+#define R_HOST_CNTL             0x0240
+/* Pattern */
+#define R_PAT_REG0              0x0280
+#define R_PAT_REG1              0x0284
+#define R_PAT_CNTL              0x0288
+/* Scissors */
+#define R_SC_LEFT               0x02A0
+#define R_SC_RIGHT              0x02A4
+#define R_SC_LEFT_RIGHT         0x02A8
+#define R_SC_TOP                0x02AC
+#define R_SC_BOTTOM             0x02B0
+#define R_SC_TOP_BOTTOM         0x02B4
+/* Data path */
+#define R_DP_BKGD_CLR           0x02C0
+#define R_DP_FRGD_CLR           0x02C4
+#define R_DP_WRITE_MASK         0x02C8
+#define R_DP_PIX_WIDTH          0x02D0
+#define R_DP_MIX                0x02D4
+#define R_DP_SRC                0x02D8
+#define R_DP_FRGD_CLR_MIX       0x02DC
+#define R_DP_FRGD_BKGD_CLR     0x02E0
+#define R_DST_X_Y               0x02E8  /* write triggers engine */
+#define R_DST_WIDTH_HEIGHT      0x02EC  /* write triggers engine */
+#define R_DP_SET_GUI_ENGINE2    0x02F8
+#define R_DP_SET_GUI_ENGINE     0x02FC  /* write triggers engine */
+/* Color compare */
+#define R_CLR_CMP_CLR           0x0300
+#define R_CLR_CMP_MASK          0x0304
+#define R_CLR_CMP_CNTL          0x0308
+/* FIFO / status */
+#define R_FIFO_STAT             0x0310
+#define R_GUI_TRAJ_CNTL         0x0330
+#define R_GUI_STAT              0x0338
+/* Hardware cursor */
+#define R_CUR_CLR0              0x0060
+#define R_CUR_CLR1              0x0064
+#define R_CUR_OFFSET            0x0068
+#define R_CUR_HORZ_VERT_POSN    0x006C
+#define R_CUR_HORZ_VERT_OFF     0x0070
+
+/* ---- CRTC_GEN_CNTL bits ---- */
+#define CRTC_PIX_WIDTH_MASK     0x00000700u
+#define CRTC_PIX_WIDTH_8BPP     0x00000200u
+#define CRTC_PIX_WIDTH_15BPP    0x00000300u
+#define CRTC_PIX_WIDTH_16BPP    0x00000400u
+#define CRTC_PIX_WIDTH_24BPP    0x00000500u
+#define CRTC_PIX_WIDTH_32BPP    0x00000600u
+#define CRTC_EN                 0x02000000u
+
+/* ---- CNFG_CHIP_ID value ---- */
+#define RAGEPRO_CHIP_ID         ((uint32_t)(RAGEPRO_PCI_REVISION) << 24 | \
+                                 (uint32_t)(RAGEPRO_PCI_DEVICE))
+
+/* ---- CNFG_STAT0: memory type for GT/Rage Pro class (CFG_MEM_TYPE_xT) ---- */
+/* SGRAM = 5 per mach64.h memory type table */
+#define RAGEPRO_CNFG_STAT0      0x00000005u     /* SGRAM, PCI bus */
+
+/* ---- MEM_CNTL: 6 MB memory size ---- */
+#define RAGEPRO_MEM_CNTL_INIT   0x00000004u     /* MEM_SIZE_6M = 4 */
+
+/* ---- DP_SRC source selectors (bits[10:8] = frgd, bits[2:0] = bkgd) ---- */
+#define DP_SRC_BKGD_CLR         0u
+#define DP_SRC_FRGD_CLR         1u
+#define DP_SRC_HOST             2u
+#define DP_SRC_BLIT             3u
+#define DP_SRC_PAT              4u
+#define DP_FRGD_SRC(v)          (((v) >> 8) & 0x7u)
+#define DP_BKGD_SRC(v)          ((v) & 0x7u)
+
+/* ---- FIFO_STAT / GUI_STAT ---- */
+#define RAGEPRO_FIFO_FREE_128   0x0000FFFFu
+#define RAGEPRO_GUI_IDLE        0x00000000u
+
+#define PCI_CFG_SIZE            256u
+
+
+class RagePro {
+public:
+    RagePro();
+    ~RagePro();
+
+    /* One-time init. If vram_buf is NULL, allocate internally. */
+    bool init(uint8_t *vram_buf = nullptr, uint32_t vram_sz = RAGEPRO_VRAM_SIZE);
+
+    /* ---- PCI config space ---- */
+    uint32_t pci_read(uint8_t reg, int size) const;
+    void     pci_write(uint8_t reg, uint32_t data, int size);
+
+    /* ---- MMIO access ---- */
+    /* offset = byte offset from the base of BAR0 (LE aperture if !be) or BAR2.
+     * be=true: PPC big-endian byte order (BE aperture / BAR2 / normal PPC access).
+     * be=false: little-endian byte order (LE aperture — host data blits etc.). */
+    uint32_t mmio_read(uint32_t offset, int size, bool be = true);
+    void     mmio_write(uint32_t offset, uint32_t data, int size, bool be = true);
+
+    /* Direct register access by byte offset (host byte order) */
+    uint32_t reg_read(uint32_t off) const;
+    void     reg_write(uint32_t off, uint32_t val);
+
+    /* ---- VRAM ---- */
+    uint8_t  *vram()      const { return m_vram; }
+    uint32_t  vram_size() const { return m_vram_sz; }
+
+    /* Framebuffer dump */
+    bool dump_ppm(const char *path) const;
+    bool dump_raw(const char *path) const;
+
+    /* Current display parameters (decoded from CRTC registers) */
+    uint32_t disp_width()  const;
+    uint32_t disp_height() const;
+    uint32_t disp_bpp()    const;
+
+    /* BAR base addresses (set by ROM via PCI config writes) */
+    uint32_t bar0_base() const;
+    uint32_t bar1_base() const;
+    uint32_t bar2_base() const;
+
+private:
+    uint8_t  m_pci_cfg[PCI_CFG_SIZE];
+    uint32_t m_reg[RAGEPRO_REG_DWORDS];
+
+    uint8_t  m_pll[64];
+    uint8_t  m_pll_addr;
+
+    uint8_t  m_dac_rgb[256][3];
+    uint8_t  m_dac_w_idx;
+    uint8_t  m_dac_r_idx;
+    uint8_t  m_dac_component;
+
+    uint8_t  *m_vram;
+    uint32_t  m_vram_sz;
+    bool      m_vram_owned;
+
+    struct Engine2D {
+        bool    hd_active;
+        uint32_t hd_buf[1024];
+        int      hd_count;
+        int      hd_needed;
+        int32_t  dst_x, dst_y, dst_w, dst_h;
+        int32_t  src_x, src_y;
+        uint32_t dp_src, dp_mix, dp_pix_width;
+        uint32_t dp_frgd_clr, dp_bkgd_clr;
+        uint32_t sc_left, sc_right, sc_top, sc_bottom;
+        uint32_t dst_pitch, dst_offset;
+        uint32_t src_pitch, src_offset;
+    } m_eng;
+
+    void pci_init();
+    void reg_init();
+    void engine_init();
+
+    void on_reg_write(uint32_t off, uint32_t val);
+    void engine_trigger(uint32_t w, uint32_t h);
+    void engine_do_fill();
+    void engine_do_blit();
+    void engine_do_hostdata_word(uint32_t word);
+    void engine_flush_hostdata();
+
+    bool     clip_ok(int32_t x, int32_t y) const;
+    void     vram_put_pixel(int32_t x, int32_t y, uint32_t color, uint32_t bpp);
+    uint32_t vram_get_pixel(int32_t x, int32_t y, uint32_t bpp) const;
+    static uint32_t apply_rop(uint32_t mix, uint32_t src, uint32_t dst);
+
+    static uint32_t bswap32(uint32_t v) {
+        return ((v & 0xFF) << 24) | (((v >> 8) & 0xFF) << 16) |
+               (((v >> 16) & 0xFF) << 8) | (v >> 24);
+    }
+};
