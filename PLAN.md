@@ -8,6 +8,8 @@ is real hardware in the Cyclone V fabric. The Mac runs Apple's own ROM; no high-
 Reviewed: `github.com/sebastianbiallas/pearpc` @ `2e27a1f` (Jul 2026, PearPC 0.6pre, ~33 kLoC of CPU + device code
 plus ~19 kLoC aarch64 JIT).
 
+**Picking this up in a new session:** start with `docs/HANDOFF.md` (status, rules, ready-to-start briefs).
+
 ---
 
 ## 1. What PearPC gives us (and what it doesn't)
