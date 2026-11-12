@@ -27,6 +27,11 @@ for p in "$HERE"/patches/phase0/*.patch "$HERE"/patches/phase1/*.patch; do
 	echo "applying $(basename "$p")"
 	patch -p1 -s --no-backup-if-mismatch < "$p"
 done
+for p in "$HERE"/patches/jit/*.patch; do
+	[ -e "$p" ] || continue
+	echo "applying $(basename "$p")"
+	patch -p1 -s --no-backup-if-mismatch < "$p"
+done
 
 ./autogen.sh >/dev/null 2>&1 || autoreconf -fi
 if [ "${HOST:-}" = native ]; then
