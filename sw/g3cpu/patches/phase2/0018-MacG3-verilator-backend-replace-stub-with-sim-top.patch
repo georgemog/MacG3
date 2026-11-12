@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000018 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 12 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0018] MacG3: verilator backend -- replace stub with sim_top
+
+Replace the Phase 2 stub in bus_verilator.cc with real calls to the
+Verilated macg3_top model via sim_top.h (built by sim/Makefile in the
+MacG3 repo).
+
+sim_top_read/write step the Verilated model synchronously; sim_top_poll_irq
+advances the model by POLL_CLOCKS bus clocks and returns the IRQ state.
+NVRAM load/save is wired to the "bus_nvram_file" config key.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
+---
+ src/io/bus/bus_verilator.cc | 108 ++++++++++++++++++++++++++----------
+ 1 file changed, 79 insertions(+), 29 deletions(-)
+
+diff --git a/src/io/bus/bus_verilator.cc b/src/io/bus/bus_verilator.cc
+index c4e5053..2b8f1a2 100644
+--- a/src/io/bus/bus_verilator.cc
++++ b/src/io/bus/bus_verilator.cc
+@@ -1,46 +1,105 @@
+ /*
+- *	PearPC / MacG3
+- *	bus_verilator.cc - BusBackend over a Verilated FPGA top (STUB).
++ * PearPC / MacG3
++ * bus_verilator.cc - BusBackend over a Verilated FPGA top.
+  *
+- *	Phase 2 plan (sim/ in the MacG3 repo):
+- *	  - The Verilated model of the FPGA top (AXI-slave bus bridge,
+- *	    Grackle, Paddington, Cuda/VIA, CMD646, Rage 128, IRQ mirror) is
+- *	    linked into this process. No threads: the model is stepped from
+- *	    read()/write()/poll_irq(), so runs are deterministic.
+- *	  - alloc_ram(): plain host memory; the model's DMA masters (the ACP
+- *	    port in hardware) read/write it through a DPI callback that
+- *	    indexes ram_ptr directly - same big-endian contents as on the
+- *	    board.
+- *	  - read()/write(): drive one AXI read/write on the bridge slave port
+- *	    with byte strobes for the PPC byte lanes, clock the model until
+- *	    RVALID/BVALID, return BUS_OK; on SLVERR/DECERR raise a guest
+- *	    machine check (if HID0[EMCP]/MSR[ME] say so) and return BUS_EXC.
+- *	  - write_burst(): AXI INCR burst (posted).
+- *	  - poll_irq(): advance the model by the number of bus clocks that
+- *	    correspond to the CPU time since the last call (timebase delta x
+- *	    bus/TB ratio), then return the IRQ mirror word the model writes
+- *	    into ram (irq_word points there).
+- *	  - ROM: rom_file loaded into host memory (bus_rom_load_file); the
+- *	    model's Grackle ROM decode reads the same buffer.
++ * The Verilated model of the FPGA top (macg3_top) is linked into this
++ * process via sim_top.cpp / sim_top.h (in sim/ of the MacG3 repo).
++ * No threads: the model is stepped synchronously from read()/write()/
++ * poll_irq().
+  *
+- *	Until then every access fails loudly, so nothing silently runs
+- *	against a missing model.
++ * Build: sim/Makefile runs verilator on rtl/macg3_top.v, compiles the
++ * Verilated sources, and produces sim/obj_dir/Vmacg3_top__ALL.a plus
++ * headers.  Link flags are passed via VERILATOR_LDADD / VERILATOR_CPPFLAGS
++ * in the g3cpu build (see sw/g3cpu/build_x86.sh).
+  *
+- *	This program is free software; you can redistribute it and/or modify
+- *	it under the terms of the GNU General Public License version 2 as
+- *	published by the Free Software Foundation.
++ * NVRAM: if bus_nvram_file is set in the config the NVRAM is loaded at
++ * init and saved at done.  Generate nvram_ab_false.bin to boot with
++ * auto-boot?=false.
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 as
++ * published by the Free Software Foundation.
+  */
+
+ #include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ #include "system/types.h"
++#include "configparser.h"
+ #include "bus.h"
++#include "sim_top.h"
+
+ static volatile uint32 gVerilatorIrq = 0;
+
+ static int verilator_read(uint32 pa, uint64 &data, int size)
+ {
+-	fprintf(stderr, "[MacG3] verilator backend: read%d %08x: not implemented (Phase 2)\n", size, pa);
+-	data = 0;
+-	return BUS_FATAL;
++	uint64_t v = 0;
++	int rc = sim_top_read(pa, &v, size);
++	data = (uint64)v;
++	return rc;
+ }
+
+ static int verilator_write(uint32 pa, uint64 data, int size)
+ {
+-	fprintf(stderr, "[MacG3] verilator backend: write%d %08x: not implemented (Phase 2)\n", size, pa);
+-	return BUS_FATAL;
++	return sim_top_write(pa, (uint64_t)data, size);
+ }
+
+ static int verilator_write_burst(uint32 pa, const byte *src, uint32 len)
+ {
+-	return verilator_write(pa, 0, 4);
++	/* Serialise as word writes (model handles alignment) */
++	uint32 off;
++	for (off = 0; off < len; off += 4) {
++		uint32 wlen = (len - off >= 4) ? 4 : (len - off);
++		uint32 wdata = 0;
++		memcpy(&wdata, src + off, wlen);
++		verilator_write(pa + off, wdata, wlen);
++	}
++	return BUS_OK;
+ }
+
+ static uint32 verilator_poll_irq()
+ {
+-	return gVerilatorIrq;
++	uint32 irq = sim_top_poll_irq();
++	gVerilatorIrq = irq;
++	return irq;
+ }
+
+ static byte *verilator_alloc_ram(uint32 size, uint64 &ram_pa)
+ {
+-	fprintf(stderr, "[MacG3] verilator backend is a stub (Phase 2)\n");
+-	return NULL;
++	String s;
++	gConfig->getConfigString("bus_ram", s);
++	return bus_ram_alloc(s.contentChar(), size, ram_pa);
+ }
+
+ static bool verilator_init()
+ {
+-	fprintf(stderr, "[MacG3] verilator backend is a stub (Phase 2)\n");
+-	return false;
++	if (sim_top_init() != 0) {
++		fprintf(stderr, "[MacG3] sim_top_init failed\n");
++		return false;
++	}
++	if (gBusRomFile[0] && !bus_rom_load_file(gBusRomFile, gBus)) return false;
++
++	String nvram_file;
++	gConfig->getConfigString("bus_nvram_file", nvram_file);
++	if (nvram_file.contentChar()[0]) {
++		if (sim_top_nvram_load(nvram_file.contentChar()) != 0)
++			fprintf(stderr, "[MacG3] NVRAM load failed: %s\n",
++				nvram_file.contentChar());
++	}
++	return true;
+ }
+
+ static void verilator_done()
+ {
++	String nvram_file;
++	gConfig->getConfigString("bus_nvram_file", nvram_file);
++	if (nvram_file.contentChar()[0])
++		sim_top_nvram_save(nvram_file.contentChar());
++
++	sim_top_done();
+ }
+
+ BusBackend gBusVerilator = {
+--
+2.39.5 (Apple Git-154)
