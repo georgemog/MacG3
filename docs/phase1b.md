@@ -1,7 +1,23 @@
 # Phase 1b: bare-metal g3cpu on core #1 — results
 
-Status: **in progress** (started 2026-11-12). Plan: `docs/phase1b_plan.md`. This page collects facts,
-measurements, decisions and reproduce steps as the milestones complete.
+Status: **exit criteria met on the hotplug development path** (2026-11-12); T1.5 (`maxcpus=1` product boot) still
+waits for the user's OK. Plan: `docs/phase1b_plan.md`.
+
+## Summary
+
+| Item | Result |
+|---|---|
+| `test_bench.elf` bare-metal on core #1, **LE** | **7.52 / 7.54 / 7.54 MIPS** (137.3 s), exact instruction count 1,036,179,152 |
+| `test_bench.elf` bare-metal on core #1, **BE8** | **7.79 / 7.79 / 7.79 MIPS** (132.9 s), same count |
+| Linux process (Phase 1, g3mem, CPU0) | 6.83 MIPS (151.7 s) |
+| 11 `test/` ELFs bare-metal | **11/11 LE, 11/11 BE8** |
+| Beige ROM `79D68D63` bare-metal, `null` backend | first 1000 MMIO accesses **byte-identical** to the Linux build, LE and BE8 |
+| Core #1 release / stop | 0.2–1.8 ms to RUNNING, ~3–10 ms to STOPPED; 200/200 LE + 50/50 BE8 start/stop cycles clean |
+| Runtime self-tests (M2) | all pass, LE and BE8 (numbers below) |
+| PearPC patches | 0012–0017; Linux 11/11 after each. No BE8 patch needed (plan's 0019) |
+| Open decision 4 (BE8 vs LE) | **BE8 for the product firmware**, LE for the Linux dev build, one emitter macro (below) |
+| Open decision 5 (bare-metal vs Linux process) | **Bare-metal core #1 confirmed** as the product configuration |
+| Root cause of two board hangs | the MiSTer **Menu core zero-fills DDR 0x24000000–0x3FFFFFFF** ("Finding" section) |
 
 ## M0 — groundwork and facts
 
@@ -114,3 +130,166 @@ Consequences:
   area before each release; core #1 maps only the MPCore private page (read-only) besides its carve-out, so a wild
   core #1 can no longer touch the reset/system managers, PL310, UARTs or the FPGA bridge windows; the loader only
   releases into an image with the `G3FW` header.
+
+## M1 — core reservation and hello (hotplug path)
+
+`echo 0 > /sys/devices/system/cpu/cpu1/online`, `insmod g3mem.ko`, `g3core run le/fw_hello_nommu.bin`:
+
+```
+started: state RUNNING after 203 us
+hello from core #1: midr=413fc090 mpidr=80000001 sctlr=00c50078 actlr=0000004f flags=0 LE
+stopped: state STOPPED, 3214 us
+hello: STOP after 89 ticks (900 ms)
+MPUMODRST     0x00000002  (cpu1 held in reset)
+```
+
+The MMU build reports SCTLR `0x00c5187d` (M, C, Z, I); BE8 builds `0x02c5…` (EE). T1.4: `g3core stress 200
+le/fw_hello.bin`: 200/200 clean, 28.0/29.3/37.1 ms per load→start→stop cycle; 50/50 BE8; no new kernel messages,
+network and USB fine. `g3core info` read ACTLR on CPU0 = `0x4F`, as T0.2 predicted for core #1.
+
+## M2 — runtime self-tests (`g3core selftest`)
+
+| Test | LE | BE8 |
+|---|---|---|
+| T2.1 cached bandwidth, 16 MB ×4 | read 518–530 MB/s, write 829–907 MB/s, memcpy 356–377 MB/s | read 506–531, write 840–912, memcpy 360–374 |
+| T2.2a coherency, 8 × 1 MB each way, **no cache maintenance** on either side | PASS | PASS |
+| T2.2b mailbox round trip (CPU0 doorbell → core #1 ack) | avg 4.5 µs, min 2.1 µs | same |
+| T2.3 data abort (Linux RAM), undefined instruction, prefetch abort | correct fault records (DFSR/DFAR, IFSR/IFAR, PC) | same |
+| T2.4 C++: static ctor, virtuals, new/delete, heap balance | PASS | PASS |
+| T2.5 global-timer read | 45 ns | 45 ns |
+| T2.5 `platform_sync_icache` | 2.6–2.9 µs/KB, **0.22 µs per 32-byte call** | same |
+| T2.5 generated code rewritten 3× and executed | PASS | PASS |
+
+Phase 0 on Linux: `__clear_cache` 3.1 µs/KB **+ 2.4 µs per call** (syscall). Per-block JIT emits are small, so the
+per-call cost dominates: bare-metal is ~10× cheaper there. Bandwidth matches Phase 0 `malloc` (≈470 MB/s read,
+≈1 GB/s write).
+
+**BE8 and generated code:** in a BE8 image, instructions stay little-endian in memory while data is big-endian. Code
+written as data must be stored byte-swapped (`le32_swap(opcode)`); the first BE8 self-test faulted on exactly this.
+The ARMv7 JIT emitter needs the same swap on a BE8 host. Data shared with LE Linux (mailbox, coherency buffers) is
+little-endian and swapped too.
+
+## M3 — freestanding PearPC (patch series `patches/phase1b/`)
+
+| Patch | Content |
+|---|---|
+| 0012 | `CpuConfig` (pvr, hid1, timebase) replaces `gConfig` in the core |
+| 0013 | `cpu_log()` replaces `ht_printf`/`fprintf`; `PPC_*` macros in `cpu/cpu_trace.h` |
+| 0014 | `cpu_lock()/cpu_unlock()` replace `exception_mutex` |
+| 0015 | exit, file I/O, debugger, trace log, MIPS report → `cpu_platform_*` hooks |
+| 0016 | header decoupling; `MACG3_HLE_PROM` flavour macro (HLE PROM/gcard only in the Linux testelf build) |
+| 0017 | `ppc_cpu_save_state/restore_state`; Linux `MACG3_SNAPSHOT_OUT/IN` guest images |
+
+The plan's separate `String` and allocation patches were not needed (String only reached the core through the
+timebase key; the core allocates nothing once the debugger moved out). `tests/check_series.sh <dir> all` builds the
+series natively (testelf + rom) and for armhf after every patch and runs the 11 ELFs: 11/11 after each. The core
+then compiles with `-ffreestanding -nostdinc` against `platform/baremetal/include` and links into ~113 KB images.
+
+What the core needs from its host is now exactly: `bus_read/bus_write`, `gBus`, `gBusRom*`, `gBusIrqWord`,
+`bus_platform_gt_init/read`, the `cpu_*`/`cpu_platform_*` hooks (`cpu/cpu_platform.h`), `memcpy/memset/memmove` and
+a few libm calls (AltiVec estimates).
+
+## M4/M5 — test ELFs and test_bench
+
+Guest images (T4.1, `tools/mk_guest_image.sh`): the Linux testelf build runs each test until its first guest
+instruction, i.e. after the HLE PROM's `mapped_load_elf()` built the page table, and writes the architected state plus
+every non-zero RAM page. Firmware and Linux (`MACG3_SNAPSHOT_IN`, `tests/run_images_linux.sh`: 11/11) start from the
+identical state. The images are captured with 128 MB RAM (PROM pages near the top).
+
+`g3core run-tests le/g3cpu_fw_testelf.bin img`: 11/11; `be8/…`: 11/11. `test_bench` 3 runs each order (table above).
+BE8 needed **no PearPC change**: the generic `sysendian.h` BE path (`ppc_*_from_BE` = no-ops) is correct for the
+whole interpreter including FPU, string/multiple and byte-reversed loads, as far as the 11 tests and the benchmark
+cover it.
+
+## M6 — ROM smoke test, soak, comparison
+
+**T6.1:** `g3core run le/g3cpu_fw_rom.bin --flavour rom --rom ../p1/beige.rom --timebase icount --pvr 0x00080202
+--bus-trace 1000` vs `ppc-rom-0011 --bus_backend=null --bus_trace=1000 --timebase=icount` on Linux: both traces have
+1000 lines and are byte-identical (`cmp`), for LE and BE8. The trace covers the Grackle/Heathrow set-up and runs into
+the CUDA handshake loop (`R1 pa=f3016000 data=ff pc=fff052f0`), 16 distinct accesses, as in `docs/phase1.md` §4b.
+
+**T6.2:** see "Soak" below.
+
+**T6.3 comparison** (`test_bench.elf`, 1,036,179,152 instructions):
+
+| Configuration | MIPS | vs Linux |
+|---|---|---|
+| Linux process, g3mem cacheable RAM, CPU0 (Phase 1) | 6.83 | — |
+| Bare-metal core #1, LE | 7.54 | +10.4 % |
+| Bare-metal core #1, BE8 | 7.79 | +14.1 % (+3.3 % over LE) |
+
+| Service | Linux process | Bare-metal |
+|---|---|---|
+| I-cache sync after a code emit | 3.1 µs/KB + 2.4 µs per call | 2.6–2.9 µs/KB + ~0.2 µs per call |
+| Timebase read | 34 ns (`/dev/mem` global timer) | 45 ns (device mapping) |
+| Interrupt/tick noise on the CPU | ~9.5k IRQ/s + 1 kHz tick + Main's offload thread (Phase 1 §6) | none |
+| Guest ↔ host messaging | — | mailbox round trip 4.5 µs |
+
+The bare-metal gain comes from running alone on a core (no tick, IRQs or scheduler) with the same compiler flags
+(GCC 10.2 vs Linaro 6.5 for the Linux binary also differs; not separated here).
+
+### T6.4 Decisions
+
+**Open decision 4, BE8 vs LE host for the JIT: BE8 for the product firmware.**
+- Measured: BE8 is 3.3 % faster already in the interpreter, which spends most of its time outside memory accesses. In
+  the JIT the soft-TLB load/store fast path is ~10 instructions, one of which is the `REV` that BE8 removes, and memory
+  operations are a much larger share of JIT time, so the gain there is larger.
+- BE8 cost nothing in PearPC (0 patches) and little in the platform: LE accessors for device registers and the
+  mailbox, opcode byte-swap in the emitter, `SETEND BE`/`SCTLR.EE` at start-up.
+- The Linux build stays LE (dev, CI, lock-step). The J1 emitter therefore supports both from the start through the
+  one `emit_load_be32()`/`emit_store_be32()` macro (`docs/jit_abi.md` rule 3) plus an opcode-store helper. J1 can
+  develop and lock-step on Linux LE; the firmware's `run-tests` covers BE8 cheaply.
+- Revisit only if a later JIT stage finds a BE8-specific cost that outweighs the gain.
+
+**Open decision 5, bare-metal core #1 vs Linux process: bare-metal confirmed.**
+- +10 % (LE) / +14 % (BE8) interpreter speed, no IRQ/tick jitter, deterministic.
+- ~10× cheaper per-call I-cache maintenance, which matters for a JIT that emits small blocks.
+- Costs: core #1 must be reserved (`maxcpus=1`, T1.5), the FPGA core must leave the carve-out alone (true for the
+  MacG3 core; **not** for the Menu core, see below), debugging is through mailbox/fault record (JTAG T0.5 not set
+  up). The Linux process build remains the dev, CI and lock-step configuration.
+
+### Proposed plan deltas (`docs/phase1b_plan.md` / `PLAN.md`)
+
+1. T1.5 placeholder `MacG3.rbf`: **not** the Menu core (it zero-fills 0x24000000–0x3FFFFFFF). Use a minimal MacG3 test
+   core with no DDR traffic, or the Phase 3 core.
+2. §1.3: an offlined cpu1 is not in reset on SoCFPGA (`socfpga_cpu_kill` is a no-op); the loader asserts it.
+3. §1.5 step 3: no CP15 errata bits on r3p0; ACTLR = 0x4F (SMP, FW, L1/L2 prefetch, full line of zeros).
+4. §1.5 step 6: core #1 maps only its carve-out and the MPCore private page (read-only). No H2F/LW-H2F windows until
+   Phase 3 actually needs them; an access to an unclaimed bridge window can hang the interconnect.
+5. §1.4: the loader cleans+invalidates the PL310 over the whole firmware working area before each release (stale dirty
+   lines from the previous run), and only releases into an image with the `G3FW` header.
+6. §4 M5: patch 0019 not needed. BE8 opcodes must be stored byte-swapped by any code generator.
+7. T4.1: guest images are PROM snapshots (patch 0017), not a host re-implementation of `mapped_load_elf()`.
+8. Toolchain: Arm GNU 10.2 Linux toolchain used freestanding, own AEABI runtime (same in both byte orders).
+
+### Reproduce
+
+Build box (`ssh nshearman@192.168.1.65`):
+
+```
+sw/g3cpu/tests/check_series.sh ~/work all                      # Linux series check, 11/11 per patch
+sw/g3cpu/build_armhf.sh ~/work/pp testelf                       # patched tree in ~/work/pp/src
+HOST=native sw/g3cpu/build_armhf.sh ~/work/nat testelf
+sw/g3cpu/tools/mk_guest_image.sh ~/work/nat/ppc ~/work/nat/src ~/work/img
+make -C sw/g3cpu/platform/baremetal PP=~/work/pp/src            # out/{le,be8}/*.bin
+make -C sw/g3cpu/tools/g3core
+CROSS_COMPILE=~/toolchains/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf/bin/arm-none-linux-gnueabihf- \
+  sw/kernel/g3mem/build.sh <board-config.gz>
+```
+
+Board (`/media/fat/macg3/p1b`, NeXT core loaded, **not** the Menu core):
+
+```
+echo 0 > /sys/devices/system/cpu/cpu1/online
+insmod ./g3mem.ko
+./g3core run le/fw_hello.bin; ./g3core log -a; ./g3core stop
+./g3core stress 200 le/fw_hello.bin
+./g3core selftest le/g3cpu_fw_selftest.bin
+./g3core run-tests le/g3cpu_fw_testelf.bin img
+./g3core run le/g3cpu_fw_testelf.bin --flavour testelf --image img/test_bench.g3gi --wait
+./g3core run le/g3cpu_fw_rom.bin --flavour rom --rom ../p1/beige.rom --pvr 0x00080202 --bus-trace 1000 --wait --timeout 10
+./g3core stop; rmmod g3mem; echo 1 > /sys/devices/system/cpu/cpu1/online
+```
+
+Undo for T1.5 (when done): delete `/media/fat/_Computer/MacG3.txt` (or load any other core); the next core load boots
+Linux with both CPUs again.

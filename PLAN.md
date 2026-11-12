@@ -248,6 +248,12 @@ Task-level plan, core-reservation mechanism, carve-out map and mailbox protocol:
 - **Exit:** `test_bench.elf` runs bare-metal on core #1 with cached carve-out RAM and reports MIPS over UART/mailbox:
   **≥ 6.83 MIPS** (the Linux `malloc` figure), LE and BE8 numbers recorded; 11 `test/` ELFs pass bare-metal.
   Decide BE8 vs LE for the JIT (open decision 4).
+- **Result (2026-11-12, `docs/phase1b.md`, hotplug dev path; T1.5 `maxcpus=1` pending user OK):** `test_bench.elf`
+  bare-metal on core #1 **7.54 MIPS LE, 7.79 MIPS BE8** (Linux process 6.83); **11/11 test ELFs bare-metal, LE and
+  BE8**; Beige ROM MMIO trace identical to the Linux build. PearPC core freestanding via patches 0012–0017; BE8 needed
+  no core patch. Decisions: **BE8 for the product firmware** (LE for the Linux dev build, one emitter macro);
+  **bare-metal core #1 confirmed**. The MiSTer Menu core zero-fills DDR 0x24000000–0x3FFFFFFF, so it must never run
+  with the firmware (no Menu-core placeholder `MacG3.rbf`).
 
 ### Track C — ARMv7 JIT (`cpu_jitc_armv7`), 12–16 wks, starts after Phase 1
 
