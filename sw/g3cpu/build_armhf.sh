@@ -8,8 +8,8 @@
 #   CROSS=<prefix>   toolchain prefix (default: Linaro 6.5 on the build box)
 #   HOST=native      build for the build machine instead (fast test runs)
 #
-# Copies the pinned submodule to <build-dir>/src, applies patches/phase0/*
-# then patches/phase1/* (in order), configures with --enable-cpu=generic
+# Copies the pinned submodule to <build-dir>/src, applies patches/phase0/*,
+# patches/phase1/* then patches/phase1b/* (in order), configures with --enable-cpu=generic
 # --enable-ui=none --enable-macg3=<flavour> and builds src/ppc.
 set -euo pipefail
 
@@ -23,7 +23,9 @@ mkdir -p "$OUT"
 cp -a "$HERE/pearpc" "$OUT/src"
 rm -rf "$OUT/src/.git"
 cd "$OUT/src"
-for p in "$HERE"/patches/phase0/*.patch "$HERE"/patches/phase1/*.patch; do
+for p in "$HERE"/patches/phase0/*.patch "$HERE"/patches/phase1/*.patch \
+	 "$HERE"/patches/phase1b/*.patch; do
+	[ -e "$p" ] || continue
 	echo "applying $(basename "$p")"
 	patch -p1 -s --no-backup-if-mismatch < "$p"
 done

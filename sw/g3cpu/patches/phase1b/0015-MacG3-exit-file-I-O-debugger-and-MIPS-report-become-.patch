@@ -1,0 +1,443 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 09:19:28 +0000
+Subject: [PATCH 15/16] MacG3: exit, file I/O, debugger and MIPS report become
+ platform hooks
+
+Phase 1b (docs/phase1b_plan.md T3.4). The generic core no longer calls
+exit()/_exit(), fopen/fprintf, getenv, clock_gettime or the PearPC
+debugger. New hooks in cpu/cpu_platform.h:
+
+  cpu_platform_run_begin/run_end   ppc_cpu_run() entry / loop exit
+  cpu_platform_poll(ops)           every 65536 instructions, inside the
+                                   existing 64-instruction periodic block
+  cpu_platform_trace_tick()        every 10000 instructions if gCpuTraceOn
+  cpu_platform_debug_enter()       singlestep / breakpoint
+  cpu_platform_console_write()     test-ELF print opcode 0x00333303
+  cpu_platform_exit(code)          test-ELF exit opcode 0x00333304
+  cpu_platform_crash/abort(code)   after the crash dump / recursive fatal
+
+The Linux implementation keeps the behaviour: Debugger object,
+PEARPC_TRACE_GENERIC trace log, memory and frame-buffer dump files,
+upstream's progress line every 2^20 instructions, and the
+'[MacG3] N guest instructions in T s = M MIPS' report on exit. The
+instruction counter is now the global gCpuOps.
+
+The per-instruction cost is unchanged: the trace test is a bool global
+instead of a FILE pointer, the progress test was already in the
+periodic block.
+---
+ src/cpu/cpu_generic/cpu_platform_linux.cc | 133 ++++++++++++++++++++++
+ src/cpu/cpu_generic/ppc_cpu.cc            | 122 ++++----------------
+ src/cpu/cpu_generic/ppc_dec.cc            |  16 ++-
+ src/cpu/cpu_platform.h                    |  21 ++++
+ 4 files changed, 184 insertions(+), 108 deletions(-)
+
+diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
+index e757a37..2952f22 100644
+--- a/src/cpu/cpu_generic/cpu_platform_linux.cc
++++ b/src/cpu/cpu_generic/cpu_platform_linux.cc
+@@ -11,12 +11,17 @@
+  */
+ 
+ #include <cstdio>
++#include <cstdlib>
++#include <ctime>
++#include <unistd.h>
+ 
+ #include "system/types.h"
+ #include "configparser.h"
+ #include "system/systhread.h"
+ #include "tools/snprintf.h"
+ #include "cpu/cpu_platform.h"
++#include "debug/debugger.h"
++#include "system/display.h"
+ #include "ppc_cpu.h"
+ 
+ /*
+@@ -51,6 +56,134 @@ void cpu_unlock()
+ 	sys_unlock_mutex(gCpuLock);
+ }
+ 
++/*
++ *	Run lifecycle: debugger, trace log, dumps, MIPS report
++ */
++Debugger *gDebugger;
++
++static FILE *gGenericTraceLog = NULL;
++static uint64 gGenericTraceCount = 0;
++static struct timespec gMacG3Start;	/* MIPS report (Phase 0) */
++static bool gMacG3Started = false;
++
++void cpu_platform_run_begin()
++{
++	gDebugger = new Debugger();
++	gDebugger->mAlwaysShowRegs = true;
++
++	/* MacG3: trace log only on request (it skews benchmarks and writes to cwd) */
++	if (getenv("PEARPC_TRACE_GENERIC"))
++		gGenericTraceLog = fopen("trace_generic.log", "w");
++	if (gGenericTraceLog) {
++		setvbuf(gGenericTraceLog, NULL, _IOFBF, 256 * 1024);
++		gCpuTraceOn = true;
++	}
++	clock_gettime(CLOCK_MONOTONIC, &gMacG3Start);
++	gMacG3Started = true;
++}
++
++void cpu_platform_trace_tick()
++{
++	gGenericTraceCount++;
++	fprintf(gGenericTraceLog,
++		"%llu pc=%08x msr=%08x cr=%08x lr=%08x ctr=%08x "
++		"r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x "
++		"dec=%08x pdec=%016llx\n",
++		(unsigned long long)gGenericTraceCount, gCPU.pc, gCPU.msr, gCPU.cr, gCPU.lr, gCPU.ctr,
++		gCPU.gpr[0], gCPU.gpr[1], gCPU.gpr[2], gCPU.gpr[3], gCPU.gpr[4], gCPU.gpr[5],
++		gCPU.dec, (unsigned long long)gCPU.pdec);
++	if (gGenericTraceCount % 100 == 0) {
++		fflush(gGenericTraceLog);
++	}
++}
++
++void cpu_platform_poll(uint32 ops)
++{
++	/* upstream's progress line, every 2^20 instructions */
++	if ((ops & 0x0fffff) == 0) {
++		ht_printf("@%08x (%u ops) pdec: %08llx lr: %08x\r", gCPU.pc, ops,
++			(unsigned long long)gCPU.pdec, gCPU.lr);
++	}
++}
++
++void cpu_platform_debug_enter()
++{
++	gDebugger->enter();
++}
++
++void cpu_platform_console_write(const char *s, uint32 len)
++{
++	fwrite(s, 1, len, stdout);
++	fflush(stdout);
++}
++
++static void macg3_report()
++{
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	double secs = gMacG3Started ? (now.tv_sec - gMacG3Start.tv_sec) + (now.tv_nsec - gMacG3Start.tv_nsec) * 1e-9 : 0;
++	fprintf(stderr, "[MacG3] %llu guest instructions in %.3f s = %.2f MIPS\n",
++		(unsigned long long)gCpuOps, secs, secs > 0 ? gCpuOps / secs / 1e6 : 0.0);
++}
++
++void cpu_platform_exit(int code)
++{
++	macg3_report();
++	exit(code);
++}
++
++extern byte *gMemory;
++extern uint32 gMemorySize;
++extern char gMemdumpFile[];
++extern char gFramebufferDumpFile[];
++extern byte *gFrameBuffer;
++extern SystemDisplay *gDisplay;
++
++static void dump_files(bool on_stderr)
++{
++	FILE *log = on_stderr ? stderr : stdout;
++	if (gMemdumpFile[0] && gMemory && gMemorySize > 0) {
++		FILE *df = fopen(gMemdumpFile, "wb");
++		if (df) {
++			fwrite(gMemory, 1, gMemorySize, df);
++			fclose(df);
++			fprintf(log, "[DUMP] wrote %s (%u bytes)\n", gMemdumpFile, gMemorySize);
++		}
++	}
++	if (gFramebufferDumpFile[0] && gFrameBuffer) {
++		uint32 fbSize = gDisplay->mClientChar.width * gDisplay->mClientChar.height * gDisplay->mClientChar.bytesPerPixel;
++		FILE *df = fopen(gFramebufferDumpFile, "wb");
++		if (df) {
++			fwrite(gFrameBuffer, 1, fbSize, df);
++			fclose(df);
++			fprintf(log, "[DUMP] wrote %s (%u bytes)\n", gFramebufferDumpFile, fbSize);
++		}
++	}
++}
++
++void cpu_platform_run_end()
++{
++	dump_files(false);
++	if (gGenericTraceLog) {
++		fflush(gGenericTraceLog);
++		fclose(gGenericTraceLog);
++		gGenericTraceLog = NULL;
++		gCpuTraceOn = false;
++		ht_printf("[DUMP] wrote trace_generic.log (%llu entries)\n", (unsigned long long)gGenericTraceCount);
++	}
++}
++
++void cpu_platform_crash(int code)
++{
++	dump_files(true);
++	exit(code);
++}
++
++void cpu_platform_abort(int code)
++{
++	_exit(code);
++}
++
+ #define CPU_KEY_PVR	"cpu_pvr"
+ #define CPU_KEY_HID1	"cpu_hid1"
+ #define CPU_KEY_TB	"timebase"
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index 0de906f..5251454 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -46,23 +46,14 @@
+ #include "system/display.h"
+ 
+ PPC_CPU_State gCPU;
+-Debugger *gDebugger;
+ 
+-static FILE *gGenericTraceLog = NULL;
+-static uint64 gGenericTraceCount = 0;
+-
+-/* MacG3 Phase 0: guest instruction counter + wall clock for MIPS report */
+-#include <time.h>
+-static uint64 gMacG3Ops = 0;
+-static struct timespec gMacG3Start;
+-void ppc_macg3_report()
+-{
+-    struct timespec now;
+-    clock_gettime(CLOCK_MONOTONIC, &now);
+-    double secs = (now.tv_sec - gMacG3Start.tv_sec) + (now.tv_nsec - gMacG3Start.tv_nsec) * 1e-9;
+-    fprintf(stderr, "[MacG3] %llu guest instructions in %.3f s = %.2f MIPS\n",
+-            (unsigned long long)gMacG3Ops, secs, secs > 0 ? gMacG3Ops / secs / 1e6 : 0.0);
+-}
++/*
++ *	MacG3: guest instruction counter for the MIPS report (Phase 0). The
++ *	report itself, the trace log and the dump files are platform code
++ *	(cpu_platform_exit, cpu_platform_trace_tick, cpu_platform_run_end).
++ */
++uint64 gCpuOps = 0;
++bool gCpuTraceOn = false;
+ 
+ static bool gSinglestep = false;
+ 
+@@ -90,7 +81,7 @@ static inline void ppc_debug_hook()
+ 		SINGLESTEP("breakpoint 3");
+ 	}*/
+     if (gSinglestep) {
+-        gDebugger->enter();
++        cpu_platform_debug_enter();
+     }
+ }
+ 
+@@ -124,20 +115,11 @@ void ppc_cpu_wakeup() {}
+ 
+ void ppc_cpu_run()
+ {
+-    gDebugger = new Debugger();
+-    gDebugger->mAlwaysShowRegs = true;
++    cpu_platform_run_begin();
+     PPC_CPU_TRACE("execution started at %08x\n", gCPU.pc);
+ 
+-    /* MacG3: trace log only on request (it skews benchmarks and writes to cwd) */
+-    if (getenv("PEARPC_TRACE_GENERIC"))
+-        gGenericTraceLog = fopen("trace_generic.log", "w");
+-    if (gGenericTraceLog) {
+-        setvbuf(gGenericTraceLog, NULL, _IOFBF, 256 * 1024);
+-    }
+-
+     uint ops = 0;
+     gCPU.effective_code_page = 0xffffffff;
+-    clock_gettime(CLOCK_MONOTONIC, &gMacG3Start);
+     //	ppc_fpu_test();
+     //	return;
+     while (true) {
+@@ -160,19 +142,10 @@ void ppc_cpu_run()
+         }
+         ppc_exec_opc();
+         ops++;
+-        gMacG3Ops++;
+-
+-        if (gGenericTraceLog && (ops % 10000) == 0) {
+-            gGenericTraceCount++;
+-            fprintf(gGenericTraceLog,
+-                    "%llu pc=%08x msr=%08x cr=%08x lr=%08x ctr=%08x "
+-                    "r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x "
+-                    "dec=%08x pdec=%016llx\n",
+-                    gGenericTraceCount, gCPU.pc, gCPU.msr, gCPU.cr, gCPU.lr, gCPU.ctr, gCPU.gpr[0], gCPU.gpr[1],
+-                    gCPU.gpr[2], gCPU.gpr[3], gCPU.gpr[4], gCPU.gpr[5], gCPU.dec, (unsigned long long)gCPU.pdec);
+-            if (gGenericTraceCount % 100 == 0) {
+-                fflush(gGenericTraceLog);
+-            }
++        gCpuOps++;
++
++        if (gCpuTraceOn && (ops % 10000) == 0) {
++            cpu_platform_trace_tick();
+         }
+ 
+         gCPU.ptb++;
+@@ -222,11 +195,10 @@ void ppc_cpu_run()
+ 				gCPU.exception_pending = true;
+ 				gCPU.ext_exception = true;
+ 			}*/
+-            if ((ops & 0x0fffff) == 0) {
+-                //				uint32 j=0;
+-                //				ppc_read_effective_word(0xc046b2f8, j);
+-
+-                cpu_log(CPU_LOG_TRACE, "@%08x (%u ops) pdec: %08llx lr: %08x\r", gCPU.pc, ops, (unsigned long long)gCPU.pdec, gCPU.lr);
++            if ((ops & 0xffff) == 0) {
++                /* MacG3: Linux prints upstream's progress line every 2^20;
++                   bare-metal: doorbell + heartbeat */
++                cpu_platform_poll(ops);
+ #if 0
+ 				extern uint32 PIC_enable_low;
+ 				extern uint32 PIC_enable_high;
+@@ -298,37 +270,7 @@ void ppc_cpu_run()
+ #endif
+     }
+ 
+-    // Dump memory on exit if configured
+-    extern byte *gMemory;
+-    extern uint32 gMemorySize;
+-    extern char gMemdumpFile[];
+-    extern char gFramebufferDumpFile[];
+-    if (gMemdumpFile[0] && gMemory && gMemorySize > 0) {
+-        FILE *df = fopen(gMemdumpFile, "wb");
+-        if (df) {
+-            fwrite(gMemory, 1, gMemorySize, df);
+-            fclose(df);
+-            ht_printf("[DUMP] wrote %s (%u bytes)\n", gMemdumpFile, gMemorySize);
+-        }
+-    }
+-    extern byte *gFrameBuffer;
+-    if (gFramebufferDumpFile[0] && gFrameBuffer) {
+-        extern SystemDisplay *gDisplay;
+-        uint32 fbSize =
+-            gDisplay->mClientChar.width * gDisplay->mClientChar.height * gDisplay->mClientChar.bytesPerPixel;
+-        FILE *df = fopen(gFramebufferDumpFile, "wb");
+-        if (df) {
+-            fwrite(gFrameBuffer, 1, fbSize, df);
+-            fclose(df);
+-            ht_printf("[DUMP] wrote %s (%u bytes)\n", gFramebufferDumpFile, fbSize);
+-        }
+-    }
+-    if (gGenericTraceLog) {
+-        fflush(gGenericTraceLog);
+-        fclose(gGenericTraceLog);
+-        gGenericTraceLog = NULL;
+-        ht_printf("[DUMP] wrote trace_generic.log (%llu entries)\n", gGenericTraceCount);
+-    }
++    cpu_platform_run_end();
+ }
+ 
+ void ppc_cpu_crash_dump(int code)
+@@ -339,38 +281,14 @@ void ppc_cpu_crash_dump(int code)
+     cpu_log(CPU_LOG_ERR, "  gpr: r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x\n", gCPU.gpr[0], gCPU.gpr[1], gCPU.gpr[2],
+             gCPU.gpr[3], gCPU.gpr[4], gCPU.gpr[5]);
+ 
+-    extern byte *gMemory;
+-    extern uint32 gMemorySize;
+-    extern char gMemdumpFile[];
+-    extern char gFramebufferDumpFile[];
+-    if (gMemdumpFile[0]) {
+-        FILE *df = fopen(gMemdumpFile, "wb");
+-        if (df) {
+-            fwrite(gMemory, 1, gMemorySize, df);
+-            fclose(df);
+-            fprintf(stderr, "[DUMP] wrote %s (%u bytes)\n", gMemdumpFile, gMemorySize);
+-        }
+-    }
+-    extern byte *gFrameBuffer;
+-    if (gFramebufferDumpFile[0] && gFrameBuffer) {
+-        extern SystemDisplay *gDisplay;
+-        uint32 fbSize =
+-            gDisplay->mClientChar.width * gDisplay->mClientChar.height * gDisplay->mClientChar.bytesPerPixel;
+-        FILE *df = fopen(gFramebufferDumpFile, "wb");
+-        if (df) {
+-            fwrite(gFrameBuffer, 1, fbSize, df);
+-            fclose(df);
+-            fprintf(stderr, "[DUMP] wrote %s (%u bytes)\n", gFramebufferDumpFile, fbSize);
+-        }
+-    }
+-    exit(code);
++    cpu_platform_crash(code);
+ }
+ 
+ void ppc_fatal(const char *fmt, ...)
+ {
+     static bool already_crashing = false;
+     if (already_crashing) {
+-        _exit(1);
++        cpu_platform_abort(1);
+     }
+     already_crashing = true;
+ 
+diff --git a/src/cpu/cpu_generic/ppc_dec.cc b/src/cpu/cpu_generic/ppc_dec.cc
+index a737eed..701b589 100644
+--- a/src/cpu/cpu_generic/ppc_dec.cc
++++ b/src/cpu/cpu_generic/ppc_dec.cc
+@@ -103,20 +103,24 @@ static void ppc_opc_special()
+ 		// print string: r3 = address, r4 = length
+ 		uint32 addr = gCPU.gpr[3];
+ 		uint32 len = gCPU.gpr[4];
++		char buf[64];
++		uint32 n = 0;
+ 		for (uint32 i = 0; i < len; i++) {
+ 			uint8 ch;
+ 			ppc_read_effective_byte(addr + i, ch);
+-			fputc(ch, stdout);
++			buf[n++] = ch;
++			if (n == sizeof buf) {
++				cpu_platform_console_write(buf, n);
++				n = 0;
++			}
+ 		}
+-		fflush(stdout);
++		if (n) cpu_platform_console_write(buf, n);
+ 		gCPU.pc = gCPU.npc;
+ 		return;
+ 	}
+ 	if (gCPU.current_opc == 0x00333304) {
+-		// exit: r3 = exit code
+-		extern void ppc_macg3_report();
+-		ppc_macg3_report();
+-		exit(gCPU.gpr[3]);
++		// exit: r3 = exit code (MacG3: the platform reports MIPS)
++		cpu_platform_exit(gCPU.gpr[3]);
+ 	}
+ 	cpu_log(CPU_LOG_ERR, "[PPC/DEC] Bad opcode: %08x (%u:%u)\n",
+ 		gCPU.current_opc, PPC_OPC_MAIN(gCPU.current_opc),
+diff --git a/src/cpu/cpu_platform.h b/src/cpu/cpu_platform.h
+index 30283e7..e097aa7 100644
+--- a/src/cpu/cpu_platform.h
++++ b/src/cpu/cpu_platform.h
+@@ -63,4 +63,25 @@ void cpu_vlog(int level, const char *fmt, va_list ap);
+ void cpu_lock();
+ void cpu_unlock();
+ 
++/*
++ *	Run lifecycle, console, exit (replaces exit(), file I/O, the
++ *	debugger and the wall-clock MIPS report in the core).
++ */
++extern uint64 gCpuOps;		/* retired guest instructions (all runs) */
++extern bool gCpuTraceOn;	/* call cpu_platform_trace_tick() every 10000 instructions */
++
++void cpu_platform_run_begin();	/* ppc_cpu_run() entry */
++void cpu_platform_run_end();	/* ppc_cpu_run() leaves its loop (ppc_cpu_stop) */
++void cpu_platform_poll(uint32 ops);	/* every 65536 instructions (periodic block) */
++void cpu_platform_trace_tick();	/* see gCpuTraceOn */
++void cpu_platform_debug_enter();	/* singlestep / breakpoint hit */
++/* test-ELF print opcode 0x00333303: len bytes of guest text */
++void cpu_platform_console_write(const char *s, uint32 len);
++/* test-ELF exit opcode 0x00333304: report instructions/MIPS, stop with code */
++void cpu_platform_exit(int code) __attribute__((noreturn));
++/* after ppc_cpu_crash_dump() printed the guest state: dumps, stop with code */
++void cpu_platform_crash(int code) __attribute__((noreturn));
++/* immediate stop, no dumps (recursive fatal error) */
++void cpu_platform_abort(int code) __attribute__((noreturn));
++
+ #endif

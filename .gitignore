@@ -1,3 +1,5 @@
 sw/g3cpu/build-armhf/
 *.log
 .DS_Store
+sw/g3cpu/platform/baremetal/out/
+sw/g3cpu/tools/g3core/g3core
