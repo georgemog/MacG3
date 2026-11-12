@@ -1,0 +1,93 @@
+/*
+ * MacG3 Phase 1b: core #1 page tables and caches (plan section 1.5 steps
+ * 6-7). Short descriptors, 1 MB sections, TTBCR = 0, all domains client.
+ * Runs before the MMU is on (called from start.S), so: plain aligned word
+ * stores only.
+ */
+#include "fw.h"
+
+/* section descriptor bits (TEX remap off, access flag off) */
+#define SEC		0x00002u
+#define SEC_B		(1u << 2)
+#define SEC_C		(1u << 3)
+#define SEC_XN		(1u << 4)
+#define SEC_AP_RW	(3u << 10)
+#define SEC_TEX(x)	((uint32_t)(x) << 12)
+#define SEC_S		(1u << 16)
+
+/* Normal, inner + outer write-back write-allocate, shareable */
+#define MEM_WBWA	(SEC | SEC_TEX(1) | SEC_C | SEC_B | SEC_AP_RW | SEC_S)
+/* Normal, non-cacheable, shareable (mailbox: shared with LE Linux, uncached) */
+#define MEM_NC		(SEC | SEC_TEX(1) | SEC_AP_RW | SEC_S | SEC_XN)
+/* Device (shareable) and strongly ordered */
+#define MEM_DEV		(SEC | SEC_B | SEC_AP_RW | SEC_XN)
+#define MEM_SO		(SEC | SEC_AP_RW | SEC_XN)
+
+/* TTBR0 walk attributes as Linux SMP: IRGN WBWA, S, NOS, RGN WBWA */
+#define TTB_FLAGS	0x6Au
+
+static void map(uint32_t *l1, uint32_t pa, uint32_t size, uint32_t attr)
+{
+	for (uint32_t a = pa; a - pa < size; a += 0x100000)
+		l1[a >> 20] = (a & 0xFFF00000u) | attr;
+}
+
+void mmu_enable(void)
+{
+	uint32_t *l1 = (uint32_t *)G3_PT_BASE;		/* 16 KB aligned */
+	for (int i = 0; i < 4096; i++) l1[i] = 0;		/* fault: Linux RAM and the rest */
+
+	/* carve-out: firmware, page tables, heap, JIT cache, ROM, control page */
+	map(l1, G3_FW_BASE, G3_MBOX_BASE - G3_FW_BASE, MEM_WBWA);
+	map(l1, G3_MBOX_BASE & 0xFFF00000u, 0x100000, MEM_NC);
+	map(l1, G3_RAM_BASE, G3_RAM_SIZE_MAX, MEM_WBWA | SEC_XN);
+	/* FPGA bridges (Phase 3), HPS peripherals, MPCore private + PL310 */
+	map(l1, G3_H2F_BASE, G3_H2F_SIZE, MEM_SO);
+	map(l1, G3_DEV_LWH2F_BASE, 0x100000, MEM_DEV);
+	map(l1, 0xFFC00000u, 0x200000, MEM_DEV);		/* UARTs, rstmgr, sysmgr */
+	map(l1, 0xFFF00000u, 0x100000, MEM_DEV);		/* SCU/GIC/timers, PL310 */
+
+	dsb();
+	uint32_t zero = 0;
+	__asm__ volatile("mcr p15, 0, %0, c2, c0, 2" :: "r"(zero));		/* TTBCR = 0 */
+	__asm__ volatile("mcr p15, 0, %0, c2, c0, 0" :: "r"((uint32_t)l1 | TTB_FLAGS));	/* TTBR0 */
+	__asm__ volatile("mcr p15, 0, %0, c3, c0, 0" :: "r"(0x55555555u));	/* DACR: client */
+	__asm__ volatile("mcr p15, 0, %0, c13, c0, 1" :: "r"(zero));		/* CONTEXTIDR */
+	__asm__ volatile("mcr p15, 0, %0, c8, c7, 0" :: "r"(zero));		/* TLBIALL */
+	__asm__ volatile("mcr p15, 0, %0, c7, c5, 0" :: "r"(zero));		/* ICIALLU */
+	__asm__ volatile("mcr p15, 0, %0, c7, c5, 6" :: "r"(zero));		/* BPIALL */
+	dsb();
+	isb();
+	uint32_t sctlr;
+	__asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+	sctlr |= (1u << 0) | (1u << 2) | (1u << 11) | (1u << 12);		/* M, C, Z, I */
+	sctlr &= ~(1u << 1);							/* A: unaligned OK */
+	__asm__ volatile("mcr p15, 0, %0, c1, c0, 0" :: "r"(sctlr) : "memory");
+	isb();
+}
+
+/* JIT ABI (docs/jit_abi.md, plan section 7): make freshly written code
+ * visible to instruction fetch. To the point of unification only: no L2
+ * operations (the L2 is unified and shared). Erratum 764369: DSB first. */
+void platform_sync_icache(void *addr, uint32_t len)
+{
+	uintptr_t a = (uintptr_t)addr & ~31u, end = (uintptr_t)addr + len;
+	dsb();
+	for (uintptr_t p = a; p < end; p += 32)
+		__asm__ volatile("mcr p15, 0, %0, c7, c11, 1" :: "r"(p));	/* DCCMVAU */
+	dsb();
+	for (uintptr_t p = a; p < end; p += 32)
+		__asm__ volatile("mcr p15, 0, %0, c7, c5, 1" :: "r"(p));	/* ICIMVAU */
+	__asm__ volatile("mcr p15, 0, %0, c7, c5, 6" :: "r"(0));		/* BPIALL */
+	dsb();
+	isb();
+}
+
+void dcache_clean_range(void *addr, uint32_t len)
+{
+	uintptr_t a = (uintptr_t)addr & ~31u, end = (uintptr_t)addr + len;
+	dsb();
+	for (uintptr_t p = a; p < end; p += 32)
+		__asm__ volatile("mcr p15, 0, %0, c7, c10, 1" :: "r"(p));	/* DCCMVAC */
+	dsb();
+}

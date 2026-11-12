@@ -28,7 +28,9 @@
  * /sys/module/g3mem/parameters/.
  *
  * The product configuration (bare-metal g3cpu on core #1) maps the
- * carve-out in its own page tables and does not use this driver.
+ * carve-out in its own page tables and does not use /dev/g3mem. The same
+ * module also provides /dev/g3core (g3core.c), the Phase 1b loader for
+ * that firmware.
  */
 
 #include <linux/module.h>
@@ -42,6 +44,9 @@
 #include <linux/memblock.h>
 
 #include "g3mem_uapi.h"
+
+int g3core_init(void);
+void g3core_exit(void);
 
 static unsigned long phys = 0x28000000;
 module_param(phys, ulong, 0444);
@@ -166,7 +171,13 @@ static int __init g3mem_init(void)
 
 	pr_info("g3mem: /dev/g3mem: %lu MiB at PA %#lx (%s, write-back cacheable)\n",
 		size >> 20, phys, use_cma ? "CMA" : "reserved DDR");
+	ret = g3core_init();
+	if (ret)
+		goto err_free;
 	return 0;
+err_free:
+	if (cma_pages)
+		dma_free_pages(g3mem_dev.this_device, size, cma_pages, cma_dma, DMA_BIDIRECTIONAL);
 err:
 	misc_deregister(&g3mem_dev);
 	return ret;
@@ -174,6 +185,7 @@ err:
 
 static void __exit g3mem_exit(void)
 {
+	g3core_exit();
 	if (cma_pages)
 		dma_free_pages(g3mem_dev.this_device, size, cma_pages, cma_dma, DMA_BIDIRECTIONAL);
 	misc_deregister(&g3mem_dev);
@@ -184,4 +196,4 @@ module_exit(g3mem_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("MacG3");
-MODULE_DESCRIPTION("MacG3 guest RAM: cacheable mapping of FPGA-reserved DDR");
+MODULE_DESCRIPTION("MacG3 guest RAM: cacheable mapping of FPGA-reserved DDR; core #1 loader (g3core)");

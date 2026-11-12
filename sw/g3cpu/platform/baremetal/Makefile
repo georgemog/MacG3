@@ -1,0 +1,121 @@
+# MacG3 Phase 1b: bare-metal firmware images for Cortex-A9 core #1.
+#
+#   make PP=<patched PearPC tree>          all images, LE and BE8
+#   make hello                             fw_hello only (no PearPC needed)
+#
+# PP is a PearPC tree with patches phase0 + phase1 + phase1b applied (e.g.
+# from sw/g3cpu/build_armhf.sh: <out>/src). Toolchain: Arm GNU 10.2
+# arm-none-linux-gnueabihf, used freestanding (docs/phase1b.md T0.1).
+#
+# Outputs in out/<le|be8>/:
+#   fw_hello_nommu.bin   T1.1: caches and MMU off
+#   fw_hello.bin         T2.1 start-up: page tables, MMU, caches
+#   g3cpu_fw_testelf.bin PearPC interpreter, test-ELF flavour (host-call opcodes)
+#   g3cpu_fw_rom.bin     PearPC interpreter, boot-ROM flavour
+#   g3cpu_fw_selftest.bin  M2 runtime self-tests
+
+CROSS ?= $(HOME)/toolchains/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf/bin/arm-none-linux-gnueabihf-
+CC := $(CROSS)gcc
+CXX := $(CROSS)g++
+OBJCOPY := $(CROSS)objcopy
+SIZE := $(CROSS)size
+PP ?=
+
+GCCINC := $(shell $(CC) -print-file-name=include)
+
+ARCH := -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -marm
+BASE := $(ARCH) -O2 -g -ffreestanding -nostdinc -isystem include -isystem $(GCCINC) -I. \
+	-fno-common -fno-pic -fno-pie -fno-stack-protector -fno-math-errno \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-strict-aliasing \
+	-Wall -Wno-unused-function
+CXXONLY := -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
+PPFLAGS := -DHAVE_CONFIG_H -DMACG3_BAREMETAL -I$(PP)/src -Wno-unused-variable -Wno-unused-but-set-variable \
+	-Wno-sign-compare -Wno-parentheses -Wno-misleading-indentation -Wno-class-memaccess \
+	-Wno-strict-aliasing -Wno-maybe-uninitialized -Wno-implicit-fallthrough -Wno-narrowing \
+	-Wno-unused-label -Wno-address -Wno-format -Wno-deprecated-declarations
+LDFLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,-T,fw.ld -Wl,--gc-sections -Wl,--build-id=none
+
+ORDERS := le be8
+FLAGS_le :=
+FLAGS_be8 := -mbig-endian
+LDF_le :=
+LDF_be8 := -mbig-endian -Wl,--be8
+
+RT := rt/string.c rt/aeabi.c rt/aeabi_s.S rt/printf.c rt/heap.c rt/math.c rt/cxx.cc
+FWCORE := start.S fw.c mmu.c
+
+PPCORE := ppc_alu ppc_cpu ppc_dec ppc_exc ppc_fpu ppc_mmu ppc_opc ppc_vec
+PPGLUE := g3_main.cc cpu_platform_bm.cc bus_bm.cc
+
+objname = $(subst /,_,$(basename $(1))).o
+
+.PHONY: all hello pearpc clean
+all: hello pearpc
+hello: $(foreach o,$(ORDERS),out/$(o)/fw_hello_nommu.bin out/$(o)/fw_hello.bin)
+pearpc: $(foreach o,$(ORDERS),$(foreach f,testelf rom selftest,out/$(o)/g3cpu_fw_$(f).bin))
+
+clean:
+	rm -rf out
+
+# ---- per byte order -------------------------------------------------------
+define ORDER_RULES
+# $(1) = le | be8
+out/$(1)/obj/%.o: %.c fw.h memmap.h mailbox.h | out/$(1)/obj/rt
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) -std=gnu11 -c $$< -o $$@
+out/$(1)/obj/%.o: %.S memmap.h mailbox.h | out/$(1)/obj/rt
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) -c $$< -o $$@
+out/$(1)/obj/%.o: %.cc fw.h | out/$(1)/obj/rt
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) -std=gnu++14 -c $$< -o $$@
+out/$(1)/obj/rt/string.o: rt/string.c | out/$(1)/obj/rt
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) -std=gnu11 -fno-builtin -fno-tree-loop-distribute-patterns -c $$< -o $$@
+# start.S without the MMU (T1.1)
+out/$(1)/obj/start_nommu.o: start.S memmap.h mailbox.h | out/$(1)/obj/rt
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) -DNO_MMU -c $$< -o $$@
+out/$(1)/obj/fw_nommu.o: fw.c fw.h | out/$(1)/obj/rt
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) -DNO_MMU -mno-unaligned-access -std=gnu11 -c $$< -o $$@
+out/$(1)/obj/hello_nommu.o: hello.c fw.h | out/$(1)/obj/rt
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) -DNO_MMU -mno-unaligned-access -std=gnu11 -c $$< -o $$@
+out/$(1)/obj/rt/printf_nommu.o: rt/printf.c | out/$(1)/obj/rt
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) -mno-unaligned-access -std=gnu11 -c $$< -o $$@
+
+RTOBJ_$(1) := $$(addprefix out/$(1)/obj/,$$(patsubst %.c,%.o,$$(patsubst %.S,%.o,$$(patsubst %.cc,%.o,$$(RT)))))
+FWOBJ_$(1) := $$(addprefix out/$(1)/obj/,start.o fw.o mmu.o)
+
+out/$(1)/fw_hello_nommu.elf: out/$(1)/obj/start_nommu.o out/$(1)/obj/fw_nommu.o out/$(1)/obj/hello_nommu.o \
+		out/$(1)/obj/mmu.o out/$(1)/obj/rt/printf_nommu.o $$(filter-out %/printf.o,$$(RTOBJ_$(1)))
+	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
+out/$(1)/fw_hello.elf: $$(FWOBJ_$(1)) out/$(1)/obj/hello.o $$(RTOBJ_$(1))
+	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
+
+# PearPC core, per flavour
+out/$(1)/pp-%/.dir:
+	mkdir -p $$(dir $$@) && touch $$@
+out/$(1)/pp-testelf/%.o: $$(PP)/src/cpu/cpu_generic/%.cc | out/$(1)/pp-testelf/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -std=gnu++14 -c $$< -o $$@
+out/$(1)/pp-rom/%.o: $$(PP)/src/cpu/cpu_generic/%.cc | out/$(1)/pp-rom/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_ROM_BOOT -std=gnu++14 -c $$< -o $$@
+out/$(1)/pp-testelf/glue_%.o: %.cc fw.h | out/$(1)/pp-testelf/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -std=gnu++14 -c $$< -o $$@
+out/$(1)/pp-rom/glue_%.o: %.cc fw.h | out/$(1)/pp-rom/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_ROM_BOOT -std=gnu++14 -c $$< -o $$@
+
+PPOBJ_$(1)_testelf := $$(addprefix out/$(1)/pp-testelf/,$$(addsuffix .o,$$(PPCORE)) $$(addprefix glue_,$$(PPGLUE:.cc=.o)))
+PPOBJ_$(1)_rom := $$(addprefix out/$(1)/pp-rom/,$$(addsuffix .o,$$(PPCORE)) $$(addprefix glue_,$$(PPGLUE:.cc=.o)))
+
+out/$(1)/g3cpu_fw_testelf.elf: $$(FWOBJ_$(1)) $$(PPOBJ_$(1)_testelf) $$(RTOBJ_$(1))
+	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
+out/$(1)/g3cpu_fw_rom.elf: $$(FWOBJ_$(1)) $$(PPOBJ_$(1)_rom) $$(RTOBJ_$(1))
+	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
+out/$(1)/g3cpu_fw_selftest.elf: $$(FWOBJ_$(1)) out/$(1)/obj/selftest.o $$(RTOBJ_$(1))
+	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
+
+out/$(1)/obj/rt:
+	mkdir -p $$@
+endef
+$(foreach o,$(ORDERS),$(eval $(call ORDER_RULES,$(o))))
+
+%.bin: %.elf
+	$(OBJCOPY) -O binary $< $@
+	@$(SIZE) $< | tail -1 | awk '{printf "  %-40s text %7d data %6d bss %7d\n", "$@", $$1, $$2, $$3}'
+
+.SECONDARY:
