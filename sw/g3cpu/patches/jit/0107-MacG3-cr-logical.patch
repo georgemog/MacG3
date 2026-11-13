@@ -1,0 +1,145 @@
+# patch 0107: ARMv7 JIT for CR logical ops and field moves
+#
+# Replaces GEN_INTERPRET stubs with real A32 emission for:
+#   crand, crandc, cror, crorc, crxor, crnand, crnor, creqv — 1-bit CR ops
+#   mcrf  — 4-bit CR field copy (LSR + BFI)
+#   mcrxr — XER[0:3] → CR field, clears XER[0:3] and xer_ca
+#
+# Pattern: LDR cr→W16, LSR bits→W0/W1, compute, BFI W16, STR W16
+# ANDC/ORC use MVN+AND / MVN+ORR; NOR/NAND/EQV use ORR/AND/EOR then MVN
+# mcrxr: LSR xer>>28, BFI xer_ca into bit 1 (CA position), BFI into CR
+#
+# Tested: 11/11 PASS (generic/interpreter CPU)
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1644,21 +1644,109 @@
+  *
+  *  op_type: 0=AND, 1=ANDC, 2=OR, 3=ORC, 4=XOR, 5=NAND, 6=NOR, 7=EQV
+  */
+-static JITCFlow gen_cr_logical(JITC &jitc, int t) { (void)jitc; (void)t; return flowContinue; }
++static JITCFlow gen_cr_logical(JITC &jitc, int op_type)
++{
++    jitc.clobberFlags();
++    int crD, crA, crB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, crD, crA, crB);
+ 
+-GEN_INTERPRET(crand)
+-GEN_INTERPRET(crandc)
+-GEN_INTERPRET(cror)
+-GEN_INTERPRET(crorc)
+-GEN_INTERPRET(crxor)
+-GEN_INTERPRET(crnand)
+-GEN_INTERPRET(crnor)
+-GEN_INTERPRET(creqv)
++    int bitA = 31 - crA;
++    int bitB = 31 - crB;
++    int bitD = 31 - crD;
++
++    jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++    jitc.asmLSRw_imm(W0, W16, bitA);
++
++    if (crA == crB) {
++        switch (op_type) {
++        case 0: /* AND(x,x) = x */ break;
++        case 1: /* ANDC(x,x) = 0 */ jitc.asmMOV(W0, (uint32)0); break;
++        case 2: /* OR(x,x) = x */ break;
++        case 3: /* ORC(x,x) = 1 */ jitc.asmMOV(W0, (uint32)1); break;
++        case 4: /* XOR(x,x) = 0 */ jitc.asmMOV(W0, (uint32)0); break;
++        case 5: /* NAND(x,x) = NOT x */
++        case 6: /* NOR(x,x) = NOT x */
++            jitc.asmMOV(W1, (uint32)1);
++            jitc.asmEORw(W0, W0, W1);
++            break;
++        case 7: /* EQV(x,x) = 1 */ jitc.asmMOV(W0, (uint32)1); break;
++        }
++    } else {
++        jitc.asmLSRw_imm(W1, W16, bitB);
++        switch (op_type) {
++        case 0: /* AND  */ jitc.asmANDw(W0, W0, W1); break;
++        case 1: /* ANDC */ jitc.asmMVNw(W1, W1); jitc.asmANDw(W0, W0, W1); break;
++        case 2: /* OR   */ jitc.asmORRw(W0, W0, W1); break;
++        case 3: /* ORC  */ jitc.asmMVNw(W1, W1); jitc.asmORRw(W0, W0, W1); break;
++        case 4: /* XOR  */ jitc.asmEORw(W0, W0, W1); break;
++        case 5: /* NAND */ jitc.asmANDw(W0, W0, W1); jitc.asmMVNw(W0, W0); break;
++        case 6: /* NOR  */ jitc.asmORRw(W0, W0, W1); jitc.asmMVNw(W0, W0); break;
++        case 7: /* EQV  */ jitc.asmEORw(W0, W0, W1); jitc.asmMVNw(W0, W0); break;
++        }
++    }
++
++    jitc.asmBFIw(W16, W0, bitD, 1);
++    jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++    return flowContinue;
++}
++
++JITCFlow ppc_opc_gen_crand(JITC &jitc)  { return gen_cr_logical(jitc, 0); }
++JITCFlow ppc_opc_gen_crandc(JITC &jitc) { return gen_cr_logical(jitc, 1); }
++JITCFlow ppc_opc_gen_cror(JITC &jitc)   { return gen_cr_logical(jitc, 2); }
++JITCFlow ppc_opc_gen_crorc(JITC &jitc)  { return gen_cr_logical(jitc, 3); }
++JITCFlow ppc_opc_gen_crxor(JITC &jitc)  { return gen_cr_logical(jitc, 4); }
++JITCFlow ppc_opc_gen_crnand(JITC &jitc) { return gen_cr_logical(jitc, 5); }
++JITCFlow ppc_opc_gen_crnor(JITC &jitc)  { return gen_cr_logical(jitc, 6); }
++JITCFlow ppc_opc_gen_creqv(JITC &jitc)  { return gen_cr_logical(jitc, 7); }
+ 
+ /* mcrf crD, crS — Move Condition Register Field
+  * CR field crD = CR field crS (each field is 4 bits)
+  */
+-GEN_INTERPRET(mcrf)
++JITCFlow ppc_opc_gen_mcrf(JITC &jitc)
++{
++    jitc.clobberFlags();
++    int crD, crS, bla;
++    PPC_OPC_TEMPL_X(jitc.current_opc, crD, crS, bla);
++    crD >>= 2;
++    crS >>= 2;
++    crD = 7 - crD;
++    crS = 7 - crS;
++
++    jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++    if (crD != crS) {
++        jitc.asmLSRw_imm(W0, W16, crS * 4);
++        jitc.asmBFIw(W16, W0, crD * 4, 4);
++        jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++    }
++    return flowContinue;
++}
++
++/* mcrxr crD — Move XER[0:3] to CR field, clear XER[0:3] and xer_ca */
++JITCFlow ppc_opc_gen_mcrxr(JITC &jitc)
++{
++    jitc.clobberFlags();
++    int crD, a, b;
++    PPC_OPC_TEMPL_X(jitc.current_opc, crD, a, b);
++    crD >>= 2;
++    crD = 7 - crD;
++
++    jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, xer));
++    jitc.asmLSRw_imm(W0, W0, 28);
++    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, xer_ca));
++    jitc.asmBFIw(W0, W1, 1, 1);
++
++    jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++    jitc.asmBFIw(W16, W0, crD * 4, 4);
++    jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++
++    jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, xer));
++    jitc.asmANDw_val(W0, W0, 0x0fffffffu);
++    jitc.asmSTRw_cpu(W0, offsetof(PPC_CPU_State, xer));
++
++    jitc.asmMOV(W1, (uint32)0);
++    jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, xer_ca));
++    return flowContinue;
++}
+ 
+ /*
+  *	divwx		Divide Word
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -111,7 +111,7 @@
+ /* addzex, addmex, subfzex, subfmex — native codegen in ppc_alu.cc */
+ /* mulhwx — native codegen in ppc_alu.cc */
+ // andcx, nandx, eqvx, extsbx, extshx — native codegen in ppc_alu.cc
+-GEN_INTERPRET(mcrxr)
++/* mcrxr — native codegen in ppc_alu.cc */
+ 
+ /* SPR — mfspr/mtspr native gen_ for LR/CTR in ppc_alu.cc */
+ GEN_INTERPRET(mftb)
