@@ -1,0 +1,28 @@
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1065,12 +1065,20 @@
+
+ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+ {
+-	(void)jitc;
+-	(void)func;
++	jitc.clobberAll();
++	jitc.asmMOV(REG_r0, jitc.current_opc);
++	jitc.asmSTRw_cpu(REG_r0, offsetof(PPC_CPU_State, current_opc));
++	jitc.asmMOV(REG_r0, REG_r11);
++	jitc.asmCALL((NativeAddress)func);
+ }
+
+ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+ {
+-	(void)jitc;
+-	(void)func;
++	jitc.clobberAll();
++	jitc.asmMOV(REG_r0, jitc.current_opc);
++	jitc.asmSTRw_cpu(REG_r0, offsetof(PPC_CPU_State, current_opc));
++	jitc.asmMOV(REG_r0, REG_r11);
++	jitc.asmCALL((NativeAddress)func);
++	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, npc));
++	jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
+ }
