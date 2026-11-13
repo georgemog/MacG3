@@ -11,3 +11,6 @@ RTL order from ROM trace:
 3. Cuda/VIA
 4. AWACS
 5. NVRAM, ESCC, DBDMA, stubs
+
+2026-11-13: Phase 2 complete (commit eab68f4). RTL all clean (verilator lint + libVmacg3_top.a build).
+Remaining: end-to-end sim run (needs beige.rom on macOS machine), 11/11 test ELF check after phase1b merge.
