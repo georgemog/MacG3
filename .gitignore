@@ -1,3 +1,4 @@
 sw/g3cpu/build-armhf/
 *.log
 .DS_Store
+sim/obj_dir/

@@ -63,7 +63,7 @@ static void bus_idle(void)
 
 int sim_top_init(void)
 {
-    Verilated::commandArgs(0, nullptr);
+    Verilated::commandArgs(0, (const char**)nullptr);
     top = new Vmacg3_top;
 
     /* Reset sequence */
