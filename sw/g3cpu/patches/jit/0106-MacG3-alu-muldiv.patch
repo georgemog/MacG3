@@ -1,0 +1,142 @@
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -300,6 +300,8 @@
+ 
+ 	void asmUMULL(NativeReg rdhi, NativeReg rdlo, NativeReg rn, NativeReg rm);
+ 	void asmSMULL(NativeReg rdhi, NativeReg rdlo, NativeReg rn, NativeReg rm);
++	void asmSDIVw(NativeReg rd, NativeReg rn, NativeReg rm);
++	void asmUDIVw(NativeReg rd, NativeReg rn, NativeReg rm);
+ 
+ 	void asmANDw_val(NativeReg rd, NativeReg rn, uint32 mask);
+ 	bool asmORRw_imm_or_reg(NativeReg rd, NativeReg rn, uint32 val, NativeReg tmp = REG_r12);
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -883,6 +883,16 @@
+ 	emit32(arm_smull(ARM_CC_AL, 0, rdhi, rdlo, rn, rm));
+ }
+ 
++void JITC::asmSDIVw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_sdiv(ARM_CC_AL, rd, rn, rm));
++}
++
++void JITC::asmUDIVw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_udiv(ARM_CC_AL, rd, rn, rm));
++}
++
+ /* ---------- Immediate-or-register helpers ---------- */
+ 
+ void JITC::asmANDw_val(NativeReg rd, NativeReg rn, uint32 mask)
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -493,7 +493,17 @@
+ }
+ 
+ /* mullw rD, rA, rB */
+-GEN_INTERPRET(mullwx)
++JITCFlow ppc_opc_gen_mullwx(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W1, GPR_OFS(rB));
++    jitc.asmMULw(W16, W16, W1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /*
+  *  slw rA, rS, rB  (shift left word)
+@@ -565,10 +575,31 @@
+ }
+ 
+ /* mulli rD, rA, SIMM */
+-GEN_INTERPRET(mulli)
++JITCFlow ppc_opc_gen_mulli(JITC &jitc)
++{
++    int rD, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_SImm(jitc.current_opc, rD, rA, imm);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmMOV(W1, imm);
++    jitc.asmMULw(W16, W16, W1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    return flowContinue;
++}
+ 
+ /* mulhwux rD, rA, rB — Multiply High Word Unsigned */
+-GEN_INTERPRET(mulhwux)
++JITCFlow ppc_opc_gen_mulhwux(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W0, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W1, GPR_OFS(rB));
++    /* UMULL: rdhi(r3), rdlo(r2), rn(r0), rm(r1) — all 4 regs must differ */
++    jitc.asmUMULL(W16, REG_r2, W0, W1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ 
+ /* rlwimix rA, rS, SH, MB, ME — Rotate Left Word Immediate then Mask Insert */
+@@ -768,7 +799,18 @@
+ /* mulhwx rD, rA, rB — Multiply High Word (signed)
+  * rD = (sint64(rA) * sint64(rB)) >> 32
+  */
+-GEN_INTERPRET(mulhwx)
++JITCFlow ppc_opc_gen_mulhwx(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W0, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W1, GPR_OFS(rB));
++    /* SMULL: rdhi(r3), rdlo(r2), rn(r0), rm(r1) — all 4 regs must differ */
++    jitc.asmSMULL(W16, REG_r2, W0, W1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* srawx rA, rS, rB — Shift Right Algebraic Word (sets XER[CA])
+  * SH = rB & 63. rA = ASR(rS, SH). CA = (rS < 0) && (shifted-out bits != 0).
+@@ -780,12 +822,34 @@
+ /* divwux rD, rA, rB — Divide Word Unsigned
+  * AArch64 UDIV returns 0 on division by zero (no trap), matching PPC behavior.
+  */
+-GEN_INTERPRET(divwux)
++JITCFlow ppc_opc_gen_divwux(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W1, GPR_OFS(rB));
++    /* UDIV returns 0 on divide-by-zero, matching PPC behavior */
++    jitc.asmUDIVw(W16, W16, W1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* divwx rD, rA, rB — Divide Word Signed
+  * AArch64 SDIV returns 0 on division by zero, matching PPC behavior.
+  */
+-GEN_INTERPRET(divwx)
++JITCFlow ppc_opc_gen_divwx(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W1, GPR_OFS(rB));
++    /* SDIV returns 0 on divide-by-zero, matching PPC behavior */
++    jitc.asmSDIVw(W16, W16, W1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* orcx rA, rS, rB — OR with Complement */
+ JITCFlow ppc_opc_gen_orcx(JITC &jitc)
