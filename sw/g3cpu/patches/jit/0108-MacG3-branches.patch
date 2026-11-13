@@ -1,0 +1,487 @@
+From: MacG3 ARMv7 port
+Subject: [PATCH 0108] jit/0108: ARMv7 JIT branch emission and control flow
+
+Replace GEN_INTERPRET stubs for all branch instructions with real
+A32 code generation, and implement the control-flow infrastructure
+in jitc.cc that the gen functions depend on.
+
+Changes:
+- jitc.cc: implement asmCALL/asmCALL_cpu/asmB/asmBL/asmBR/asmRET,
+  asmBccFixup/asmBFixup/asmCBZwFixup/asmCBNZwFixup/asmResolveFixup,
+  asmBccForward/asmBForward
+- jitc.h: add asmCALL_cpu_size=8, asmAssertHERE stub
+- armv7asm.h: add a64_movw_size() (instruction-count helper)
+- ppc_alu.cc: native gen for bx/bcx/bclrx/bcctrx/mtspr/mfspr
+- jitc_mmu.S: implement ppc_new_pc_rel_asm
+
+---
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc	2026-11-13 18:35:38.791297001 +0000
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc	2026-11-13 18:37:51.564354569 +0000
+@@ -642,14 +642,48 @@
+ 	emit32(arm_str_imm(ARM_CC_AL, rs, REG_r11, (int)offset));
+ }
+ 
+-/* ---------- Control flow stubs ---------- */
++/* ---------- Control flow ---------- */
+ 
+-void JITC::asmCALL(NativeAddress)   {}
+-void JITC::asmCALL_cpu(int)         {}
+-void JITC::asmB(NativeAddress)      {}
+-void JITC::asmBL(NativeAddress)     {}
+-void JITC::asmBR(NativeReg)         {}
+-void JITC::asmRET()                 {}
++void JITC::asmCALL(NativeAddress to)
++{
++	sint32 ow = (sint32)((to - currentPage->tcp) / 4);
++	if (ow >= -16777216 && ow < 16777216) {
++		emit32(arm_bl(ARM_CC_AL, ow));
++	} else {
++		asmMOV(REG_r12, (uint32)(uintptr_t)to);
++		emit32(arm_blx_reg(ARM_CC_AL, REG_r12));
++	}
++}
++
++void JITC::asmCALL_cpu(int idx)
++{
++	uint32 ofs = offsetof(PPC_CPU_State, stubs) + (uint32)idx * sizeof(NativeAddress);
++	emitAssure(8);
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r11, (int)ofs));
++	emit32(arm_blx_reg(ARM_CC_AL, REG_r12));
++}
++
++void JITC::asmB(NativeAddress to)
++{
++	sint32 ow = (sint32)((to - currentPage->tcp) / 4);
++	emit32(arm_b(ARM_CC_AL, ow));
++}
++
++void JITC::asmBL(NativeAddress to)
++{
++	sint32 ow = (sint32)((to - currentPage->tcp) / 4);
++	emit32(arm_bl(ARM_CC_AL, ow));
++}
++
++void JITC::asmBR(NativeReg rn)
++{
++	emit32(arm_bx(ARM_CC_AL, rn));
++}
++
++void JITC::asmRET()
++{
++	emit32(arm_bx(ARM_CC_AL, REG_r14));
++}
+ 
+ /* ---------- Integer ALU — register ---------- */
+ 
+@@ -979,13 +1013,53 @@
+ 
+ /* ---------- Branch fixup stubs ---------- */
+ 
+-NativeAddress JITC::asmBccFixup(A32Cond)     { return NULL; }
+-NativeAddress JITC::asmBFixup()              { return NULL; }
+-NativeAddress JITC::asmCBZwFixup(NativeReg)  { return NULL; }
+-NativeAddress JITC::asmCBNZwFixup(NativeReg) { return NULL; }
+-void JITC::asmResolveFixup(NativeAddress, NativeAddress) {}
+-void JITC::asmBccForward(A32Cond, uint)      {}
+-void JITC::asmBForward(uint)                 {}
++NativeAddress JITC::asmBccFixup(A32Cond cond)
++{
++	NativeAddress at = currentPage->tcp;
++	emit32(arm_b((uint)cond, 0));
++	return at;
++}
++
++NativeAddress JITC::asmBFixup()
++{
++	NativeAddress at = currentPage->tcp;
++	emit32(arm_b(ARM_CC_AL, 0));
++	return at;
++}
++
++NativeAddress JITC::asmCBZwFixup(NativeReg rt)
++{
++	emit32(arm_cmp_imm(ARM_CC_AL, rt, 0));
++	NativeAddress at = currentPage->tcp;
++	emit32(arm_b(ARM_CC_EQ, 0));
++	return at;
++}
++
++NativeAddress JITC::asmCBNZwFixup(NativeReg rt)
++{
++	emit32(arm_cmp_imm(ARM_CC_AL, rt, 0));
++	NativeAddress at = currentPage->tcp;
++	emit32(arm_b(ARM_CC_NE, 0));
++	return at;
++}
++
++void JITC::asmResolveFixup(NativeAddress at, NativeAddress to)
++{
++	if (!to) to = currentPage->tcp;
++	uint32 imm24 = (uint32)((sint32)((to - at) / 4) - 2) & 0x00FFFFFFu;
++	uint32 *p = (uint32 *)at;
++	*p = (*p & 0xFF000000u) | imm24;
++}
++
++void JITC::asmBccForward(A32Cond cond, uint skip_bytes)
++{
++	emit32(arm_b((uint)cond, 1 + (sint32)skip_bytes / 4));
++}
++
++void JITC::asmBForward(uint skip_bytes)
++{
++	emit32(arm_b(ARM_CC_AL, 1 + (sint32)skip_bytes / 4));
++}
+ 
+ /* ---------- Per-instruction interpreter fallback ---------- */
+ 
+--- a/src/cpu/cpu_jitc_armv7/jitc.h	2026-11-13 18:35:38.791297001 +0000
++++ b/src/cpu/cpu_jitc_armv7/jitc.h	2026-11-13 18:37:51.564354569 +0000
+@@ -249,6 +249,14 @@
+ 
+ 	void asmCALL(NativeAddress to);
+ 	void asmCALL_cpu(int stubIndex);
++	static constexpr uint asmCALL_cpu_size = 8;
++
++	void asmAssertHERE(NativeAddress expected, const char * /*label*/)
++	{
++#ifndef NDEBUG
++		(void)expected;
++#endif
++	}
+ 	void asmB(NativeAddress to);
+ 	void asmBL(NativeAddress to);
+ 	void asmBR(NativeReg rn);
+--- a/src/cpu/cpu_jitc_armv7/armv7asm.h	2026-11-13 18:35:38.779297261 +0000
++++ b/src/cpu/cpu_jitc_armv7/armv7asm.h	2026-11-13 18:37:51.564354569 +0000
+@@ -502,6 +502,17 @@
+ 	return INSN_TO_LE((cc << 28) | 0x012FFF30u | (uint32)Rm);
+ }
+ 
++/* Return byte count that asmMOV(rd, imm) would emit. */
++static inline unsigned a64_movw_size(uint32 imm)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(imm, &enc)) return 4;
++	uint32 dummy;
++	if (arm_try_encode_imm12(~imm, &dummy)) return 4;
++	if (imm >> 16) return 8;
++	return 4;
++}
++
+ /* NOP */
+ static inline uint32 arm_nop(void)
+ {
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc	2026-11-13 18:35:38.795296915 +0000
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc	2026-11-13 18:37:51.568354478 +0000
+@@ -280,7 +280,30 @@
+  *  Unconditional branch, optionally sets LR.
+  *  Generate native code that computes target and jumps.
+  */
+-GEN_INTERPRET(bx)
++JITCFlow ppc_opc_gen_bx(JITC &jitc)
++{
++    jitc.clobberAll();
++    uint32 li = jitc.current_opc & 0x03FFFFFFu;
++    if (li & 0x02000000u) li |= 0xFC000000u;
++    bool lk = jitc.current_opc & PPC_OPC_LK;
++    bool aa = jitc.current_opc & PPC_OPC_AA;
++
++    if (lk) {
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
++        jitc.asmMOV(W17, jitc.pc + 4);
++        jitc.asmADDw(W16, W16, W17);
++        jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
++    }
++
++    if (aa) {
++        jitc.asmMOV(W0, (uint32)li);
++        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++    } else {
++        jitc.asmMOV(W0, (uint32)(jitc.pc + li));
++        jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
++    }
++    return flowEndBlockUnreachable;
++}
+ 
+ /*
+  *  Helper: emit dispatch for npc with same-page optimization.
+@@ -308,7 +331,95 @@
+  *  Case C (unconditional via BO):  dispatch only  → 4-5 insn
+  *  Fallback: LK=1 or combined CTR+CR → interpreter (22 insn)
+  */
+-GEN_INTERPRET(bcx)
++JITCFlow ppc_opc_gen_bcx(JITC &jitc)
++{
++    uint32 BO, BI, BD;
++    PPC_OPC_TEMPL_B(jitc.current_opc, BO, BI, BD);
++    bool lk  = jitc.current_opc & PPC_OPC_LK;
++    bool aa  = jitc.current_opc & PPC_OPC_AA;
++    bool ctr_ok_always  = (BO & 4);
++    bool cond_ok_always = (BO & 16);
++
++    /* "Get PC" trick: bcl 20,31,$+4 */
++    if (lk && ctr_ok_always && cond_ok_always && !aa && (sint32)BD == 4) {
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
++        jitc.asmMOV(W17, jitc.pc + 4);
++        jitc.asmADDw(W16, W16, W17);
++        jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
++        return flowContinue;
++    }
++
++    /* LK=1 or combined CTR+CR: interpreter fallback */
++    if (lk || (!ctr_ok_always && !cond_ok_always)) {
++        jitc.clobberFlags();
++        ppc_opc_gen_interpret(jitc, ppc_opc_bcx);
++        gen_dispatch_npc(jitc);
++        return flowEndBlockUnreachable;
++    }
++
++    jitc.clobberAll();
++
++    /* Case C: unconditional */
++    if (ctr_ok_always && cond_ok_always) {
++        if (aa) {
++            jitc.asmMOV(W0, (uint32)BD);
++            jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        } else {
++            jitc.asmMOV(W0, (uint32)(jitc.pc + BD));
++            jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
++        }
++        return flowEndBlockUnreachable;
++    }
++
++    /* Case B: CTR-only (bdnz / bdz) */
++    if (!ctr_ok_always && cond_ok_always) {
++        uint dispatch_size = aa
++            ? a64_movw_size((uint32)BD) + JITC::asmCALL_cpu_size
++            : a64_movw_size((uint32)(jitc.pc + BD)) + JITC::asmCALL_cpu_size;
++        jitc.emitAssure(16 + dispatch_size);
++
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, ctr));
++        jitc.asmSUBSw(W16, W16, 1);
++        jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, ctr));
++
++        uint skip = 4 + dispatch_size;
++        /* bdz (BO&2=1): branch if Z=1; skip if Z=0 */
++        jitc.asmBccForward((BO & 2) ? CC_NE : CC_EQ, skip);
++
++        if (aa) {
++            jitc.asmMOV(W0, (uint32)BD);
++            jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        } else {
++            jitc.asmMOV(W0, (uint32)(jitc.pc + BD));
++            jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
++        }
++        return flowContinue;
++    }
++
++    /* Case A: CR-only */
++    {
++        uint dispatch_size = aa
++            ? a64_movw_size((uint32)BD) + JITC::asmCALL_cpu_size
++            : a64_movw_size((uint32)(jitc.pc + BD)) + JITC::asmCALL_cpu_size;
++        jitc.emitAssure(12 + dispatch_size);
++
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++        jitc.asmTSTw_val(W16, 1u << (31 - BI));
++
++        uint skip = 4 + dispatch_size;
++        /* Branch if SET (BO&8): skip if CLEAR (Z=1) */
++        jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, skip);
++
++        if (aa) {
++            jitc.asmMOV(W0, (uint32)BD);
++            jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        } else {
++            jitc.asmMOV(W0, (uint32)(jitc.pc + BD));
++            jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
++        }
++        return flowContinue;
++    }
++}
+ 
+ /*
+  *  bclrx - Branch Conditional to Link Register  (opcode 19, XO 16)
+@@ -317,9 +428,78 @@
+  *  Use interpreter for condition eval, then dispatch via same-page
+  *  fast path when possible.
+  */
+-GEN_INTERPRET(bclrx)
++JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
++{
++    uint32 BO, BI, BD;
++    PPC_OPC_TEMPL_XL(jitc.current_opc, BO, BI, BD);
++    bool lk             = jitc.current_opc & PPC_OPC_LK;
++    bool ctr_ok_always  = (BO & 4);
++    bool cond_ok_always = (BO & 16);
++
++    /* Unconditional blr / blrl */
++    if (ctr_ok_always && cond_ok_always) {
++        jitc.clobberAll();
++        jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, lr));
++        if (lk) {
++            jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
++            jitc.asmMOV(W17, jitc.pc + 4);
++            jitc.asmADDw(W16, W16, W17);
++            jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
++        }
++        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        return flowEndBlockUnreachable;
++    }
++
++    /* CR-only conditional, no LK */
++    if (ctr_ok_always && !lk) {
++        jitc.clobberAll();
++        uint dispatch_size = 4 + 4 + JITC::asmCALL_cpu_size;
++        jitc.emitAssure(4 + 4 + 4 + dispatch_size);
++
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++        jitc.asmTSTw_val(W16, 1u << (31 - BI));
++
++        uint skip = 4 + dispatch_size;
++        jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, skip);
++
++        jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, lr));
++        jitc.asmANDw_val(W0, W0, 0xFFFFFFFC);
++        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        return flowContinue;
++    }
+ 
+-GEN_INTERPRET(bcctrx)
++    /* Complex fallback */
++    ppc_opc_gen_interpret(jitc, ppc_opc_bclrx);
++    gen_dispatch_npc(jitc);
++    return flowEndBlockUnreachable;
++}
++
++JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
++{
++    uint32 BO, BI, BD;
++    PPC_OPC_TEMPL_XL(jitc.current_opc, BO, BI, BD);
++    bool lk             = jitc.current_opc & PPC_OPC_LK;
++    bool cond_ok_always = (BO & 16);
++
++    /* Unconditional bctr / bctrl */
++    if (cond_ok_always) {
++        jitc.clobberAll();
++        if (lk) {
++            jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
++            jitc.asmMOV(W17, jitc.pc + 4);
++            jitc.asmADDw(W16, W16, W17);
++            jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
++        }
++        jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, ctr));
++        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        return flowEndBlockUnreachable;
++    }
++
++    /* Conditional fallback */
++    ppc_opc_gen_interpret(jitc, ppc_opc_bcctrx);
++    gen_dispatch_npc(jitc);
++    return flowEndBlockUnreachable;
++}
+ 
+ /*
+  *  oris rA, rS, UIMM  (opcode 25)
+@@ -1078,13 +1258,85 @@
+  *  mtspr SPR, rS — Move To Special Purpose Register
+  *  Handle LR/CTR natively, fall back to interpreter for others.
+  */
+-GEN_INTERPRET(mtspr)
++JITCFlow ppc_opc_gen_mtspr(JITC &jitc)
++{
++    int rS, spr1, spr2;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, spr1, spr2);
++
++    int ofs = -1;
++    if (spr2 == 0) {
++        switch (spr1) {
++        case 8:  ofs = offsetof(PPC_CPU_State, lr); break;
++        case 9:  ofs = offsetof(PPC_CPU_State, ctr); break;
++        case 26: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, srr[0]); break;
++        case 27: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, srr[1]); break;
++        }
++    } else if (spr2 == 8) {
++        switch (spr1) {
++        case 16: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, sprg[0]); break;
++        case 17: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, sprg[1]); break;
++        case 18: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, sprg[2]); break;
++        case 19: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, sprg[3]); break;
++        }
++    }
++    if (ofs >= 0) {
++        jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++        jitc.asmSTRw_cpu(W16, (uint32)ofs);
++        return flowContinue;
++    }
++    ppc_opc_gen_interpret(jitc, ppc_opc_mtspr);
++    return flowContinue;
++}
+ 
+ /*
+  *  mfspr rD, SPR — Move From Special Purpose Register
+  *  Handle LR/CTR natively, fall back to interpreter for others.
+  */
+-GEN_INTERPRET(mfspr)
++JITCFlow ppc_opc_gen_mfspr(JITC &jitc)
++{
++    int rD, spr1, spr2;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, spr1, spr2);
++
++    int ofs = -1;
++    if (spr2 == 0) {
++        switch (spr1) {
++        case 8:  ofs = offsetof(PPC_CPU_State, lr); break;
++        case 9:  ofs = offsetof(PPC_CPU_State, ctr); break;
++        case 18: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, dsisr); break;
++        case 19: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, dar); break;
++        case 26: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, srr[0]); break;
++        case 27: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, srr[1]); break;
++        }
++    } else if (spr2 == 8) {
++        switch (spr1) {
++        case 16: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, sprg[0]); break;
++        case 17: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, sprg[1]); break;
++        case 18: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, sprg[2]); break;
++        case 19: ppc_opc_gen_check_privilege(jitc);
++                 ofs = offsetof(PPC_CPU_State, sprg[3]); break;
++        }
++    }
++    if (ofs >= 0) {
++        jitc.asmLDRw_cpu(W16, (uint32)ofs);
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++        return flowContinue;
++    }
++    ppc_opc_gen_interpret(jitc, ppc_opc_mfspr);
++    return flowContinue;
++}
+ 
+ // Forward declarations for functions defined in ppc_opc.cc
+ extern void ppc_set_msr(PPC_CPU_State &aCPU, uint32 newmsr);
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S	2026-11-13 18:35:38.783297174 +0000
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S	2026-11-13 18:37:51.568354478 +0000
+@@ -130,7 +130,10 @@
+ 	.global ppc_new_pc_rel_asm
+ 	.type   ppc_new_pc_rel_asm, %function
+ ppc_new_pc_rel_asm:
+-	bx	lr
++	/* r0 = page offset; r11 = &gCPU */
++	ldr	r1, [r11, #(pc_ofs + 104)]
++	add	r0, r0, r1
++	b	ppc_new_pc_asm
+ 
+ /*
+  * ppc_new_pc_this_page_asm — fast same-page dispatch
