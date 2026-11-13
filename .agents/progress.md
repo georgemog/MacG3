@@ -14,3 +14,5 @@ RTL order from ROM trace:
 
 2026-11-13: Phase 2 complete (commit eab68f4). RTL all clean (verilator lint + libVmacg3_top.a build).
 Remaining: end-to-end sim run (needs beige.rom on macOS machine), 11/11 test ELF check after phase1b merge.
+
+2026-11-13 (continued): Fixed patch 0018 (corrupt context lines + wrong separator), added nvram_gen.py + nvram_ab_false.bin. Commit e2e7b15. All pending Phase 2 deliverables done except end-to-end sim run (needs beige.rom) and 11/11 test ELF check (needs phase1b merge).

@@ -96,13 +96,13 @@ pass `--bus_nvram_file=/path/to/nvram_ab_false.bin` (8KB binary, OF partition at
 |---|---|
 | ROM passes POST (no error beep) | **Not yet verified** — needs ROM + g3cpu verilator build |
 | Toolbox starts, searches for boot device | Not yet verified |
-| OF `ok` prompt on ESCC with `auto-boot? false` | Not yet verified — NVRAM init file not yet generated |
+| OF `ok` prompt on ESCC with `auto-boot? false` | Not yet verified — `nvram_ab_false.bin` generated; needs ROM + g3cpu verilator build |
 | PRAM/RTC work | Cuda/VIA PRAM/RTC logic implemented; not tested end-to-end |
 
 ## 6. What's left before Phase 3
 
 - End-to-end sim run against `beige.rom` (needs ROM on the macOS build machine)
 - 11/11 Linux test ELF check (after phase1b is merged into this branch)
-- NVRAM init file `nvram_ab_false.bin` for `auto-boot? false`
+- ~~NVRAM init file `nvram_ab_false.bin` for `auto-boot? false`~~ (done: `sw/g3cpu/tools/nvram_ab_false.bin`)
 - Phase 3 prereq: merge phase1b (`claude/phase1b-baremetal-ebf146`), resolve conflict in
   `sw/g3cpu/patches/` numbering (phase1b uses 0012–0017, phase2 uses 0018+)
