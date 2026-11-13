@@ -135,11 +135,9 @@ always @(posedge clk or negedge rst_n) begin
             cpu_ack   <= 1'b1;
             cpu_rdata <= heathrow_rdata;
             cpu_err   <= heathrow_err;
-        end else if (cpu_we || cpu_re) begin
-            /* No block decoded: master abort (all-ones, not an exception) */
-            cpu_ack   <= 1'b1;
-            cpu_rdata <= 32'hFFFFFFFF;
         end
+        /* No early master-abort: sub-block acks take 2-3 registered cycles.
+           sim_top.cpp MAX_WAIT_CLOCKS timeout handles truly unmapped addresses. */
     end
 end
 

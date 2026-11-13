@@ -98,12 +98,14 @@ wire       tick = (tick_div == 6'd0);
  */
 reg  cuda_treq_n;  /* Cuda's TREQ output: 0=Cuda wants to send */
 
-wire tip_n  = ~orb[4];  /* host: 0=transfer in progress */
-wire tack   =  orb[5];  /* host: toggle per byte */
+wire tip_n  = ~orb[5];  /* host: TIP active-low (bit5); 0=transfer in progress */
+wire tack   =  orb[4];  /* host: TACK per byte (bit4) */
 
-wire [7:0] portb_read = (orb & ddrb) | /* host outputs */
-           ({7'h0, cuda_treq_n} << 3) | /* bit3=TREQ from Cuda */
-           (~ddrb & 8'hFF);            /* inputs float high */
+/* Bit 3 is Cuda's TREQ_N — always driven by Cuda side, NOT part of
+   the float-high term (exclude 8'h08 from the input mask). */
+wire [7:0] portb_read = (orb & ddrb) |           /* host outputs */
+           ({7'h0, cuda_treq_n} << 3) |           /* bit3=TREQ from Cuda */
+           (~ddrb & 8'hF7);                        /* other input bits float high */
 
 /* IFR bits:
  *   bit 0: CA2 (not used)
@@ -152,6 +154,14 @@ reg [3:0]  resp_ptr;        /* current send index */
 reg        sr_pending;      /* SR byte ready to shift in/out */
 reg [7:0]  sr_next;         /* next byte for SR */
 reg        tack_prev;       /* previous TACK state for edge detect */
+
+/* Startup timer: after reset, Cuda proactively asserts TREQ_N to send
+   a power-on notification.  ROM polls ORB bit3 waiting for this.
+   startup_done gates the IDLE→RECV transition: Cuda must stay in CS_IDLE
+   until the startup packet is queued, because orb reset=0xFF (bit5=1=TIP)
+   would otherwise immediately push Cuda into CS_RECV on clock 1. */
+reg [10:0] startup_ctr;
+reg        startup_done;
 
 /* PRAM: 256 bytes.  Sensible defaults for boot. */
 reg [7:0]  pram [0:255];
@@ -260,6 +270,8 @@ always @(posedge clk or negedge rst_n) begin : via_bus
         resp_ptr    <= 4'h0;
         sr_pending  <= 1'b0;
         tack_prev   <= 1'b0;
+        startup_ctr <= 11'd2047;
+        startup_done <= 1'b0;
         rtc_secs    <= 32'hB68E0100; /* ~2004-01-01 as a rough default */
         for (i = 0; i < 256; i = i + 1)
             pram[i] <= 8'h00;
@@ -290,6 +302,25 @@ always @(posedge clk or negedge rst_n) begin : via_bus
 
         /* IFR bit 7 = any enabled flag */
         ifr[7] <= ifr_any;
+
+        /* ---------------------------------------------------------- */
+        /* Startup timer: proactively send power-on notification      */
+        /* ---------------------------------------------------------- */
+        if (startup_ctr != 11'h0) begin
+            startup_ctr <= startup_ctr - 11'h1;
+            if (startup_ctr == 11'h1 && cuda_state == CS_IDLE) begin
+                /* Queue a minimal Pseudo reply as the power-on packet */
+                resp_buf[0] <= 8'h01; /* Pseudo reply */
+                resp_buf[1] <= 8'h00; /* sub-command 0x00 */
+                resp_len    <= 4'd2;
+                resp_ptr    <= 4'd0;
+                cuda_state  <= CS_SEND_REQ;
+                startup_done <= 1'b1;
+            end
+        end else begin
+            /* Timer exhausted: allow host-initiated transfers regardless */
+            startup_done <= 1'b1;
+        end
 
         /* ---------------------------------------------------------- */
         /* Cuda state machine                                           */
@@ -351,20 +382,23 @@ always @(posedge clk or negedge rst_n) begin : via_bus
             end
 
             CS_PROCESS: begin
-                /* Process command and prepare response */
                 process_cmd;
                 cmd_len <= 4'd0;
                 if (resp_len > 4'd0)
                     cuda_state <= CS_SEND_REQ;
-                else
-                    cuda_state <= CS_IDLE;
+                else begin
+                    cuda_treq_n <= 1'b1;  /* no response: release TREQ */
+                    cuda_state  <= CS_IDLE;
+                end
             end
 
             default: cuda_state <= CS_IDLE;
         endcase
 
-        /* When host sets TIP=0, start receiving */
-        if (!tip_n && cuda_state == CS_IDLE) begin
+        /* When host sets TIP=0, start receiving (only after startup packet
+           sent; prevents orb=0xFF reset value from immediately pushing
+           Cuda into CS_RECV before the startup timer fires). */
+        if (!tip_n && cuda_state == CS_IDLE && startup_done) begin
             cmd_len    <= 4'd0;
             cuda_state <= CS_RECV;
         end

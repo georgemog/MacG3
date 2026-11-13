@@ -21,14 +21,11 @@ VOBJ_DIR := obj_dir
 SIM_BIN  := g3cpu-sim
 
 VERILATOR ?= verilator
-VERILATOR_FLAGS := --cc --exe --build --Mdir $(VOBJ_DIR) \
+VERILATOR_FLAGS := --cc --Mdir $(VOBJ_DIR) \
                    -I$(RTL_DIR) \
                    --top-module macg3_top \
                    -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND \
-                   -Wno-INITIALDLY \
-                   -CFLAGS "-I$(CURDIR) -I$(VOBJ_DIR)" \
-                   -CFLAGS "-std=c++14" \
-                   --clk clk
+                   -Wno-INITIALDLY
 
 # RTL sources (order matters for Verilog `include resolution)
 RTL_SRCS := \
@@ -51,16 +48,17 @@ CPP_SRCS := sim_top.cpp
 
 .PHONY: all verilate clean sim
 
-all: verilate
+all: $(VOBJ_DIR)/libVmacg3_top.a
 
 verilate: $(VOBJ_DIR)/Vmacg3_top.h
 
-$(VOBJ_DIR)/Vmacg3_top.h: $(RTL_SRCS) sim_top.cpp
-	$(VERILATOR) $(VERILATOR_FLAGS) \
-	    $(RTL_SRCS) \
-	    $(CPP_SRCS) \
-	    -o $(CURDIR)/$(SIM_BIN)
-	@echo "Verilated model built in $(VOBJ_DIR)/"
+$(VOBJ_DIR)/Vmacg3_top.h: $(RTL_SRCS)
+	$(VERILATOR) $(VERILATOR_FLAGS) $(RTL_SRCS)
+	@echo "RTL translated to C++ in $(VOBJ_DIR)/"
+
+$(VOBJ_DIR)/libVmacg3_top.a: $(VOBJ_DIR)/Vmacg3_top.h
+	$(MAKE) -C $(VOBJ_DIR) -f Vmacg3_top.mk
+	@echo "Verilated model built: $(VOBJ_DIR)/libVmacg3_top.a"
 	@echo "Headers: $(VOBJ_DIR)/Vmacg3_top.h"
 
 clean:

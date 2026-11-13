@@ -57,7 +57,7 @@ wire cs_dbdma = (h_off[23:13] == 11'h004);         /* +0x08000..+0x09FFF */
 wire cs_escc  = (h_off[23:12] == 12'h013);         /* +0x13000..+0x13FFF */
 wire cs_awacs = (h_off[23:12] == 12'h014);         /* +0x14000..+0x14FFF */
 wire cs_swim3 = (h_off[23:12] == 12'h015);         /* +0x15000..+0x15FFF */
-wire cs_via   = (h_off[23:12] == 12'h016);         /* +0x16000..+0x16FFF */
+wire cs_via   = (h_off[23:13] == 11'h00B);          /* +0x16000..+0x17FFF (VIA regs span 8 KB) */
 wire cs_mesh  = (h_off[23:14] == 10'h006);         /* +0x18000..+0x1BFFF */
 wire cs_nvram = (h_off[23:17] == 7'h03);            /* +0x60000..+0x7FFFF */
 
@@ -214,8 +214,11 @@ always @(posedge clk or negedge rst_n) begin
             ack <= 1'b1;
             if (re) rdata <= fcr;
             if (we) fcr   <= wdata;
-        end else begin
-            /* Mux sub-block outputs */
+        end else if (we || re) begin
+            /* Only propagate sub-block acks when this heathrow is actively
+               selected.  Without this guard, via_ack from tick N persists
+               into the bus-idle tick N+1 and injects stale rdata into the
+               next transaction. */
             if      (pic_ack)   begin ack <= 1'b1; rdata <= pic_rdata;   end
             else if (dbdma_ack) begin ack <= 1'b1; rdata <= dbdma_rdata; end
             else if (escc_ack)  begin ack <= 1'b1; rdata <= escc_rdata;  end
@@ -224,11 +227,6 @@ always @(posedge clk or negedge rst_n) begin
             else if (via_ack)   begin ack <= 1'b1; rdata <= via_rdata;   end
             else if (mesh_ack)  begin ack <= 1'b1; rdata <= mesh_rdata;  end
             else if (nvram_ack) begin ack <= 1'b1; rdata <= nvram_rdata; end
-            else if (we || re) begin
-                /* Unmapped within Heathrow window: return 0 */
-                ack   <= 1'b1;
-                rdata <= 32'h0;
-            end
         end
     end
 end

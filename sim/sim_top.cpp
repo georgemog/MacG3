@@ -23,6 +23,9 @@
 #include <cstdlib>
 #include <cstring>
 
+/* Required when not using SystemC */
+double sc_time_stamp() { return 0; }
+
 /* Bus_verilator.cc return codes */
 #define BUS_OK    0
 #define BUS_EXC   1
