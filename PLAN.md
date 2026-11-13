@@ -8,6 +8,8 @@ is real hardware in the Cyclone V fabric. The Mac runs Apple's own ROM; no high-
 Reviewed: `github.com/sebastianbiallas/pearpc` @ `2e27a1f` (Jul 2026, PearPC 0.6pre, ~33 kLoC of CPU + device code
 plus ~19 kLoC aarch64 JIT).
 
+**Picking this up in a new session:** start with `docs/HANDOFF.md` (status, rules, ready-to-start briefs).
+
 ---
 
 ## 1. What PearPC gives us (and what it doesn't)
@@ -73,7 +75,19 @@ Hardware to build in RTL:
 - **2D GUI engine** (Mac OS ATI driver accelerates QuickDraw): solid fill, screen→screen blit with ROP (DP_MIX),
   host-data blits via HOST_DATA (mono expand, colour), clipping (SC_*), FIFO_STAT/GUI_STAT idle. Trace which engine
   paths the Mac OS driver issues before building them.
-- **3D setup engine, texturing, Z, scaler/overlay:** stretch; report idle/absent cleanly so RAVE/QuickTime fall back to software.
+- **3D setup engine, texturing, Z, scaler/overlay:** post-v1 (Phase 5b). In v1, report idle/absent cleanly so
+  RAVE/QuickTime fall back to software. Identity must still be exact: drivers read `CONFIG_CHIP_ID`, the ASIC
+  revision (DingusPPC uses `0x5C`, R3B/D/P-A4 UMC) and `CONFIG_STAT0`/memory config before they enable 3D, and wrong
+  values cause a silent software fallback.
+- **Method: software model first, RTL second.** A C++ Rage Pro model (`sim/ragepro/`) is the golden reference.
+  It backs the `pearpc_legacy`/`verilator` test benches before the RTL exists, and the RTL is checked against it
+  register-for-register and pixel-for-pixel in Verilator. Start from DingusPPC `devices/video/atirage.cpp`
+  (PCI identity, ASIC ID, PLLs, CRTC, start of the 2D engine; ~1.5k lines) as behaviour reference. Register map
+  from Linux `include/video/mach64.h` and Xorg `atiregs.h`. **Licence:** DingusPPC is GPL-3.0, while PearPC is
+  GPL-2.0, so DingusPPC code is not linked into g3cpu. The model is written fresh, with DingusPPC as reference and
+  as a separate trace-diff emulator (see §7).
+- **FIFO and status:** `FIFO_STAT` (128-entry command FIFO on the Rage Pro) and `GUI_STAT` busy/idle must behave
+  plausibly in both the model and the RTL, because every driver polls them; wrong timing hangs drivers or corrupts their state.
 - **VRAM backing = MiSTer SDRAM add-on board** (dedicated, no DDR3 contention, deterministic scanout). 6 MB is the
   Beige maximum; the controller is sized for 8 MB (Rage Pro limit) so the size is a build/config option.
   - Bandwidth: 16-bit SDRAM @ ~133 MHz ≈ 266 MB/s peak. 1024×768×16bpp@60 = ~94 MB/s scanout → fine;
@@ -232,6 +246,7 @@ Track H       2 co-sim/chipset ──────3 HW──4 storage──5 Rage
 
 ### Phase 1b — Bare-metal g3cpu on core #1 (2–4 wks, Track C, parallel with J1)
 Product configuration from `docs/baseline.md` "Bare-metal option" (after Emu68-A964 / BigMig).
+Task-level plan, core-reservation mechanism, carve-out map and mailbox protocol: `docs/phase1b_plan.md`.
 - **Freestanding CPU core build:** replace `String`, `gConfig`, `ht_printf`, `sys_mutex`, C++ exceptions and libc
   file/thread use in the CPU core + `mister` backend (tiny-stl / tlsf-style allocator, as Emu68). The Linux build
   stays the development, CI, lock-step and `pearpc_legacy` target.
@@ -306,7 +321,10 @@ Mac OS boots on real hardware at usable speed. Interpreter remains selectable fr
   → **Cuda/VIA** (spec: PearPC `cuda.cc`: VIA shift-register handshake, ADB, PRAM, RTC, autopoll) → AWACS codec
   register ready/busy → NVRAM → **ESCC** (polling mode minimum) → **DBDMA** core → stubs for MESH, SWIM3 and the Rage
   Pro PCI config so the probes finish.
-- Diff MMIO traces against a reference emulator running the same ROM to find where behaviour diverges.
+- Diff MMIO traces against a reference emulator running the same ROM to find where behaviour diverges: DingusPPC
+  (`machines/machinegossamer.cpp`, which runs the Beige ROM with Grackle, Heathrow, `viacuda`, `dbdma`, `awacs`,
+  `mesh`, `swim3`, `atirage`; its `zdocs/developers/*.md` notes are per-device references). Run it as a separate
+  program (GPL-3.0, so it is not linked into g3cpu).
 - **Exit:** in sim, the ROM passes POST (no error beep), the Toolbox starts and searches for a boot device; OF 2 `ok`
   prompt on ESCC serial with NVRAM `auto-boot? false`; PRAM/RTC work.
 
@@ -328,14 +346,36 @@ Mac OS boots on real hardware at usable speed. Interpreter remains selectable fr
 - **Exit:** Mac OS 9 (and 8.x) boot starts from an HDD image or CD (happy Mac) on the JIT — screen via serial/trace until video.
 
 ### Phase 5 — Video: ATI 3D Rage Pro, 6 MB VRAM (6–9 wks, Track H, biggest RTL block)
-- Spec in §2a. Order: PCI config + BARs → register file (both aperture views) → PLL/CRTC/DAC → scanout from
-  SDRAM-board VRAM into MiSTer `ascal` → ROM's ATI driver brings up the screen (grey/happy Mac) → Mac OS ATI
-  accelerator extension.
+Spec and method in §2a: the software model comes first, then RTL checked against the model; 2D and the register
+file come before any 3D work.
+
+**5a — register file, display, 2D (v1):**
+- Software model (`sim/ragepro/`, C++): PCI config + BARs → register file (both aperture views, exact
+  `CONFIG_CHIP_ID`/ASIC revision/`CONFIG_STAT0`) → PLL/CRTC/DAC → `FIFO_STAT`/`GUI_STAT` → 2D engine. Can start
+  in Phase 2 alongside the chipset, since it runs in the `pearpc_legacy`/`verilator` benches with no RTL.
+- RTL in the same order, compared with the model in Verilator: scanout from SDRAM-board VRAM into MiSTer `ascal`
+  → ROM's ATI driver brings up the screen (grey/happy Mac) → Mac OS ATI accelerator extension.
 - 8/16/32 bpp + CLUT, hardware cursor, monitor sense/DDC (mode list limited by VRAM bandwidth), VBLANK IRQ.
-- 2D GUI engine after pixels: solid fill, screen→screen blit + ROP, host-data mono/colour expand, clipping, GUI_STAT.
-- 3D engine: stub (idle) so RAVE/QuickTime fall back to software; real 3D is post-v1.
+- 2D GUI engine after pixels: solid fill, screen→screen blit + ROP, host-data mono/colour expand, clipping,
+  FIFO/GUI_STAT. Trace which engine paths the Mac OS driver issues and build only those.
+- 3D engine: absent/idle so RAVE/QuickTime fall back to software.
 - **Exit:** Mac OS 9 Finder at 640×480 → 1024×768 (16 bpp) / 800×600 (32 bpp); depth switching in Monitors control
-  panel; accelerated window drags.
+  panel; accelerated window drags; RTL and model agree on register reads and framebuffer contents on the trace set.
+
+**5b — 3D engine (post-v1; only Mac OS 9 RAVE/OpenGL and Linux guests benefit; Mac OS X up to 10.2.8 does not use it):**
+1. Bus-master DMA (`BM_*` descriptor tables, through the ACP), as documented by the old mach64 DRM `mach64_dma.c`.
+   Mac OS 9 drivers feed the 3D engine this way.
+2. 3D engine as a plain-C software rasteriser in the model, correctness first: triangle setup
+   (`VERTEX_1..3_*`, `ONE_OVER_AREA`, the register write that starts a draw), texture formats, Z, blend, fog,
+   perspective-correct texturing, fill rules, 16-bit dithering. Reference: Mesa 7.x mach64 DRI driver.
+3. Test with open drivers first: a Linux PPC guest with Mesa 7.x mach64 DRI (every line readable). Then closed
+   ones (Mac OS 9 RAVE / ATI OpenGL), with MMIO traces logged alongside the API calls that produce them.
+4. Real-hardware check, if a Beige G3 Rev B/C becomes available: render the same scenes and compare VRAM read
+   back directly (not screen captures). This is the only source for rasterisation precision and undocumented quirks.
+5. RTL rasteriser only once the model is right (it is the "optimise last" step here). It must fit the remaining
+   fabric (§6), or be a reduced feature set.
+- Coordinate with DingusPPC upstream, whose developers are working on Rage 3D: share register findings and
+  test traces rather than starting alone.
 
 ### Phase 6 — Input & sound (3–4 wks, Track H)
 - ADB keyboard + mouse from MiSTer USB HID → Cuda ADB devices (keymap table, mouse deltas, autopoll).
@@ -366,7 +406,7 @@ Mac OS boots on real hardware at usable speed. Interpreter remains selectable fr
 | Heathrow ATA (PIO + DBDMA) | 1.5k |
 | Cuda/VIA | 1–1.5k |
 | ATI Rage Pro (regs, CRTC, PLL, cursor, 2D GUI engine, SDRAM ctrl) | 7–10k |
-| *(Rage Pro 3D setup/texture/Z — stretch)* | *10k+, probably does not fit* |
+| *(Rage Pro 3D setup/texture/Z — Phase 5b, post-v1; software model first)* | *10k+, probably does not fit in full; reduced set possible* |
 | **Total** | **≈26–34k** — fits without the 3D engine, with more margin than the B&W/Rage 128 plan |
 
 No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (ARM RAM traffic + scanout + DMA).
@@ -381,6 +421,9 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 | ARMv7 register pressure (16 GPRs) | JIT slower than aarch64 design | Block-local allocation, flag fusion, profile-driven tuning (J5) |
 | MMIO round-trip on H2F (~sub-µs reads) in ROM/driver polling loops | Slowdown | Shadow status pages in coherent DDR; posted writes; profile hottest registers |
 | Undocumented hardware behaviour the ROM depends on | Hangs during POST/boot | Co-sim trace diff vs DingusPPC/QEMU `g3beige`; Linux drivers (`via-cuda.c`, `pmac` PIC, `atyfb`, `dbdma`, `pata_macio`) as ground truth |
+| Rage Pro chip identity or FIFO/GUI_STAT behaviour wrong | Drivers silently fall back to software, or hang | Exact `CONFIG_CHIP_ID`/ASIC rev/`CONFIG_STAT0` from DingusPPC and Linux `mach64.h`; plausible 128-entry FIFO and busy/idle timing in the model, RTL matched to it |
+| DingusPPC is GPL-3.0, PearPC GPL-2.0-only | Licence conflict if linked | DingusPPC used as reference and separate trace-diff emulator only; models written fresh |
+| Mesa mach64 DRI is x86-oriented; big-endian PPC guest support unproven | Open-driver 3D test path (5b) may need driver fixes | Fix in the guest driver, or use the model's own register-level tests; Mac OS 9 traces as the second source |
 | Rage Pro 2D engine coverage | Schedule | Unaccelerated framebuffer first; implement only engine ops the Mac OS driver issues (trace them in an emulator) |
 | SDRAM-board VRAM bandwidth | 32 bpp limited to ≤800×600 | Mode filtering; DDR3-backed VRAM build option |
 | Beige OF 2.0f1 is weak; ROM revision differences (Rev A Rage II+ vs Rev B/C Rage Pro) | ROM may expect the other video chip | Match the device ID the ROM's Rev B/C path expects; Rage II+ is a later option |
@@ -397,7 +440,10 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 - PearPC (CPU core, device behaviour): github.com/sebastianbiallas/pearpc
 - DingusPPC — runs real Old World ROMs incl. the Beige G3; Grackle, Heathrow, ATI Rage family, Cuda, AWACS (device behaviour reference)
 - QEMU `g3beige` (Grackle, Heathrow, Cuda, MacIO IDE); MAME Mac PCI drivers
-- Linux `atyfb` (mach64/Rage Pro), XFree86/Xorg `ati`/`mach64` driver, ATI Rage Pro register reference
+- Linux `atyfb` (mach64/Rage Pro), `include/video/mach64.h`; XFree86/Xorg `ati`/`mach64` driver, `atiregs.h`; ATI Rage Pro register reference
+- Rage Pro 3D: old mach64 DRM `mach64_dma.c` (bus-master DMA), Mesa 7.x mach64 DRI driver (setup engine, texture, Z/blend/fog state);
+  86Box Mach64 VT2 (same 2D core) and its Voodoo threaded/JIT rasteriser (optimisation reference)
+- DingusPPC (github.com/dingusdev/dingusppc, GPL-3.0): `devices/video/atirage.cpp`, `machines/machinegossamer.cpp`, `zdocs/developers/`
 - Linux: `drivers/macintosh/via-cuda.c`, `arch/powerpc/platforms/powermac/`, `drivers/ata/pata_macio.c`, `sound/ppc/awacs.c`
 - Motorola MPC106 user manual; PowerPC 750 user manual; Zilog Z85C30 manual; Apple DBDMA docs
 - MiSTer Template_MiSTer, Main_MiSTer (support modules, hps_io)

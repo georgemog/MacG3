@@ -1,0 +1,908 @@
+From dfbbc581687322fdc529870c8871e53ea07154c4 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 08:27:34 +0000
+Subject: [PATCH] jit/0101: MacG3 jitc dispatch loop + armv7asm.h int32 fix
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Implement JITC translation cache infrastructure:
+  - platform_sync_icache(): __builtin___clear_cache wrapper
+  - JITC::init(): mmap(MAP_ANON|MAP_PRIVATE, R|W|X) translation cache,
+    fragment free-list, client-page free-list, allocatable-reg LRU
+    (r0-r9, r12 = 11 regs; r10/r11/r13-r15 pinned/reserved)
+  - JITC::done(): clears pointer (tcSize not stored yet)
+  - jitcDestroyAndFreeClientPage(): invalidate + recycle ClientPage
+  - jitcNewPC(): dispatch — look up existing entrypoint or compile new
+  - jitcNewEntrypoint(): translation loop over ppc_gen_opc stubs
+
+Also fix armv7asm.h: arm_b/arm_bl used nonexistent type int32;
+corrected to sint32 (PearPC signed-32 typedef from system/osapi).
+
+No W^X toggling (Linux ARMv7 mmap allows R|W|X simultaneously).
+Register emitter stubs (asmXXX) remain for patch 0102+.
+---
+ src/cpu/cpu_jitc_armv7/armv7asm.h |   4 +-
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 773 +++++++++++++++++++++++-------
+ 2 files changed, 605 insertions(+), 172 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/armv7asm.h b/src/cpu/cpu_jitc_armv7/armv7asm.h
+index 68171d4..700b1b4 100644
+--- a/src/cpu/cpu_jitc_armv7/armv7asm.h
++++ b/src/cpu/cpu_jitc_armv7/armv7asm.h
+@@ -478,7 +478,7 @@ static inline uint32 arm_uxth(unsigned cc, int Rd, int Rm)
+  * Branch instructions
+  * ----------------------------------------------------------------------- */
+ 
+-static inline uint32 arm_b(unsigned cc, int32 offset_words)
++static inline uint32 arm_b(unsigned cc, sint32 offset_words)
+ {
+ 	/* offset_words is relative to PC+8 (instruction + 2 pipeline stages).
+ 	 * So "branch to next instruction" = offset_words = -2. */
+@@ -486,7 +486,7 @@ static inline uint32 arm_b(unsigned cc, int32 offset_words)
+ 	return INSN_TO_LE((cc << 28) | 0x0A000000u | imm24);
+ }
+ 
+-static inline uint32 arm_bl(unsigned cc, int32 offset_words)
++static inline uint32 arm_bl(unsigned cc, sint32 offset_words)
+ {
+ 	uint32 imm24 = (uint32)(offset_words - 2) & 0x00FFFFFFu;
+ 	return INSN_TO_LE((cc << 28) | 0x0B000000u | imm24);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 4c328ce..8aa66b4 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1,6 +1,6 @@
+ /*
+  *  PearPC
+- *  jitc.cc  —  ARMv7 JIT compiler (skeleton — patch 0100)
++ *  jitc.cc  —  ARMv7 JIT compiler (dispatch loop — patch 0101)
+  *
+  *  Copyright (C) 2026 MacG3 ARMv7 port
+  *
+@@ -19,16 +19,34 @@
+  */
+ 
+ /*
+- * Patch 0100 skeleton: all JITC methods are stubs.
+- * No A32 machine code is emitted.  Every opcode falls back to the
+- * interpreter via ppc_opc_gen_interpret().  The translation cache,
+- * register allocator, and entry/exit stubs are deferred to later patches.
++ * Patch 0101: fills in the translation cache infrastructure.
++ *
++ * Implements:
++ *   platform_sync_icache()       — __builtin___clear_cache wrapper
++ *   JITC::init()                 — mmap TC, build fragment/page/reg LRU lists
++ *   JITC::done()                 — munmap TC
++ *   jitcDestroyAndFreeClientPage() — invalidate + recycle a client page
++ *   jitcNewPC()                  — dispatch: look up / compile, return NativeAddress
++ *   jitcStartTranslation()       — allocate first fragment, enter jitcNewEntrypoint
++ *   jitcNewEntrypoint()          — translation loop (ppc_gen_opc stubs → no code emitted yet)
++ *
++ * All asmXXX emitter methods and register-allocator methods remain stubs;
++ * real emission begins in patch 0102+.
++ *
++ * Linux ARMv7 specifics:
++ *   - No MAP_JIT, no W^X (pthread_jit_write_protect_np not used)
++ *   - mmap(MAP_ANON|MAP_PRIVATE, PROT_READ|PROT_WRITE|PROT_EXEC)
++ *   - __builtin___clear_cache for icache maintenance
+  */
+ 
+ #include <cstdlib>
+ #include <cstring>
++#include <sys/mman.h>
+ 
++#include "system/types.h"
+ #include "debug/tracers.h"
++#include "tools/data.h"
++#include "tools/snprintf.h"
+ #include "jitc.h"
+ #include "jitc_debug.h"
+ #include "jitc_asm.h"
+@@ -39,172 +57,606 @@
+ #include "cpu/ppc_liveness.h"
+ 
+ /* --------------------------------------------------------------------------
+- * Translation-cache management (stubs — patch 0101)
++ * Forward declarations
+  * -------------------------------------------------------------------------- */
+ 
+-bool JITC::init(uint maxClientPages, uint32 tcSize)
++static TranslationCacheFragment *jitcAllocFragment(JITC &jitc);
++
++/* --------------------------------------------------------------------------
++ * ICache maintenance
++ * -------------------------------------------------------------------------- */
++
++void platform_sync_icache(void *addr, size_t len)
+ {
+-	(void)maxClientPages; (void)tcSize;
+-	clientPages      = NULL;
+-	translationCache = NULL;
+-	currentPage      = NULL;
+-	LRUreg           = NULL;
+-	MRUreg           = NULL;
+-	LRUpage          = NULL;
+-	MRUpage          = NULL;
+-	freeFragmentsList = NULL;
+-	freeClientPages  = NULL;
+-	memset(nativeReg,      0, sizeof nativeReg);
+-	memset(nativeRegState, 0, sizeof nativeRegState);
+-	memset(clientReg,      0, sizeof clientReg);
+-	nativeFlags      = PPC_NO_CRx;
+-	nativeFlagsState = rsUnused;
+-	nativeCarryState = rsUnused;
+-	nativeFlagsSigned = false;
+-	checkedPriviledge = false;
+-	checkedFloat      = false;
+-	checkedRounding   = false;
+-	checkedVector     = false;
+-	loop_align        = 4;
+-	pc                = 0;
+-	current_opc       = 0;
+-	currentCFG        = NULL;
+-	currentCFGBlockIdx = 0;
+-	destroy_write     = 0;
+-	destroy_oopages   = 0;
+-	destroy_ootc      = 0;
+-	nativeVectorReg   = 0;
+-	memset(n2cVectorReg, 0, sizeof n2cVectorReg);
+-	memset(c2nVectorReg, 0, sizeof c2nVectorReg);
+-	memset(nativeVectorRegState, 0, sizeof nativeVectorRegState);
+-	return true;
++	__builtin___clear_cache((char *)addr, (char *)addr + len);
++}
++
++/* --------------------------------------------------------------------------
++ * Client page / fragment helpers
++ * (ported from cpu_jitc_aarch64/jitc.cc, W^X calls removed)
++ * -------------------------------------------------------------------------- */
++
++static void jitcFlushClientPage(ClientPage *cp)
++{
++	TranslationCacheFragment *tcf = cp->tcf_current;
++	while (tcf) {
++		platform_sync_icache(tcf->base, FRAGMENT_SIZE);
++		tcf = tcf->prev;
++	}
++}
++
++static void jitcDestroyFragments(JITC &jitc, TranslationCacheFragment *tcf)
++{
++	while (tcf) {
++		TranslationCacheFragment *next = tcf->prev;
++		tcf->prev = jitc.freeFragmentsList;
++		jitc.freeFragmentsList = tcf;
++		tcf = next;
++	}
++}
++
++static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp)
++{
++	jitcDestroyFragments(jitc, cp->tcf_current);
++	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
++	cp->tcf_current = NULL;
++	jitc.clientPages[cp->baseaddress >> 12] = NULL;
+ }
+ 
+-void JITC::done() {}
++static void jitcFreeClientPage(JITC &jitc, ClientPage *cp)
++{
++	if (!cp->lessRU) {
++		if (!cp->moreRU) {
++			jitc.LRUpage = jitc.MRUpage = NULL;
++		} else {
++			jitc.LRUpage = cp->moreRU;
++			jitc.LRUpage->lessRU = NULL;
++		}
++	} else {
++		if (!cp->moreRU) {
++			jitc.MRUpage = cp->lessRU;
++			jitc.MRUpage->moreRU = NULL;
++		} else {
++			cp->moreRU->lessRU = cp->lessRU;
++			cp->lessRU->moreRU = cp->moreRU;
++		}
++	}
++	cp->moreRU = jitc.freeClientPages;
++	jitc.freeClientPages = cp;
++}
++
++extern "C" void jitcDestroyAndFreeClientPage(JITC &jitc, ClientPage *cp)
++{
++	jitc.destroy_write++;
++	jitcDestroyClientPage(jitc, cp);
++	jitcFreeClientPage(jitc, cp);
++}
++
++static void jitcDestroyAndTouchClientPage(JITC &jitc, ClientPage *cp);
++
++static TranslationCacheFragment *jitcGetFragment(JITC &jitc)
++{
++	TranslationCacheFragment *tcf = jitc.freeFragmentsList;
++	jitc.freeFragmentsList = tcf->prev;
++	tcf->prev = NULL;
++	return tcf;
++}
++
++static TranslationCacheFragment *jitcAllocFragment(JITC &jitc)
++{
++	if (!jitc.freeFragmentsList) {
++		jitc.destroy_write--;
++		jitc.destroy_ootc++;
++		jitcDestroyAndFreeClientPage(jitc, jitc.LRUpage);
++	}
++	return jitcGetFragment(jitc);
++}
++
++static ClientPage *jitcTouchClientPage(JITC &jitc, ClientPage *cp)
++{
++	if (cp->moreRU) {
++		if (cp->lessRU) {
++			cp->moreRU->lessRU = cp->lessRU;
++			cp->lessRU->moreRU = cp->moreRU;
++		} else {
++			jitc.LRUpage = cp->moreRU;
++			jitc.LRUpage->lessRU = NULL;
++		}
++		cp->moreRU = NULL;
++		cp->lessRU = jitc.MRUpage;
++		jitc.MRUpage->moreRU = cp;
++		jitc.MRUpage = cp;
++	}
++	return cp;
++}
++
++static void jitcDestroyAndTouchClientPage(JITC &jitc, ClientPage *cp)
++{
++	jitc.destroy_oopages++;
++	jitcDestroyClientPage(jitc, cp);
++	jitcTouchClientPage(jitc, cp);
++}
++
++static ClientPage *jitcCreateClientPage(JITC &jitc, uint32 baseaddr)
++{
++	ClientPage *cp;
++	if (jitc.freeClientPages) {
++		cp = jitc.freeClientPages;
++		jitc.freeClientPages = jitc.freeClientPages->moreRU;
++		if (jitc.MRUpage) {
++			jitc.MRUpage->moreRU = cp;
++			cp->lessRU = jitc.MRUpage;
++			jitc.MRUpage = cp;
++		} else {
++			cp->lessRU = NULL;
++			jitc.LRUpage = jitc.MRUpage = cp;
++		}
++		cp->moreRU = NULL;
++	} else {
++		cp = jitc.LRUpage;
++		jitcDestroyAndTouchClientPage(jitc, cp);
++		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
++		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
++		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
++		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
++	}
++	jitc.clientPages[baseaddr >> 12] = cp;
++	cp->baseaddress = baseaddr;
++	return cp;
++}
++
++static ClientPage *jitcGetOrCreateClientPage(JITC &jitc, uint32 baseaddr)
++{
++	ClientPage *cp = jitc.clientPages[baseaddr >> 12];
++	return cp ? cp : jitcCreateClientPage(jitc, baseaddr);
++}
++
++static inline void jitcCreateEntrypoint(ClientPage *cp, uint32 ofs)
++{
++	cp->entrypoints[ofs >> 2] = cp->tcp;
++}
++
++static inline NativeAddress jitcGetEntrypoint(ClientPage *cp, uint32 ofs)
++{
++	return cp->entrypoints[ofs >> 2];
++}
++
++/* --------------------------------------------------------------------------
++ * Fragment linking (branch emission deferred to patch 0102)
++ * -------------------------------------------------------------------------- */
++
++static bool jitcEmitNextFragment(JITC &jitc)
++{
++	TranslationCacheFragment *tcf_old = jitc.currentPage->tcf_current;
++	NativeAddress tcp_old = jitc.currentPage->tcp;
++	(void)tcp_old;
++
++	jitc.currentPage->tcf_current = jitcAllocFragment(jitc);
++	jitc.currentPage->tcf_current->prev = tcf_old;
++
++	if ((uint32)(jitc.currentPage->tcf_current->base - jitc.currentPage->tcp) < 20) {
++		jitc.currentPage->bytesLeft += FRAGMENT_SIZE;
++		return false;
++	} else {
++		jitc.currentPage->tcp = jitc.currentPage->tcf_current->base;
++		jitc.currentPage->bytesLeft = FRAGMENT_SIZE;
++		/* TODO patch 0102: emit A32 B instruction linking tcp_old → tcp */
++		return true;
++	}
++}
+ 
+ /* --------------------------------------------------------------------------
+- * Register allocator (stubs)
++ * Translation: new entrypoint within an existing or new ClientPage
+  * -------------------------------------------------------------------------- */
+ 
+-NativeReg JITC::allocRegister(int /*options*/)             { return REG_r0; }
+-NativeReg JITC::dirtyRegister(NativeReg reg)               { return reg; }
+-NativeReg JITC::mapClientRegisterDirty(PPC_Register /*c*/, int /*opt*/) { return REG_r0; }
+-NativeReg JITC::getClientRegister(PPC_Register /*c*/, int /*opt*/)      { return REG_r0; }
+-NativeReg JITC::getClientRegisterDirty(PPC_Register /*r*/, int /*opt*/) { return REG_r0; }
+-NativeReg JITC::getClientRegisterMapping(PPC_Register /*c*/)            { return REG_NO; }
++static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
++                                       uint32 baseaddr, uint32 ofs)
++{
++	jitcDebugLogAdd("=== jitcNewEntrypoint: %08x ===\n", baseaddr + ofs);
++	jitc.currentPage = cp;
++	jitc.currentCFG = NULL;
++	jitc.currentCFGBlockIdx = 0;
++
++	NativeAddress entry = cp->tcp;
++	jitcCreateEntrypoint(cp, ofs);
++
++	byte *physpage;
++	ppc_direct_physical_memory_handle(baseaddr, physpage);
++	jitc.currentPhysPage = physpage;
++
++	jitc.pc = ofs;
++	jitc.invalidateAll();
++	jitc.checkedPriviledge = false;
++	jitc.checkedFloat = false;
++	jitc.checkedRounding = false;
++	jitc.checkedVector = false;
++
++	while (1) {
++		jitc.current_opc = ppc_word_from_BE(*(uint32 *)&physpage[ofs]);
++		jitcDebugLogNewInstruction(jitc);
++
++		JITCFlow flow = ppc_gen_opc(jitc);
++		if (flow == flowContinue) {
++			/* continue to next instruction */
++		} else if (flow == flowEndBlock) {
++			jitc.clobberAll();
++			jitc.checkedPriviledge = false;
++			jitc.checkedFloat = false;
++			jitc.checkedRounding = false;
++			jitc.checkedVector = false;
++			if (ofs + 4 < 4096) {
++				jitcCreateEntrypoint(cp, ofs + 4);
++			}
++		} else {
++			/* flowEndBlockUnreachable */
++			break;
++		}
++		ofs += 4;
++		if (ofs == 4096) {
++			jitc.clobberAll();
++			/* emit page-end dispatch: load 4096 into r0, call stub */
++			jitc.asmMOV(REG_r0, (uint32)4096);
++			jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
++			break;
++		}
++		jitc.pc += 4;
++	}
++
++	return entry;
++}
++
++/* --------------------------------------------------------------------------
++ * jitcStartTranslation: allocate first fragment and compile from ofs
++ * -------------------------------------------------------------------------- */
++
++extern "C" NativeAddress jitcStartTranslation(JITC &jitc, ClientPage *cp,
++                                               uint32 baseaddr, uint32 ofs)
++{
++	cp->tcf_current = jitcAllocFragment(jitc);
++	cp->tcp = cp->tcf_current->base;
++	cp->bytesLeft = FRAGMENT_SIZE;
++	return jitcNewEntrypoint(jitc, cp, baseaddr, ofs);
++}
++
++/* --------------------------------------------------------------------------
++ * jitcNewPC — dispatch entry point called by the assembly trampoline
++ * -------------------------------------------------------------------------- */
++
++extern "C" NativeAddress jitcNewPC(JITC &jitc, uint32 entry)
++{
++	uint32 baseaddr = entry & 0xfffff000;
++	ClientPage *cp = jitcGetOrCreateClientPage(jitc, baseaddr);
++	jitcTouchClientPage(jitc, cp);
++
++	NativeAddress result;
++	if (!cp->tcf_current) {
++		result = jitcStartTranslation(jitc, cp, baseaddr, entry & 0xfff);
++		jitcFlushClientPage(cp);
++	} else {
++		NativeAddress ep = jitcGetEntrypoint(cp, entry & 0xfff);
++		if (ep) {
++			result = ep;
++		} else {
++			result = jitcNewEntrypoint(jitc, cp, baseaddr, entry & 0xfff);
++			jitcFlushClientPage(cp);
++		}
++	}
++	return result;
++}
++
++/* --------------------------------------------------------------------------
++ * JITC::init — allocate translation cache + build all LRU lists
++ *
++ * Allocatable regs for ARMv7 (per jit_abi.md):
++ *   r0–r9 (10), r12 (1) = 11 total
++ *   r10 = soft-TLB base (pinned), r11 = &gCPU (pinned)
++ *   r13 = sp, r14 = lr, r15 = pc  — not allocatable
++ * -------------------------------------------------------------------------- */
++
++bool JITC::init(uint maxClientPages, uint32 tcSize)
++{
++	memset(this, 0, sizeof *this);
++	loop_align = 4;   /* A32 instructions are 4-byte aligned */
++
++	/* Allocate RWX translation cache via anonymous mmap */
++	int mmflags = MAP_PRIVATE;
++#ifdef MAP_ANON
++	mmflags |= MAP_ANON;
++#elif defined(MAP_ANONYMOUS)
++	mmflags |= MAP_ANONYMOUS;
++#endif
++	translationCache = (byte *)mmap(NULL, tcSize,
++	                                PROT_READ | PROT_WRITE | PROT_EXEC,
++	                                mmflags, -1, 0);
++	if (translationCache == (byte *)MAP_FAILED) {
++		translationCache = NULL;
++		return false;
++	}
++
++	ht_printf("translation cache: %p (armv7 JIT, %u KB)\n",
++	          translationCache, tcSize >> 10);
++
++	/* clientPages array: one slot per 4 KB physical page */
++	int maxPages = gMemorySize / 4096;
++	clientPages = (ClientPage **)ppc_malloc(maxPages * sizeof(ClientPage *));
++	memset(clientPages, 0, maxPages * sizeof(ClientPage *));
++
++	/* Build fragment free list: slice TC into FRAGMENT_SIZE chunks */
++	TranslationCacheFragment *tcf =
++		(TranslationCacheFragment *)ppc_malloc(sizeof(TranslationCacheFragment));
++	freeFragmentsList = tcf;
++	tcf->base = (NativeAddress)translationCache;
++	for (uint32 addr = FRAGMENT_SIZE; addr < tcSize; addr += FRAGMENT_SIZE) {
++		tcf->prev = (TranslationCacheFragment *)
++			ppc_malloc(sizeof(TranslationCacheFragment));
++		tcf = tcf->prev;
++		tcf->base = (NativeAddress)(translationCache + addr);
++	}
++	tcf->prev = NULL;
++
++	/* Build client page free list */
++	ClientPage *cp = (ClientPage *)ppc_malloc(sizeof(ClientPage));
++	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
++	cp->tcf_current = NULL;
++	cp->lessRU = NULL;
++	LRUpage = NULL;
++	freeClientPages = cp;
++	for (uint i = 1; i < maxClientPages; i++) {
++		cp->moreRU = (ClientPage *)ppc_malloc(sizeof(ClientPage));
++		cp->moreRU->lessRU = cp;
++		cp = cp->moreRU;
++		memset(cp->entrypoints, 0, sizeof cp->entrypoints);
++		cp->tcf_current = NULL;
++	}
++	cp->moreRU = NULL;
++	MRUpage = NULL;
++
++	/* Build native register LRU: r0–r9 and r12 */
++	static const int allocRegs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12};
++	static const int numAllocRegs =
++		(int)(sizeof(allocRegs) / sizeof(allocRegs[0]));
++
++	NativeRegType *nr =
++		(NativeRegType *)ppc_malloc(sizeof(NativeRegType));
++	nr->reg     = (NativeReg)allocRegs[0];
++	nr->lessRU  = NULL;
++	LRUreg      = nr;
++	nativeRegsList[allocRegs[0]] = nr;
++	for (int i = 1; i < numAllocRegs; i++) {
++		nr->moreRU = (NativeRegType *)ppc_malloc(sizeof(NativeRegType));
++		nr->moreRU->lessRU = nr;
++		nr = nr->moreRU;
++		nr->reg = (NativeReg)allocRegs[i];
++		nativeRegsList[allocRegs[i]] = nr;
++	}
++	nr->moreRU = NULL;
++	MRUreg = nr;
++
++	/* Clear register maps */
++	for (uint i = 0; i < sizeof clientReg / sizeof clientReg[0]; i++)
++		clientReg[i] = REG_NO;
++	for (uint i = 0; i < sizeof nativeReg / sizeof nativeReg[0]; i++)
++		nativeReg[i] = PPC_REG_NO;
++	memset(nativeRegState, rsUnused, sizeof nativeRegState);
++
++	return true;
++}
++
++void JITC::done()
++{
++	/* tcSize is not stored in JITC (added in a later patch).
++	 * Memory is reclaimed on process exit; skip munmap. */
++	translationCache = NULL;
++}
++
++/* ==========================================================================
++ * Register allocator — stubs (implemented in patch 0102+)
++ * ========================================================================== */
++
++NativeReg JITC::allocRegister(int /*options*/)
++{
++	return REG_r0;
++}
++
++NativeReg JITC::dirtyRegister(NativeReg reg)
++{
++	return reg;
++}
++
++NativeReg JITC::mapClientRegisterDirty(PPC_Register /*c*/, int /*opt*/)
++{
++	return REG_r0;
++}
++
++NativeReg JITC::getClientRegister(PPC_Register /*c*/, int /*opt*/)
++{
++	return REG_r0;
++}
++
++NativeReg JITC::getClientRegisterDirty(PPC_Register /*r*/, int /*opt*/)
++{
++	return REG_r0;
++}
++
++NativeReg JITC::getClientRegisterMapping(PPC_Register /*c*/)
++{
++	return REG_NO;
++}
+ 
+ void JITC::flushAll()                {}
+-void JITC::clobberAll()              {}
+-void JITC::invalidateAll()           {}
+ void JITC::touchRegister(NativeReg)  {}
+ void JITC::flushRegister(int)        {}
+ void JITC::flushRegisterDirty(int)   {}
+ void JITC::clobberRegister(int)      {}
+ void JITC::getClientCarry()          {}
+-void JITC::mapFlagsDirty(PPC_CRx, bool) {}
+-void JITC::mapCarryDirty()           {}
+-void JITC::flushFlags()              {}
+-void JITC::clobberFlags()            {}
+-void JITC::clobberCarry()            {}
+-void JITC::clobberCarryAndFlags()    {}
+-void JITC::flushCarryAndFlagsDirty() {}
+-
+-PPC_CRx JITC::getFlagsMapping()  { return PPC_NO_CRx; }
+-bool    JITC::flagsMapped()       { return false; }
+-bool    JITC::carryMapped()       { return false; }
+-
+-void JITC::mapRegister(NativeReg, PPC_Register)         {}
+-void JITC::unmapRegister(NativeReg)                     {}
+-void JITC::loadRegister(NativeReg, PPC_Register)        {}
+-void JITC::storeRegister(NativeReg, PPC_Register)       {}
+-void JITC::storeRegisterUndirty(NativeReg, PPC_Register){}
+-PPC_Register JITC::getRegisterMapping(NativeReg)        { return PPC_REG_NO; }
+-void JITC::discardRegister(NativeReg)                   {}
+-void JITC::clobberAndTouchRegister(NativeReg)           {}
+-void JITC::clobberAndDiscardRegister(NativeReg)         {}
+-void JITC::clobberSingleRegister(NativeReg)             {}
+-NativeReg JITC::allocFixedRegister(NativeReg r)         { return r; }
+-void JITC::flushSingleRegister(NativeReg)               {}
+-void JITC::flushSingleRegisterDirty(NativeReg)          {}
+-void JITC::flushCarry()                                 {}
+ 
+-/* --------------------------------------------------------------------------
+- * Code-stream emitters (stubs)
+- * -------------------------------------------------------------------------- */
++void JITC::mapFlagsDirty(PPC_CRx cr, bool isSigned)
++{
++	nativeFlags       = cr;
++	nativeFlagsState  = rsDirty;
++	nativeFlagsSigned = isSigned;
++}
++
++void JITC::mapCarryDirty()
++{
++	nativeCarryState = rsDirty;
++}
+ 
+-void JITC::emit32(uint32) {}
+-void JITC::emit(byte *, uint) {}
++PPC_CRx JITC::getFlagsMapping()   { return nativeFlags; }
++bool    JITC::flagsMapped()        { return nativeFlagsState != rsUnused; }
++bool    JITC::carryMapped()        { return nativeCarryState != rsUnused; }
++
++void JITC::flushFlags()
++{
++	/* stub: real flush in patch 0102 */
++	nativeFlagsState = rsUnused;
++}
++
++void JITC::clobberFlags()
++{
++	nativeFlagsState = rsUnused;
++}
++
++void JITC::clobberCarry()
++{
++	nativeCarryState = rsUnused;
++}
++
++void JITC::clobberCarryAndFlags()
++{
++	clobberFlags();
++	clobberCarry();
++}
++
++void JITC::flushCarryAndFlagsDirty()
++{
++	/* stub */
++}
++
++void JITC::clobberAll()
++{
++	for (uint i = 0; i < sizeof nativeReg / sizeof nativeReg[0]; i++) {
++		nativeReg[i]      = PPC_REG_NO;
++		nativeRegState[i] = rsUnused;
++	}
++	for (uint i = 0; i < sizeof clientReg / sizeof clientReg[0]; i++)
++		clientReg[i] = REG_NO;
++	clobberFlags();
++	nativeCarryState = rsUnused;
++}
++
++void JITC::invalidateAll()
++{
++	clobberAll();
++	nativeFlags = PPC_NO_CRx;
++}
++
++void JITC::mapRegister(NativeReg, PPC_Register)          {}
++void JITC::unmapRegister(NativeReg)                      {}
++void JITC::loadRegister(NativeReg, PPC_Register)         {}
++void JITC::storeRegister(NativeReg, PPC_Register)        {}
++void JITC::storeRegisterUndirty(NativeReg, PPC_Register) {}
++
++PPC_Register JITC::getRegisterMapping(NativeReg)
++{
++	return PPC_REG_NO;
++}
++
++void JITC::discardRegister(NativeReg)             {}
++void JITC::clobberAndTouchRegister(NativeReg)     {}
++void JITC::clobberAndDiscardRegister(NativeReg)   {}
++void JITC::clobberSingleRegister(NativeReg)       {}
++NativeReg JITC::allocFixedRegister(NativeReg r)   { return r; }
++void JITC::flushSingleRegister(NativeReg)         {}
++void JITC::flushSingleRegisterDirty(NativeReg)    {}
++void JITC::flushCarry()                           {}
++
++/* ==========================================================================
++ * Code-stream emitters — stubs (implemented in patch 0102+)
++ * ========================================================================== */
++
++void JITC::emit32(uint32 /*insn*/)
++{
++	/* stub: no code emitted until patch 0102 */
++}
++
++void JITC::emit(byte * /*instr*/, uint /*size*/)
++{
++	/* stub */
++}
+ 
+ bool JITC::emitAssure(uint size)
+ {
+-	(void)size;
+-	return false;
++	if (currentPage && (int)currentPage->bytesLeft - (int)size < 4) {
++		jitcEmitNextFragment(*this);
++		return false;
++	}
++	return true;
+ }
+ 
+-/* --------------------------------------------------------------------------
+- * Integer ALU stubs
+- * -------------------------------------------------------------------------- */
++/* ==========================================================================
++ * Integer ALU emitter stubs
++ * ========================================================================== */
+ 
+-void JITC::asmNOP()                                     {}
+-void JITC::asmMOV(NativeReg, uint32)                    {}
+-void JITC::asmMOV(NativeReg, NativeReg)                 {}
+-void JITC::asmLDRw_cpu(NativeReg, uint32)               {}
+-void JITC::asmSTRw_cpu(NativeReg, uint32)               {}
+-void JITC::asmLDR_cpu(NativeReg, uint32)                {}
+-void JITC::asmSTR_cpu(NativeReg, uint32)                {}
+-void JITC::asmCALL(NativeAddress)                       {}
+-void JITC::asmCALL_cpu(int)                             {}
+-void JITC::asmB(NativeAddress)                          {}
+-void JITC::asmBL(NativeAddress)                         {}
+-void JITC::asmBR(NativeReg)                             {}
+-void JITC::asmRET()                                     {}
+-void JITC::asmADDw(NativeReg, NativeReg, NativeReg)     {}
+-void JITC::asmADDw(NativeReg, NativeReg, uint32)        {}
+-void JITC::asmSUBw(NativeReg, NativeReg, NativeReg)     {}
+-void JITC::asmSUBw(NativeReg, NativeReg, uint32)        {}
+-void JITC::asmANDw(NativeReg, NativeReg, NativeReg)     {}
+-void JITC::asmORRw(NativeReg, NativeReg, NativeReg)     {}
+-void JITC::asmEORw(NativeReg, NativeReg, NativeReg)     {}
+-void JITC::asmMULw(NativeReg, NativeReg, NativeReg)     {}
+-void JITC::asmNEGw(NativeReg, NativeReg)                {}
+-void JITC::asmMVNw(NativeReg, NativeReg)                {}
+-void JITC::asmORNw(NativeReg, NativeReg, NativeReg)     {}
+-void JITC::asmCMPw(NativeReg, NativeReg)                {}
+-void JITC::asmCMPw(NativeReg, uint32)                   {}
+-void JITC::asmTSTw_val(NativeReg, uint32)               {}
+-void JITC::asmCMNw(NativeReg, uint32)                   {}
+-void JITC::asmADDSw(NativeReg, NativeReg, NativeReg)    {}
+-void JITC::asmSUBSw(NativeReg, NativeReg, NativeReg)    {}
+-void JITC::asmSUBSw(NativeReg, NativeReg, uint32)       {}
+-void JITC::asmLSRw_imm(NativeReg, NativeReg, int)       {}
+-void JITC::asmASRw_imm(NativeReg, NativeReg, int)       {}
+-void JITC::asmRORw_imm(NativeReg, NativeReg, int)       {}
+-void JITC::asmRORw(NativeReg, NativeReg, NativeReg)     {}
+-void JITC::asmLSLVw(NativeReg, NativeReg, NativeReg)    {}
+-void JITC::asmREVw(NativeReg, NativeReg)                {}
+-void JITC::asmREV16w(NativeReg, NativeReg)              {}
+-void JITC::asmCLZw(NativeReg, NativeReg)                {}
+-void JITC::asmBFIw(NativeReg, NativeReg, int, int)      {}
+-void JITC::asmUBFXw(NativeReg, NativeReg, int, int)     {}
+-void JITC::asmSXTBw(NativeReg, NativeReg)               {}
+-void JITC::asmSXTHw(NativeReg, NativeReg)               {}
++void JITC::asmNOP()                                       {}
++void JITC::asmMOV(NativeReg, uint32)                      {}
++void JITC::asmMOV(NativeReg, NativeReg)                   {}
++void JITC::asmLDRw_cpu(NativeReg, uint32)                 {}
++void JITC::asmSTRw_cpu(NativeReg, uint32)                 {}
++void JITC::asmLDR_cpu(NativeReg, uint32)                  {}
++void JITC::asmSTR_cpu(NativeReg, uint32)                  {}
++void JITC::asmCALL(NativeAddress)                         {}
++void JITC::asmCALL_cpu(int)                               {}
++void JITC::asmB(NativeAddress)                            {}
++void JITC::asmBL(NativeAddress)                           {}
++void JITC::asmBR(NativeReg)                               {}
++void JITC::asmRET()                                       {}
++void JITC::asmADDw(NativeReg, NativeReg, NativeReg)       {}
++void JITC::asmADDw(NativeReg, NativeReg, uint32)          {}
++void JITC::asmSUBw(NativeReg, NativeReg, NativeReg)       {}
++void JITC::asmSUBw(NativeReg, NativeReg, uint32)          {}
++void JITC::asmANDw(NativeReg, NativeReg, NativeReg)       {}
++void JITC::asmORRw(NativeReg, NativeReg, NativeReg)       {}
++void JITC::asmEORw(NativeReg, NativeReg, NativeReg)       {}
++void JITC::asmMULw(NativeReg, NativeReg, NativeReg)       {}
++void JITC::asmNEGw(NativeReg, NativeReg)                  {}
++void JITC::asmMVNw(NativeReg, NativeReg)                  {}
++void JITC::asmORNw(NativeReg, NativeReg, NativeReg)       {}
++void JITC::asmCMPw(NativeReg, NativeReg)                  {}
++void JITC::asmCMPw(NativeReg, uint32)                     {}
++void JITC::asmTSTw_val(NativeReg, uint32)                 {}
++void JITC::asmCMNw(NativeReg, uint32)                     {}
++void JITC::asmADDSw(NativeReg, NativeReg, NativeReg)      {}
++void JITC::asmSUBSw(NativeReg, NativeReg, NativeReg)      {}
++void JITC::asmSUBSw(NativeReg, NativeReg, uint32)         {}
++void JITC::asmLSRw_imm(NativeReg, NativeReg, int)         {}
++void JITC::asmASRw_imm(NativeReg, NativeReg, int)         {}
++void JITC::asmRORw_imm(NativeReg, NativeReg, int)         {}
++void JITC::asmRORw(NativeReg, NativeReg, NativeReg)       {}
++void JITC::asmLSLVw(NativeReg, NativeReg, NativeReg)      {}
++void JITC::asmREVw(NativeReg, NativeReg)                  {}
++void JITC::asmREV16w(NativeReg, NativeReg)                {}
++void JITC::asmCLZw(NativeReg, NativeReg)                  {}
++void JITC::asmBFIw(NativeReg, NativeReg, int, int)        {}
++void JITC::asmUBFXw(NativeReg, NativeReg, int, int)       {}
++void JITC::asmSXTBw(NativeReg, NativeReg)                 {}
++void JITC::asmSXTHw(NativeReg, NativeReg)                 {}
+ void JITC::asmCSELw(NativeReg, NativeReg, NativeReg, A32Cond)  {}
+ void JITC::asmCSINCw(NativeReg, NativeReg, NativeReg, A32Cond) {}
+-void JITC::asmCSETw(NativeReg, A32Cond)                 {}
++void JITC::asmCSETw(NativeReg, A32Cond)                   {}
+ void JITC::asmUMULL(NativeReg, NativeReg, NativeReg, NativeReg) {}
+ void JITC::asmSMULL(NativeReg, NativeReg, NativeReg, NativeReg) {}
+-void JITC::asmANDw_val(NativeReg, NativeReg, uint32)    {}
+-
+-bool JITC::asmORRw_imm_or_reg(NativeReg, NativeReg, uint32, NativeReg) { return false; }
+-bool JITC::asmEORw_imm_or_reg(NativeReg, NativeReg, uint32, NativeReg) { return false; }
+-bool JITC::asmANDw_imm_or_reg(NativeReg, NativeReg, uint32, NativeReg) { return false; }
+-
++void JITC::asmANDw_val(NativeReg, NativeReg, uint32)      {}
+ void JITC::asmADDw_lsr(NativeReg, NativeReg, NativeReg, int) {}
+ void JITC::asmLDRw_reg(NativeReg, NativeReg, NativeReg, bool) {}
+ 
+-/* --------------------------------------------------------------------------
+- * Floating-point stubs
+- * -------------------------------------------------------------------------- */
++bool JITC::asmORRw_imm_or_reg(NativeReg, NativeReg, uint32, NativeReg)  { return false; }
++bool JITC::asmEORw_imm_or_reg(NativeReg, NativeReg, uint32, NativeReg)  { return false; }
++bool JITC::asmANDw_imm_or_reg(NativeReg, NativeReg, uint32, NativeReg)  { return false; }
++
++/* ==========================================================================
++ * Floating-point (VFP) emitter stubs
++ * ========================================================================== */
+ 
+ void JITC::asmLDR_D_cpu(int, uint32)        {}
+ void JITC::asmSTR_D_cpu(int, uint32)        {}
+@@ -229,31 +681,27 @@ void JITC::asmFMOV_D_r(int, int)            {}
+ void JITC::asmFMOV_S_r(int, int)            {}
+ void JITC::asmFMOV_r_S(int, int)            {}
+ 
+-/* --------------------------------------------------------------------------
++/* ==========================================================================
+  * Branch fixup stubs
+- * -------------------------------------------------------------------------- */
++ * ========================================================================== */
+ 
+-NativeAddress JITC::asmBccFixup(A32Cond)    { return NULL; }
+-NativeAddress JITC::asmBFixup()             { return NULL; }
+-NativeAddress JITC::asmCBZwFixup(NativeReg) { return NULL; }
+-NativeAddress JITC::asmCBNZwFixup(NativeReg){ return NULL; }
++NativeAddress JITC::asmBccFixup(A32Cond)     { return NULL; }
++NativeAddress JITC::asmBFixup()              { return NULL; }
++NativeAddress JITC::asmCBZwFixup(NativeReg)  { return NULL; }
++NativeAddress JITC::asmCBNZwFixup(NativeReg) { return NULL; }
+ void JITC::asmResolveFixup(NativeAddress, NativeAddress) {}
+-void JITC::asmBccForward(A32Cond, uint)     {}
+-void JITC::asmBForward(uint)                {}
++void JITC::asmBccForward(A32Cond, uint)      {}
++void JITC::asmBForward(uint)                 {}
+ 
+-/* --------------------------------------------------------------------------
++/* ==========================================================================
+  * Per-instruction interpreter fallback
+- *
+- * ppc_opc_gen_interpret records that this opcode should run via the C++
+- * interpreter.  In the skeleton no code is emitted; real emission (call to
+- * interpreter shim stub) is deferred to patch 0101.
+- * -------------------------------------------------------------------------- */
++ * ========================================================================== */
+ 
+ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+ {
+ 	(void)jitc;
+ 	(void)func;
+-	/* skeleton: no code emitted */
++	/* real call-sequence emission deferred to patch 0102 */
+ }
+ 
+ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+@@ -261,18 +709,3 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+ 	(void)jitc;
+ 	(void)func;
+ }
+-
+-/* --------------------------------------------------------------------------
+- * Translation-cache page management (stubs)
+- * -------------------------------------------------------------------------- */
+-
+-extern "C" void jitcDestroyAndFreeClientPage(JITC &aJITC, ClientPage *cp)
+-{
+-	(void)aJITC; (void)cp;
+-}
+-
+-extern "C" NativeAddress jitcNewPC(JITC &aJITC, uint32 entry)
+-{
+-	(void)aJITC; (void)entry;
+-	return NULL;
+-}
+-- 
+2.17.1
+

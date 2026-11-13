@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 13 Nov 2026 08:00:00 +0000
+Subject: [PATCH] jit/0102: MacG3 jitc_mmu.S entry/exit stubs (ppc_start_jitc_asm / jitc_exit_asm)
+
+Replace the patch-0100 bx-lr skeletons in jitc_mmu.S with real A32
+entry/exit code:
+
+  ppc_start_jitc_asm — called from C ppc_cpu_run():
+    PUSH {r4-r11, lr} + 4-byte alignment pad (AAPCS 8-byte requirement)
+    r11 = gCPU (from PPC_CPU_State **cpu arg)
+    r9  = gCPU->jitc (JITC pointer, callee-saved until allocator takes over)
+    r10 = 0 (soft-TLB base placeholder; wired in patch 0103+)
+    BL  ppc_mmu_tlb_invalidate_all_asm
+    B   ppc_new_pc_asm
+
+  jitc_exit_asm — TC code (or helpers) branch here to return to C:
+    ADD sp, sp, #4 (undo pad)
+    POP {r4-r11, pc}
+
+  ppc_new_pc_asm — dispatcher loop:
+    heartbeat poll → EA→PA → jitcNewPC → BX into TC
+
+Also:
+  - jitc_common.h: add npc offset (pc_ofs + 4) for ISI re-dispatch
+  - ppc_cpu_run(): call ppc_start_jitc_asm instead of PPC_CPU_ERR stub
+---
+--- a/src/cpu/cpu_jitc_armv7/jitc_common.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_common.h
+@@ -45,6 +45,7 @@
+ #define pvr               (msr  + 4)
+ /* ... (BAT / SDR1 fields — not needed in assembly; offsets reserved) ... */
+ #define pc_ofs            (pvr  + 4 + 48*4 + 4 + 16*4 + 4*4 + 2*4 + 4 + 4 + 4 + 8 + 16*4 + 8 + 8 + 4*3 + 4)
++#define npc               (pc_ofs + 4)
+ 
+ /*
+  * On ARMv7, r11 holds the pointer to PPC_CPU_State.
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -19,22 +19,131 @@
+  */
+ 
+ /*
+- * Patch 0100 skeleton: all entry/exit stubs are empty.
+- * Real implementations follow in patch 0101.
++ * Patch 0102: real entry/exit stubs replacing the patch-0100 skeletons.
+  *
++ * Register usage (per jit_abi.md):
++ *   r4–r9   block-local PPC GPR cache (callee-saved)
++ *   r10     soft-TLB base (pinned; NULL placeholder until JitState wired)
++ *   r11     &gCPU — PPC_CPU_State pointer (pinned)
++ *   r0–r3   scratch / AAPCS args
++ *
+  * This file is in A32 state (.arm).  The build system uses
+  * AM_PROG_AS which will invoke the GAS assembler.
+  */
+ 
+ #include "jitc_common.h"
+ 
+-/* ppc_start_jitc_asm — entry point from C (patch 0101) */
++/*
++ * ppc_start_jitc_asm — dispatcher entry from C
++ *
++ * C signature (jitc_asm.h):
++ *   void FASTCALL ppc_start_jitc_asm(uint32 newpc,
++ *                                     PPC_CPU_State **cpu,
++ *                                     uint32 size);
++ * r0 = newpc, r1 = &gCPU, r2 = sizeof(*gCPU) (unused)
++ *
++ * Saves all callee-saved registers, pins r11 and r10, then enters the
++ * dispatch loop via ppc_new_pc_asm.  Returns when jitc_exit_asm is
++ * reached (emulator stop or unrecoverable exception).
++ *
++ * Stack layout on entry to ppc_new_pc_asm / jitc_exit_asm:
++ *   [sp+0]  alignment pad (4 bytes)
++ *   [sp+4]  r4–r11 (8 × 4 = 32 bytes)
++ *   [sp+36] lr (saved return address)
++ *   AAPCS requires 8-byte alignment at every BL; pushing 9 regs (36 bytes)
++ *   would leave sp misaligned, so a 4-byte pad is inserted.
++ */
+ 	.global ppc_start_jitc_asm
+ 	.type   ppc_start_jitc_asm, %function
+ ppc_start_jitc_asm:
+-	bx	lr		/* skeleton: immediate return */
++	push	{r4-r11, lr}		@ save callee-saved + lr (9 regs = 36 bytes)
++	sub	sp, sp, #4		@ align sp to 8 bytes (40 bytes total)
+ 
+-/* ASM helper stubs required by jitc_asm.h */
++	mov	r4, r0			@ save newpc in callee-saved r4
++	ldr	r11, [r1]		@ r11 = *(&gCPU) = gCPU
++	ldr	r9, [r11, #jitc]	@ r9  = gCPU->jitc (JITC pointer, callee-saved)
++	mov	r10, #0			@ r10 = soft-TLB base; wired in patch 0103+
++
++	bl	ppc_mmu_tlb_invalidate_all_asm	@ flush TLB on entry
++
++	mov	r0, r4			@ restore newpc
++	b	ppc_new_pc_asm		@ enter dispatch loop (never returns here)
++
++/*
++ * jitc_exit_asm — TC-code exit point back to C
++ *
++ * Translated code (or helpers that decide to terminate the JIT loop) branch
++ * here with no arguments.  The function restores all callee-saved registers
++ * saved by ppc_start_jitc_asm and returns to the original C caller.
++ */
++	.global jitc_exit_asm
++	.type   jitc_exit_asm, %function
++jitc_exit_asm:
++	add	sp, sp, #4		@ undo alignment pad
++	pop	{r4-r11, pc}		@ restore + return (lr→pc)
++
++/*
++ * ppc_new_pc_asm — dispatcher loop
++ *
++ * IN: r0 = new effective PC
++ * Callee-saved state: r4 (scratch), r9 = JITC ptr, r10 = TLB base, r11 = gCPU
++ *
++ * Calls the heartbeat, translates EA→PA, looks up or compiles the block via
++ * jitcNewPC(), and jumps into the returned native code pointer.  TC code exits
++ * by branching back here with the next PC, or to jitc_exit_asm to return to C.
++ *
++ * Does not return.
++ */
++	.global ppc_new_pc_asm
++	.type   ppc_new_pc_asm, %function
++ppc_new_pc_asm:
++	mov	r4, r0			@ save effective PC in callee-saved r4
++
++	bl	ppc_heartbeat_ext_asm	@ IRQ / DEC poll (clobbers r0–r3)
++
++	str	r4, [r11, #pc_ofs]	@ gCPU->pc = effective PC
++	mov	r0, r4			@ r0 = ea for translation
++
++	mov	r1, #0			@ bytes-to-unwind (unused on ARMv7)
++	bl	ppc_effective_to_physical_code	@ r0 = physical addr (0 on ISI)
++
++	cmp	r0, #0
++	beq	.Lnewpc_isi
++
++	mov	r1, r0			@ r1 = physical address
++	mov	r0, r9			@ r0 = JITC pointer (by reference)
++	bl	jitcNewPC		@ r0 = NativeAddress
++
++	bx	r0			@ jump into translated code
++
++.Lnewpc_isi:
++	@ ISI: ppc_exception() already set npc = exception vector
++	ldr	r0, [r11, #npc]
++	b	ppc_new_pc_asm
++
++/*
++ * ppc_new_pc_rel_asm — dispatch from a PC relative to current_code_base
++ *
++ * IN: r0 = page offset (relative to gCPU->current_code_base)
++ * Stub: real implementation in patch 0108+ (block linking).
++ */
++	.global ppc_new_pc_rel_asm
++	.type   ppc_new_pc_rel_asm, %function
++ppc_new_pc_rel_asm:
++	bx	lr
++
++/*
++ * ppc_new_pc_this_page_asm — fast same-page dispatch
++ *
++ * IN: r0 = page offset within current page
++ * Stub: real implementation in patch 0108+.
++ */
++	.global ppc_new_pc_this_page_asm
++	.type   ppc_new_pc_this_page_asm, %function
++ppc_new_pc_this_page_asm:
++	bx	lr
++
++/* ASM helper stubs required by jitc_asm.h (implemented in later patches) */
+ 	.macro stub name
+ 	.global \name
+ 	.type   \name, %function
+@@ -71,9 +180,6 @@
+ 	stub ppc_flush_flags_unsigned_even_asm
+ 	stub ppc_flush_flags_unsigned_odd_asm
+ 	stub ppc_flush_flags_unsigned_0_asm
+-	stub ppc_new_pc_asm
+-	stub ppc_new_pc_rel_asm
+-	stub ppc_new_pc_this_page_asm
+ 	stub ppc_heartbeat_ext_asm
+ 	stub ppc_heartbeat_ext_rel_asm
+ 	stub ppc_set_msr_asm
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -106,11 +106,9 @@
+ 
+ void ppc_cpu_run()
+ {
+-	/*
+-	 * Patch 0100 skeleton: ARMv7 JIT entry/exit stubs not yet implemented.
+-	 * Real dispatcher arrives in patch 0101.
+-	 */
+-	PPC_CPU_ERR("ARMv7 JIT not yet fully initialized; build with --enable-cpu=generic for now\n");
++	PPC_CPU_TRACE("entering JIT at PC=0x%08x\n", gCPU->pc);
++	ppc_start_jitc_asm(gCPU->pc, &gCPU, sizeof *gCPU);
++	ht_printf("JIT returned\n");
+ }
+ 
+ void ppc_cpu_map_framebuffer(uint32 pa, uint32 ea)
