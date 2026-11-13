@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude Sonnet 4.6 <noreply@anthropic.com>
+Date: Thu, 13 Nov 2026 09:00:00 +0000
+Subject: [PATCH] MacG3: jitc_armv7 lock-step validator
+
+Replace stub jitc_debug.cc with a full ARMv7 lock-step validator:
+
+- jitcDebugLogNewInstruction: PPC disassembly via PPCDisassembler
+- jitcDebugLogEmit: hex dump of emitted A32 words
+- jitcDebugLogAdd/jitcDebugInit/jitcDebugDone: log file management
+- jitcDebugEnable/Disable/IsEnabled: runtime toggle
+- jitcDebugCompareAndReport: compare JIT vs interpreter CPU state
+  (gpr[0..31], cr, xer, msr, pc, npc); dump host regs + reg-map on mismatch
+- jitcDebugIOReadRecord/IOReplayReset: I/O read replay queue (64 slots)
+- dumpHostRegs: ARM inline-asm stmia dump of r0-r12
+- dumpNativeRegMap: decode nativeReg[] byte-offset entries to GPR indices
+
+jitc_debug.h gains six new validator declarations (and no-op stubs in
+the #else branch) plus a PPC_CPU_State forward declaration.
+
+---
+ src/cpu/cpu_jitc_armv7/jitc_debug.cc |  ++++++--
+ src/cpu/cpu_jitc_armv7/jitc_debug.h  |    ++
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_debug.cc b/src/cpu/cpu_jitc_armv7/jitc_debug.cc
+index 3d7975a..0000001 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_debug.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_debug.cc
+@@ -1,6 +1,6 @@
+ /*
+  *  PearPC
+- *  jitc_debug.cc  —  ARMv7 JIT debug/lockstep (skeleton stubs)
++ *  jitc_debug.cc  —  ARMv7 JIT debug / lock-step validator
+  *
+  *  Copyright (C) 2026 MacG3 ARMv7 port
+  *
+@@ -20,11 +20,176 @@
+ 
+ #include <cstdio>
+ #include <cstdarg>
++#include <cstring>
++#include "tools/snprintf.h"
++#include "debug/ppcdis.h"
++#include "tools/data.h"
++#include "tools/str.h"
++#include "tools/endianess.h"
+ #include "jitc.h"
+ #include "jitc_debug.h"
+ 
+-void jitcDebugLogNewInstruction(JITC &jitc) { (void)jitc; }
+-void jitcDebugLogEmit(JITC &jitc, const byte *insn, int size) { (void)jitc; (void)insn; (void)size; }
+-void jitcDebugLogAdd(const char *fmt, ...) { (void)fmt; }
+-void jitcDebugInit() {}
+-void jitcDebugDone() {}
++extern PPC_CPU_State *gCPU;
++
++static FILE *gDebugLog          = NULL;
++static bool  gJitcDebugEnabled  = false;
++
++struct IOReadEntry { uint32 addr; uint32 val; int size; };
++static IOReadEntry gIOReadReplay[64];
++static int         gIOReplayHead  = 0;
++static int         gIOReplayCount = 0;
++
++/* ------------------------------------------------------------------ */
++
++static void dumpHostRegs(FILE *f)
++{
++#if defined(__arm__) || defined(__ARM_ARCH)
++	uint32 regs[13];
++	asm volatile("stmia %0, {r0-r12}" : : "r"(regs) : "memory");
++	fprintf(f, "  host regs:");
++	for (int i = 0; i <= 12; i++)
++		fprintf(f, " r%d=%08x", i, regs[i]);
++	fputc('\n', f);
++#else
++	(void)f;
++#endif
++}
++
++static void dumpNativeRegMap(FILE *f, const JITC &jitc)
++{
++	fprintf(f, "  native reg map:");
++	for (int i = 0; i < JITC_NUM_NATIVE_REGS; i++) {
++		PPC_Register cr = jitc.nativeReg[i];
++		if (cr == PPC_REG_NO) continue;
++		uint32 off      = (uint32)cr;
++		uint32 gpr_base = (uint32)offsetof(PPC_CPU_State, gpr);
++		if (off >= gpr_base && off < gpr_base + 32 * sizeof(uint32)) {
++			int gn = (int)((off - gpr_base) / sizeof(uint32));
++			fprintf(f, " r%d→gpr%d", i, gn);
++		} else {
++			fprintf(f, " r%d→@%u", i, off);
++		}
++	}
++	fputc('\n', f);
++}
++
++/* ------------------------------------------------------------------ */
++
++void jitcDebugEnable()    { gJitcDebugEnabled = true;  }
++void jitcDebugDisable()   { gJitcDebugEnabled = false; }
++bool jitcDebugIsEnabled() { return gJitcDebugEnabled;  }
++
++void jitcDebugIOReadRecord(uint32 addr, uint32 val, int sz)
++{
++	if (gIOReplayCount < 64) {
++		int idx = (gIOReplayHead + gIOReplayCount) & 63;
++		gIOReadReplay[idx].addr = addr;
++		gIOReadReplay[idx].val  = val;
++		gIOReadReplay[idx].size = sz;
++		gIOReplayCount++;
++	}
++}
++
++void jitcDebugIOReplayReset()
++{
++	gIOReplayHead  = 0;
++	gIOReplayCount = 0;
++}
++
++/*
++ * compareAndReport: ref = interpreter result, gCPU = JIT result.
++ * Called after JIT executes one PPC instruction.
++ */
++void jitcDebugCompareAndReport(JITC &jitc, const PPC_CPU_State &ref)
++{
++	if (!gDebugLog || !gJitcDebugEnabled) return;
++
++	bool mismatch = false;
++	for (int i = 0; i < 32; i++) {
++		if (gCPU->gpr[i] != ref.gpr[i]) {
++			fprintf(gDebugLog,
++				"MISMATCH gpr%d: jit=%08x interp=%08x\n",
++				i, gCPU->gpr[i], ref.gpr[i]);
++			mismatch = true;
++		}
++	}
++#define CMPFIELD(field, fmt) \
++	if (gCPU->field != ref.field) { \
++		fprintf(gDebugLog, "MISMATCH " #field ": jit=" fmt " interp=" fmt "\n", \
++			gCPU->field, ref.field); \
++		mismatch = true; \
++	}
++	CMPFIELD(cr,  "%08x")
++	CMPFIELD(xer, "%08x")
++	CMPFIELD(msr, "%08x")
++	CMPFIELD(pc,  "%08x")
++	CMPFIELD(npc, "%08x")
++#undef CMPFIELD
++
++	if (mismatch) {
++		dumpHostRegs(gDebugLog);
++		dumpNativeRegMap(gDebugLog, jitc);
++		fflush(gDebugLog);
++	}
++}
++
++/* ------------------------------------------------------------------ */
++
++static void disasmPPC(uint32 code, uint32 ea, char *result)
++{
++	PPCDisassembler dis(PPC_MODE_32);
++	CPU_ADDR addr;
++	addr.addr32.offset = ea;
++	addr_sym_func = NULL;
++	byte code_buf[4];
++	createForeignInt(code_buf, code, 4, big_endian);
++	strcpy(result, dis.str(dis.decode(code_buf, 4, addr), 0));
++}
++
++void jitcDebugLogAdd(const char *fmt, ...)
++{
++	if (!gDebugLog) return;
++	va_list ap;
++	va_start(ap, fmt);
++	ht_vfprintf(gDebugLog, fmt, ap);
++	va_end(ap);
++	fflush(gDebugLog);
++}
++
++void jitcDebugLogNewInstruction(JITC &jitc)
++{
++	char str[128];
++	disasmPPC(jitc.current_opc, jitc.pc, str);
++	jitcDebugLogAdd("%08x  %08x  %s\n", jitc.pc, jitc.current_opc, str);
++}
++
++void jitcDebugLogEmit(JITC &jitc, const byte *insn, int size)
++{
++	(void)jitc;
++	for (int ofs = 0; ofs < size; ofs += 4) {
++		uint32 word;
++		memcpy(&word, insn + ofs, 4);
++		jitcDebugLogAdd("  +%d  %08x\n", ofs, word);
++	}
++}
++
++void jitcDebugInit()
++{
++	extern char gJitcLogFile[];
++	if (gJitcLogFile[0]) {
++		gDebugLog = fopen(gJitcLogFile, "w");
++	} else {
++		gDebugLog = NULL;
++	}
++	gJitcDebugEnabled = false;
++	gIOReplayHead     = 0;
++	gIOReplayCount    = 0;
++}
++
++void jitcDebugDone()
++{
++	if (gDebugLog) {
++		fclose(gDebugLog);
++		gDebugLog = NULL;
++	}
++}
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_debug.h b/src/cpu/cpu_jitc_armv7/jitc_debug.h
+index a5e9579..0000002 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_debug.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_debug.h
+@@ -35,6 +35,8 @@
+ #endif
+ }
+ 
++struct PPC_CPU_State;
++
+ #ifdef JITC_DEBUG
+ 
+ void jitcDebugLogNewInstruction(JITC &jitc);
+@@ -44,6 +46,14 @@
+ void jitcDebugInit();
+ void jitcDebugDone();
+ 
++/* Lock-step validator — patch 0103 */
++void jitcDebugEnable();
++void jitcDebugDisable();
++bool jitcDebugIsEnabled();
++void jitcDebugCompareAndReport(JITC &jitc, const PPC_CPU_State &ref);
++void jitcDebugIOReadRecord(uint32 addr, uint32 val, int size);
++void jitcDebugIOReplayReset();
++
+ #else
+ 
+ static inline UNUSED void jitcDebugLogNewInstruction(JITC &jitc) { (void)jitc; }
+@@ -51,6 +61,12 @@
+ static inline UNUSED void jitcDebugLogAdd(const char *fmt, ...) { (void)fmt; }
+ static inline UNUSED void jitcDebugInit() {}
+ static inline UNUSED void jitcDebugDone() {}
++static inline UNUSED void jitcDebugEnable() {}
++static inline UNUSED void jitcDebugDisable() {}
++static inline UNUSED bool jitcDebugIsEnabled() { return false; }
++static inline UNUSED void jitcDebugCompareAndReport(JITC &jitc, const PPC_CPU_State &ref) { (void)jitc; (void)ref; }
++static inline UNUSED void jitcDebugIOReadRecord(uint32, uint32, int) {}
++static inline UNUSED void jitcDebugIOReplayReset() {}
+ 
+ #endif /* JITC_DEBUG */
+ 

@@ -1,0 +1,1159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 13 Nov 2026 00:00:00 +0000
+Subject: [PATCH] jit/0104: MacG3 ARMv7 JIT — basic integer ALU ops
+
+Replace GEN_INTERPRET stubs in cpu_jitc_armv7/ppc_alu.cc with real A32
+code emission for all basic integer ALU ops (addi/addis, ori/oris/xori/
+xoris, andi./andis., add/subf/and/or/xor/neg, addic/addic./subfic,
+addc/adde/subfce/subfc/addze/addme/subfze/subfme, orc/nor/andc/nand/
+eqv, extsb, extsh).
+
+Implement the corresponding asmXXX emitter methods in jitc.cc
+(emit32, asmMOV, asmLDRw_cpu/asmSTRw_cpu, all integer ALU emitters,
+asmCSETw/CSINCw/CSELw, asmBFIw, etc.).
+
+CR0 update (Rc=1) uses an eager 10-instruction sequence (CMP + nibble
+build via CSETw+CSINCw+LSLV + SO insertion + BFI into cr).
+
+No OE side-effects (XER SO/OV unchanged — same as A64 reference).
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc	2026-11-13 13:33:07.673454304 +0000
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc	2026-11-13 13:34:07.295947105 +0000
+@@ -571,19 +571,19 @@
+ void JITC::flushSingleRegisterDirty(NativeReg)    {}
+ void JITC::flushCarry()                           {}
+ 
++
+ /* ==========================================================================
+- * Code-stream emitters — stubs (implemented in patch 0102+)
++ * Code-stream emitters — patch 0104
+  * ========================================================================== */
+ 
+-void JITC::emit32(uint32 /*insn*/)
++void JITC::emit32(uint32 insn)
+ {
+-	/* stub: no code emitted until patch 0102 */
++	*(uint32 *)currentPage->tcp = insn;
++	currentPage->tcp += 4;
++	currentPage->bytesLeft -= 4;
+ }
+ 
+-void JITC::emit(byte * /*instr*/, uint /*size*/)
+-{
+-	/* stub */
+-}
++void JITC::emit(byte * /*instr*/, uint /*size*/) {}
+ 
+ bool JITC::emitAssure(uint size)
+ {
+@@ -594,69 +594,355 @@
+ 	return true;
+ }
+ 
+-/* ==========================================================================
+- * Integer ALU emitter stubs
+- * ========================================================================== */
++/* ---------- NOP / MOV ---------- */
+ 
+-void JITC::asmNOP()                                       {}
+-void JITC::asmMOV(NativeReg, uint32)                      {}
+-void JITC::asmMOV(NativeReg, NativeReg)                   {}
+-void JITC::asmLDRw_cpu(NativeReg, uint32)                 {}
+-void JITC::asmSTRw_cpu(NativeReg, uint32)                 {}
+-void JITC::asmLDR_cpu(NativeReg, uint32)                  {}
+-void JITC::asmSTR_cpu(NativeReg, uint32)                  {}
+-void JITC::asmCALL(NativeAddress)                         {}
+-void JITC::asmCALL_cpu(int)                               {}
+-void JITC::asmB(NativeAddress)                            {}
+-void JITC::asmBL(NativeAddress)                           {}
+-void JITC::asmBR(NativeReg)                               {}
+-void JITC::asmRET()                                       {}
+-void JITC::asmADDw(NativeReg, NativeReg, NativeReg)       {}
+-void JITC::asmADDw(NativeReg, NativeReg, uint32)          {}
+-void JITC::asmSUBw(NativeReg, NativeReg, NativeReg)       {}
+-void JITC::asmSUBw(NativeReg, NativeReg, uint32)          {}
+-void JITC::asmANDw(NativeReg, NativeReg, NativeReg)       {}
+-void JITC::asmORRw(NativeReg, NativeReg, NativeReg)       {}
+-void JITC::asmEORw(NativeReg, NativeReg, NativeReg)       {}
+-void JITC::asmMULw(NativeReg, NativeReg, NativeReg)       {}
+-void JITC::asmNEGw(NativeReg, NativeReg)                  {}
+-void JITC::asmMVNw(NativeReg, NativeReg)                  {}
+-void JITC::asmORNw(NativeReg, NativeReg, NativeReg)       {}
+-void JITC::asmCMPw(NativeReg, NativeReg)                  {}
+-void JITC::asmCMPw(NativeReg, uint32)                     {}
+-void JITC::asmTSTw_val(NativeReg, uint32)                 {}
+-void JITC::asmCMNw(NativeReg, uint32)                     {}
+-void JITC::asmADDSw(NativeReg, NativeReg, NativeReg)      {}
+-void JITC::asmSUBSw(NativeReg, NativeReg, NativeReg)      {}
+-void JITC::asmSUBSw(NativeReg, NativeReg, uint32)         {}
+-void JITC::asmLSRw_imm(NativeReg, NativeReg, int)         {}
+-void JITC::asmASRw_imm(NativeReg, NativeReg, int)         {}
+-void JITC::asmRORw_imm(NativeReg, NativeReg, int)         {}
+-void JITC::asmRORw(NativeReg, NativeReg, NativeReg)       {}
+-void JITC::asmLSLVw(NativeReg, NativeReg, NativeReg)      {}
+-void JITC::asmREVw(NativeReg, NativeReg)                  {}
+-void JITC::asmREV16w(NativeReg, NativeReg)                {}
+-void JITC::asmCLZw(NativeReg, NativeReg)                  {}
+-void JITC::asmBFIw(NativeReg, NativeReg, int, int)        {}
+-void JITC::asmUBFXw(NativeReg, NativeReg, int, int)       {}
+-void JITC::asmSXTBw(NativeReg, NativeReg)                 {}
+-void JITC::asmSXTHw(NativeReg, NativeReg)                 {}
+-void JITC::asmCSELw(NativeReg, NativeReg, NativeReg, A32Cond)  {}
+-void JITC::asmCSINCw(NativeReg, NativeReg, NativeReg, A32Cond) {}
+-void JITC::asmCSETw(NativeReg, A32Cond)                   {}
+-void JITC::asmUMULL(NativeReg, NativeReg, NativeReg, NativeReg) {}
+-void JITC::asmSMULL(NativeReg, NativeReg, NativeReg, NativeReg) {}
+-void JITC::asmANDw_val(NativeReg, NativeReg, uint32)      {}
+-void JITC::asmADDw_lsr(NativeReg, NativeReg, NativeReg, int) {}
+-void JITC::asmLDRw_reg(NativeReg, NativeReg, NativeReg, bool) {}
+-
+-bool JITC::asmORRw_imm_or_reg(NativeReg, NativeReg, uint32, NativeReg)  { return false; }
+-bool JITC::asmEORw_imm_or_reg(NativeReg, NativeReg, uint32, NativeReg)  { return false; }
+-bool JITC::asmANDw_imm_or_reg(NativeReg, NativeReg, uint32, NativeReg)  { return false; }
++void JITC::asmNOP()
++{
++	emit32(arm_mov_reg(ARM_CC_AL, 0, REG_r0, REG_r0));
++}
+ 
+-/* ==========================================================================
+- * Floating-point (VFP) emitter stubs
+- * ========================================================================== */
++void JITC::asmMOV(NativeReg rd, uint32 imm)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(imm, &enc)) {
++		emit32(arm_mov_imm(ARM_CC_AL, 0, rd, enc));
++	} else if (arm_try_encode_imm12(~imm, &enc)) {
++		emit32(arm_mvn_imm(ARM_CC_AL, 0, rd, enc));
++	} else {
++		emit32(arm_movw(ARM_CC_AL, rd, (uint16)(imm & 0xFFFFu)));
++		if (imm >> 16)
++			emit32(arm_movt(ARM_CC_AL, rd, (uint16)(imm >> 16)));
++	}
++}
++
++void JITC::asmMOV(NativeReg rd, NativeReg rs)
++{
++	emit32(arm_mov_reg(ARM_CC_AL, 0, rd, rs));
++}
++
++/* ---------- CPU-state load / store ---------- */
++
++void JITC::asmLDRw_cpu(NativeReg rd, uint32 offset)
++{
++	emit32(arm_ldr_imm(ARM_CC_AL, rd, REG_r11, (int)offset));
++}
++
++void JITC::asmSTRw_cpu(NativeReg rs, uint32 offset)
++{
++	emit32(arm_str_imm(ARM_CC_AL, rs, REG_r11, (int)offset));
++}
++
++void JITC::asmLDR_cpu(NativeReg rd, uint32 offset)
++{
++	emit32(arm_ldr_imm(ARM_CC_AL, rd, REG_r11, (int)offset));
++}
++
++void JITC::asmSTR_cpu(NativeReg rs, uint32 offset)
++{
++	emit32(arm_str_imm(ARM_CC_AL, rs, REG_r11, (int)offset));
++}
++
++/* ---------- Control flow stubs ---------- */
++
++void JITC::asmCALL(NativeAddress)   {}
++void JITC::asmCALL_cpu(int)         {}
++void JITC::asmB(NativeAddress)      {}
++void JITC::asmBL(NativeAddress)     {}
++void JITC::asmBR(NativeReg)         {}
++void JITC::asmRET()                 {}
++
++/* ---------- Integer ALU — register ---------- */
++
++void JITC::asmADDw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_add_reg(ARM_CC_AL, 0, rd, rn, rm, ARM_SHIFT_LSL, 0));
++}
++
++void JITC::asmADDw(NativeReg rd, NativeReg rn, uint32 imm)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(imm, &enc)) {
++		emit32(arm_add_imm(ARM_CC_AL, 0, rd, rn, enc));
++	} else {
++		asmMOV(REG_r12, imm);
++		emit32(arm_add_reg(ARM_CC_AL, 0, rd, rn, REG_r12, ARM_SHIFT_LSL, 0));
++	}
++}
++
++void JITC::asmSUBw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_sub_reg(ARM_CC_AL, 0, rd, rn, rm, ARM_SHIFT_LSL, 0));
++}
++
++void JITC::asmSUBw(NativeReg rd, NativeReg rn, uint32 imm)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(imm, &enc)) {
++		emit32(arm_sub_imm(ARM_CC_AL, 0, rd, rn, enc));
++	} else {
++		asmMOV(REG_r12, imm);
++		emit32(arm_sub_reg(ARM_CC_AL, 0, rd, rn, REG_r12, ARM_SHIFT_LSL, 0));
++	}
++}
++
++void JITC::asmANDw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_and_reg(ARM_CC_AL, 0, rd, rn, rm));
++}
++
++void JITC::asmORRw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_orr_reg(ARM_CC_AL, 0, rd, rn, rm, ARM_SHIFT_LSL, 0));
++}
++
++void JITC::asmEORw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_eor_reg(ARM_CC_AL, 0, rd, rn, rm, ARM_SHIFT_LSL, 0));
++}
++
++void JITC::asmMULw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_mul(ARM_CC_AL, 0, rd, rn, rm));
++}
++
++void JITC::asmNEGw(NativeReg rd, NativeReg rm)
++{
++	emit32(arm_rsb_imm(ARM_CC_AL, 0, rd, rm, 0));
++}
++
++void JITC::asmMVNw(NativeReg rd, NativeReg rm)
++{
++	emit32(arm_mvn_reg(ARM_CC_AL, 0, rd, rm));
++}
++
++void JITC::asmORNw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	/* A32 has no ORN: MVN rm (in-place into rm), then ORR */
++	emit32(arm_mvn_reg(ARM_CC_AL, 0, rm, rm));
++	emit32(arm_orr_reg(ARM_CC_AL, 0, rd, rn, rm, ARM_SHIFT_LSL, 0));
++}
++
++/* ---------- Compare ---------- */
++
++void JITC::asmCMPw(NativeReg rn, NativeReg rm)
++{
++	emit32(arm_cmp_reg(ARM_CC_AL, rn, rm, ARM_SHIFT_LSL, 0));
++}
++
++void JITC::asmCMPw(NativeReg rn, uint32 imm)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(imm, &enc)) {
++		emit32(arm_cmp_imm(ARM_CC_AL, rn, enc));
++	} else {
++		asmMOV(REG_r12, imm);
++		emit32(arm_cmp_reg(ARM_CC_AL, rn, REG_r12, ARM_SHIFT_LSL, 0));
++	}
++}
++
++void JITC::asmTSTw_val(NativeReg rn, uint32 mask)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(mask, &enc)) {
++		emit32(arm_tst_imm(ARM_CC_AL, rn, enc));
++	} else {
++		asmMOV(REG_r12, mask);
++		emit32(arm_tst_reg(ARM_CC_AL, rn, REG_r12));
++	}
++}
++
++void JITC::asmCMNw(NativeReg rn, uint32 imm)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(imm, &enc)) {
++		emit32(arm_cmn_imm(ARM_CC_AL, rn, enc));
++	} else {
++		asmMOV(REG_r12, imm);
++		emit32(arm_dp_reg(ARM_CC_AL, 0x7u, 1, rn, 0, REG_r12, ARM_SHIFT_LSL, 0));
++	}
++}
++
++/* ---------- Flag-setting ALU ---------- */
++
++void JITC::asmADDSw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_add_reg(ARM_CC_AL, 1, rd, rn, rm, ARM_SHIFT_LSL, 0));
++}
++
++void JITC::asmSUBSw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_sub_reg(ARM_CC_AL, 1, rd, rn, rm, ARM_SHIFT_LSL, 0));
++}
++
++void JITC::asmSUBSw(NativeReg rd, NativeReg rn, uint32 imm)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(imm, &enc)) {
++		emit32(arm_sub_imm(ARM_CC_AL, 1, rd, rn, enc));
++	} else {
++		asmMOV(REG_r12, imm);
++		emit32(arm_sub_reg(ARM_CC_AL, 1, rd, rn, REG_r12, ARM_SHIFT_LSL, 0));
++	}
++}
++
++/* ---------- Shift ---------- */
++
++void JITC::asmLSRw_imm(NativeReg rd, NativeReg rm, int imm5)
++{
++	emit32(arm_lsr_imm(ARM_CC_AL, 0, rd, rm, (unsigned)imm5));
++}
++
++void JITC::asmASRw_imm(NativeReg rd, NativeReg rm, int imm5)
++{
++	emit32(arm_asr_imm(ARM_CC_AL, 0, rd, rm, (unsigned)imm5));
++}
++
++void JITC::asmRORw_imm(NativeReg rd, NativeReg rm, int imm5)
++{
++	emit32(arm_ror_imm(ARM_CC_AL, 0, rd, rm, (unsigned)imm5));
++}
++
++void JITC::asmRORw(NativeReg rd, NativeReg rm, NativeReg rs)
++{
++	emit32(arm_ror_reg(ARM_CC_AL, 0, rd, rm, rs));
++}
++
++void JITC::asmLSLVw(NativeReg rd, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_lsl_reg(ARM_CC_AL, 0, rd, rn, rm));
++}
++
++/* ---------- Misc ---------- */
++
++void JITC::asmREVw(NativeReg rd, NativeReg rm)
++{
++	emit32(arm_rev(ARM_CC_AL, rd, rm));
++}
++
++void JITC::asmREV16w(NativeReg rd, NativeReg rm)
++{
++	emit32(arm_rev16(ARM_CC_AL, rd, rm));
++}
++
++void JITC::asmCLZw(NativeReg rd, NativeReg rm)
++{
++	emit32(arm_clz(ARM_CC_AL, rd, rm));
++}
++
++/* ---------- Bit-field / sign-extend ---------- */
++
++void JITC::asmBFIw(NativeReg rd, NativeReg rn, int lsb, int width)
++{
++	emit32(arm_bfi(ARM_CC_AL, rd, rn, lsb, width));
++}
++
++void JITC::asmUBFXw(NativeReg rd, NativeReg rn, int lsb, int width)
++{
++	emit32(arm_ubfx(ARM_CC_AL, rd, rn, lsb, width));
++}
++
++void JITC::asmSXTBw(NativeReg rd, NativeReg rn)
++{
++	emit32(arm_sxtb(ARM_CC_AL, rd, rn));
++}
++
++void JITC::asmSXTHw(NativeReg rd, NativeReg rn)
++{
++	emit32(arm_sxth(ARM_CC_AL, rd, rn));
++}
++
++/* ---------- Conditional select ---------- */
++
++void JITC::asmCSELw(NativeReg rd, NativeReg rn, NativeReg rm, A32Cond cond)
++{
++	emit32(arm_mov_reg(cond, 0, rd, rn));
++	emit32(arm_mov_reg((A32Cond)(cond ^ 1), 0, rd, rm));
++}
++
++void JITC::asmCSINCw(NativeReg rd, NativeReg rn, NativeReg rm, A32Cond cond)
++{
++	emit32(arm_mov_reg(cond, 0, rd, rn));
++	emit32(arm_add_imm((A32Cond)(cond ^ 1), 0, rd, rm, 1));
++}
++
++void JITC::asmCSETw(NativeReg rd, A32Cond cond)
++{
++	emit32(arm_mov_imm(cond, 0, rd, 1));
++	emit32(arm_mov_imm((A32Cond)(cond ^ 1), 0, rd, 0));
++}
++
++/* ---------- Multiply long ---------- */
++
++void JITC::asmUMULL(NativeReg rdhi, NativeReg rdlo, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_umull(ARM_CC_AL, 0, rdhi, rdlo, rn, rm));
++}
++
++void JITC::asmSMULL(NativeReg rdhi, NativeReg rdlo, NativeReg rn, NativeReg rm)
++{
++	emit32(arm_smull(ARM_CC_AL, 0, rdhi, rdlo, rn, rm));
++}
++
++/* ---------- Immediate-or-register helpers ---------- */
++
++void JITC::asmANDw_val(NativeReg rd, NativeReg rn, uint32 mask)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(mask, &enc)) {
++		emit32(arm_and_imm(ARM_CC_AL, 0, rd, rn, enc));
++	} else {
++		asmMOV(REG_r12, mask);
++		emit32(arm_and_reg(ARM_CC_AL, 0, rd, rn, REG_r12));
++	}
++}
++
++bool JITC::asmORRw_imm_or_reg(NativeReg rd, NativeReg rn, uint32 val, NativeReg tmp)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(val, &enc)) {
++		emit32(arm_orr_imm(ARM_CC_AL, 0, rd, rn, enc));
++		return true;
++	}
++	asmMOV(tmp, val);
++	emit32(arm_orr_reg(ARM_CC_AL, 0, rd, rn, tmp, ARM_SHIFT_LSL, 0));
++	return false;
++}
++
++bool JITC::asmEORw_imm_or_reg(NativeReg rd, NativeReg rn, uint32 val, NativeReg tmp)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(val, &enc)) {
++		emit32(arm_eor_imm(ARM_CC_AL, 0, rd, rn, enc));
++		return true;
++	}
++	asmMOV(tmp, val);
++	emit32(arm_eor_reg(ARM_CC_AL, 0, rd, rn, tmp, ARM_SHIFT_LSL, 0));
++	return false;
++}
++
++bool JITC::asmANDw_imm_or_reg(NativeReg rd, NativeReg rn, uint32 val, NativeReg tmp)
++{
++	uint32 enc;
++	if (arm_try_encode_imm12(val, &enc)) {
++		emit32(arm_and_imm(ARM_CC_AL, 0, rd, rn, enc));
++		return true;
++	}
++	asmMOV(tmp, val);
++	emit32(arm_and_reg(ARM_CC_AL, 0, rd, rn, tmp));
++	return false;
++}
++
++void JITC::asmADDw_lsr(NativeReg rd, NativeReg rn, NativeReg rm, int shift)
++{
++	emit32(arm_add_reg(ARM_CC_AL, 0, rd, rn, rm, ARM_SHIFT_LSR, (unsigned)shift));
++}
++
++void JITC::asmLDRw_reg(NativeReg rd, NativeReg rn, NativeReg rm, bool lsl1)
++{
++	emit32(arm_ldr_reg(ARM_CC_AL, rd, rn, rm, lsl1 ? 1u : 0u));
++}
++
++/* ---------- Floating-point (VFP) stubs — not in patch 0104 ---------- */
+ 
+ void JITC::asmLDR_D_cpu(int, uint32)        {}
+ void JITC::asmSTR_D_cpu(int, uint32)        {}
+@@ -681,9 +967,7 @@
+ void JITC::asmFMOV_S_r(int, int)            {}
+ void JITC::asmFMOV_r_S(int, int)            {}
+ 
+-/* ==========================================================================
+- * Branch fixup stubs
+- * ========================================================================== */
++/* ---------- Branch fixup stubs ---------- */
+ 
+ NativeAddress JITC::asmBccFixup(A32Cond)     { return NULL; }
+ NativeAddress JITC::asmBFixup()              { return NULL; }
+@@ -693,15 +977,12 @@
+ void JITC::asmBccForward(A32Cond, uint)      {}
+ void JITC::asmBForward(uint)                 {}
+ 
+-/* ==========================================================================
+- * Per-instruction interpreter fallback
+- * ========================================================================== */
++/* ---------- Per-instruction interpreter fallback ---------- */
+ 
+ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+ {
+ 	(void)jitc;
+ 	(void)func;
+-	/* real call-sequence emission deferred to patch 0102 */
+ }
+ 
+ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc	2026-11-13 13:33:07.677454204 +0000
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc	2026-11-13 13:35:26.465924199 +0000
+@@ -76,6 +76,18 @@
+  *    PPC GPRs accessed via [X20, #offsetof(gpr[n])]
+  */
+ 
++
++/* A32 scratch register aliases */
++#define W0   REG_r0
++#define W1   REG_r1
++#define W16  REG_r3
++#define W17  REG_r12
++/* Condition code aliases (A64 names → A32) */
++#define A64_CS  CC_CS
++#define A64_NE  CC_NE
++#define A64_GE  CC_GE
++#define A64_EQ  CC_EQ
++#define XER_CA_OFS offsetof(PPC_CPU_State, xer_ca)
+ #define GPR_OFS(n) (offsetof(PPC_CPU_State, gpr) + (n) * 4)
+ 
+ /* Precompute PPC rotate-and-mask for rlwinm/rlwnm at JIT time */
+@@ -139,13 +151,38 @@
+  *  shifts 2 << index to get 2/4/8 — 4 instructions instead of 5.
+  *  SO is folded in via ADD Wd, Wn, Wm, LSR #31 — 2 instructions instead of 3.
+  */
+-void gen_cr_insert_signed(JITC &jitc, int crfD) { (void)jitc; (void)crfD; }
++void gen_cr_insert_signed(JITC &jitc, int crfD)
++{
++    /* Build CR field nibble from current NZCV after a signed CMP. */
++    jitc.asmCSETw(W0, A64_NE);
++    jitc.asmCSINCw(W0, W0, W0, A64_GE);
++    jitc.asmMOV(W1, (uint32)2);
++    jitc.asmLSLVw(W0, W1, W0);
++    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, xer));
++    jitc.asmADDw_lsr(W0, W0, W1, 31);
++    int cr_shift = (7 - crfD) * 4;
++    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, cr));
++    jitc.asmBFIw(W1, W0, cr_shift, 4);
++    jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
++}
+ 
+ /*
+  *  Same as gen_cr_insert_signed but for unsigned comparison.
+  *  Uses CC (unsigned <) instead of LT, and CS (unsigned >=) instead of GE.
+  */
+-void gen_cr_insert_unsigned(JITC &jitc, int crfD) { (void)jitc; (void)crfD; }
++void gen_cr_insert_unsigned(JITC &jitc, int crfD)
++{
++    jitc.asmCSETw(W0, A64_NE);
++    jitc.asmCSINCw(W0, W0, W0, A64_CS);
++    jitc.asmMOV(W1, (uint32)2);
++    jitc.asmLSLVw(W0, W1, W0);
++    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, xer));
++    jitc.asmADDw_lsr(W0, W0, W1, 31);
++    int cr_shift = (7 - crfD) * 4;
++    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, cr));
++    jitc.asmBFIw(W1, W0, cr_shift, 4);
++    jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
++}
+ 
+ /*
+  *  Helper: emit CR0 update for result in a given register.
+@@ -154,9 +191,17 @@
+  */
+ static void gen_update_cr0(JITC &jitc, NativeReg resultReg = W16)
+ {
+-    jitc.clobberFlags();
++    /* Eager CR0 update: build nibble from result, BFI into cpu->cr[31:28]. */
+     jitc.asmCMPw(resultReg, (uint32)0);
+-    jitc.mapFlagsDirty(PPC_CR0, true);
++    jitc.asmCSETw(W0, A64_NE);
++    jitc.asmCSINCw(W0, W0, W0, A64_GE);
++    jitc.asmMOV(W1, (uint32)2);
++    jitc.asmLSLVw(W0, W1, W0);
++    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, xer));
++    jitc.asmADDw_lsr(W0, W0, W1, 31);
++    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, cr));
++    jitc.asmBFIw(W1, W0, 28, 4);
++    jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+ }
+ 
+ /*
+@@ -164,20 +209,65 @@
+  *  if rA == 0: rD = SIMM
+  *  else:       rD = gpr[rA] + SIMM
+  */
+-GEN_INTERPRET(addi)
++JITCFlow ppc_opc_gen_addi(JITC &jitc)
++{
++    int rD, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_SImm(jitc.current_opc, rD, rA, imm);
++    sint32 simm = (sint32)imm;
++    if (rA == 0) {
++        jitc.asmMOV(W16, (uint32)simm);
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    } else {
++        jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++        if (simm >= 0) {
++            jitc.asmADDw(W16, W16, (uint32)simm);
++        } else {
++            jitc.asmSUBw(W16, W16, (uint32)(-simm));
++        }
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    }
++    return flowContinue;
++}
+ 
+ /*
+  *  addis rD, rA, SIMM  (opcode 15)
+  *  if rA == 0: rD = SIMM << 16
+  *  else:       rD = gpr[rA] + (SIMM << 16)
+  */
+-GEN_INTERPRET(addis)
++JITCFlow ppc_opc_gen_addis(JITC &jitc)
++{
++    int rD, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_SImm(jitc.current_opc, rD, rA, imm);
++    uint32 shifted = imm << 16;
++    if (rA == 0) {
++        jitc.asmMOV(W16, shifted);
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    } else {
++        jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++        jitc.asmMOV(W17, shifted);
++        jitc.asmADDw(W16, W16, W17);
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    }
++    return flowContinue;
++}
+ 
+ /*
+  *  ori rA, rS, UIMM  (opcode 24)
+  *  rA = gpr[rS] | UIMM
+  */
+-GEN_INTERPRET(ori)
++JITCFlow ppc_opc_gen_ori(JITC &jitc)
++{
++    int rS, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_UImm(jitc.current_opc, rS, rA, imm);
++    if (imm == 0 && rS == rA) return flowContinue;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    if (imm != 0) jitc.asmORRw_imm_or_reg(W16, W16, imm);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    return flowContinue;
++}
+ 
+ /*
+  *  cmpi crfD, rA, SIMM  (opcode 11)
+@@ -234,17 +324,44 @@
+ /*
+  *  oris rA, rS, UIMM  (opcode 25)
+  */
+-GEN_INTERPRET(oris)
++JITCFlow ppc_opc_gen_oris(JITC &jitc)
++{
++    int rS, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_UImm(jitc.current_opc, rS, rA, imm);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    if (imm) jitc.asmORRw_imm_or_reg(W16, W16, imm << 16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    return flowContinue;
++}
+ 
+ /*
+  *  xori rA, rS, UIMM  (opcode 26)
+  */
+-GEN_INTERPRET(xori)
++JITCFlow ppc_opc_gen_xori(JITC &jitc)
++{
++    int rS, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_UImm(jitc.current_opc, rS, rA, imm);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    if (imm) jitc.asmEORw_imm_or_reg(W16, W16, imm);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    return flowContinue;
++}
+ 
+ /*
+  *  xoris rA, rS, UIMM  (opcode 27)
+  */
+-GEN_INTERPRET(xoris)
++JITCFlow ppc_opc_gen_xoris(JITC &jitc)
++{
++    int rS, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_UImm(jitc.current_opc, rS, rA, imm);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    if (imm) jitc.asmEORw_imm_or_reg(W16, W16, imm << 16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    return flowContinue;
++}
+ 
+ /*
+  *  Register-register ALU helpers.
+@@ -297,18 +414,83 @@
+ }
+ 
+ /* add rD, rA, rB */
+-GEN_INTERPRET(addx)
++JITCFlow ppc_opc_gen_addx(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmADDw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ /* subf rD, rA, rB  (rD = rB - rA) */
+-GEN_INTERPRET(subfx)
++JITCFlow ppc_opc_gen_subfx(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rB));
++    jitc.asmSUBw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ /* and rA, rS, rB */
+-GEN_INTERPRET(andx)
++JITCFlow ppc_opc_gen_andx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmANDw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ /* or rA, rS, rB (also: mr rA, rS when rS == rB) */
+-GEN_INTERPRET(orx)
++JITCFlow ppc_opc_gen_orx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    if (rS == rB) {
++        jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    } else {
++        jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++        jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++        jitc.asmORRw(W16, W16, W17);
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    }
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ /* xor rA, rS, rB */
+-GEN_INTERPRET(xorx)
++JITCFlow ppc_opc_gen_xorx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmEORw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* neg rD, rA */
+-GEN_INTERPRET(negx)
++JITCFlow ppc_opc_gen_negx(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    (void)rB;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmNEGw(W16, W16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* mullw rD, rA, rB */
+ GEN_INTERPRET(mullwx)
+@@ -356,10 +538,31 @@
+ /*
+  *  andi. rA, rS, UIMM — always updates CR0
+  */
+-GEN_INTERPRET(andi_)
++JITCFlow ppc_opc_gen_andi_(JITC &jitc)
++{
++    int rS, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_UImm(jitc.current_opc, rS, rA, imm);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmANDw_imm_or_reg(W16, W16, imm);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    gen_update_cr0(jitc);
++    return flowContinue;
++}
+ 
+ /* andis. rA, rS, UIMM — AND Immediate Shifted, always updates CR0 */
+-GEN_INTERPRET(andis_)
++JITCFlow ppc_opc_gen_andis_(JITC &jitc)
++{
++    int rS, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_UImm(jitc.current_opc, rS, rA, imm);
++    uint32 mask = imm << 16;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmANDw_imm_or_reg(W16, W16, mask);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    gen_update_cr0(jitc);
++    return flowContinue;
++}
+ 
+ /* mulli rD, rA, SIMM */
+ GEN_INTERPRET(mulli)
+@@ -381,10 +584,35 @@
+ #define XER_CA_OFS offsetof(PPC_CPU_State, xer_ca)
+ 
+ /* addic rD, rA, SIMM — Add Immediate Carrying */
+-GEN_INTERPRET(addic)
++JITCFlow ppc_opc_gen_addic(JITC &jitc)
++{
++    int rD, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_SImm(jitc.current_opc, rD, rA, imm);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmMOV(W17, imm);
++    jitc.asmADDSw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmCSETw(W17, A64_CS);
++    jitc.asmSTRw_cpu(W17, XER_CA_OFS);
++    return flowContinue;
++}
+ 
+ /* addic. rD, rA, SIMM — Add Immediate Carrying and Record (CR0) */
+-GEN_INTERPRET(addic_)
++JITCFlow ppc_opc_gen_addic_(JITC &jitc)
++{
++    int rD, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_SImm(jitc.current_opc, rD, rA, imm);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmMOV(W17, imm);
++    jitc.asmADDSw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmCSETw(W17, A64_CS);
++    jitc.asmSTRw_cpu(W17, XER_CA_OFS);
++    gen_update_cr0(jitc);
++    return flowContinue;
++}
+ 
+ /* subfic rD, rA, SIMM — Subtract From Immediate Carrying
+  * rD = ~rA + SIMM + 1; CA = carry_3(~rA, SIMM, 1)
+@@ -393,12 +621,40 @@
+  * Actually: ~a + imm + 1 = imm - a. Carry out = (imm >= a) in unsigned = no borrow.
+  * AArch64 SUBS sets C=1 when no borrow (a <= imm). So CA = C flag after SUBS Wd, Wimm, Wa.
+  */
+-GEN_INTERPRET(subfic)
++JITCFlow ppc_opc_gen_subfic(JITC &jitc)
++{
++    int rD, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_SImm(jitc.current_opc, rD, rA, imm);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmMOV(W17, imm);
++    jitc.asmSUBSw(W16, W17, W16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmCSETw(W17, A64_CS);
++    jitc.asmSTRw_cpu(W17, XER_CA_OFS);
++    return flowContinue;
++}
+ 
+ /* addex rD, rA, rB — Add Extended (with carry in/out)
+  * rD = rA + rB + CA; new CA = carry_3(rA, rB, CA)
+  */
+-GEN_INTERPRET(addex)
++JITCFlow ppc_opc_gen_addex(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmLDRw_cpu(W0, XER_CA_OFS);
++    jitc.asmADDSw(W16, W16, W17);
++    jitc.asmCSETw(W1, A64_CS);
++    jitc.asmADDSw(W16, W16, W0);
++    jitc.asmCSETw(W0, A64_CS);
++    jitc.asmORRw(W0, W0, W1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmSTRw_cpu(W0, XER_CA_OFS);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* subfex rD, rA, rB — Subtract From Extended
+  * rD = ~rA + rB + CA; new CA = carry_3(~rA, rB, CA)
+@@ -406,27 +662,97 @@
+  * When CA=1: rD = rB - rA (normal subtract, CA_out = no borrow)
+  * When CA=0: rD = rB - rA - 1 (subtract with borrow)
+  */
+-GEN_INTERPRET(subfex)
++JITCFlow ppc_opc_gen_subfex(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmMVNw(W16, W16);
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmLDRw_cpu(W0, XER_CA_OFS);
++    jitc.asmADDSw(W16, W16, W17);
++    jitc.asmCSETw(W1, A64_CS);
++    jitc.asmADDSw(W16, W16, W0);
++    jitc.asmCSETw(W0, A64_CS);
++    jitc.asmORRw(W0, W0, W1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmSTRw_cpu(W0, XER_CA_OFS);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* addcx rD, rA, rB — Add Carrying (no carry in, carry out)
+  * rD = rA + rB; CA = unsigned overflow
+  */
+-GEN_INTERPRET(addcx)
++JITCFlow ppc_opc_gen_addcx(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmADDSw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmCSETw(W17, A64_CS);
++    jitc.asmSTRw_cpu(W17, XER_CA_OFS);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* subfcx rD, rA, rB — Subtract From Carrying
+  * rD = ~rA + rB + 1 = rB - rA; CA = (rB >= rA) unsigned
+  */
+-GEN_INTERPRET(subfcx)
++JITCFlow ppc_opc_gen_subfcx(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rB));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rA));
++    jitc.asmSUBSw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmCSETw(W17, A64_CS);
++    jitc.asmSTRw_cpu(W17, XER_CA_OFS);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* addzex rD, rA — Add to Zero Extended
+  * rD = rA + CA; CA = (rA == 0xFFFFFFFF && CA)
+  */
+-GEN_INTERPRET(addzex)
++JITCFlow ppc_opc_gen_addzex(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    (void)rB;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W0, XER_CA_OFS);
++    jitc.asmADDSw(W16, W16, W0);
++    jitc.asmCSETw(W0, A64_CS);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmSTRw_cpu(W0, XER_CA_OFS);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* addmex rD, rA — Add to Minus One Extended
+  * rD = rA + CA - 1; CA = (rA != 0 || CA != 0)
+  */
+-GEN_INTERPRET(addmex)
++JITCFlow ppc_opc_gen_addmex(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    (void)rB;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W17, XER_CA_OFS);
++    jitc.asmORRw(W0, W16, W17);
++    jitc.asmCMPw(W0, (uint32)0);
++    jitc.asmCSETw(W0, A64_NE);
++    jitc.asmADDw(W16, W16, W17);
++    jitc.asmSUBw(W16, W16, (uint32)1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmSTRw_cpu(W0, XER_CA_OFS);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* srawix rA, rS, SH — Shift Right Algebraic Word Immediate
+  * rA = ASR(rS, SH); CA = (rS < 0) && (shifted-out bits != 0)
+@@ -462,28 +788,102 @@
+ GEN_INTERPRET(divwx)
+ 
+ /* orcx rA, rS, rB — OR with Complement */
+-GEN_INTERPRET(orcx)
++JITCFlow ppc_opc_gen_orcx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmORNw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* norx rA, rS, rB — NOR */
+-GEN_INTERPRET(norx)
++JITCFlow ppc_opc_gen_norx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmORRw(W16, W16, W17);
++    jitc.asmMVNw(W16, W16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* cntlzwx rA, rS — Count Leading Zeros Word */
+ GEN_INTERPRET(cntlzwx)
+ 
+ /* andcx rA, rS, rB — AND with Complement */
+-GEN_INTERPRET(andcx)
++JITCFlow ppc_opc_gen_andcx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmMVNw(W17, W17);
++    jitc.asmANDw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* nandx rA, rS, rB — NAND */
+-GEN_INTERPRET(nandx)
++JITCFlow ppc_opc_gen_nandx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmANDw(W16, W16, W17);
++    jitc.asmMVNw(W16, W16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* eqvx rA, rS, rB — Equivalent (XNOR) */
+-GEN_INTERPRET(eqvx)
++JITCFlow ppc_opc_gen_eqvx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmEORw(W16, W16, W17);
++    jitc.asmMVNw(W16, W16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* extsbx rA, rS — Extend Sign Byte */
+-GEN_INTERPRET(extsbx)
++JITCFlow ppc_opc_gen_extsbx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    (void)rB;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmSXTBw(W16, W16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* extshx rA, rS — Extend Sign Halfword */
+-GEN_INTERPRET(extshx)
++JITCFlow ppc_opc_gen_extshx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    (void)rB;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmSXTHw(W16, W16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /*
+  *  mtspr SPR, rS — Move To Special Purpose Register
+@@ -1796,7 +2196,24 @@
+  * rD = ~rA + CA - 1; CA = (rA != 0xFFFFFFFF) || CA
+  * Mirrors addmex but with ~rA.
+  */
+-GEN_INTERPRET(subfmex)
++JITCFlow ppc_opc_gen_subfmex(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    (void)rB;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmMVNw(W16, W16);
++    jitc.asmLDRw_cpu(W17, XER_CA_OFS);
++    jitc.asmORRw(W0, W16, W17);
++    jitc.asmCMPw(W0, (uint32)0);
++    jitc.asmCSETw(W0, A64_NE);
++    jitc.asmADDw(W16, W16, W17);
++    jitc.asmSUBw(W16, W16, (uint32)1);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmSTRw_cpu(W0, XER_CA_OFS);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /*
+  *	subfzex		Subtract From Zero Extended
+@@ -1842,7 +2259,21 @@
+  * rD = ~rA + CA; CA = carry_out(~rA + CA)
+  * CA is 1 only when ~rA == 0xFFFFFFFF && CA == 1, i.e. rA == 0 && CA == 1
+  */
+-GEN_INTERPRET(subfzex)
++JITCFlow ppc_opc_gen_subfzex(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    (void)rB;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmMVNw(W16, W16);
++    jitc.asmLDRw_cpu(W0, XER_CA_OFS);
++    jitc.asmADDSw(W16, W16, W0);
++    jitc.asmCSETw(W0, A64_CS);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    jitc.asmSTRw_cpu(W0, XER_CA_OFS);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /*
+  *	xorx		XOR
