@@ -1,0 +1,195 @@
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index d19b75e..2ec0cff 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -500,25 +500,76 @@ GEN_INTERPRET(mullwx)
+  *  shift = rB & 0x3F; rA = (shift >= 32) ? 0 : rS << shift
+  *  Use 64-bit LSLV: zero-extended 32-bit value shifted left, low 32 bits = correct result.
+  */
+-GEN_INTERPRET(slwx)
++JITCFlow ppc_opc_gen_slwx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmANDw_val(W17, W17, 0x3F);
++    jitc.asmLSLVw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /*
+  *  srw rA, rS, rB  (shift right word)
+  *  shift = rB & 0x3F; rA = (shift >= 32) ? 0 : rS >> shift
+  *  Use 64-bit LSRV: zero-extended 32-bit value shifted right, low 32 bits = correct result.
+  */
+-GEN_INTERPRET(srwx)
++JITCFlow ppc_opc_gen_srwx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmANDw_val(W17, W17, 0x3F);
++    jitc.emit32(arm_lsr_reg(ARM_CC_AL, 0, W16, W16, W17));
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /*
+  *  rlwinm rA, rS, SH, MB, ME  (rotate left word then AND with mask)
+  *  Mask and shift amount known at JIT time → precompute mask.
+  */
+-GEN_INTERPRET(rlwinmx)
++JITCFlow ppc_opc_gen_rlwinmx(JITC &jitc)
++{
++    int rS, rA, SH;
++    uint32 MB, ME;
++    PPC_OPC_TEMPL_M(jitc.current_opc, rS, rA, SH, MB, ME);
++    uint32 mask = ppc_mask(MB, ME);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    if (SH != 0)
++        jitc.asmRORw_imm(W16, W16, (32 - SH) & 31);
++    if (mask != 0xFFFFFFFF)
++        jitc.asmANDw_val(W16, W16, mask);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /*
+  *  rlwnm rA, rS, rB, MB, ME  (rotate left word then AND with mask, variable)
+  */
+-GEN_INTERPRET(rlwnmx)
++JITCFlow ppc_opc_gen_rlwnmx(JITC &jitc)
++{
++    int rS, rA, rB;
++    uint32 MB, ME;
++    PPC_OPC_TEMPL_M(jitc.current_opc, rS, rA, rB, MB, ME);
++    uint32 mask = ppc_mask(MB, ME);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmNEGw(W17, W17);
++    jitc.asmRORw(W16, W16, W17);
++    if (mask != 0xFFFFFFFF)
++        jitc.asmANDw_val(W16, W16, mask);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /*
+  *  cmp crfD, rA, rB  (signed register compare)
+@@ -572,7 +623,29 @@ GEN_INTERPRET(mulhwux)
+ 
+ 
+ /* rlwimix rA, rS, SH, MB, ME — Rotate Left Word Immediate then Mask Insert */
+-GEN_INTERPRET(rlwimix)
++JITCFlow ppc_opc_gen_rlwimix(JITC &jitc)
++{
++    int rS, rA, SH;
++    uint32 MB, ME;
++    PPC_OPC_TEMPL_M(jitc.current_opc, rS, rA, SH, MB, ME);
++    uint32 mask = ppc_mask(MB, ME);
++    if (mask == 0)
++        return flowContinue;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    if (SH != 0)
++        jitc.asmRORw_imm(W16, W16, (32 - SH) & 31);
++    if (mask == 0xFFFFFFFF) {
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    } else {
++        jitc.asmLDRw_cpu(W0, GPR_OFS(rA));
++        jitc.asmANDw_val(W16, W16, mask);
++        jitc.asmANDw_val(W0, W0, ~mask);
++        jitc.asmORRw(W16, W16, W0);
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    }
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /*
+  *  === Carry-flag opcodes ===
+@@ -757,7 +830,31 @@ JITCFlow ppc_opc_gen_addmex(JITC &jitc)
+ /* srawix rA, rS, SH — Shift Right Algebraic Word Immediate
+  * rA = ASR(rS, SH); CA = (rS < 0) && (shifted-out bits != 0)
+  */
+-GEN_INTERPRET(srawix)
++JITCFlow ppc_opc_gen_srawix(JITC &jitc)
++{
++    jitc.clobberFlags();
++    int rS, rA;
++    uint32 SH;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, SH);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    if (SH == 0) {
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++        jitc.asmMOV(W17, (uint32)0);
++        jitc.asmSTRw_cpu(W17, XER_CA_OFS);
++    } else {
++        jitc.asmASRw_imm(W17, W16, SH);
++        jitc.asmSTRw_cpu(W17, GPR_OFS(rA));
++        uint32 lostmask = (1u << SH) - 1;
++        jitc.asmANDw_val(W0, W16, lostmask);
++        jitc.asmCMPw(W0, (uint32)0);
++        jitc.asmCSETw(W0, A64_NE);
++        jitc.asmLSRw_imm(W16, W16, 31);
++        jitc.emit32(arm_and_reg(ARM_CC_AL, 0, W0, W0, W16));
++        jitc.asmSTRw_cpu(W0, XER_CA_OFS);
++    }
++    RC_UPDATE(W17);
++    return flowContinue;
++}
+ 
+ /* mfcr rD — Move From Condition Register */
+ GEN_INTERPRET(mfcr)
+@@ -775,7 +872,25 @@ GEN_INTERPRET(mulhwx)
+  * For SH >= 32: if rS < 0, rA = 0xFFFFFFFF; else rA = 0.
+  * AArch64 ASRVw uses shift % 32, so we use 64-bit sign-extend + 64-bit ASR.
+  */
+-GEN_INTERPRET(srawx)
++JITCFlow ppc_opc_gen_srawx(JITC &jitc)
++{
++    jitc.clobberFlags();
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    jitc.asmLDRw_cpu(W0, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    jitc.asmANDw_val(W17, W17, 0x3F);
++    jitc.emit32(arm_asr_reg(ARM_CC_AL, 0, W16, W0, W17));
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    jitc.emit32(arm_lsl_reg(ARM_CC_AL, 0, W1, W16, W17));
++    jitc.asmCMPw(W1, W0);
++    jitc.asmCSETw(W1, A64_NE);
++    jitc.asmLSRw_imm(W0, W0, 31);
++    jitc.emit32(arm_and_reg(ARM_CC_AL, 0, W0, W0, W1));
++    jitc.asmSTRw_cpu(W0, XER_CA_OFS);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* divwux rD, rA, rB — Divide Word Unsigned
+  * AArch64 UDIV returns 0 on division by zero (no trap), matching PPC behavior.
+@@ -815,7 +930,17 @@ JITCFlow ppc_opc_gen_norx(JITC &jitc)
+ }
+ 
+ /* cntlzwx rA, rS — Count Leading Zeros Word */
+-GEN_INTERPRET(cntlzwx)
++JITCFlow ppc_opc_gen_cntlzwx(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    (void)rB;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    jitc.asmCLZw(W16, W16);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+ /* andcx rA, rS, rB — AND with Complement */
+ JITCFlow ppc_opc_gen_andcx(JITC &jitc)
