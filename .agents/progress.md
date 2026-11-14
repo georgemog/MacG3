@@ -22,3 +22,17 @@ router; resolved through Tailscale DNS 100.100.100.100 on retry).
 Wrote `docs/STATUS_2026-11-14.md`. Key findings: JIT 0100–0109 never built with
 `--enable-cpu=jitc_armv7` (all 11/11 claims were generic interpreter); Phase 1b, Phase 2,
 Rage Pro model all unmerged; Beige ROM present locally so Phase 2 sim run is unblocked.
+
+## 2026-11-14 — Phase 1b merge handed off
+
+User approved merging Phase 1b, then asked for it as a separate task. Trial merge here
+showed one conflict (`docs/HANDOFF.md`); aborted it and started session `merge-phase1b`
+(worktree cut from this branch, includes the status report commit). Report committed here
+as 90746e2, not pushed.
+
+## 2026-11-14 — Test plan
+
+Wrote `docs/TEST_PLAN.md` for STATUS §4 steps. Key points: JIT needs a real `jitc_armv7`
+build before any J1 claim; Phase 2 patch 0018 must be re-based onto phase1b 0012–0017
+(its docs list phase0/1/2 only); six test tools still to build (emitter golden words,
+differential tester, lock-step runner, DingusPPC trace diff, per-block Verilator benches).
