@@ -1,0 +1,361 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 09:16:59 +0000
+Subject: [PATCH 13/17] MacG3: cpu_log() replaces ht_printf/fprintf in the
+ generic CPU core
+
+Phase 1b (docs/phase1b_plan.md T3.2). New logging hook in
+cpu/cpu_platform.h: cpu_log(level, fmt, ...) / cpu_vlog(), levels ERR,
+NOTE, WARN, TRACE. The PPC_* trace/warning/error macros move from
+debug/tracers.h into cpu/cpu_trace.h on top of cpu_log; tracers.h
+includes it, so nothing else changes for the rest of PearPC.
+
+Linux implementation: ERR/NOTE to stderr, WARN/TRACE to stdout (where
+the old ht_printf/fprintf calls went), through ht_vfprintf. The
+bare-metal firmware writes to the mailbox log ring.
+
+Converted: crash dump, ppc_fatal, singlestep message, timebase line,
+bad-opcode and unknown mfspr/mtspr messages, the periodic progress
+print (also fixes its %08x for the 64-bit pdec). ppc_fpu_test(), an
+unused upstream debugging aid, is compiled out. File I/O and the MIPS
+report remain for the exit/file-I/O patch.
+---
+ src/cpu/cpu_generic/cpu_platform_linux.cc | 17 ++++++
+ src/cpu/cpu_generic/ppc_cpu.cc            | 22 ++++----
+ src/cpu/cpu_generic/ppc_dec.cc            |  3 +-
+ src/cpu/cpu_generic/ppc_fpu.cc            |  2 +
+ src/cpu/cpu_generic/ppc_opc.cc            |  4 +-
+ src/cpu/cpu_platform.h                    | 17 ++++++
+ src/cpu/cpu_trace.h                       | 46 +++++++++++++++++
+ src/debug/tracers.h                       | 63 +----------------------
+ 8 files changed, 99 insertions(+), 75 deletions(-)
+ create mode 100644 src/cpu/cpu_trace.h
+
+diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
+index 3edf9ed..3438b67 100644
+--- a/src/cpu/cpu_generic/cpu_platform_linux.cc
++++ b/src/cpu/cpu_generic/cpu_platform_linux.cc
+@@ -18,6 +18,23 @@
+ #include "cpu/cpu_platform.h"
+ #include "ppc_cpu.h"
+ 
++/*
++ *	Logging: ERR/NOTE to stderr, WARN/TRACE to stdout. ht_vfprintf keeps
++ *	PearPC's format extensions working for existing messages.
++ */
++void cpu_vlog(int level, const char *fmt, va_list ap)
++{
++	ht_vfprintf(level <= CPU_LOG_NOTE ? stderr : stdout, fmt, ap);
++}
++
++void cpu_log(int level, const char *fmt, ...)
++{
++	va_list ap;
++	va_start(ap, fmt);
++	cpu_vlog(level, fmt, ap);
++	va_end(ap);
++}
++
+ #define CPU_KEY_PVR	"cpu_pvr"
+ #define CPU_KEY_HID1	"cpu_hid1"
+ #define CPU_KEY_TB	"timebase"
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index da1f5ca..37e2649 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -228,7 +228,7 @@ void ppc_cpu_run()
+                 //				uint32 j=0;
+                 //				ppc_read_effective_word(0xc046b2f8, j);
+ 
+-                ht_printf("@%08x (%u ops) pdec: %08x lr: %08x\r", gCPU.pc, ops, gCPU.pdec, gCPU.lr);
++                cpu_log(CPU_LOG_TRACE, "@%08x (%u ops) pdec: %08llx lr: %08x\r", gCPU.pc, ops, (unsigned long long)gCPU.pdec, gCPU.lr);
+ #if 0
+ 				extern uint32 PIC_enable_low;
+ 				extern uint32 PIC_enable_high;
+@@ -335,10 +335,10 @@ void ppc_cpu_run()
+ 
+ void ppc_cpu_crash_dump(int code)
+ {
+-    fprintf(stderr, "  PPC state: pc=%08x lr=%08x ctr=%08x cr=%08x msr=%08x\n", gCPU.pc, gCPU.lr, gCPU.ctr, gCPU.cr,
++    cpu_log(CPU_LOG_ERR, "  PPC state: pc=%08x lr=%08x ctr=%08x cr=%08x msr=%08x\n", gCPU.pc, gCPU.lr, gCPU.ctr, gCPU.cr,
+             gCPU.msr);
+-    fprintf(stderr, "  srr0=%08x srr1=%08x\n", gCPU.srr[0], gCPU.srr[1]);
+-    fprintf(stderr, "  gpr: r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x\n", gCPU.gpr[0], gCPU.gpr[1], gCPU.gpr[2],
++    cpu_log(CPU_LOG_ERR, "  srr0=%08x srr1=%08x\n", gCPU.srr[0], gCPU.srr[1]);
++    cpu_log(CPU_LOG_ERR, "  gpr: r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x\n", gCPU.gpr[0], gCPU.gpr[1], gCPU.gpr[2],
+             gCPU.gpr[3], gCPU.gpr[4], gCPU.gpr[5]);
+ 
+     extern byte *gMemory;
+@@ -378,9 +378,9 @@ void ppc_fatal(const char *fmt, ...)
+ 
+     va_list ap;
+     va_start(ap, fmt);
+-    fprintf(stderr, "\n*** FATAL: ");
+-    vfprintf(stderr, fmt, ap);
+-    fprintf(stderr, "\n");
++    cpu_log(CPU_LOG_ERR, "\n*** FATAL: ");
++    cpu_vlog(CPU_LOG_ERR, fmt, ap);
++    cpu_log(CPU_LOG_ERR, "\n");
+     va_end(ap);
+ 
+     ppc_cpu_crash_dump(1);
+@@ -457,9 +457,9 @@ void ppc_set_singlestep_v(bool v, const char *file, int line, const char *format
+ {
+     va_list arg;
+     va_start(arg, format);
+-    ht_fprintf(stdout, "singlestep %s from %s:%d, info: ", v ? "set" : "cleared", file, line);
+-    ht_vfprintf(stdout, format, arg);
+-    ht_fprintf(stdout, "\n");
++    cpu_log(CPU_LOG_TRACE, "singlestep %s from %s:%d, info: ", v ? "set" : "cleared", file, line);
++    cpu_vlog(CPU_LOG_TRACE, format, arg);
++    cpu_log(CPU_LOG_TRACE, "\n");
+     va_end(arg);
+     gSinglestep = v;
+ }
+@@ -569,7 +569,7 @@ static void ppc_timebase_init()
+     if (gTimebaseHost) bus_platform_gt_init();
+     ppc_tb_write(0);
+     ppc_dec_write(0xffffffff);
+-    fprintf(stderr, "[MacG3] timebase: %s\n", gTimebaseHost ? "host (global timer / 12 = 16.667 MHz)" : "icount (ptb / 10)");
++    cpu_log(CPU_LOG_NOTE, "[MacG3] timebase: %s\n", gTimebaseHost ? "host (global timer / 12 = 16.667 MHz)" : "icount (ptb / 10)");
+ }
+ 
+ /*
+diff --git a/src/cpu/cpu_generic/ppc_dec.cc b/src/cpu/cpu_generic/ppc_dec.cc
+index 955ec3e..a737eed 100644
+--- a/src/cpu/cpu_generic/ppc_dec.cc
++++ b/src/cpu/cpu_generic/ppc_dec.cc
+@@ -25,6 +25,7 @@
+ #include "system/types.h"
+ #include "cpu/debug.h"
+ #include "cpu/cpu.h"
++#include "cpu/cpu_platform.h"
+ #include "ppc_alu.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+@@ -117,7 +118,7 @@ static void ppc_opc_special()
+ 		ppc_macg3_report();
+ 		exit(gCPU.gpr[3]);
+ 	}
+-	fprintf(stderr, "[PPC/DEC] Bad opcode: %08x (%u:%u)\n",
++	cpu_log(CPU_LOG_ERR, "[PPC/DEC] Bad opcode: %08x (%u:%u)\n",
+ 		gCPU.current_opc, PPC_OPC_MAIN(gCPU.current_opc),
+ 		PPC_OPC_EXT(gCPU.current_opc));
+ 
+diff --git a/src/cpu/cpu_generic/ppc_fpu.cc b/src/cpu/cpu_generic/ppc_fpu.cc
+index 58860a3..a96cc5d 100644
+--- a/src/cpu/cpu_generic/ppc_fpu.cc
++++ b/src/cpu/cpu_generic/ppc_fpu.cc
+@@ -648,6 +648,7 @@ inline void ppc_fpu_sqrt(ppc_double &D, const ppc_double &B)
+ 	}	
+ }
+ 
++#if 0	/* MacG3: upstream debugging aid, never called; needs stdio */
+ void ppc_fpu_test()
+ {
+ 	ppc_double A, B, C;
+@@ -680,6 +681,7 @@ void ppc_fpu_test()
+ 	c = ppc_fpu_get_double(C);
+ 	printf("%f\n", c);
+ }
++#endif
+ 
+ /*
+  *	a and b must not be NaNs
+diff --git a/src/cpu/cpu_generic/ppc_opc.cc b/src/cpu/cpu_generic/ppc_opc.cc
+index 3bfbdc6..9838ddb 100644
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -434,7 +434,7 @@ void ppc_opc_mfspr()
+         case 31: gCPU.gpr[rD] = 0; return;
+         }
+     }
+-    fprintf(stderr, "unknown mfspr: %i:%i\n", spr1, spr2);
++    cpu_log(CPU_LOG_ERR, "unknown mfspr: %i:%i\n", spr1, spr2);
+     SINGLESTEP("invalid mfspr\n");
+ }
+ /*
+@@ -707,7 +707,7 @@ void ppc_opc_mtspr()
+         case 31: return;
+         }
+     }
+-    fprintf(stderr, "unknown mtspr: %i:%i\n", spr1, spr2);
++    cpu_log(CPU_LOG_ERR, "unknown mtspr: %i:%i\n", spr1, spr2);
+     SINGLESTEP("unknown mtspr\n");
+ }
+ /*
+diff --git a/src/cpu/cpu_platform.h b/src/cpu/cpu_platform.h
+index 622e59d..1bab180 100644
+--- a/src/cpu/cpu_platform.h
++++ b/src/cpu/cpu_platform.h
+@@ -36,4 +36,21 @@ extern CpuConfig gCpuConfig;
+ /* Fill cfg (called by ppc_cpu_init()). Returns false on a bad config. */
+ bool cpu_platform_load_config(CpuConfig &cfg);
+ 
++/*
++ *	Logging (replaces ht_printf / fprintf in the core).
++ *	Linux: ERR and NOTE go to stderr, WARN and TRACE to stdout (where
++ *	upstream's ht_printf traces went). Bare-metal: the mailbox log ring.
++ */
++#include <stdarg.h>
++
++enum {
++	CPU_LOG_ERR = 0,	/* fatal errors, crash dumps */
++	CPU_LOG_NOTE = 1,	/* MacG3 status lines ([MacG3] ...) */
++	CPU_LOG_WARN = 2,	/* upstream <Warning> messages */
++	CPU_LOG_TRACE = 3,	/* upstream trace messages */
++};
++
++void cpu_log(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
++void cpu_vlog(int level, const char *fmt, va_list ap);
++
+ #endif
+diff --git a/src/cpu/cpu_trace.h b/src/cpu/cpu_trace.h
+new file mode 100644
+index 0000000..231dba5
+--- /dev/null
++++ b/src/cpu/cpu_trace.h
+@@ -0,0 +1,46 @@
++/*
++ *	MacG3 Phase 1b: trace/warning/error macros of the CPU core, on top of
++ *	cpu_log() (cpu/cpu_platform.h) instead of ht_printf, so that the core
++ *	needs no PearPC tools/. Same set enabled as upstream debug/tracers.h,
++ *	which now includes this file for its PPC_* part.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#ifndef __CPU_CPU_TRACE_H__
++#define __CPU_CPU_TRACE_H__
++
++#include "cpu/cpu_platform.h"
++
++void ppc_fatal(const char *fmt, ...);
++
++#define PPC_CPU_TRACE(msg...) cpu_log(CPU_LOG_TRACE, "[CPU/CPU] " msg)
++#define PPC_ALU_TRACE(msg...) cpu_log(CPU_LOG_TRACE, "[CPU/ALU] " msg)
++#define PPC_FPU_TRACE(msg...) cpu_log(CPU_LOG_TRACE, "[CPU/FPU] " msg)
++#define PPC_DEC_TRACE(msg...) cpu_log(CPU_LOG_TRACE, "[CPU/DEC] " msg)
++#define PPC_ESC_TRACE(msg...) cpu_log(CPU_LOG_TRACE, "[CPU/ESC] " msg)
++#define PPC_EXC_TRACE(msg...)
++#define PPC_MMU_TRACE(msg...) cpu_log(CPU_LOG_TRACE, "[CPU/MMU] " msg)
++#define PPC_OPC_TRACE(msg...) cpu_log(CPU_LOG_TRACE, "[CPU/OPC] " msg)
++
++#define PPC_CPU_WARN(msg...) cpu_log(CPU_LOG_WARN, "[CPU/CPU] <Warning> " msg)
++#define PPC_ALU_WARN(msg...) cpu_log(CPU_LOG_WARN, "[CPU/ALU] <Warning> " msg)
++#define PPC_FPU_WARN(msg...) cpu_log(CPU_LOG_WARN, "[CPU/FPU] <Warning> " msg)
++#define PPC_DEC_WARN(msg...) cpu_log(CPU_LOG_WARN, "[CPU/DEC] <Warning> " msg)
++#define PPC_ESC_WARN(msg...) cpu_log(CPU_LOG_WARN, "[CPU/ESC] <Warning> " msg)
++#define PPC_EXC_WARN(msg...) cpu_log(CPU_LOG_WARN, "[CPU/EXC] <Warning> " msg)
++#define PPC_MMU_WARN(msg...) cpu_log(CPU_LOG_WARN, "[CPU/MMU] <Warning> " msg)
++#define PPC_OPC_WARN(msg...) cpu_log(CPU_LOG_WARN, "[CPU/OPC] <Warning> " msg)
++
++#define PPC_CPU_ERR(msg...) ppc_fatal("[CPU/CPU] <Error> " msg)
++#define PPC_ALU_ERR(msg...) ppc_fatal("[CPU/ALU] <Error> " msg)
++#define PPC_FPU_ERR(msg...) ppc_fatal("[CPU/FPU] <Error> " msg)
++#define PPC_DEC_ERR(msg...) ppc_fatal("[CPU/DEC] <Error> " msg)
++#define PPC_ESC_ERR(msg...) ppc_fatal("[CPU/ESC] <Error> " msg)
++#define PPC_EXC_ERR(msg...) ppc_fatal("[CPU/EXC] <Error> " msg)
++#define PPC_MMU_ERR(msg...) ppc_fatal("[CPU/MMU] <Error> " msg)
++#define PPC_OPC_ERR(msg...) ppc_fatal("[CPU/OPC] <Error> " msg)
++
++#endif
+diff --git a/src/debug/tracers.h b/src/debug/tracers.h
+index 128ac58..ea4426d 100644
+--- a/src/debug/tracers.h
++++ b/src/debug/tracers.h
+@@ -24,17 +24,10 @@
+ #include "system/types.h"
+ #include "tools/snprintf.h"
+ 
+-extern void ppc_fatal(const char *fmt, ...);
++/* MacG3: PPC_* macros come from the CPU core (cpu_log, no ht_printf) */
++#include "cpu/cpu_trace.h"
+ 
+ 
+-#define PPC_CPU_TRACE(msg...) ht_printf("[CPU/CPU] " msg)
+-#define PPC_ALU_TRACE(msg...) ht_printf("[CPU/ALU] " msg)
+-#define PPC_FPU_TRACE(msg...) ht_printf("[CPU/FPU] " msg)
+-#define PPC_DEC_TRACE(msg...) ht_printf("[CPU/DEC] " msg)
+-#define PPC_ESC_TRACE(msg...) ht_printf("[CPU/ESC] " msg)
+-//#define PPC_EXC_TRACE(msg...) ht_printf("[CPU/EXC] " msg)
+-#define PPC_MMU_TRACE(msg...) ht_printf("[CPU/MMU] " msg)
+-#define PPC_OPC_TRACE(msg...) ht_printf("[CPU/OPC] " msg)
+ #define IO_PROM_TRACE(msg...) ht_printf("[IO/PROM] " msg)
+ #define IO_PROM_FS_TRACE(msg...) ht_printf("[IO/PROM/FS] " msg)
+ //#define IO_3C90X_TRACE(msg...) ht_printf("[IO/3c90x] " msg)
+@@ -50,14 +43,6 @@ extern void ppc_fatal(const char *fmt, ...);
+ #define IO_SERIAL_TRACE(msg...) ht_printf("[IO/SERIAL] " msg)
+ #define IO_CORE_TRACE(msg...) ht_printf("[IO/Generic] " msg)
+ 
+-#define PPC_CPU_WARN(msg...) ht_printf("[CPU/CPU] <Warning> " msg)
+-#define PPC_ALU_WARN(msg...) ht_printf("[CPU/ALU] <Warning> " msg)
+-#define PPC_FPU_WARN(msg...) ht_printf("[CPU/FPU] <Warning> " msg)
+-#define PPC_DEC_WARN(msg...) ht_printf("[CPU/DEC] <Warning> " msg)
+-#define PPC_ESC_WARN(msg...) ht_printf("[CPU/ESC] <Warning> " msg)
+-#define PPC_EXC_WARN(msg...) ht_printf("[CPU/EXC] <Warning> " msg)
+-#define PPC_MMU_WARN(msg...) ht_printf("[CPU/MMU] <Warning> " msg)
+-#define PPC_OPC_WARN(msg...) ht_printf("[CPU/OPC] <Warning> " msg)
+ #define IO_PROM_WARN(msg...) ht_printf("[IO/PROM] <Warning> " msg)
+ #define IO_PROM_FS_WARN(msg...) ht_printf("[IO/PROM/FS] <Warning> " msg)
+ #define IO_3C90X_WARN(msg...) ht_printf("[IO/3c90x] <Warning> " msg)
+@@ -73,14 +58,6 @@ extern void ppc_fatal(const char *fmt, ...);
+ #define IO_SERIAL_WARN(msg...) ht_printf("[IO/SERIAL] <Warning> " msg)
+ #define IO_CORE_WARN(msg...) ht_printf("[IO/Generic] <Warning> " msg)
+ 
+-#define PPC_CPU_ERR(msg...) ppc_fatal("[CPU/CPU] <Error> " msg)
+-#define PPC_ALU_ERR(msg...) ppc_fatal("[CPU/ALU] <Error> " msg)
+-#define PPC_FPU_ERR(msg...) ppc_fatal("[CPU/FPU] <Error> " msg)
+-#define PPC_DEC_ERR(msg...) ppc_fatal("[CPU/DEC] <Error> " msg)
+-#define PPC_ESC_ERR(msg...) ppc_fatal("[CPU/ESC] <Error> " msg)
+-#define PPC_EXC_ERR(msg...) ppc_fatal("[CPU/EXC] <Error> " msg)
+-#define PPC_MMU_ERR(msg...) ppc_fatal("[CPU/MMU] <Error> " msg)
+-#define PPC_OPC_ERR(msg...) ppc_fatal("[CPU/OPC] <Error> " msg)
+ #define IO_PROM_ERR(msg...) ppc_fatal("[IO/PROM] <Error> " msg)
+ #define IO_PROM_FS_ERR(msg...) ppc_fatal("[IO/PROM/FS] <Error> " msg)
+ #define IO_3C90X_ERR(msg...) ppc_fatal("[IO/3c90x] <Error> " msg)
+@@ -99,42 +76,6 @@ extern void ppc_fatal(const char *fmt, ...);
+ /*
+  *
+  */
+-#ifndef PPC_CPU_TRACE
+-#define PPC_CPU_TRACE(msg...)
+-#endif
+-
+-#ifndef PPC_ALU_TRACE
+-#define PPC_ALU_TRACE(msg...)
+-#endif
+-
+-#ifndef PPC_FPU_TRACE
+-#define PPC_FPU_TRACE(msg...)
+-#endif
+-
+-#ifndef PPC_DEC_TRACE
+-#define PPC_DEC_TRACE(msg...)
+-#endif
+-
+-#ifndef PPC_EXC_TRACE
+-#define PPC_EXC_TRACE(msg...)
+-#endif
+-
+-#ifndef PPC_ESC_TRACE
+-#define PPC_ESC_TRACE(msg...)
+-#endif
+-
+-#ifndef PPC_MMU_TRACE
+-#define PPC_MMU_TRACE(msg...)
+-#endif
+-
+-#ifndef PPC_OPC_TRACE
+-#define PPC_OPC_TRACE(msg...)
+-#endif
+-
+-#ifndef PPC_OPC_WARN
+-#define PPC_OPC_WARN(msg...)
+-#endif
+-
+ #ifndef IO_PROM_TRACE
+ #define IO_PROM_TRACE(msg...)
+ #endif

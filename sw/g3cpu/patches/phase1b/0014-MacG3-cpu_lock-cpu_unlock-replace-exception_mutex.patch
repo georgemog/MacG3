@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 09:17:51 +0000
+Subject: [PATCH 14/17] MacG3: cpu_lock()/cpu_unlock() replace exception_mutex
+
+Phase 1b (docs/phase1b_plan.md T3.3). The generic core no longer uses
+system/systhread.h. The exception-state lock becomes a platform hook:
+Linux keeps a sys_mutex (created once in cpu_platform_load_config(),
+i.e. from ppc_cpu_init()); the bare-metal firmware, alone on its core
+with IRQs masked, implements it as a compiler barrier.
+---
+ src/cpu/cpu_generic/cpu_platform_linux.cc | 18 ++++++++++++++
+ src/cpu/cpu_generic/ppc_cpu.cc            | 29 ++++++++++-------------
+ src/cpu/cpu_platform.h                    | 10 ++++++++
+ 3 files changed, 41 insertions(+), 16 deletions(-)
+
+diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
+index 3438b67..e757a37 100644
+--- a/src/cpu/cpu_generic/cpu_platform_linux.cc
++++ b/src/cpu/cpu_generic/cpu_platform_linux.cc
+@@ -14,6 +14,7 @@
+ 
+ #include "system/types.h"
+ #include "configparser.h"
++#include "system/systhread.h"
+ #include "tools/snprintf.h"
+ #include "cpu/cpu_platform.h"
+ #include "ppc_cpu.h"
+@@ -35,6 +36,21 @@ void cpu_log(int level, const char *fmt, ...)
+ 	va_end(ap);
+ }
+ 
++/*
++ *	Exception-state lock
++ */
++static sys_mutex gCpuLock;	/* created in cpu_platform_load_config() */
++
++void cpu_lock()
++{
++	sys_lock_mutex(gCpuLock);
++}
++
++void cpu_unlock()
++{
++	sys_unlock_mutex(gCpuLock);
++}
++
+ #define CPU_KEY_PVR	"cpu_pvr"
+ #define CPU_KEY_HID1	"cpu_hid1"
+ #define CPU_KEY_TB	"timebase"
+@@ -56,6 +72,8 @@ void ppc_cpu_init_config()
+ 
+ bool cpu_platform_load_config(CpuConfig &cfg)
+ {
++	/* called once from ppc_cpu_init(), before any other thread runs */
++	sys_create_mutex(&gCpuLock);
+ 	cfg.pvr = gConfig->getConfigUInt(CPU_KEY_PVR);
+ 	cfg.hid1 = gConfig->getConfigUInt(CPU_KEY_HID1);
+ 	String tb;
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index 37e2649..0de906f 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -25,11 +25,11 @@
+ #include <cstdlib>
+ #include <unistd.h>
+ 
+-#include "system/systhread.h"
+ #include "system/arch/sysendian.h"
+ #include "tools/snprintf.h"
+ #include "debug/tracers.h"
+ #include "cpu/cpu.h"
++#include "cpu/cpu_platform.h"
+ #include "cpu/debug.h"
+ #include "info.h"
+ #include "io/pic/pic.h"
+@@ -94,32 +94,30 @@ static inline void ppc_debug_hook()
+     }
+ }
+ 
+-sys_mutex exception_mutex;
+-
+ void ppc_cpu_atomic_raise_ext_exception()
+ {
+-    sys_lock_mutex(exception_mutex);
++    cpu_lock();
+     gCPU.ext_exception = true;
+     gCPU.exception_pending = true;
+-    sys_unlock_mutex(exception_mutex);
++    cpu_unlock();
+ }
+ 
+ void ppc_cpu_atomic_cancel_ext_exception()
+ {
+-    sys_lock_mutex(exception_mutex);
++    cpu_lock();
+     gCPU.ext_exception = false;
+     if (!gCPU.dec_exception) {
+         gCPU.exception_pending = false;
+     }
+-    sys_unlock_mutex(exception_mutex);
++    cpu_unlock();
+ }
+ 
+ void ppc_cpu_atomic_raise_dec_exception()
+ {
+-    sys_lock_mutex(exception_mutex);
++    cpu_lock();
+     gCPU.dec_exception = true;
+     gCPU.exception_pending = true;
+-    sys_unlock_mutex(exception_mutex);
++    cpu_unlock();
+ }
+ 
+ void ppc_cpu_wakeup() {}
+@@ -263,7 +261,7 @@ void ppc_cpu_run()
+                 break;
+             }
+             if (gCPU.msr & MSR_EE) {
+-                sys_lock_mutex(exception_mutex);
++                cpu_lock();
+                 if (gCPU.ext_exception) {
+                     ppc_exception(PPC_EXC_EXT_INT);
+                     gCPU.ext_exception = false;
+@@ -272,7 +270,7 @@ void ppc_cpu_run()
+                     if (!gCPU.dec_exception) {
+                         gCPU.exception_pending = false;
+                     }
+-                    sys_unlock_mutex(exception_mutex);
++                    cpu_unlock();
+                     continue;
+                 }
+                 if (gCPU.dec_exception) {
+@@ -280,10 +278,10 @@ void ppc_cpu_run()
+                     gCPU.dec_exception = false;
+                     gCPU.pc = gCPU.npc;
+                     gCPU.exception_pending = false;
+-                    sys_unlock_mutex(exception_mutex);
++                    cpu_unlock();
+                     continue;
+                 }
+-                sys_unlock_mutex(exception_mutex);
++                cpu_unlock();
+                 PPC_CPU_ERR("no interrupt, but signaled?!\n");
+             }
+         }
+@@ -388,10 +386,10 @@ void ppc_fatal(const char *fmt, ...)
+ 
+ void ppc_cpu_stop()
+ {
+-    sys_lock_mutex(exception_mutex);
++    cpu_lock();
+     gCPU.stop_exception = true;
+     gCPU.exception_pending = true;
+-    sys_unlock_mutex(exception_mutex);
++    cpu_unlock();
+ }
+ 
+ uint64 ppc_get_clock_frequency(int cpu)
+@@ -490,7 +488,6 @@ bool ppc_cpu_init()
+     for (int i = 0; i < 16; i++) {
+         gCPU.sr[i] = 0x2aa * i;
+     }
+-    sys_create_mutex(&exception_mutex);
+ 
+     PPC_CPU_WARN("You are using the generic CPU!\n");
+     PPC_CPU_WARN("This is much slower than the just-in-time compiler and\n");
+diff --git a/src/cpu/cpu_platform.h b/src/cpu/cpu_platform.h
+index 1bab180..30283e7 100644
+--- a/src/cpu/cpu_platform.h
++++ b/src/cpu/cpu_platform.h
+@@ -53,4 +53,14 @@ enum {
+ void cpu_log(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+ void cpu_vlog(int level, const char *fmt, va_list ap);
+ 
++/*
++ *	Exception-state lock (was sys_mutex exception_mutex). Taken around
++ *	updates of gCPU.exception_pending / ext_exception / dec_exception /
++ *	stop_exception, which another host thread may set (Linux: debugger,
++ *	ppc_cpu_stop()). Linux: a sys_mutex. Bare-metal: nothing else runs
++ *	on the core and IRQs are masked, so only a compiler barrier.
++ */
++void cpu_lock();
++void cpu_unlock();
++
+ #endif

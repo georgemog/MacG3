@@ -260,6 +260,12 @@ Task-level plan, core-reservation mechanism, carve-out map and mailbox protocol:
 - **Exit:** `test_bench.elf` runs bare-metal on core #1 with cached carve-out RAM and reports MIPS over UART/mailbox:
   **≥ 6.83 MIPS** (the Linux `malloc` figure), LE and BE8 numbers recorded; 11 `test/` ELFs pass bare-metal.
   Decide BE8 vs LE for the JIT (open decision 4).
+- **Result (done 2026-11-12, `docs/phase1b.md`; hotplug dev path and product boot with `maxcpus=1` via `MacG3.txt`):** `test_bench.elf`
+  bare-metal on core #1 **7.54 MIPS LE, 7.79 MIPS BE8** (Linux process 6.83); **11/11 test ELFs bare-metal, LE and
+  BE8**; Beige ROM MMIO trace identical to the Linux build. PearPC core freestanding via patches 0012–0017; BE8 needed
+  no core patch. Decisions: **BE8 for the product firmware** (LE for the Linux dev build, one emitter macro);
+  **bare-metal core #1 confirmed**. The MiSTer Menu core zero-fills DDR 0x24000000–0x3FFFFFFF, so it must never run
+  with the firmware (no Menu-core placeholder `MacG3.rbf`).
 
 ### Track C — ARMv7 JIT (`cpu_jitc_armv7`), 12–16 wks, starts after Phase 1
 
@@ -457,6 +463,9 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 1. RAM size default (64 MB vs 256 MB — ACP/DDR region sizing).
 2. JIT FP mode default: fast (mul+add) vs precise FMA helper.
 3. VRAM backing: SDRAM board (default) vs DDR3 (higher 32 bpp modes).
-4. Bare-metal host byte order: BE8 (no `REV`, untested in PearPC) vs LE — decide at Phase 1b exit from measurements.
-5. Product configuration bare-metal core #1 (recommended, `docs/baseline.md`) vs Linux process — confirm at Phase 1b
-   exit; the Linux process remains the fallback.
+4. ~~Bare-metal host byte order~~ — decided 2026-11-12 (Phase 1b exit, `docs/phase1b.md`): **BE8 for the product
+   firmware** (+3.3 % over LE, no PearPC changes), LE for the Linux dev build; the JIT emitter supports both through
+   one load/store macro and stores BE8 opcodes byte-swapped.
+5. ~~Product configuration~~ — decided 2026-11-12 (Phase 1b exit): **bare-metal core #1 confirmed** (+10 % LE /
+   +14 % BE8 over the Linux process, no jitter, ~10× cheaper I-cache sync), core reserved with `maxcpus=1`; the Linux
+   process remains the dev/CI/lock-step build and the fallback.

@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 09:37:38 +0000
+Subject: [PATCH 17/17] MacG3: guest CPU state as words; Linux guest-image
+ snapshots
+
+Phase 1b (docs/phase1b_plan.md T4.1). New cpu/cpu_state_image.h:
+ppc_cpu_save_state()/ppc_cpu_restore_state() convert the architected
+state (GPRs, FPRs, CR, FPSCR, XER, LR, CTR, MSR, PVR, BATs, SDR1, SRs,
+DAR/DSISR, SPRGs, SRR0/1, DEC, EAR, PIR, TB, HID, PC, VSCR, VRSAVE) to
+and from a flat word array. Restore recomputes the BAT masks, the page
+table pointers and the TLB. Freestanding, shared by both platforms.
+
+Linux (cpu_platform_linux.cc, ppc_cpu_run entry):
+  MACG3_SNAPSHOT_OUT=<file>  write the start state, as left by the HLE
+                             PROM after it loaded a test ELF, plus every
+                             non-zero 4 KB RAM page; exit
+  MACG3_SNAPSHOT_IN=<file>   zero RAM and start from such an image
+This replaces re-implementing mapped_load_elf() on the host: the
+bare-metal firmware replays exactly what the PROM produced, and the
+Linux build can run the same image to prove it complete.
+---
+ src/cpu/cpu_generic/Makefile.am           |  2 +-
+ src/cpu/cpu_generic/cpu_platform_linux.cc | 87 ++++++++++++++++++++++-
+ src/cpu/cpu_generic/ppc_cpu.cc            | 67 +++++++++++++++++
+ src/cpu/cpu_state_image.h                 | 43 +++++++++++
+ 4 files changed, 196 insertions(+), 3 deletions(-)
+ create mode 100644 src/cpu/cpu_state_image.h
+
+diff --git a/src/cpu/cpu_generic/Makefile.am b/src/cpu/cpu_generic/Makefile.am
+index bb911bf..4d82c35 100644
+--- a/src/cpu/cpu_generic/Makefile.am
++++ b/src/cpu/cpu_generic/Makefile.am
+@@ -5,6 +5,6 @@ noinst_LIBRARIES = libcpu.a
+ libcpu_a_SOURCES = ppc_alu.cc ppc_alu.h ppc_cpu.cc ppc_cpu.h \
+ ppc_dec.cc ppc_dec.h ppc_exc.cc ppc_exc.h ppc_fpu.cc ppc_fpu.h \
+ ppc_mmu.cc ppc_mmu.h ppc_opc.cc ppc_opc.h ppc_tools.h ppc_vec.h ppc_vec.cc \
+-cpu_platform_linux.cc ../cpu_platform.h
++cpu_platform_linux.cc ../cpu_platform.h ../cpu_state_image.h
+ 
+ AM_CPPFLAGS = -I../..
+diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
+index 2952f22..3b2f7c6 100644
+--- a/src/cpu/cpu_generic/cpu_platform_linux.cc
++++ b/src/cpu/cpu_generic/cpu_platform_linux.cc
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include <cstdio>
++#include <cstring>
+ #include <cstdlib>
+ #include <ctime>
+ #include <unistd.h>
+@@ -22,6 +23,7 @@
+ #include "cpu/cpu_platform.h"
+ #include "debug/debugger.h"
+ #include "system/display.h"
++#include "cpu/cpu_state_image.h"
+ #include "ppc_cpu.h"
+ 
+ /*
+@@ -56,6 +58,9 @@ void cpu_unlock()
+ 	sys_unlock_mutex(gCpuLock);
+ }
+ 
++extern byte *gMemory;
++extern uint32 gMemorySize;
++
+ /*
+  *	Run lifecycle: debugger, trace log, dumps, MIPS report
+  */
+@@ -66,8 +71,88 @@ static uint64 gGenericTraceCount = 0;
+ static struct timespec gMacG3Start;	/* MIPS report (Phase 0) */
+ static bool gMacG3Started = false;
+ 
++/*
++ *	MacG3 Phase 1b guest images (tools/mk_guest_image.sh): with
++ *	MACG3_SNAPSHOT_OUT=<file>, write the start state (after the HLE PROM
++ *	loaded the ELF) and every non-zero 4 KB RAM page, then exit. With
++ *	MACG3_SNAPSHOT_IN=<file>, replace the start state and RAM with an
++ *	image, so the Linux build runs exactly what the firmware runs.
++ *
++ *	File (all words little-endian): 16-word header
++ *	  'G3GI', version 1, state words, page count, ram size, 0...
++ *	then the state words (cpu/cpu_state_image.h), then per page:
++ *	  guest PA, 4096 bytes.
++ */
++#define GI_MAGIC	0x49473347	/* 'G3GI' */
++
++static inline uint32 to_le32(uint32 v)
++{
++	const byte b[4] = { (byte)v, (byte)(v >> 8), (byte)(v >> 16), (byte)(v >> 24) };
++	uint32 r;
++	memcpy(&r, b, 4);
++	return r;
++}
++
++static void snapshot_out(const char *path)
++{
++	uint32 hdr[16] = { 0 }, st[CS_NUM_WORDS];
++	uint32 npages = 0;
++	for (uint32 pa = 0; pa < gMemorySize; pa += 4096) {
++		const uint32 *p = (const uint32 *)(gMemory + pa);
++		for (int i = 0; i < 1024; i++) if (p[i]) { npages++; break; }
++	}
++	ppc_cpu_save_state(st);
++	FILE *f = fopen(path, "wb");
++	if (!f) { perror(path); exit(3); }
++	hdr[0] = GI_MAGIC; hdr[1] = 1; hdr[2] = CS_NUM_WORDS; hdr[3] = npages; hdr[4] = gMemorySize;
++	for (int i = 0; i < 16; i++) hdr[i] = to_le32(hdr[i]);
++	for (int i = 0; i < CS_NUM_WORDS; i++) st[i] = to_le32(st[i]);
++	fwrite(hdr, 4, 16, f);
++	fwrite(st, 4, CS_NUM_WORDS, f);
++	for (uint32 pa = 0; pa < gMemorySize; pa += 4096) {
++		const uint32 *p = (const uint32 *)(gMemory + pa);
++		int nz = 0;
++		for (int i = 0; i < 1024; i++) if (p[i]) { nz = 1; break; }
++		if (!nz) continue;
++		uint32 le = to_le32(pa);
++		fwrite(&le, 4, 1, f);
++		fwrite(p, 1, 4096, f);
++	}
++	fclose(f);
++	fprintf(stderr, "[MacG3] guest image %s: pc=%08x msr=%08x sdr1=%08x, %u pages\n", path,
++		gCPU.pc, gCPU.msr, gCPU.sdr1, npages);
++	exit(0);
++}
++
++static void snapshot_in(const char *path)
++{
++	FILE *f = fopen(path, "rb");
++	uint32 hdr[16], st[CS_NUM_WORDS];
++	if (!f || fread(hdr, 4, 16, f) != 16) { perror(path); exit(3); }
++	for (int i = 0; i < 16; i++) hdr[i] = to_le32(hdr[i]);
++	if (hdr[0] != GI_MAGIC || hdr[1] != 1 || hdr[2] != CS_NUM_WORDS || hdr[4] > gMemorySize) {
++		fprintf(stderr, "[MacG3] %s: not a matching guest image\n", path);
++		exit(3);
++	}
++	if (fread(st, 4, CS_NUM_WORDS, f) != CS_NUM_WORDS) exit(3);
++	for (int i = 0; i < CS_NUM_WORDS; i++) st[i] = to_le32(st[i]);
++	memset(gMemory, 0, gMemorySize);
++	for (uint32 n = 0; n < hdr[3]; n++) {
++		uint32 pa;
++		if (fread(&pa, 4, 1, f) != 1) exit(3);
++		pa = to_le32(pa);
++		if (pa >= gMemorySize || fread(gMemory + pa, 1, 4096, f) != 4096) exit(3);
++	}
++	fclose(f);
++	if (!ppc_cpu_restore_state(st)) exit(3);
++	fprintf(stderr, "[MacG3] guest image %s loaded: pc=%08x, %u pages\n", path, gCPU.pc, hdr[3]);
++}
++
+ void cpu_platform_run_begin()
+ {
++	if (getenv("MACG3_SNAPSHOT_OUT")) snapshot_out(getenv("MACG3_SNAPSHOT_OUT"));
++	if (getenv("MACG3_SNAPSHOT_IN")) snapshot_in(getenv("MACG3_SNAPSHOT_IN"));
++
+ 	gDebugger = new Debugger();
+ 	gDebugger->mAlwaysShowRegs = true;
+ 
+@@ -132,8 +217,6 @@ void cpu_platform_exit(int code)
+ 	exit(code);
+ }
+ 
+-extern byte *gMemory;
+-extern uint32 gMemorySize;
+ extern char gMemdumpFile[];
+ extern char gFramebufferDumpFile[];
+ extern byte *gFrameBuffer;
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index d9bda69..a1663d2 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -377,6 +377,7 @@ void ppc_set_singlestep_nonverbose(bool v)
+ }
+ 
+ #include "ppc_mmu.h"
++#include "cpu/cpu_state_image.h"
+ 
+ /* MacG3: filled by the platform (cpu_platform_load_config) */
+ CpuConfig gCpuConfig;
+@@ -500,3 +501,69 @@ void ppc_cpu_reset_750()
+     gCPU.effective_code_page = 0xffffffff;
+     ppc_mmu_tlb_invalidate();
+ }
++
++/*
++ *	MacG3 Phase 1b: architected state as words (cpu/cpu_state_image.h)
++ */
++void ppc_cpu_save_state(uint32 *w)
++{
++    for (int i = 0; i < CS_NUM_WORDS; i++) w[i] = 0;
++    w[CS_MAGIC] = CPU_STATE_MAGIC;
++    w[CS_VERSION] = CPU_STATE_VERSION;
++    w[CS_NWORDS] = CS_NUM_WORDS;
++    for (int i = 0; i < 32; i++) {
++        w[CS_GPR + i] = gCPU.gpr[i];
++        w[CS_FPR + 2 * i] = (uint32)(gCPU.fpr[i] >> 32);
++        w[CS_FPR + 2 * i + 1] = (uint32)gCPU.fpr[i];
++    }
++    w[CS_CR] = gCPU.cr; w[CS_FPSCR] = gCPU.fpscr; w[CS_XER] = gCPU.xer; w[CS_XER_CA] = gCPU.xer_ca;
++    w[CS_LR] = gCPU.lr; w[CS_CTR] = gCPU.ctr; w[CS_MSR] = gCPU.msr; w[CS_PVR] = gCPU.pvr;
++    for (int i = 0; i < 4; i++) {
++        w[CS_IBATU + i] = gCPU.ibatu[i]; w[CS_IBATL + i] = gCPU.ibatl[i];
++        w[CS_DBATU + i] = gCPU.dbatu[i]; w[CS_DBATL + i] = gCPU.dbatl[i];
++        w[CS_SPRG + i] = gCPU.sprg[i];
++    }
++    w[CS_SDR1] = gCPU.sdr1;
++    for (int i = 0; i < 16; i++) { w[CS_SR + i] = gCPU.sr[i]; w[CS_HID + i] = gCPU.hid[i]; }
++    w[CS_DAR] = gCPU.dar; w[CS_DSISR] = gCPU.dsisr;
++    w[CS_SRR] = gCPU.srr[0]; w[CS_SRR + 1] = gCPU.srr[1];
++    w[CS_DEC] = ppc_dec_read(); w[CS_EAR] = gCPU.ear; w[CS_PIR] = gCPU.pir;
++    uint64 tb = ppc_tb_read();
++    w[CS_TB_HI] = (uint32)(tb >> 32); w[CS_TB_LO] = (uint32)tb;
++    w[CS_PC] = gCPU.pc; w[CS_VSCR] = gCPU.vscr; w[CS_VRSAVE] = gCPU.vrsave;
++}
++
++bool ppc_cpu_restore_state(const uint32 *w)
++{
++    if (w[CS_MAGIC] != CPU_STATE_MAGIC || w[CS_VERSION] != CPU_STATE_VERSION || w[CS_NWORDS] != CS_NUM_WORDS)
++        return false;
++    for (int i = 0; i < 32; i++) {
++        gCPU.gpr[i] = w[CS_GPR + i];
++        gCPU.fpr[i] = ((uint64)w[CS_FPR + 2 * i] << 32) | w[CS_FPR + 2 * i + 1];
++    }
++    gCPU.cr = w[CS_CR]; gCPU.fpscr = w[CS_FPSCR]; gCPU.xer = w[CS_XER]; gCPU.xer_ca = w[CS_XER_CA];
++    gCPU.lr = w[CS_LR]; gCPU.ctr = w[CS_CTR]; gCPU.msr = w[CS_MSR]; gCPU.pvr = w[CS_PVR];
++    for (int i = 0; i < 4; i++) {
++        gCPU.ibatu[i] = w[CS_IBATU + i]; gCPU.ibatl[i] = w[CS_IBATL + i];
++        gCPU.dbatu[i] = w[CS_DBATU + i]; gCPU.dbatl[i] = w[CS_DBATL + i];
++        gCPU.ibat_bl17[i] = ~(BATU_BL(gCPU.ibatu[i]) << 17);
++        gCPU.dbat_bl17[i] = ~(BATU_BL(gCPU.dbatu[i]) << 17);
++        gCPU.sprg[i] = w[CS_SPRG + i];
++    }
++    for (int i = 0; i < 16; i++) { gCPU.sr[i] = w[CS_SR + i]; gCPU.hid[i] = w[CS_HID + i]; }
++    gCPU.dar = w[CS_DAR]; gCPU.dsisr = w[CS_DSISR];
++    gCPU.srr[0] = w[CS_SRR]; gCPU.srr[1] = w[CS_SRR + 1];
++    gCPU.ear = w[CS_EAR]; gCPU.pir = w[CS_PIR];
++    gCPU.pc = w[CS_PC]; gCPU.npc = gCPU.pc + 4;
++    gCPU.vscr = w[CS_VSCR]; gCPU.vrsave = w[CS_VRSAVE];
++    gCPU.sdr1 = 0;
++    ppc_mmu_set_sdr1(w[CS_SDR1], false);
++    ppc_tb_write_hi(w[CS_TB_HI]);
++    ppc_tb_write_lo(w[CS_TB_LO]);
++    ppc_dec_write(w[CS_DEC]);
++    gCPU.exception_pending = gCPU.dec_exception = gCPU.ext_exception = gCPU.stop_exception = false;
++    gCPU.have_reservation = false;
++    gCPU.effective_code_page = 0xffffffff;
++    ppc_mmu_tlb_invalidate();
++    return true;
++}
+diff --git a/src/cpu/cpu_state_image.h b/src/cpu/cpu_state_image.h
+new file mode 100644
+index 0000000..8c445be
+--- /dev/null
++++ b/src/cpu/cpu_state_image.h
+@@ -0,0 +1,43 @@
++/*
++ *	MacG3 Phase 1b: architected guest CPU state as a flat array of 32-bit
++ *	words, so a test-ELF start state captured by the Linux build (after
++ *	PearPC's HLE PROM loaded the ELF and built its page table) can be
++ *	replayed by the bare-metal firmware: tools/mk_guest_image.sh, mailbox
++ *	G3MB_CFG_BOOTSTATE. Words are host order here; files store them
++ *	little-endian.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#ifndef __CPU_CPU_STATE_IMAGE_H__
++#define __CPU_CPU_STATE_IMAGE_H__
++
++#include "system/types.h"
++
++#define CPU_STATE_MAGIC		0x53423347	/* 'G3BS' little-endian */
++#define CPU_STATE_VERSION	1
++
++enum {
++	CS_MAGIC = 0, CS_VERSION, CS_NWORDS, CS_RESERVED,
++	CS_GPR = 4,			/* 32 */
++	CS_FPR = CS_GPR + 32,		/* 32 x (hi, lo) */
++	CS_CR = CS_FPR + 64, CS_FPSCR, CS_XER, CS_XER_CA, CS_LR, CS_CTR,
++	CS_MSR, CS_PVR,
++	CS_IBATU, CS_IBATL = CS_IBATU + 4, CS_DBATU = CS_IBATL + 4, CS_DBATL = CS_DBATU + 4,
++	CS_SDR1 = CS_DBATL + 4,
++	CS_SR,
++	CS_DAR = CS_SR + 16, CS_DSISR, CS_SPRG, CS_SRR = CS_SPRG + 4,
++	CS_DEC = CS_SRR + 2, CS_EAR, CS_PIR, CS_TB_HI, CS_TB_LO,
++	CS_HID, CS_PC = CS_HID + 16, CS_VSCR, CS_VRSAVE,
++	CS_NUM_WORDS
++};
++
++/* gCPU (+ TB, DEC) -> w[CS_NUM_WORDS] */
++void ppc_cpu_save_state(uint32 *w);
++/* w -> gCPU; recomputes BAT masks, page table pointers, TLB. false if
++   the magic/version/size do not match */
++bool ppc_cpu_restore_state(const uint32 *w);
++
++#endif

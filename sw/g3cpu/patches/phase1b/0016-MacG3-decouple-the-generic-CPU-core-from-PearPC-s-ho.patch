@@ -1,0 +1,340 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 09:21:27 +0000
+Subject: [PATCH 16/17] MacG3: decouple the generic CPU core from PearPC's
+ hosted headers
+
+Phase 1b (docs/phase1b_plan.md T3.5). The core (cpu/cpu_generic, except
+cpu_platform_linux.cc) now includes only system/types.h,
+system/arch/sysendian.h, <string.h>, <stdarg.h>, <stddef.h>, <math.h>
+(AltiVec estimates), cpu/*.h, its own headers and io/bus/bus.h. Gone:
+tools/snprintf.h, debug/tracers.h, debug/debugger.h, info.h,
+system/systhread.h, system/display.h, io/pic/pic.h, io/io.h, <cstdio>,
+<cstdlib>, <unistd.h>.
+
+New flavour macro MACG3_HLE_PROM (cpu/cpu_platform.h) = neither
+MACG3_ROM_BOOT nor MACG3_BAREMETAL, i.e. the Linux testelf build. It
+gates the HLE PROM OSI entry, prom_quiesce() and the gcard OSI 'sc'
+call. A bare-metal testelf build keeps the host-call opcodes
+0x00333301..04 but links no io/prom or gcard.
+
+ppc_mmu.cc's two AltiVec 128-bit MMIO helpers (never used by a 750)
+call bus_read/bus_write directly instead of io/io.h, with the same
+value convention. info.h only carried a commented-out
+PPC_CPU_ENABLE_SINGLESTEP; cpu_platform.h documents it now.
+
+What the core needs from outside is now: bus_read/bus_write, gBus,
+gBusRom/gBusRomPA/gBusRomSize, gBusIrqWord, bus_platform_gt_init/read,
+the cpu_* / cpu_platform_* hooks, memcpy/memset and a few libm calls.
+---
+ src/cpu/cpu_generic/ppc_alu.cc |  2 +-
+ src/cpu/cpu_generic/ppc_cpu.cc | 18 ++++-----------
+ src/cpu/cpu_generic/ppc_dec.cc | 10 ++++++++-
+ src/cpu/cpu_generic/ppc_exc.cc |  4 +---
+ src/cpu/cpu_generic/ppc_fpu.cc |  2 +-
+ src/cpu/cpu_generic/ppc_fpu.h  |  1 -
+ src/cpu/cpu_generic/ppc_mmu.cc | 40 +++++++++++++++++++++++++---------
+ src/cpu/cpu_generic/ppc_opc.cc |  8 +++----
+ src/cpu/cpu_generic/ppc_vec.cc |  2 +-
+ src/cpu/cpu_generic/ppc_vec.h  |  1 -
+ src/cpu/cpu_platform.h         | 13 +++++++++++
+ 11 files changed, 63 insertions(+), 38 deletions(-)
+
+diff --git a/src/cpu/cpu_generic/ppc_alu.cc b/src/cpu/cpu_generic/ppc_alu.cc
+index f126a8c..d7b38ff 100644
+--- a/src/cpu/cpu_generic/ppc_alu.cc
++++ b/src/cpu/cpu_generic/ppc_alu.cc
+@@ -18,7 +18,7 @@
+  *	Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+ 
+-#include "debug/tracers.h"
++#include "cpu/cpu_trace.h"
+ #include "cpu/debug.h"
+ #include "ppc_alu.h"
+ #include "ppc_dec.h"
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index 5251454..d9bda69 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -19,22 +19,15 @@
+  *	Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+ 
+-#include <cstdarg>
+-#include <cstring>
+-#include <cstdio>
+-#include <cstdlib>
+-#include <unistd.h>
++#include <stdarg.h>
++#include <string.h>
+ 
++#include "system/types.h"
+ #include "system/arch/sysendian.h"
+-#include "tools/snprintf.h"
+-#include "debug/tracers.h"
+ #include "cpu/cpu.h"
+ #include "cpu/cpu_platform.h"
++#include "cpu/cpu_trace.h"
+ #include "cpu/debug.h"
+-#include "info.h"
+-#include "io/pic/pic.h"
+-#include "debug/debugger.h"
+-#include "debug/tracers.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_fpu.h"
+@@ -42,8 +35,6 @@
+ #include "ppc_mmu.h"
+ #include "ppc_tools.h"
+ 
+-//#include "io/graphic/gcard.h"
+-#include "system/display.h"
+ 
+ PPC_CPU_State gCPU;
+ 
+@@ -385,7 +376,6 @@ void ppc_set_singlestep_nonverbose(bool v)
+     gSinglestep = v;
+ }
+ 
+-#include "cpu/cpu_platform.h"
+ #include "ppc_mmu.h"
+ 
+ /* MacG3: filled by the platform (cpu_platform_load_config) */
+diff --git a/src/cpu/cpu_generic/ppc_dec.cc b/src/cpu/cpu_generic/ppc_dec.cc
+index 701b589..93232af 100644
+--- a/src/cpu/cpu_generic/ppc_dec.cc
++++ b/src/cpu/cpu_generic/ppc_dec.cc
+@@ -20,7 +20,7 @@
+  *	Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+ 
+-#include "cstring"
++#include <string.h>
+ 
+ #include "system/types.h"
+ #include "cpu/debug.h"
+@@ -46,14 +46,22 @@ static void ppc_opc_special()
+ 	ppc_exception(PPC_EXC_PROGRAM, PPC_EXC_PROGRAM_ILL);
+ }
+ #else
++/*
++ *	testelf flavours: host-call opcodes 0x00333301..04 (Linux and
++ *	bare-metal); the HLE PROM's OSI entry only on Linux.
++ */
++#ifdef MACG3_HLE_PROM
+ #include "io/prom/promosi.h"
++#endif
+ 
+ static void ppc_opc_special()
+ {
++#ifdef MACG3_HLE_PROM
+ 	if (gCPU.pc == gPromOSIEntry && gCPU.current_opc == PROM_MAGIC_OPCODE) {
+ 		call_prom_osi();
+ 		return;
+ 	}
++#endif
+ 	if (gCPU.current_opc == 0x00333301) {
+ 		// memset(r3, r4, r5)
+ 		uint32 dest = gCPU.gpr[3];
+diff --git a/src/cpu/cpu_generic/ppc_exc.cc b/src/cpu/cpu_generic/ppc_exc.cc
+index 3d390cb..45b8296 100644
+--- a/src/cpu/cpu_generic/ppc_exc.cc
++++ b/src/cpu/cpu_generic/ppc_exc.cc
+@@ -24,10 +24,8 @@
+  *		Programming Environments Manual
+  */
+ 
+-#include "tools/snprintf.h"
+-#include "debug/tracers.h"
++#include "cpu/cpu_trace.h"
+ #include "cpu/debug.h"
+-#include "info.h"
+ #include "ppc_cpu.h"
+ #include "ppc_exc.h"
+ #include "ppc_mmu.h"
+diff --git a/src/cpu/cpu_generic/ppc_fpu.cc b/src/cpu/cpu_generic/ppc_fpu.cc
+index a96cc5d..56d1d12 100644
+--- a/src/cpu/cpu_generic/ppc_fpu.cc
++++ b/src/cpu/cpu_generic/ppc_fpu.cc
+@@ -19,7 +19,7 @@
+  *	Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+  
+-#include "debug/tracers.h"
++#include "cpu/cpu_trace.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_fpu.h"
+diff --git a/src/cpu/cpu_generic/ppc_fpu.h b/src/cpu/cpu_generic/ppc_fpu.h
+index 18bca35..e75aeb2 100644
+--- a/src/cpu/cpu_generic/ppc_fpu.h
++++ b/src/cpu/cpu_generic/ppc_fpu.h
+@@ -120,7 +120,6 @@ inline int ppc_fpu_normalize_single(ppc_single &s)
+ 	return ret;
+ }
+ 
+-#include "tools/snprintf.h"
+ inline void ppc_fpu_unpack_double(ppc_double &res, uint64 d)
+ {
+ 	FPD_UNPACK_VAR(d, res.s, res.e, res.m);
+diff --git a/src/cpu/cpu_generic/ppc_mmu.cc b/src/cpu/cpu_generic/ppc_mmu.cc
+index ff27f1a..7c85c37 100644
+--- a/src/cpu/cpu_generic/ppc_mmu.cc
++++ b/src/cpu/cpu_generic/ppc_mmu.cc
+@@ -25,16 +25,14 @@
+  *		Programming Environments Manual
+  */
+ 
+-#include <cstdlib>
+-#include <cstring>
+-#include <cstdio>
++#include <string.h>
+ #include "system/arch/sysendian.h"
+-#include "tools/snprintf.h"
+-#include "debug/tracers.h"
+-#ifndef MACG3_ROM_BOOT
++#include "cpu/cpu_platform.h"
++#include "cpu/cpu_trace.h"
++#ifdef MACG3_HLE_PROM
+ #include "io/prom/prom.h"
+ #endif
+-#include "io/io.h"
++#include "io/bus/bus.h"
+ #include "ppc_cpu.h"
+ #include "ppc_fpu.h"
+ #include "ppc_vec.h"
+@@ -45,6 +43,28 @@
+ byte *gMemory = NULL;
+ uint32 gMemorySize;
+ 
++/*
++ *	MacG3: 128-bit (AltiVec) MMIO, which a 750 never issues. Two 64-bit
++ *	bus accesses, values byte-reversed as upstream's io_mem_*128 did
++ *	(io/io.h, h = first dword), without including io/io.h.
++ */
++static inline int ppc_io_read128(uint32 addr, uint128 *data)
++{
++	uint64 d;
++	int r = bus_read(addr, d, 8);
++	data->h = ppc_bswap_dword(d);
++	if (r) return r;
++	r = bus_read(addr + 8, d, 8);
++	data->l = ppc_bswap_dword(d);
++	return r;
++}
++
++static inline int ppc_io_write128(uint32 addr, uint128 *data)
++{
++	int r = bus_write(addr, ppc_bswap_dword(data->h), 8);
++	return r ? r : bus_write(addr + 8, ppc_bswap_dword(data->l), 8);
++}
++
+ #undef TLB
+ 
+ static int ppc_pte_protection[] = {
+@@ -360,7 +380,7 @@ bool FASTCALL ppc_mmu_set_sdr1(uint32 newval, bool quiesce)
+ 	gCPU.pagetable_hashmask = ((xx<<10)|0x3ff);
+ 	PPC_MMU_TRACE("new pagetable: sdr1 accepted\n");
+ 	PPC_MMU_TRACE("number of pages: 2^%d pagetable_start: 0x%08x size: 2^%d\n", n+13, gCPU.pagetable_base, n+16);
+-#ifndef MACG3_ROM_BOOT
++#ifdef MACG3_HLE_PROM
+ 	if (quiesce) {
+ 		prom_quiesce();
+ 	}
+@@ -451,7 +471,7 @@ inline int FASTCALL ppc_read_physical_qword(uint32 addr, Vector_t &result)
+ 		VECT_D(result,1) = ppc_dword_from_BE(*((uint64*)(gMemory+addr+8)));
+ 		return PPC_MMU_OK;
+ 	}
+-	return io_mem_read128(addr, (uint128 *)&result);	/* no AltiVec on 750 */
++	return ppc_io_read128(addr, (uint128 *)&result);	/* no AltiVec on 750 */
+ }
+ 
+ inline int FASTCALL ppc_read_physical_dword(uint32 addr, uint64 &result)
+@@ -636,7 +656,7 @@ inline int FASTCALL ppc_write_physical_qword(uint32 addr, Vector_t data)
+ 		*((uint64*)(gMemory+addr+8)) = ppc_dword_to_BE(VECT_D(data,1));
+ 		return PPC_MMU_OK;
+ 	}
+-	if (io_mem_write128(addr, (uint128 *)&data) == IO_MEM_ACCESS_OK) {
++	if (ppc_io_write128(addr, (uint128 *)&data) == BUS_OK) {
+ 		return PPC_MMU_OK;
+ 	} else {
+ 		return PPC_MMU_FATAL;
+diff --git a/src/cpu/cpu_generic/ppc_opc.cc b/src/cpu/cpu_generic/ppc_opc.cc
+index 9838ddb..0da2731 100644
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -19,10 +19,8 @@
+  *	Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+ 
+-#include "debug/tracers.h"
++#include "cpu/cpu_trace.h"
+ #include "cpu/debug.h"
+-#include "io/pic/pic.h"
+-#include "info.h"
+ #include "ppc_cpu.h"
+ #include "ppc_exc.h"
+ #include "ppc_mmu.h"
+@@ -759,10 +757,10 @@ void ppc_opc_rfi()
+  *	sc		System Call
+  *	.621
+  */
+-#ifdef MACG3_ROM_BOOT
++#ifndef MACG3_HLE_PROM
+ void ppc_opc_sc()
+ {
+-    /* MacG3 rom flavour: no gcard OSI hypercall */
++    /* MacG3 rom and bare-metal flavours: no gcard OSI hypercall */
+     ppc_exception(PPC_EXC_SC);
+ }
+ #else
+diff --git a/src/cpu/cpu_generic/ppc_vec.cc b/src/cpu/cpu_generic/ppc_vec.cc
+index 4a70a19..f39c434 100644
+--- a/src/cpu/cpu_generic/ppc_vec.cc
++++ b/src/cpu/cpu_generic/ppc_vec.cc
+@@ -36,7 +36,7 @@
+ #define exp2(x)	pow(2, x)
+ #endif /* HAS_EXP2 */
+ 
+-#include "debug/tracers.h"
++#include "cpu/cpu_trace.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_fpu.h"
+diff --git a/src/cpu/cpu_generic/ppc_vec.h b/src/cpu/cpu_generic/ppc_vec.h
+index 9c9a08b..cf3b2f3 100644
+--- a/src/cpu/cpu_generic/ppc_vec.h
++++ b/src/cpu/cpu_generic/ppc_vec.h
+@@ -74,7 +74,6 @@
+ 
+ #include "system/types.h"
+ 
+-#include "tools/snprintf.h"
+ 
+ void ppc_opc_vperm();
+ void ppc_opc_vsel();
+diff --git a/src/cpu/cpu_platform.h b/src/cpu/cpu_platform.h
+index e097aa7..1618fcd 100644
+--- a/src/cpu/cpu_platform.h
++++ b/src/cpu/cpu_platform.h
+@@ -20,6 +20,19 @@
+ 
+ #include "system/types.h"
+ 
++/*
++ *	Build flavours seen by the core:
++ *	  MACG3_ROM_BOOT   real boot ROM (no host-call opcodes)
++ *	  MACG3_BAREMETAL  bare-metal firmware (no HLE PROM, no gcard)
++ *	MACG3_HLE_PROM is the Linux testelf flavour: PearPC's HLE Open
++ *	Firmware (io/prom) and gcard OSI calls are linked in.
++ *	(PPC_CPU_ENABLE_SINGLESTEP, upstream's MSR[SE] support, is set here
++ *	if wanted; upstream had it commented out in info.h.)
++ */
++#if !defined(MACG3_ROM_BOOT) && !defined(MACG3_BAREMETAL)
++#define MACG3_HLE_PROM 1
++#endif
++
+ /*
+  *	CPU configuration, filled in by the platform before ppc_cpu_init()
+  *	uses it (Linux: from gConfig keys cpu_pvr, cpu_hid1, timebase;

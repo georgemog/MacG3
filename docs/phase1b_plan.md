@@ -1,6 +1,9 @@
 # Phase 1b task plan: bare-metal g3cpu on core #1
 
-Status: **plan, not started** (written 2026-11-11). Parent: `PLAN.md` §5 "Phase 1b". Inputs: `docs/baseline.md`
+Status: **done 2026-11-12** (written 2026-11-11 as a plan). Results, board facts and reproduce steps are in
+`docs/phase1b.md`; the 8 plan deltas found there are folded in below as "**Result (Phase 1b)**" notes. The patch
+numbers in M3/M5 are the plan's; the series as built is `phase1b/0012–0017` (header decoupling became 0016, guest
+images 0017; 0018/0019 unused). Parent: `PLAN.md` §5 "Phase 1b". Inputs: `docs/baseline.md`
 ("Bare-metal option"), `docs/phase1.md`, `docs/jit_abi.md`.
 
 **Goal.** The PearPC CPU core (interpreter for now; the JIT joins in Track C) runs **without Linux** on Cortex-A9
@@ -79,6 +82,8 @@ g3core stop; echo 1 > /sys/devices/system/cpu/cpu1/online   # give it back
 - This needs `CONFIG_HOTPLUG_CPU=y` in the MiSTer kernel (T0.2 checks) and a working SoCFPGA `cpu_kill`. Main's
   CPU1 affinity is broken by the kernel and it falls back to CPU0.
 - This is **dev only**: Linux keeps per-CPU state for cpu1 and could online it again. The product uses `maxcpus=1`.
+- **Result (Phase 1b):** an offlined cpu1 is **not** held in reset on SoCFPGA (`socfpga_cpu_kill` is a no-op). The
+  loader asserts `MPUMODRST` bit 1 itself before loading anything.
 
 ### 1.4 Release sequence (loader, `g3core`)
 
@@ -96,6 +101,9 @@ A user-space `/dev/mem` tool is the fallback.
 3. **Clean to the point of coherency, L1 and PL310 L2, over all loaded ranges.** Core #1 starts with its caches off
    and reads DDR directly, so everything it reads before it enables its caches must be in DDR. Use `dmac_flush_range`
    plus `outer_flush_range` (kernel), or `cacheflush`+`/dev/mem` uncached writes (fallback).
+   **Result (Phase 1b):** the loader cleans **and invalidates** the PL310 over the **whole firmware working area**
+   (not only the loaded ranges) before each release, because the previous run leaves stale dirty lines there. It
+   releases only into an image that starts with the `G3FW` header.
 4. **Save the first 64 bytes at PA `0x0`**, write the trampoline there (the same instruction sequence as Linux's
    `secondary_trampoline`) and clean it to PoC.
 5. Write `FW_BASE` (the firmware's entry point) to `CPU1STARTADDR` (`0xFFD080C4`). Then `DSB`.
@@ -117,6 +125,8 @@ A user-space `/dev/mem` tool is the fallback.
 3. Apply the **same per-CPU errata and diagnostic-register bits** that Linux applies in its secondary start-up
    (`proc-v7.S`, `__v7_ca9mp_setup`, guided by the board's `CONFIG_ARM_ERRATA_*`, which T0.2 lists). Core #1 never
    runs Linux's setup, so it must do this itself.
+   **Result (Phase 1b):** the board's A9 is r3p0, which needs no CP15 errata bits. Core #1 sets ACTLR = `0x4F`
+   (SMP, FW, L1/L2 prefetch, full line of zeros).
 4. **Join coherency:** set `ACTLR.SMP` (bit 6) and `ACTLR.FW` (bit 0) **before** enabling the D-cache. Without
    `SMP`, the SCU ignores this core: no coherency with Linux, the mailbox or the ACP.
 5. Enable VFP/NEON: `CPACR` cp10/cp11 full access, then `FPEXC.EN`.
@@ -129,6 +139,10 @@ A user-space `/dev/mem` tool is the fallback.
 | H2F bridge `0xC0000000–0xFBFFFFFF` (seam, Phase 3) | Strongly ordered, XN |
 | LW H2F `0xFF200000`, HPS peripherals (UART, rstmgr, sysmgr), SCU/GIC/global timer `0xFFFEC000`, PL310 `0xFFFEF000` | Device, XN |
 | Everything else (incl. Linux RAM `0x0–0x1FEFFFFF`) | **Fault**, so a stray pointer can't corrupt Linux |
+
+   **Result (Phase 1b):** core #1 maps **only its carve-out and the MPCore private page (read-only)**. The H2F,
+   LW-H2F and HPS-peripheral rows above stay unmapped (fault) until Phase 3 actually needs them: an access to an
+   unclaimed bridge window can hang the interconnect.
 
 7. Set `TTBR0` (inner/outer WB, shareable walks) and `DACR`. Enable MMU, D-cache, I-cache and branch prediction
    (`SCTLR.M/C/I/Z`). In the BE8 build also set `SCTLR.EE` and `SETEND BE`.
@@ -204,7 +218,7 @@ IDs feed the session's own task list. "Depends" means it must finish first. 1 d 
 
 | ID | Task | Depends | Done when |
 |---|---|---|---|
-| T0.1 | Bare-metal toolchain on the build box: `arm-none-eabi` GCC (≥ 10, Arm GNU), LE and **BE8** (`-mbig-endian`, link `--be8`) multilib checked; CMake or Make skeleton `sw/g3cpu/platform/baremetal/` | — | "Hello" object files build in both byte orders |
+| T0.1 | Bare-metal toolchain on the build box: `arm-none-eabi` GCC (≥ 10, Arm GNU), LE and **BE8** (`-mbig-endian`, link `--be8`) multilib checked; CMake or Make skeleton `sw/g3cpu/platform/baremetal/`. **Result:** no `arm-none-eabi` on the box; the Arm GNU 10.2 `arm-none-linux-gnueabihf` toolchain is used freestanding, with its own AEABI runtime (`platform/baremetal/rt/`), same in both byte orders | — | "Hello" object files build in both byte orders |
 | T0.2 | **Board facts**, read only: SCU control (`0xFFFEC000` bit 0); `CONFIG_HOTPLUG_CPU`, `CONFIG_ARM_ERRATA_*`, `CONFIG_CACHE_L2X0`, PL310 aux control; `MPUMODRST` state; `CPU1STARTADDR` value; first 64 bytes at PA 0; cpufreq governor; who uses UART0/UART1; `cpu1/online` presence | — | Facts table in `docs/phase1b.md`; plan deltas reported |
 | T0.3 | Check the §2 memory map against Main_MiSTer sources (ascal/framebuffer, minimig, other support modules) and the MacG3 `sys/` plans. Freeze `memmap.h`. | T0.2 | No overlaps; header committed |
 | T0.4 | Licences: tlsf (BSD), small printf (e.g. mpaland, MIT), any Emu68 MPL-2.0 file we read or copy (none of Emu68-A964's GPL-3 files) | — | List in `sw/g3cpu/platform/baremetal/THIRD_PARTY.md` |
@@ -218,7 +232,7 @@ IDs feed the session's own task list. "Depends" means it must finish first. 1 d 
 | T1.2 | `g3core` kernel module (extend `sw/kernel/g3mem`): ioctls `LOAD(region, file)`, `START`, `STOP`, `STATUS`; release sequence §1.4 incl. PA-0 save/restore and cache clean; refuses if `cpu1/online=1` | T0.2, T0.3 | Builds against the 5.15.1 tree as in Phase 1 |
 | T1.3 | **Dev path** first: hotplug (`cpu1/online=0`) + `g3core start fw_hello` on the board | T1.1, T1.2 | Heartbeat moves, log shows "hello", `stop` works |
 | T1.4 | Start/stop stress: 200 cycles of load→start→stop, checking Linux stays healthy (dmesg clean, no lockups, USB/network fine) | T1.3 | 200/200 clean |
-| T1.5 | **Product path:** `MacG3.txt` with `maxcpus=1` (plus a placeholder `MacG3.rbf`, e.g. the menu core renamed, or the Phase 3 core when ready). **Ask the user before installing it or rebooting.** Document undo (delete the `.txt`, load another core). | T1.4, user OK | After boot, `nproc`=1, cpu1 in reset, `fw_hello` runs via `g3core` |
+| T1.5 | **Product path:** `MacG3.txt` with `maxcpus=1` (plus a placeholder `MacG3.rbf`: **never the Menu core**, which zero-fills DDR 0x24000000–0x3FFFFFFF; Phase 1b used a copy of the NeXT core; later a minimal MacG3 test core or the Phase 3 core). The `.txt` takes effect only when the core is picked in the OSD (not via `load_core`), and loading another core afterwards does **not** undo `maxcpus=1`. **Ask the user before installing it or rebooting.** Undo: `echo 1 > /sys/devices/system/cpu/cpu1/online` (until reboot); delete the `.txt` (and `.rbf`) and reboot (permanent). | T1.4, user OK | After boot, `nproc`=1, cpu1 in reset, `fw_hello` runs via `g3core` |
 | T1.6 | `g3core` CLI (user space, `sw/g3cpu/tools/g3core/`): `load/start/stop/status/log -f/dump` | T1.2 | Used by all later tasks |
 
 ### M2 — Bare-metal runtime (≈5 d)
@@ -254,7 +268,7 @@ Each patch must keep the Linux build at **11/11** test ELFs (x86 and armhf), che
 
 | ID | Task | Depends | Done when |
 |---|---|---|---|
-| T4.1 | Guest-image tool `sw/g3cpu/tools/mk_guest_image`: does on the host what the HLE PROM's `mapped_load_elf()` did (load ELF at `0x100000`/`0x200000`, 1:1 page table at `0x300000`, SDR1 `0x300003`, MSR `0x2030`, stack). Outputs a RAM image + entry state for the mailbox config. Also usable by the Linux build, so both configurations run identical images. | — | Linux build runs the tool's images: 11/11 |
+| T4.1 | **Result:** guest images are **PROM snapshots** taken from the Linux build (patch 0017, `tools/mk_guest_image.sh`), not a host re-implementation of `mapped_load_elf()`. Original plan: guest-image tool `sw/g3cpu/tools/mk_guest_image`: does on the host what the HLE PROM's `mapped_load_elf()` did (load ELF at `0x100000`/`0x200000`, 1:1 page table at `0x300000`, SDR1 `0x300003`, MSR `0x2030`, stack). Outputs a RAM image + entry state for the mailbox config. Also usable by the Linux build, so both configurations run identical images. | — | Linux build runs the tool's images: 11/11 |
 | T4.2 | Firmware testelf flavour: read config, set `gCPU` entry state, run, print opcode → log ring, exit opcode → `EXITED` + counters | T3.6, T4.1 | One ELF passes on core #1 |
 | T4.3 | `g3core run-tests`: loops all 11 ELFs (load, start, wait `EXITED`, compare log with expected) | T4.2, T1.6 | **11/11 LE bare-metal** |
 | T4.4 | `test_bench.elf` MIPS, LE bare-metal, 3 runs | T4.3 | Number recorded; target ≥ 6.83 |
@@ -264,7 +278,7 @@ Each patch must keep the Linux build at **11/11** test ELFs (x86 and armhf), che
 | ID | Task | Depends | Done when |
 |---|---|---|---|
 | T5.1 | BE8 start-up: `SCTLR.EE=1`, `SETEND BE` before any data access; LE accessors (`le32_read/write` with `REV`) for **every** device register (UART, global timer, PL310 if touched) and for mailbox fields | T3.6 | `fw_hello` BE8 runs and logs correctly |
-| T5.2 | PearPC `sysendian.h` BE host path: `ppc_*_from_BE` become no-ops. Audit the core for byte-order assumptions: FPU unions/`uint64` punning, `ppc_mmu.cc` sub-word loads, string/multiple ops, `lwbrx/stwbrx`, `dcbz`, and the guest-image tool's byte order. Patch `0019`. | T5.1, T4.3 | Linux LE still 11/11 |
+| T5.2 | PearPC `sysendian.h` BE host path: `ppc_*_from_BE` become no-ops. Audit the core for byte-order assumptions: FPU unions/`uint64` punning, `ppc_mmu.cc` sub-word loads, string/multiple ops, `lwbrx/stwbrx`, `dcbz`, and the guest-image tool's byte order. Patch `0019`. **Result:** no patch needed (0019 unused). Any code generator must store BE8 opcodes byte-swapped (instruction words stay LE in BE8). | T5.1, T4.3 | Linux LE still 11/11 |
 | T5.3 | **11/11 BE8 bare-metal**, plus `test_bench` MIPS BE8, 3 runs | T5.2 | Numbers recorded |
 | T5.4 | (Optional) qemu-arm BE8 user-mode run of the core for CI (`qemu-armeb`) | T5.2 | CI script, if it works |
 
