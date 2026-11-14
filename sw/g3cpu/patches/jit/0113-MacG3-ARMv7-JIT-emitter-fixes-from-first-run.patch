@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 15:26:23 +0000
+Subject: [PATCH 3/4] MacG3: ARMv7 JIT emitter fixes from the first run on the
+ A9
+
+Found running the 11 test ELFs under jitc_armv7 on the DE10-Nano:
+
+- armv7asm.h: CMP was encoded with data-processing opcode 0x5 (ADC) and
+  CMN with 0x7 (RSC), so every JIT compare was an ADCS/RSCS. Now 0xA/0xB
+  (also the register form of asmCMNw()).
+- armv7asm.h: an A32 immediate shift of 0 means LSR/ASR #32 or RRX.
+  arm_lsr_imm/asr_imm/ror_imm(0) now emit MOV; LSR/ASR #32 is encoded as
+  imm5 = 0 (mcrf from cr7, srawi 0, ... were wrong).
+- gen_bx: LI included the AA/LK bits, so every bl went to target+1.
+- gen_bcx (CR-only and CTR-only cases) and gen_bclrx (CR-only):
+  asmBccForward() skips N bytes after the branch, but the callers passed
+  4 + dispatch size, so the not-taken path skipped the first instruction
+  after the branch. bclrx's AND with ~3 (two instructions, counted as one)
+  is gone; the dispatcher masks the low PC bits.
+- divwx/divwux: the Cortex-A9 has no SDIV/UDIV (optional in ARMv7-A, not
+  on the A9), so the native versions were UNDEF; they now use the
+  interpreter (which also handles OE and the 0x80000000 / -1 case).
+
+Result: test_loop, alu, mem, dsi, branch_loop, fpu_exc, fpu_arith,
+altivec, crlogical, defflags, mid_block all pass under the JIT (Linux on
+the board, taskset -c 0).
+---
+ src/cpu/cpu_jitc_armv7/armv7asm.h | 19 +++++++----
+ src/cpu/cpu_jitc_armv7/jitc.cc    |  2 +-
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 54 +++++++++++--------------------
+ 3 files changed, 31 insertions(+), 44 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/armv7asm.h b/src/cpu/cpu_jitc_armv7/armv7asm.h
+index 1c4f0bb..248b548 100644
+--- a/src/cpu/cpu_jitc_armv7/armv7asm.h
++++ b/src/cpu/cpu_jitc_armv7/armv7asm.h
+@@ -117,10 +117,10 @@ static inline uint32 arm_bic_imm(unsigned cc, int S, int Rd, int Rn, uint32 imm1
+ { return arm_dp_imm(cc, 0xEu, S, Rn, Rd, imm12); }
+ 
+ static inline uint32 arm_cmp_imm(unsigned cc, int Rn, uint32 imm12)
+-{ return arm_dp_imm(cc, 0x5u, 1, Rn, 0, imm12); }
++{ return arm_dp_imm(cc, 0xAu, 1, Rn, 0, imm12); }
+ 
+ static inline uint32 arm_cmn_imm(unsigned cc, int Rn, uint32 imm12)
+-{ return arm_dp_imm(cc, 0x7u, 1, Rn, 0, imm12); }
++{ return arm_dp_imm(cc, 0xBu, 1, Rn, 0, imm12); }
+ 
+ static inline uint32 arm_tst_imm(unsigned cc, int Rn, uint32 imm12)
+ { return arm_dp_imm(cc, 0x8u, 1, Rn, 0, imm12); }
+@@ -181,7 +181,7 @@ static inline uint32 arm_mvn_reg(unsigned cc, int S, int Rd, int Rm)
+ 
+ static inline uint32 arm_cmp_reg(unsigned cc, int Rn, int Rm,
+                                   unsigned shift_type, unsigned shift_imm)
+-{ return arm_dp_reg(cc, 0x5u, 1, Rn, 0, Rm, shift_type, shift_imm); }
++{ return arm_dp_reg(cc, 0xAu, 1, Rn, 0, Rm, shift_type, shift_imm); }
+ 
+ static inline uint32 arm_tst_reg(unsigned cc, int Rn, int Rm)
+ { return arm_dp_reg(cc, 0x8u, 1, Rn, 0, Rm, ARM_SHIFT_LSL, 0); }
+@@ -192,18 +192,23 @@ static inline uint32 arm_adc_reg(unsigned cc, int S, int Rd, int Rn, int Rm)
+ static inline uint32 arm_sbc_reg(unsigned cc, int S, int Rd, int Rn, int Rm)
+ { return arm_dp_reg(cc, 0x6u, S, Rn, Rd, Rm, ARM_SHIFT_LSL, 0); }
+ 
+-/* Immediate shifts using MOV as the base opcode */
++/* Immediate shifts using MOV as the base opcode.
++ * jit/0113: an A32 immediate shift of 0 means LSR/ASR #32 or RRX, so a
++ * shift by 0 is a plain MOV; LSR/ASR by 32 is encoded as imm5 = 0. */
+ static inline uint32 arm_lsl_imm(unsigned cc, int S, int Rd, int Rm, unsigned imm5)
+ { return arm_dp_reg(cc, 0xDu, S, 0, Rd, Rm, ARM_SHIFT_LSL, imm5 & 31u); }
+ 
+ static inline uint32 arm_lsr_imm(unsigned cc, int S, int Rd, int Rm, unsigned imm5)
+-{ return arm_dp_reg(cc, 0xDu, S, 0, Rd, Rm, ARM_SHIFT_LSR, imm5 ? (imm5 & 31u) : 0u); }
++{ return imm5 == 0 ? arm_mov_reg(cc, S, Rd, Rm)
++                   : arm_dp_reg(cc, 0xDu, S, 0, Rd, Rm, ARM_SHIFT_LSR, imm5 >= 32 ? 0u : imm5); }
+ 
+ static inline uint32 arm_asr_imm(unsigned cc, int S, int Rd, int Rm, unsigned imm5)
+-{ return arm_dp_reg(cc, 0xDu, S, 0, Rd, Rm, ARM_SHIFT_ASR, imm5 ? (imm5 & 31u) : 0u); }
++{ return imm5 == 0 ? arm_mov_reg(cc, S, Rd, Rm)
++                   : arm_dp_reg(cc, 0xDu, S, 0, Rd, Rm, ARM_SHIFT_ASR, imm5 >= 32 ? 0u : imm5); }
+ 
+ static inline uint32 arm_ror_imm(unsigned cc, int S, int Rd, int Rm, unsigned imm5)
+-{ return arm_dp_reg(cc, 0xDu, S, 0, Rd, Rm, ARM_SHIFT_ROR, imm5 & 31u); }
++{ return (imm5 & 31u) == 0 ? arm_mov_reg(cc, S, Rd, Rm)
++                   : arm_dp_reg(cc, 0xDu, S, 0, Rd, Rm, ARM_SHIFT_ROR, imm5 & 31u); }
+ 
+ /* -----------------------------------------------------------------------
+  * Data-processing — register-shift (Rs) variant
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 5df97ed..9660f1e 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -788,7 +788,7 @@ void JITC::asmCMNw(NativeReg rn, uint32 imm)
+ 		emit32(arm_cmn_imm(ARM_CC_AL, rn, enc));
+ 	} else {
+ 		asmMOV(REG_r12, imm);
+-		emit32(arm_dp_reg(ARM_CC_AL, 0x7u, 1, rn, 0, REG_r12, ARM_SHIFT_LSL, 0));
++		emit32(arm_dp_reg(ARM_CC_AL, 0xBu, 1, rn, 0, REG_r12, ARM_SHIFT_LSL, 0));
+ 	}
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 5208f64..26e2d1f 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -281,7 +281,7 @@ GEN_INTERPRET(cmpi)
+ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+ {
+     jitc.clobberAll();
+-    uint32 li = jitc.current_opc & 0x03FFFFFFu;
++    uint32 li = jitc.current_opc & 0x03FFFFFCu;   /* LI, without AA/LK */
+     if (li & 0x02000000u) li |= 0xFC000000u;
+     bool lk = jitc.current_opc & PPC_OPC_LK;
+     bool aa = jitc.current_opc & PPC_OPC_AA;
+@@ -380,7 +380,9 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+         jitc.asmSUBSw(W16, W16, 1);
+         jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, ctr));
+ 
+-        uint skip = 4 + dispatch_size;
++        /* asmBccForward() skips <skip> bytes after itself (jit/0113: was
++         * 4 + dispatch_size, landing one instruction past the dispatch) */
++        uint skip = dispatch_size;
+         /* bdz (BO&2=1): branch if Z=1; skip if Z=0 */
+         jitc.asmBccForward((BO & 2) ? CC_NE : CC_EQ, skip);
+ 
+@@ -404,7 +406,9 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+         jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
+         jitc.asmTSTw_val(W16, 1u << (31 - BI));
+ 
+-        uint skip = 4 + dispatch_size;
++        /* asmBccForward() skips <skip> bytes after itself (jit/0113: was
++         * 4 + dispatch_size, landing one instruction past the dispatch) */
++        uint skip = dispatch_size;
+         /* Branch if SET (BO&8): skip if CLEAR (Z=1) */
+         jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, skip);
+ 
+@@ -452,17 +456,20 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+     /* CR-only conditional, no LK */
+     if (ctr_ok_always && !lk) {
+         jitc.clobberAll();
+-        uint dispatch_size = 4 + 4 + JITC::asmCALL_cpu_size;
++        uint dispatch_size = 4 + JITC::asmCALL_cpu_size;   /* LDR + call */
+         jitc.emitAssure(4 + 4 + 4 + dispatch_size);
+ 
+         jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
+         jitc.asmTSTw_val(W16, 1u << (31 - BI));
+ 
+-        uint skip = 4 + dispatch_size;
++        /* asmBccForward() skips <skip> bytes after itself (jit/0113: was
++         * 4 + dispatch_size, landing one instruction past the dispatch) */
++        uint skip = dispatch_size;
+         jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, skip);
+ 
++        /* the dispatcher clears the low two bits (jit/0113: the AND here
++         * was two instructions, not the one dispatch_size assumed) */
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, lr));
+-        jitc.asmANDw_val(W0, W0, 0xFFFFFFFC);
+         jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
+         return flowContinue;
+     }
+@@ -1102,37 +1109,12 @@ JITCFlow ppc_opc_gen_srawx(JITC &jitc)
+     return flowContinue;
+ }
+ 
+-/* divwux rD, rA, rB — Divide Word Unsigned
+- * AArch64 UDIV returns 0 on division by zero (no trap), matching PPC behavior.
+- */
+-JITCFlow ppc_opc_gen_divwux(JITC &jitc)
+-{
+-    int rD, rA, rB;
+-    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
+-    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
+-    jitc.asmLDRw_cpu(W1, GPR_OFS(rB));
+-    /* UDIV returns 0 on divide-by-zero, matching PPC behavior */
+-    jitc.asmUDIVw(W16, W16, W1);
+-    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
+-    RC_UPDATE(W16);
+-    return flowContinue;
+-}
++/* divwux, divwx: the Cortex-A9 has no UDIV/SDIV (ARMv7-A IDIV is optional
++ * and absent on the A9), and OE/divide-by-zero/0x80000000/-1 need the
++ * interpreter's XER handling anyway (jit/0113). */
++GEN_INTERPRET(divwux)
+ 
+-/* divwx rD, rA, rB — Divide Word Signed
+- * AArch64 SDIV returns 0 on division by zero, matching PPC behavior.
+- */
+-JITCFlow ppc_opc_gen_divwx(JITC &jitc)
+-{
+-    int rD, rA, rB;
+-    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
+-    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
+-    jitc.asmLDRw_cpu(W1, GPR_OFS(rB));
+-    /* SDIV returns 0 on divide-by-zero, matching PPC behavior */
+-    jitc.asmSDIVw(W16, W16, W1);
+-    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
+-    RC_UPDATE(W16);
+-    return flowContinue;
+-}
++GEN_INTERPRET(divwx)
+ 
+ /* orcx rA, rS, rB — OR with Complement */
+ JITCFlow ppc_opc_gen_orcx(JITC &jitc)
+-- 
+2.54.0 (Apple Git-157)
+

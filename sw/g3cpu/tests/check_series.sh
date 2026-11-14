@@ -3,9 +3,15 @@
 # build must stay at 11/11 test ELFs after every patch).
 #
 # Usage: sw/g3cpu/tests/check_series.sh <work-dir> [all|last]
-#   last (default): apply the whole series, build native testelf + rom and
-#                   armhf testelf, run the 11 test ELFs natively.
-#   all:            the same after each phase1b patch in turn (slow).
+#   last (default): apply the whole series (phase0, phase1, phase1b, jit),
+#                   build native testelf + rom and armhf testelf (all
+#                   --enable-cpu=generic), run the 11 test ELFs natively.
+#   all:            the same after each phase1b patch in turn (slow); jit/*
+#                   is applied only on top of the complete phase1b series.
+#   JIT=1 (default) with jit/* applied: also cross-build the armhf testelf
+#                   with --enable-cpu=jitc_armv7 (compile + link; the ELFs run
+#                   on the board: j1 run_jit.sh) and list -Wall warnings in
+#                   src/cpu/cpu_jitc_armv7/. JIT=0 skips it.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${1:?work dir}"
@@ -25,6 +31,12 @@ build_and_test() {   # $1 = number of phase1b patches to apply
 		[ "$i" -lt "$n" ] || break
 		echo "  + $(basename "$p")"
 		patch -p1 -s --no-backup-if-mismatch < "$p"; i=$((i+1)); done
+	  if [ "$n" -eq "$N" ]; then
+		for p in "$HERE"/patches/jit/*.patch; do
+			[ -e "$p" ] || continue
+			echo "  + $(basename "$p")"
+			patch -p1 -s --no-backup-if-mismatch < "$p"; done
+	  fi
 	  ./autogen.sh >/dev/null 2>&1 || autoreconf -fi >/dev/null 2>&1 )
 	for fl in testelf rom; do
 		cp -a "$d/src" "$d/nat-$fl"
@@ -45,6 +57,22 @@ build_and_test() {   # $1 = number of phase1b patches to apply
 			--enable-macg3=testelf --enable-release --disable-debug >/dev/null &&
 		  make -s -j"$(nproc)" >build.log 2>&1 && echo "armhf testelf: $(file -b src/ppc | cut -d, -f1-2)" ) \
 			|| { tail -30 "$d/arm-testelf/build.log"; return 1; }
+		if [ "${JIT:-1}" = 1 ] && [ -d "$d/src/src/cpu/cpu_jitc_armv7" ]; then
+			cp -a "$d/src" "$d/arm-jit"
+			( cd "$d/arm-jit" &&
+			  CC="${X}gcc" CXX="${X}g++" AR="${X}ar" RANLIB="${X}ranlib" \
+			  CFLAGS="-O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard" \
+			  CXXFLAGS="-O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard" \
+			  ./configure -q --host=arm-linux-gnueabihf --enable-cpu=jitc_armv7 --enable-ui=none \
+				--enable-macg3=testelf --enable-release --disable-debug >/dev/null &&
+			  grep -q "^CPU_DIR = cpu_jitc_armv7$" src/cpu/Makefile &&
+			  make -s -j"$(nproc)" >build.log 2>&1 &&
+			  echo "armhf jitc_armv7 testelf: $(file -b src/ppc | cut -d, -f1-2)" &&
+			  make -s -C src/cpu/cpu_jitc_armv7 clean >/dev/null &&
+			  make -s -C src/cpu/cpu_jitc_armv7 >jit-warnings.log 2>&1 &&
+			  echo "  cpu_jitc_armv7 -Wall warnings: $(grep -c "warning:" jit-warnings.log) (arm-jit/jit-warnings.log)" ) \
+				|| { tail -30 "$d/arm-jit/build.log"; return 1; }
+		fi
 	fi
 }
 

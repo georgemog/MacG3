@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 15:26:23 +0000
+Subject: [PATCH 4/4] MacG3: refuse jitc_armv7 on non-ARM targets, log the
+ linked CPU core
+
+J1-B3/B4 of docs/TEST_PLAN.md: a "JIT" result must come from a JIT build.
+
+- configure.ac: --enable-cpu=jitc_armv7 with a non-arm* target is an
+  error (it used to build, and on x86 nothing stopped a script from
+  reporting interpreter results as JIT results). An unknown
+  --enable-cpu value is an error too, instead of falling back to the
+  default core. The help text lists jitc_armv7.
+- Both cores log "[MacG3] CPU core: ..." from ppc_cpu_init():
+  "generic (interpreter)" or "jitc_armv7 (ARMv7 JIT)".
+---
+ configure.ac                      | 18 +++++++++++++++++-
+ src/cpu/cpu_generic/ppc_cpu.cc    |  2 ++
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc |  2 ++
+ 3 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/configure.ac b/configure.ac
+index a271991..592f78d 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -19,7 +19,7 @@ AC_ARG_ENABLE(profiling,
+ AC_ARG_ENABLE(debug,
+ 	[  --enable-debug          make a debug build [default=yes]],,enable_debug="yes")
+ AC_ARG_ENABLE(cpu,
+-	[  --enable-cpu            choose cpu (generic, jitc_x86, jitc_x86_64, or jitc_aarch64) [default=<YOUR-ARCH> or generic]],,enable_cpu="")
++	[  --enable-cpu            choose cpu (generic, jitc_x86, jitc_x86_64, jitc_aarch64 or jitc_armv7) [default=<YOUR-ARCH> or generic]],,enable_cpu="")
+ AC_ARG_ENABLE(ui,
+ 	[  --enable-ui             choose ui (beos, gtk, qt, sdl, win32, x11, or none) [system-specific defaults]],,enable_ui="no")
+ 
+@@ -199,6 +199,11 @@ generic*)
+ 	CPU_DIR=""
+ ;;
+ esac
++dnl MacG3 (jit/0114): an unknown --enable-cpu value is an error, not a silent
++dnl fall-back to the target's default core.
++if test -n "$enable_cpu" && test "x$enable_cpu" != xno && test -z "$CPU_DIR"; then
++	AC_MSG_ERROR([*** unknown --enable-cpu=$enable_cpu (generic, jitc_x86, jitc_x86_64, jitc_aarch64, jitc_armv7) ***])
++fi
+ 
+ case "$target" in
+ i?86*)
+@@ -230,6 +235,17 @@ aarch64*|arm64*)
+ ;;
+ esac
+ 
++dnl MacG3 (jit/0114): the ARMv7 JIT needs an arm* target; never build some
++dnl other core and call it a JIT result.
++if test "x$CPU_DIR" = xcpu_jitc_armv7; then
++	case "$target" in
++	arm*)
++	;;
++	*)
++		AC_MSG_ERROR([*** --enable-cpu=jitc_armv7 needs an ARMv7 target, not $target. Cross-build with --host=arm-linux-gnueabihf, or use --enable-cpu=generic. ***])
++	;;
++	esac
++fi
+ AC_DEFINE_UNQUOTED(SYSTEM_OSAPI_SPECIFIC_TYPES_HDR, "system/osapi/$OSAPI_DIR/types.h", [Location of system/osapi/$OSAPI_DIR/types.h])
+ AC_DEFINE_UNQUOTED(SYSTEM_ARCH_SPECIFIC_FEATURES_DIR, "system/arch/$ARCH_DIR/sysfeatures.h", [Location of system/arch/$ARCH_DIR/sysfeatures.h])
+ AC_DEFINE_UNQUOTED(SYSTEM_ARCH_SPECIFIC_ENDIAN_DIR, "system/arch/$ARCH_DIR/sysendian.h", [Location of system/arch/$ARCH_DIR/sysendian.h])
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index a1663d2..198b634 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -388,6 +388,8 @@ bool ppc_cpu_init()
+ {
+     memset(&gCPU, 0, sizeof gCPU);
+     if (!cpu_platform_load_config(gCpuConfig)) return false;
++    /* MacG3 (jit/0114): say which core is linked, so results are traceable */
++    cpu_log(CPU_LOG_NOTE, "[MacG3] CPU core: generic (interpreter)\n");
+     gCPU.pvr = gCpuConfig.pvr;
+     gCPU.hid[SPR750_HID1] = gCpuConfig.hid1;
+     ppc_timebase_init();
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index bfdbea8..babb01b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -388,6 +388,8 @@ bool ppc_cpu_init()
+ 	}
+ 	memset(gCPU, 0, sizeof *gCPU);
+ 	if (!cpu_platform_load_config(gCpuConfig)) return false;
++	/* MacG3 (jit/0114): say which core is linked, so results are traceable */
++	cpu_log(CPU_LOG_NOTE, "[MacG3] CPU core: jitc_armv7 (ARMv7 JIT)\n");
+ 	gCPU->pvr = gCpuConfig.pvr;
+ 	gCPU->hid[SPR750_HID1] = gCpuConfig.hid1;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

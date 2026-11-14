@@ -1,0 +1,535 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 15:26:23 +0000
+Subject: [PATCH 2/4] MacG3: ARMv7 JIT dispatcher and runtime glue that runs
+
+0100-0110 linked but could not run a block: the stub table in
+PPC_CPU_State was never filled (every asmCALL_cpu() jumped to 0), the
+dispatcher helpers in jitc_mmu.S were "bx lr" stubs that returned into
+translated code, and the interpreter fallback never stored pc/npc.
+
+- Dispatcher in C (ppc_cpu.cc): ppc_new_pc_c(ea) is the heartbeat. It
+  calls ppc_cpu_poll_timer() (DEC deadline + bus IRQ word), takes a
+  pending stop/ext/dec exception like the generic core's loop, sets
+  pc/npc/current_code_base, translates EA->PA with
+  ppc_effective_to_physical() (raises ISI) and returns jitcNewPC().
+  Code outside RAM is a fatal error for now (no ROM window in the JIT MMU
+  yet). ppc_new_pc_rel_c(), ppc_program_exception_c() and
+  ppc_no_fpu_exception_c() raise the exception and dispatch to npc.
+- jitc_mmu.S: ppc_new_pc_asm / ppc_new_pc_rel_asm /
+  ppc_program_exception_asm / ppc_no_fpu_exception_asm call those and
+  jump to the result, or to jitc_exit_asm on NULL. No PPC_CPU_State
+  offsets hard-coded in assembly any more (the pc_ofs/npc defines were
+  computed by hand). ppc_heartbeat_ext(_rel)_asm call
+  ppc_cpu_poll_timer(). Unwritten helpers stop the emulator with their
+  name (jitc_stub_fatal) instead of "bx lr".
+- ppc_cpu_init(): fill gCPU->stubs[]; unused slots point at the fatal
+  stub.
+- Interpreter fallback (jitc.cc): store pc = current_code_base + offset
+  and npc = pc + 4 before the call, as the generic loop does. After a
+  fall-through op, leave the block through the dispatcher if the helper
+  changed npc (exception, sc, branch): the missing post-call check found
+  in the 0109 review. Load/store fallbacks always continue at npc.
+- GEN_INTERPRET_BRANCH (rfi; sc is now one too) and the invalid-opcode
+  fallback dispatch to npc instead of falling off the end of the block.
+- Translation cache: emit32() keeps 4 bytes free in every fragment, and a
+  new non-contiguous fragment is linked with a B from the old one (was a
+  TODO; code ran into whatever followed).
+
+Not done: icount mode does not advance ptb/pdec under the JIT (J2), no
+soft-TLB, no block linking.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    |  59 ++++++++++++---
+ src/cpu/cpu_jitc_armv7/jitc_asm.h |   1 +
+ src/cpu/cpu_jitc_armv7/jitc_mmu.S | 117 ++++++++++++++++--------------
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc |   3 +-
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc |  98 +++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |   2 +
+ src/cpu/cpu_jitc_armv7/ppc_fpu.cc |   1 +
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc |   1 +
+ src/cpu/cpu_jitc_armv7/ppc_opc.h  |   1 +
+ 9 files changed, 219 insertions(+), 64 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index f21d1d4..5df97ed 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -229,7 +229,6 @@ static bool jitcEmitNextFragment(JITC &jitc)
+ {
+ 	TranslationCacheFragment *tcf_old = jitc.currentPage->tcf_current;
+ 	NativeAddress tcp_old = jitc.currentPage->tcp;
+-	(void)tcp_old;
+ 
+ 	jitc.currentPage->tcf_current = jitcAllocFragment(jitc);
+ 	jitc.currentPage->tcf_current->prev = tcf_old;
+@@ -238,9 +237,12 @@ static bool jitcEmitNextFragment(JITC &jitc)
+ 		jitc.currentPage->bytesLeft += FRAGMENT_SIZE;
+ 		return false;
+ 	} else {
+-		jitc.currentPage->tcp = jitc.currentPage->tcf_current->base;
++		/* jit/0112: link the full fragment to the new one. emitAssure()
++		 * always leaves at least 4 bytes, so the B fits at tcp_old. */
++		NativeAddress base = jitc.currentPage->tcf_current->base;
++		*(uint32 *)tcp_old = arm_b(ARM_CC_AL, (sint32)((base - tcp_old) / 4));
++		jitc.currentPage->tcp = base;
+ 		jitc.currentPage->bytesLeft = FRAGMENT_SIZE;
+-		/* TODO patch 0102: emit A32 B instruction linking tcp_old → tcp */
+ 		return true;
+ 	}
+ }
+@@ -569,6 +571,9 @@ void JITC::flushCarry()                           {}
+ 
+ void JITC::emit32(uint32 insn)
+ {
++	/* jit/0112: never run off the end of a fragment (multi-instruction
++	 * sequences with precomputed offsets call emitAssure() first) */
++	emitAssure(4);
+ 	*(uint32 *)currentPage->tcp = insn;
+ 	currentPage->tcp += 4;
+ 	currentPage->bytesLeft -= 4;
+@@ -1054,22 +1059,56 @@ void JITC::asmBForward(uint skip_bytes)
+ 
+ /* ---------- Per-instruction interpreter fallback ---------- */
+ 
+-void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
++/*
++ * jit/0112: the interpreter functions need pc, npc = pc + 4 and
++ * current_opc, as in the generic core's loop (0109 stored only the opcode,
++ * so branches, exceptions and every load/store saw a stale pc/npc).
++ * pc = current_code_base + page offset; the dispatcher sets
++ * current_code_base when it enters a page.
++ */
++static void ppc_opc_gen_interpret_prologue(JITC &jitc)
+ {
+ 	jitc.clobberAll();
+ 	jitc.asmMOV(REG_r0, jitc.current_opc);
+ 	jitc.asmSTRw_cpu(REG_r0, offsetof(PPC_CPU_State, current_opc));
++	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, current_code_base));
++	jitc.asmADDw(REG_r0, REG_r0, (uint32)jitc.pc);
++	jitc.asmSTRw_cpu(REG_r0, offsetof(PPC_CPU_State, pc));
++	jitc.asmADDw(REG_r0, REG_r0, (uint32)4);
++	jitc.asmSTRw_cpu(REG_r0, offsetof(PPC_CPU_State, npc));
+ 	jitc.asmMOV(REG_r0, REG_r11);
+-	jitc.asmCALL((NativeAddress)func);
+ }
+ 
+-void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
++/* Unconditional: continue at gCPU->npc through the dispatcher. */
++void ppc_opc_gen_dispatch_npc(JITC &jitc)
+ {
+-	jitc.clobberAll();
+-	jitc.asmMOV(REG_r0, jitc.current_opc);
+-	jitc.asmSTRw_cpu(REG_r0, offsetof(PPC_CPU_State, current_opc));
+-	jitc.asmMOV(REG_r0, REG_r11);
++	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, npc));
++	jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++}
++
++/*
++ * Interpreter fallback for an op that normally falls through. If the
++ * helper changed npc (an exception: program/FP/privilege, sc, or a
++ * branch), leave the block through the dispatcher instead of running the
++ * next translated instruction (review finding on 0109).
++ */
++void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
++{
++	ppc_opc_gen_interpret_prologue(jitc);
+ 	jitc.asmCALL((NativeAddress)func);
++	jitc.emitAssure(5 * 4 + JITC::asmCALL_cpu_size);
+ 	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, npc));
++	jitc.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, pc));
++	jitc.asmADDw(REG_r1, REG_r1, (uint32)4);
++	jitc.asmCMPw(REG_r0, REG_r1);
++	jitc.asmBccForward(CC_EQ, JITC::asmCALL_cpu_size);
+ 	jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
+ }
++
++void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
++{
++	ppc_opc_gen_interpret_prologue(jitc);
++	jitc.asmCALL((NativeAddress)func);
++	/* npc = pc + 4, or the DSI vector set by ppc_exception() */
++	ppc_opc_gen_dispatch_npc(jitc);
++}
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_asm.h b/src/cpu/cpu_jitc_armv7/jitc_asm.h
+index fcf513b..54dbf24 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_asm.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_asm.h
+@@ -62,6 +62,7 @@ extern "C" void ppc_new_pc_rel_asm();
+ extern "C" void ppc_new_pc_this_page_asm();
+ extern "C" void ppc_heartbeat_ext_asm();
+ extern "C" void ppc_heartbeat_ext_rel_asm();
++extern "C" void jitc_stub_unimplemented_asm();
+ 
+ extern "C" void ppc_set_msr_asm();
+ extern "C" void ppc_mmu_tlb_invalidate_all_asm(PPC_CPU_State *cpu);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index 06added..76dfa3f 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -83,77 +83,94 @@ jitc_exit_asm:
+ 	pop	{r4-r11, pc}		@ restore + return (lr→pc)
+ 
+ /*
+- * ppc_new_pc_asm — dispatcher loop
++ * Dispatcher (jit/0112). The work is in C (ppc_cpu.cc): ppc_new_pc_c()
++ * polls the DEC deadline and the bus IRQ word (ppc_cpu_poll_timer), takes
++ * pending stop/ext/dec exceptions, translates EA -> PA (ISI) and looks up or
++ * compiles the block (jitcNewPC). It returns the native address to run, or
++ * NULL to leave the JIT (stop). No PPC_CPU_State offsets are hard-coded here.
+  *
+- * IN: r0 = new effective PC
+- * Callee-saved state: r4 (scratch), r9 = JITC ptr, r10 = TLB base, r11 = gCPU
++ * Translated code reaches these through gCPU->stubs[] (asmCALL_cpu: ldr ip;
++ * blx ip). It never touches sp, so sp is still the 8-byte aligned frame of
++ * ppc_start_jitc_asm and the C calls below are AAPCS-conforming.
+  *
+- * Calls the heartbeat, translates EA→PA, looks up or compiles the block via
+- * jitcNewPC(), and jumps into the returned native code pointer.  TC code exits
+- * by branching back here with the next PC, or to jitc_exit_asm to return to C.
+- *
+- * Does not return.
++ *   ppc_new_pc_asm            r0 = effective PC
++ *   ppc_new_pc_rel_asm        r0 = offset from gCPU->current_code_base
++ *   ppc_program_exception_asm r0 = page offset of the insn, r1 = SRR1 flags
++ *   ppc_no_fpu_exception_asm  r0 = page offset of the insn
+  */
+ 	.global ppc_new_pc_asm
+ 	.type   ppc_new_pc_asm, %function
+ ppc_new_pc_asm:
+-	mov	r4, r0			@ save effective PC in callee-saved r4
+-
+-	bl	ppc_heartbeat_ext_asm	@ IRQ / DEC poll (clobbers r0–r3)
+-
+-	str	r4, [r11, #pc_ofs]	@ gCPU->pc = effective PC
+-	mov	r0, r4			@ r0 = ea for translation
+-
+-	mov	r1, #0			@ bytes-to-unwind (unused on ARMv7)
+-	bl	ppc_effective_to_physical_code	@ r0 = physical addr (0 on ISI)
+-
+-	cmp	r0, #0
+-	beq	.Lnewpc_isi
+-
+-	mov	r1, r0			@ r1 = physical address
+-	mov	r0, r9			@ r0 = JITC pointer (by reference)
+-	bl	jitcNewPC		@ r0 = NativeAddress
+-
+-	bx	r0			@ jump into translated code
+-
+-.Lnewpc_isi:
+-	@ ISI: ppc_exception() already set npc = exception vector
+-	ldr	r0, [r11, #npc]
+-	b	ppc_new_pc_asm
++	bl	ppc_new_pc_c
++	b	.Ljump
+ 
+-/*
+- * ppc_new_pc_rel_asm — dispatch from a PC relative to current_code_base
+- *
+- * IN: r0 = page offset (relative to gCPU->current_code_base)
+- * Stub: real implementation in patch 0108+ (block linking).
+- */
+ 	.global ppc_new_pc_rel_asm
+ 	.type   ppc_new_pc_rel_asm, %function
+ ppc_new_pc_rel_asm:
+-	/* r0 = page offset; r11 = &gCPU */
+-	ldr	r1, [r11, #(pc_ofs + 104)]
+-	add	r0, r0, r1
+-	b	ppc_new_pc_asm
++	bl	ppc_new_pc_rel_c
++	b	.Ljump
++
++	.global ppc_program_exception_asm
++	.type   ppc_program_exception_asm, %function
++ppc_program_exception_asm:
++	bl	ppc_program_exception_c
++	b	.Ljump
++
++	.global ppc_no_fpu_exception_asm
++	.type   ppc_no_fpu_exception_asm, %function
++ppc_no_fpu_exception_asm:
++	bl	ppc_no_fpu_exception_c
++.Ljump:
++	cmp	r0, #0
++	beq	jitc_exit_asm
++	bx	r0
+ 
+ /*
+- * ppc_new_pc_this_page_asm — fast same-page dispatch
+- *
+- * IN: r0 = page offset within current page
+- * Stub: real implementation in patch 0108+.
++ * Heartbeat entry for future block-linked code (J2): poll the DEC deadline and
++ * the bus IRQ word, preserving r0 (the PC argument). The dispatcher above
++ * calls ppc_cpu_poll_timer() itself.
+  */
++	.global ppc_heartbeat_ext_asm
++	.type   ppc_heartbeat_ext_asm, %function
++ppc_heartbeat_ext_asm:
++	.global ppc_heartbeat_ext_rel_asm
++	.type   ppc_heartbeat_ext_rel_asm, %function
++ppc_heartbeat_ext_rel_asm:
++	push	{r0-r3, ip, lr}
++	bl	ppc_cpu_poll_timer
++	pop	{r0-r3, ip, pc}
++
++/* Fast same-page dispatch: not implemented yet, use the full dispatcher. */
+ 	.global ppc_new_pc_this_page_asm
+ 	.type   ppc_new_pc_this_page_asm, %function
+ ppc_new_pc_this_page_asm:
++	ldr	r1, =ppc_new_pc_rel_asm
++	bx	r1
++
++/* No soft-TLB yet (J2): nothing to invalidate. */
++	.global ppc_mmu_tlb_invalidate_all_asm
++	.type   ppc_mmu_tlb_invalidate_all_asm, %function
++ppc_mmu_tlb_invalidate_all_asm:
++	.global ppc_mmu_tlb_invalidate_entry_asm
++	.type   ppc_mmu_tlb_invalidate_entry_asm, %function
++ppc_mmu_tlb_invalidate_entry_asm:
+ 	bx	lr
+ 
+-/* ASM helper stubs required by jitc_asm.h (implemented in later patches) */
++/*
++ * Helpers not written for ARMv7 yet. Each one stops the emulator with its
++ * name instead of returning into translated code (they used to be "bx lr").
++ */
+ 	.macro stub name
+ 	.global \name
+ 	.type   \name, %function
+ \name:
+-	bx	lr
++	adr	r0, 9f
++	b	jitc_stub_fatal
++9:	.asciz	"\name"
++	.balign	4
+ 	.endm
+ 
++	stub jitc_stub_unimplemented_asm
+ 	stub ppc_effective_to_physical_code
+ 	stub ppc_write_effective_byte_asm
+ 	stub ppc_write_effective_half_asm
+@@ -171,8 +188,6 @@ ppc_new_pc_this_page_asm:
+ 	stub ppc_isi_exception_asm
+ 	stub ppc_dsi_exception_asm
+ 	stub ppc_dsi_exception_special_asm
+-	stub ppc_program_exception_asm
+-	stub ppc_no_fpu_exception_asm
+ 	stub ppc_no_vec_exception_asm
+ 	stub ppc_sc_exception_asm
+ 	stub ppc_sc_raise_asm
+@@ -183,11 +198,7 @@ ppc_new_pc_this_page_asm:
+ 	stub ppc_flush_flags_unsigned_even_asm
+ 	stub ppc_flush_flags_unsigned_odd_asm
+ 	stub ppc_flush_flags_unsigned_0_asm
+-	stub ppc_heartbeat_ext_asm
+-	stub ppc_heartbeat_ext_rel_asm
+ 	stub ppc_set_msr_asm
+-	stub ppc_mmu_tlb_invalidate_all_asm
+-	stub ppc_mmu_tlb_invalidate_entry_asm
+ 	stub jitc_error_msr_unsupported_bits
+ 	stub jitc_error
+ 	stub jitc_error_program
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 8a77c77..5208f64 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -55,6 +55,7 @@
+ #define GEN_INTERPRET_BRANCH(name) \
+     JITCFlow ppc_opc_gen_##name(JITC &jitc) { \
+         ppc_opc_gen_interpret(jitc, ppc_opc_##name); \
++        ppc_opc_gen_dispatch_npc(jitc); \
+         return flowEndBlockUnreachable; \
+     }
+ 
+@@ -3656,7 +3657,7 @@ int ppc_opc_sc(PPC_CPU_State &aCPU)
+     return 0;
+ }
+ 
+-GEN_INTERPRET(sc)
++GEN_INTERPRET_BRANCH(sc)
+ 
+ /*
+  *	sync		Synchronize
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 4bdaa95..bfdbea8 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -40,6 +40,7 @@
+ #include "io/bus/bus.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
++#include "ppc_exc.h"
+ #include "ppc_mmu.h"
+ #include "jitc.h"
+ #include "jitc_asm.h"
+@@ -279,6 +280,94 @@ extern "C" void ppc_cpu_poll_timer()
+ 	}
+ }
+ 
++/*
++ *	jit/0112: the dispatcher, in C. Translated code leaves a block through
++ *	gCPU->stubs[PPC_STUB_NEW_PC / NEW_PC_REL] (jitc_mmu.S), which call
++ *	these and jump to the native address they return, or return from
++ *	ppc_start_jitc_asm when they return NULL (stop). Each dispatch is the
++ *	heartbeat: ppc_cpu_poll_timer() (DEC deadline + bus IRQ word), then
++ *	pending exceptions as in the generic core's loop, then EA -> PA
++ *	(ISI raised by ppc_effective_to_physical) and jitcNewPC().
++ *	Not yet: icount mode does not advance ptb/pdec (J2).
++ */
++extern "C" NativeAddress ppc_new_pc_c(uint32 ea)
++{
++	PPC_CPU_State &c = *gCPU;
++	ea &= ~3u;
++	ppc_cpu_poll_timer();
++	if (c.exception_pending) {
++		if (c.stop_exception) {
++			cpu_lock();
++			c.stop_exception = false;
++			if (!c.dec_exception && !c.ext_exception) c.exception_pending = false;
++			cpu_unlock();
++			c.pc = ea;
++			return NULL;
++		}
++		if (c.msr & MSR_EE) {
++			cpu_lock();
++			c.pc = ea;
++			if (c.ext_exception) {
++				ppc_exception(c, PPC_EXC_EXT_INT, 0, 0);
++				c.ext_exception = false;
++				gBusIrqSeen = 0;
++				if (!c.dec_exception) c.exception_pending = false;
++				ea = c.npc;
++			} else if (c.dec_exception) {
++				ppc_exception(c, PPC_EXC_DEC, 0, 0);
++				c.dec_exception = false;
++				c.exception_pending = false;
++				ea = c.npc;
++			}
++			cpu_unlock();
++		}
++	}
++	for (;;) {
++		uint32 pa;
++		c.pc = ea;
++		c.npc = ea + 4;
++		if (ppc_effective_to_physical(c, ea, PPC_MMU_READ | PPC_MMU_CODE, pa) == PPC_MMU_OK) {
++			if ((pa & 0xfffff000) >= gMemorySize) {
++				ppc_fatal("[JITC] code outside RAM: ea %08x pa %08x (ROM window not mapped in the JIT yet)\n", ea, pa);
++			}
++			c.current_code_base = ea & 0xfffff000;
++			return jitcNewPC(*c.jitc, pa);
++		}
++		/* ISI: ppc_exception() set npc to the vector */
++		ea = c.npc;
++	}
++}
++
++extern "C" NativeAddress ppc_new_pc_rel_c(uint32 ofs)
++{
++	return ppc_new_pc_c(gCPU->current_code_base + ofs);
++}
++
++/* r0 = page offset of the faulting instruction, r1 = SRR1 flags */
++extern "C" NativeAddress ppc_program_exception_c(uint32 ofs, uint32 flags)
++{
++	PPC_CPU_State &c = *gCPU;
++	c.pc = c.current_code_base + ofs;
++	c.npc = c.pc + 4;
++	ppc_exception(c, PPC_EXC_PROGRAM, flags, 0);
++	return ppc_new_pc_c(c.npc);
++}
++
++extern "C" NativeAddress ppc_no_fpu_exception_c(uint32 ofs)
++{
++	PPC_CPU_State &c = *gCPU;
++	c.pc = c.current_code_base + ofs;
++	c.npc = c.pc + 4;
++	ppc_exception(c, PPC_EXC_NO_FPU, 0, 0);
++	return ppc_new_pc_c(c.npc);
++}
++
++extern "C" void jitc_stub_fatal(const char *name)
++{
++	ppc_fatal("[JITC] unimplemented ARMv7 JIT stub %s called at pc %08x\n",
++		name, gCPU ? gCPU->pc : 0u);
++}
++
+ static void ppc_timebase_init()
+ {
+ 	gTimebaseHost = gCpuConfig.timebase_host;
+@@ -312,6 +401,15 @@ bool ppc_cpu_init()
+ 	/* 16 MB translation cache: the size of the bare-metal G3_JIT carve-out */
+ 	if (!gCPU->jitc->init(1024, 16 * 1024 * 1024)) return false;
+ 
++	/* jit/0112: stub table for asmCALL_cpu() (was never filled: every
++	 * call through it jumped to address 0) */
++	for (int i = 0; i < PPC_STUB_COUNT; i++)
++		gCPU->stubs[i] = (NativeAddress)jitc_stub_unimplemented_asm;
++	gCPU->stubs[PPC_STUB_NEW_PC] = (NativeAddress)ppc_new_pc_asm;
++	gCPU->stubs[PPC_STUB_NEW_PC_REL] = (NativeAddress)ppc_new_pc_rel_asm;
++	gCPU->stubs[PPC_STUB_PROGRAM_EXC] = (NativeAddress)ppc_program_exception_asm;
++	gCPU->stubs[PPC_STUB_NO_FPU_EXC] = (NativeAddress)ppc_no_fpu_exception_asm;
++
+ 	ppc_dec_init();
+ 	// initialize srs (mostly for prom)
+ 	for (int i = 0; i < 16; i++) {
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index caab70c..7277a3e 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -52,6 +52,7 @@ static JITCFlow ppc_opc_gen_invalid(JITC &jitc)
+ {
+     cpu_log(CPU_LOG_WARN, "[JITC] WARNING: unknown opcode %08x\n", jitc.current_opc);
+     ppc_opc_gen_interpret(jitc, ppc_opc_invalid);
++    ppc_opc_gen_dispatch_npc(jitc);
+     return flowEndBlockUnreachable;
+ }
+ 
+@@ -74,6 +75,7 @@ static JITCFlow ppc_opc_gen_invalid(JITC &jitc)
+     JITCFlow ppc_opc_gen_##name(JITC &jitc)                                                                            \
+     {                                                                                                                  \
+         ppc_opc_gen_interpret(jitc, ppc_opc_##name);                                                                   \
++        ppc_opc_gen_dispatch_npc(jitc);                                                                                \
+         return flowEndBlockUnreachable;                                                                                \
+     }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+index d822dbb..0d88a3b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+@@ -1429,6 +1429,7 @@ int ppc_opc_fsubsx(PPC_CPU_State &aCPU)
+ #define GEN_INTERPRET_BRANCH(name) \
+     JITCFlow ppc_opc_gen_##name(JITC &jitc) { \
+         ppc_opc_gen_interpret(jitc, ppc_opc_##name); \
++        ppc_opc_gen_dispatch_npc(jitc); \
+         return flowEndBlockUnreachable; \
+     }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 8586eae..15ef07a 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -66,6 +66,7 @@
+ #define GEN_INTERPRET_BRANCH(name) \
+     JITCFlow ppc_opc_gen_##name(JITC &jitc) { \
+         ppc_opc_gen_interpret(jitc, ppc_opc_##name); \
++        ppc_opc_gen_dispatch_npc(jitc); \
+         return flowEndBlockUnreachable; \
+     }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_opc.h b/src/cpu/cpu_jitc_armv7/ppc_opc.h
+index 9cfdc83..faeff6b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_opc.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_opc.h
+@@ -74,6 +74,7 @@ extern "C" void jitc_fatal_gpr9_corrupt(PPC_CPU_State *cpu);
+ /* ARMv7 JIT skeleton — interpret helpers defined in jitc.cc */
+ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func);
+ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func);
++void ppc_opc_gen_dispatch_npc(JITC &jitc);
+ 
+ int ppc_opc_bx(PPC_CPU_State &aCPU);
+ int ppc_opc_bcx(PPC_CPU_State &aCPU);
+-- 
+2.54.0 (Apple Git-157)
+

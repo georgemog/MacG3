@@ -1,22 +1,33 @@
 #!/bin/bash
-# Cross-build PearPC's generic (interpreter) CPU core, headless, for the
-# MiSTer HPS (Cortex-A9, arm-linux-gnueabihf).
+# Cross-build PearPC headless for the MiSTer HPS (Cortex-A9,
+# arm-linux-gnueabihf), with the generic (interpreter) CPU core or the ARMv7
+# JIT.
 #
 # Usage: sw/g3cpu/build_armhf.sh [build-dir] [flavour]
 #   flavour  testelf (default): HLE PROM + test opcodes, runs test/ ELFs
 #            rom:               real boot ROM path, no HLE firmware
+#   CPU=generic (default) | jitc_armv7
+#                    CPU core (--enable-cpu). jitc_armv7 is ARM-only: with
+#                    HOST=native on x86 configure stops with an error instead
+#                    of falling back to the interpreter.
 #   CROSS=<prefix>   toolchain prefix (default: Linaro 6.5 on the build box)
 #   HOST=native      build for the build machine instead (fast test runs)
 #
 # Copies the pinned submodule to <build-dir>/src, applies patches/phase0/*,
-# patches/phase1/* then patches/phase1b/* (in order), configures with --enable-cpu=generic
-# --enable-ui=none --enable-macg3=<flavour> and builds src/ppc.
+# patches/phase1/*, patches/phase1b/* then patches/jit/* (in order), configures
+# with --enable-cpu=$CPU --enable-ui=none --enable-macg3=<flavour> and builds
+# src/ppc. The binary logs "[MacG3] CPU core: ..." at startup.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${1:-$HERE/build-armhf}"
 FLAVOUR="${2:-testelf}"
 CROSS="${CROSS:-/opt/gcc-linaro-6.5.0-2018.12-x86_64_arm-linux-gnueabihf/bin/arm-linux-gnueabihf-}"
+CPU="${CPU:-generic}"
+case "$CPU" in
+generic|jitc_armv7) ;;
+*) echo "build_armhf.sh: CPU must be generic or jitc_armv7, not '$CPU'" >&2; exit 2 ;;
+esac
 
 rm -rf "$OUT/src"
 mkdir -p "$OUT"
@@ -37,7 +48,7 @@ done
 
 ./autogen.sh >/dev/null 2>&1 || autoreconf -fi
 if [ "${HOST:-}" = native ]; then
-	./configure --enable-cpu=generic --enable-ui=none --enable-macg3="$FLAVOUR" \
+	./configure --enable-cpu="$CPU" --enable-ui=none --enable-macg3="$FLAVOUR" \
 		--enable-release --disable-debug
 	make -j"$(nproc)"
 	cp src/ppc "$OUT/ppc"
@@ -45,9 +56,11 @@ else
 	CC="${CROSS}gcc" CXX="${CROSS}g++" AR="${CROSS}ar" RANLIB="${CROSS}ranlib" \
 	CFLAGS="-O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard" \
 	CXXFLAGS="-O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard" \
-		./configure --host=arm-linux-gnueabihf --enable-cpu=generic --enable-ui=none \
+		./configure --host=arm-linux-gnueabihf --enable-cpu="$CPU" --enable-ui=none \
 		--enable-macg3="$FLAVOUR" --enable-release --disable-debug
 	make -j"$(nproc)"
 	"${CROSS}strip" -o "$OUT/ppc" src/ppc
 fi
 file "$OUT/ppc"
+grep -q "^CPU_DIR = cpu_$CPU\$" src/cpu/Makefile || { echo "build_armhf.sh: configure did not select cpu_$CPU" >&2; exit 1; }
+echo "CPU core: $CPU"
