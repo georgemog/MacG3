@@ -36,3 +36,10 @@ Wrote `docs/TEST_PLAN.md` for STATUS §4 steps. Key points: JIT needs a real `ji
 build before any J1 claim; Phase 2 patch 0018 must be re-based onto phase1b 0012–0017
 (its docs list phase0/1/2 only); six test tools still to build (emitter golden words,
 differential tester, lock-step runner, DingusPPC trace diff, per-block Verilator benches).
+
+## 2026-11-14 — Side-session results
+
+- Phase 1b merged as 99e3fc6 on `claude/merge-phase1b-869587` (series applies, 11/11). Not pushed.
+- JIT ported to Phase 1b hooks as `jit/0110` (4f597a4, `claude/nervous-swirles-865adc`).
+  Generic 11/11; `jitc_armv7` build still fails with 58 compile errors (pre-existing).
+  Confirms STATUS finding: JIT never compiled. Next JIT step = fix those errors.
