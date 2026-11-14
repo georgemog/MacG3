@@ -1,0 +1,7 @@
+// bare-metal <new>: placement new and the global operators (rt/cxx.cc)
+#ifndef MACG3_BM_NEW
+#define MACG3_BM_NEW
+#include <stddef.h>
+inline void *operator new(size_t, void *p) noexcept { return p; }
+inline void *operator new[](size_t, void *p) noexcept { return p; }
+#endif

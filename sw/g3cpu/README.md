@@ -11,8 +11,12 @@ unmodified. All MacG3 changes are a numbered `git format-patch` series:
 
 ```
 patches/phase0/0001-0004   Phase 0: headless build, /dev/mem RAM, MIPS counter, link fix
-patches/phase1/0005-...    Phase 1: BusBackend, 750 SPRs/exceptions, rom flavour, CPU pinning
+patches/phase1/0005-0011   Phase 1: BusBackend, 750 SPRs/exceptions, rom flavour, CPU pinning, timebase
+patches/phase1b/0012-0017  Phase 1b: freestanding core (CpuConfig, cpu_log, cpu_lock, platform hooks,
+                          header decoupling, state save/restore + guest-image snapshots)
 ```
+
+Track C (JIT) numbers its series from 0100.
 
 `build_armhf.sh` copies the submodule and applies `phase0/*` then `phase1/*`
 in filename order with `patch -p1`. Each later phase adds a directory and
@@ -81,6 +85,13 @@ The Phase 0 environment variable `PEARPC_DEVMEM_BASE` still works with `bus_ram 
 | `src/io/bus/bus_verilator.cc`, `bus_mister.cc` | documented stubs (Phase 2 / Phase 3) |
 | `src/io/bus/g3mem_uapi.h` | copy of `sw/kernel/g3mem/g3mem_uapi.h`; keep the two identical |
 
+## Bare-metal firmware (Phase 1b)
+
+`platform/baremetal/` builds the interpreter for Cortex-A9 core #1 (`make PP=<patched tree>`, LE and BE8 images);
+`tools/g3core/` is the Linux CLI and `sw/kernel/g3mem` the loader (`/dev/g3core`). Platform hooks the core needs:
+`src/cpu/cpu_platform.h` (Linux implementation `cpu_generic/cpu_platform_linux.cc`). Results and reproduce steps:
+`docs/phase1b.md`.
+
 ## Tools
 
 - `tools/mk_synth_rom.py OUT.rom`: synthetic 1 MB boot ROM, a stand-in for the
@@ -90,3 +101,6 @@ The Phase 0 environment variable `PEARPC_DEVMEM_BASE` still works with `bus_ram 
   clock; `tests/tbtest.sh <ppc-rom> [host|icount]` runs it and timestamps
   the markers (expect ~1 s apart with `host`).
 - `bench/`: Phase 0 micro-benchmarks.
+- `tools/mk_guest_image.sh`: guest images (PROM snapshots) for the bare-metal firmware; `tests/run_images_linux.sh`
+  runs them on the Linux build.
+- `tests/check_series.sh`: builds and tests the patch series after every phase1b patch.

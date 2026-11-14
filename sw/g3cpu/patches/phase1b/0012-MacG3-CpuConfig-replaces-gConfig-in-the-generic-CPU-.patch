@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 09:14:50 +0000
+Subject: [PATCH 12/17] MacG3: CpuConfig replaces gConfig in the generic CPU
+ core
+
+Phase 1b (docs/phase1b_plan.md T3.1). The CPU core no longer reads
+gConfig or uses String: ppc_cpu_init() asks the platform for a
+CpuConfig { pvr, hid1, timebase_host } through
+cpu_platform_load_config() (new header cpu/cpu_platform.h).
+
+The Linux implementation (cpu_generic/cpu_platform_linux.cc) keeps the
+gConfig keys cpu_pvr, cpu_hid1 and timebase, their flavour defaults and
+the 'icount'/'host' check. ppc_cpu_init_config() moves there unchanged.
+A bare-metal build fills CpuConfig from the mailbox instead.
+---
+ src/cpu/cpu_generic/Makefile.am           |  3 +-
+ src/cpu/cpu_generic/cpu_platform_linux.cc | 55 +++++++++++++++++++++++
+ src/cpu/cpu_generic/ppc_cpu.cc            | 39 +++++-----------
+ src/cpu/cpu_platform.h                    | 39 ++++++++++++++++
+ 4 files changed, 106 insertions(+), 30 deletions(-)
+ create mode 100644 src/cpu/cpu_generic/cpu_platform_linux.cc
+ create mode 100644 src/cpu/cpu_platform.h
+
+diff --git a/src/cpu/cpu_generic/Makefile.am b/src/cpu/cpu_generic/Makefile.am
+index 6b43650..bb911bf 100644
+--- a/src/cpu/cpu_generic/Makefile.am
++++ b/src/cpu/cpu_generic/Makefile.am
+@@ -4,6 +4,7 @@ noinst_LIBRARIES = libcpu.a
+ 
+ libcpu_a_SOURCES = ppc_alu.cc ppc_alu.h ppc_cpu.cc ppc_cpu.h \
+ ppc_dec.cc ppc_dec.h ppc_exc.cc ppc_exc.h ppc_fpu.cc ppc_fpu.h \
+-ppc_mmu.cc ppc_mmu.h ppc_opc.cc ppc_opc.h ppc_tools.h ppc_vec.h ppc_vec.cc
++ppc_mmu.cc ppc_mmu.h ppc_opc.cc ppc_opc.h ppc_tools.h ppc_vec.h ppc_vec.cc \
++cpu_platform_linux.cc ../cpu_platform.h
+ 
+ AM_CPPFLAGS = -I../..
+diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
+new file mode 100644
+index 0000000..3edf9ed
+--- /dev/null
++++ b/src/cpu/cpu_generic/cpu_platform_linux.cc
+@@ -0,0 +1,55 @@
++/*
++ *	MacG3 Phase 1b: Linux-process implementation of the CPU platform
++ *	hooks (cpu/cpu_platform.h). Everything in the generic CPU core that
++ *	needs PearPC's hosted infrastructure (gConfig, String, stdio, threads,
++ *	the debugger) lives here, so that the core itself is freestanding.
++ *	The bare-metal firmware provides its own implementation.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#include <cstdio>
++
++#include "system/types.h"
++#include "configparser.h"
++#include "tools/snprintf.h"
++#include "cpu/cpu_platform.h"
++#include "ppc_cpu.h"
++
++#define CPU_KEY_PVR	"cpu_pvr"
++#define CPU_KEY_HID1	"cpu_hid1"
++#define CPU_KEY_TB	"timebase"
++
++void ppc_cpu_init_config()
++{
++#ifdef MACG3_ROM_BOOT
++	gConfig->acceptConfigEntryIntDef(CPU_KEY_PVR, PPC_PVR_750);
++#else
++	gConfig->acceptConfigEntryIntDef(CPU_KEY_PVR, 0x000c0201);
++#endif
++	gConfig->acceptConfigEntryIntDef(CPU_KEY_HID1, PPC_HID1_750_DEFAULT);
++#ifdef MACG3_ROM_BOOT
++	gConfig->acceptConfigEntryStringDef(CPU_KEY_TB, "host");
++#else
++	gConfig->acceptConfigEntryStringDef(CPU_KEY_TB, "icount");
++#endif
++}
++
++bool cpu_platform_load_config(CpuConfig &cfg)
++{
++	cfg.pvr = gConfig->getConfigUInt(CPU_KEY_PVR);
++	cfg.hid1 = gConfig->getConfigUInt(CPU_KEY_HID1);
++	String tb;
++	gConfig->getConfigString(CPU_KEY_TB, tb);
++	if (tb == "host") {
++		cfg.timebase_host = true;
++	} else if (tb == "icount") {
++		cfg.timebase_host = false;
++	} else {
++		ht_fprintf(stderr, "[MacG3] timebase = '%s': use 'icount' or 'host'\n", tb.contentChar());
++		return false;
++	}
++	return true;
++}
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index 30ef340..da1f5ca 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -469,18 +469,20 @@ void ppc_set_singlestep_nonverbose(bool v)
+     gSinglestep = v;
+ }
+ 
+-#define CPU_KEY_PVR "cpu_pvr"
+-
+-#include "configparser.h"
++#include "cpu/cpu_platform.h"
+ #include "ppc_mmu.h"
+ 
++/* MacG3: filled by the platform (cpu_platform_load_config) */
++CpuConfig gCpuConfig;
++
+ static void ppc_timebase_init();
+ 
+ bool ppc_cpu_init()
+ {
+     memset(&gCPU, 0, sizeof gCPU);
+-    gCPU.pvr = gConfig->getConfigUInt(CPU_KEY_PVR);
+-    gCPU.hid[SPR750_HID1] = gConfig->getConfigUInt("cpu_hid1");
++    if (!cpu_platform_load_config(gCpuConfig)) return false;
++    gCPU.pvr = gCpuConfig.pvr;
++    gCPU.hid[SPR750_HID1] = gCpuConfig.hid1;
+     ppc_timebase_init();
+ 
+     ppc_dec_init();
+@@ -498,20 +500,7 @@ bool ppc_cpu_init()
+     return true;
+ }
+ 
+-void ppc_cpu_init_config()
+-{
+-#ifdef MACG3_ROM_BOOT
+-    gConfig->acceptConfigEntryIntDef("cpu_pvr", PPC_PVR_750);
+-#else
+-    gConfig->acceptConfigEntryIntDef("cpu_pvr", 0x000c0201);
+-#endif
+-    gConfig->acceptConfigEntryIntDef("cpu_hid1", PPC_HID1_750_DEFAULT);
+-#ifdef MACG3_ROM_BOOT
+-    gConfig->acceptConfigEntryStringDef("timebase", "host");
+-#else
+-    gConfig->acceptConfigEntryStringDef("timebase", "icount");
+-#endif
+-}
++/* ppc_cpu_init_config() (gConfig keys) moved to cpu_platform_linux.cc */
+ 
+ /*
+  *	MacG3 timebase helpers (see ppc_cpu.h). All TB/DEC SPR accesses go
+@@ -576,16 +565,8 @@ void ppc_dec_write(uint32 v)
+ 
+ static void ppc_timebase_init()
+ {
+-    String tb;
+-    gConfig->getConfigString("timebase", tb);
+-    if (tb == "host") {
+-        bus_platform_gt_init();
+-        gTimebaseHost = true;
+-    } else if (tb == "icount") {
+-        gTimebaseHost = false;
+-    } else {
+-        PPC_CPU_ERR("timebase = '%s': use 'icount' or 'host'\n", tb.contentChar());
+-    }
++    gTimebaseHost = gCpuConfig.timebase_host;
++    if (gTimebaseHost) bus_platform_gt_init();
+     ppc_tb_write(0);
+     ppc_dec_write(0xffffffff);
+     fprintf(stderr, "[MacG3] timebase: %s\n", gTimebaseHost ? "host (global timer / 12 = 16.667 MHz)" : "icount (ptb / 10)");
+diff --git a/src/cpu/cpu_platform.h b/src/cpu/cpu_platform.h
+new file mode 100644
+index 0000000..622e59d
+--- /dev/null
++++ b/src/cpu/cpu_platform.h
+@@ -0,0 +1,39 @@
++/*
++ *	MacG3 Phase 1b: what the CPU core needs from its host platform.
++ *
++ *	The interpreter core (src/cpu/cpu_generic) is freestanding: it uses
++ *	no libc I/O, no threads, no PearPC config/String classes. Everything
++ *	host-specific goes through the hooks below. Two implementations:
++ *	  - Linux process (dev, CI, lock-step, pearpc_legacy test bench):
++ *	    src/cpu/cpu_generic/cpu_platform_linux.cc
++ *	  - bare-metal firmware on Cortex-A9 core #1 (product):
++ *	    sw/g3cpu/platform/baremetal/ in the MacG3 repository
++ *	The ARMv7 JIT (Track C) uses the same hooks.
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#ifndef __CPU_CPU_PLATFORM_H__
++#define __CPU_CPU_PLATFORM_H__
++
++#include "system/types.h"
++
++/*
++ *	CPU configuration, filled in by the platform before ppc_cpu_init()
++ *	uses it (Linux: from gConfig keys cpu_pvr, cpu_hid1, timebase;
++ *	bare-metal: from the mailbox config block).
++ */
++struct CpuConfig {
++	uint32 pvr;		/* processor version register */
++	uint32 hid1;		/* 750 HID1 PLL_CFG (read only for the guest) */
++	bool timebase_host;	/* true: TB/DEC from the host timer; false: icount */
++};
++
++extern CpuConfig gCpuConfig;
++
++/* Fill cfg (called by ppc_cpu_init()). Returns false on a bad config. */
++bool cpu_platform_load_config(CpuConfig &cfg);
++
++#endif
