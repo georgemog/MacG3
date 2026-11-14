@@ -208,3 +208,12 @@ Decisions / findings:
 - DingusPPC: cloned for reference reading only; building it was refused by the session's permission policy, so
   P2-3 (trace diff) is not done.
 Not pushed, not merged to main.
+
+## 2026-11-14 — JIT + Phase 2 merged (branch), main update pending
+
+Merged origin/main, `claude/eloquent-hugle-f01a90` (jit/0111–0114) and `claude/sleepy-hugle-ce5d83`
+(phase2/0018–0020) into this branch. Resolved build_armhf.sh/check_series.sh: series order is now
+phase0 → 1 → 1b → 2 → jit; `JIT=0` skips only the jitc_armv7 cross-build. First combined build on the
+build box (`~/Development/MacG3-merge`, `check_series.sh last`): 35 patches apply, native 11/11, armhf
+generic + jitc_armv7 link, 151 warnings (upstream interpreter code). HANDOFF rewritten (b5d932b).
+Fast-forward + push of `main` was denied by the auto-mode permission check — user runs it.
