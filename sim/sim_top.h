@@ -56,6 +56,11 @@ int sim_top_nvram_save(const char *path);
 int sim_top_pram_load(const char *path);
 int sim_top_pram_save(const char *path);
 
+/* Non-zero once the sim should end cleanly (SIGINT/SIGTERM, or the
+   console script finished with MACG3_SIM_CONSOLE_EXIT set). The backend
+   then saves NVRAM/PRAM and exits. */
+int sim_top_stop_requested(void);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

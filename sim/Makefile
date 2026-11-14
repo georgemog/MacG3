@@ -46,7 +46,7 @@ RTL_SRCS := \
 # (sim_top.cpp plus a minimal main that exercises the model)
 CPP_SRCS := sim_top.cpp
 
-.PHONY: all verilate clean sim
+.PHONY: all verilate clean sim tb
 
 all: $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libsimtop.a
 
@@ -69,6 +69,14 @@ $(VOBJ_DIR)/sim_top.o: sim_top.cpp sim_top.h $(VOBJ_DIR)/libVmacg3_top.a
 
 $(VOBJ_DIR)/libsimtop.a: $(VOBJ_DIR)/sim_top.o
 	rm -f $@ && ar rcs $@ $^
+
+# P2-1 block checks on the Verilated top (no g3cpu needed)
+$(VOBJ_DIR)/tb_blocks: tb/tb_blocks.cpp $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libVmacg3_top.a
+	$(CXX) -std=c++14 -O2 -Wall -I. -o $@ tb/tb_blocks.cpp \
+		$(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libverilated.a
+
+tb: $(VOBJ_DIR)/tb_blocks
+	TB_PRAM_FILE=$(VOBJ_DIR)/tb_pram.bin $(VOBJ_DIR)/tb_blocks
 
 clean:
 	rm -rf $(VOBJ_DIR) $(SIM_BIN)

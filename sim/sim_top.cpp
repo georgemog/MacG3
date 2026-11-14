@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <csignal>
 
 /* Required when not using SystemC */
 double sc_time_stamp() { return 0; }
@@ -36,6 +37,9 @@ double sc_time_stamp() { return 0; }
 #define MAX_WAIT_CLOCKS 32
 
 static Vmacg3_top *top = nullptr;
+static const char *con_in = nullptr;   /* console input, see console_feed() */
+static volatile sig_atomic_t stop_req = 0;
+static void on_signal(int) { stop_req = 1; }
 
 /* ------------------------------------------------------------------ */
 /* Compressed MMIO trace (debug aid, off by default)                    */
@@ -141,6 +145,8 @@ int sim_top_init(void)
     top->rst_n = 1;
     tick();
     con_in = getenv("MACG3_SIM_CONSOLE_IN");
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
 
     const char *tf = getenv("MACG3_SIM_TRACE");
     if (tf && *tf) {
@@ -170,7 +176,6 @@ void sim_top_done(void)
 /*   per CONSOLE_GAP polls once the receive buffer is empty.            */
 /* ------------------------------------------------------------------ */
 #define CONSOLE_GAP 2000
-static const char *con_in = nullptr;
 static bool        con_armed = false;
 static int         con_gap = 0;
 static char        tx_prev = 0;
@@ -197,7 +202,12 @@ void sim_top_escc_drain(void)
         char c = (char)top->escc_tx_char;
         fputc(c, stderr);
         fflush(stderr);
-        if (tx_prev == '>' && c == ' ') con_armed = true;
+        if (tx_prev == '>' && c == ' ') {
+            /* console script done and the prompt is back: stop cleanly */
+            if (con_armed && con_in && !*con_in && getenv("MACG3_SIM_CONSOLE_EXIT"))
+                stop_req = 1;
+            con_armed = true;
+        }
         tx_prev = c;
     }
 }
@@ -365,4 +375,9 @@ int sim_top_pram_save(const char *path)
     fwrite(buf, 1, sizeof buf, f);
     fclose(f);
     return 0;
+}
+
+int sim_top_stop_requested(void)
+{
+    return stop_req;
 }

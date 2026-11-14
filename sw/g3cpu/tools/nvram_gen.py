@@ -55,15 +55,16 @@ INT_OFF = 0x10
 STR_OFF = INT_OFF + 4 * len(INTS)          # 0x34
 FIXED_END = STR_OFF + 4 * len(STRS)        # 0x5C
 
+# Defaults as printed by the Beige ROM's OF 2.0f1 (printenv DEFAULT column)
 DEFAULTS = {
     "little-endian?": "false", "real-mode?": "false", "auto-boot?": "true",
     "diag-switch?": "false", "fcode-debug?": "false", "oem-banner?": "false",
     "oem-logo?": "false", "use-nvramrc?": "false",
-    "real-base": "-1", "real-size": "-1", "virt-base": "-1", "virt-size": "-1",
+    "real-base": "-1", "real-size": "0x100000", "virt-base": "-1", "virt-size": "0x100000",
     "load-base": "0x4000", "pci-probe-list": "-1", "screen-#columns": "100",
     "screen-#rows": "40", "selftest-#megs": "0",
     "boot-device": "/AAPL,ROM", "boot-file": "", "diag-device": "fd:diags",
-    "diag-file": "", "input-device": "keyboard", "output-device": "screen",
+    "diag-file": "", "input-device": "kbd", "output-device": "screen",
     "oem-banner": "", "oem-logo": "", "nvramrc": "", "boot-command": "boot",
 }
 
