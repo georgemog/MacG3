@@ -83,9 +83,7 @@ reg [15:0] t1_latch;
 /* Timer 2 */
 reg [15:0] t2_counter;
 
-/* Timer tick (divide clk to ~1 MHz equivalent for ROM timeout counting) */
-reg [5:0]  tick_div;
-wire       tick = (tick_div == 6'd0);
+/* tick_div / startup_ctr removed: startup now fires on IER SR-enable write */
 
 /* ------------------------------------------------------------------ */
 /* Port B with Cuda handshake signals                                   */
@@ -101,10 +99,17 @@ reg  cuda_treq_n;  /* Cuda's TREQ output: 0=Cuda wants to send */
 wire tip_n  = ~orb[5];  /* host: TIP active-low (bit5); 0=transfer in progress */
 wire tack   =  orb[4];  /* host: TACK per byte (bit4) */
 
+/* Combinatorial TREQ: deassert in the same cycle the last byte is acknowledged.
+ * Without this, the host reads bit3=0 (TREQ asserted) in the same posedge
+ * where all_sent fires, because cuda_treq_n is a register and its NBA update
+ * is not visible until the next cycle. */
+wire treq_all_sent = (cuda_state == CS_SEND) & (resp_ptr >= resp_len) & (tack != tack_prev);
+wire treq_out      = cuda_treq_n | treq_all_sent;
+
 /* Bit 3 is Cuda's TREQ_N — always driven by Cuda side, NOT part of
    the float-high term (exclude 8'h08 from the input mask). */
 wire [7:0] portb_read = (orb & ddrb) |           /* host outputs */
-           ({7'h0, cuda_treq_n} << 3) |           /* bit3=TREQ from Cuda */
+           ({7'h0, treq_out} << 3) |              /* bit3=TREQ from Cuda */
            (~ddrb & 8'hF7);                        /* other input bits float high */
 
 /* IFR bits:
@@ -155,12 +160,10 @@ reg        sr_pending;      /* SR byte ready to shift in/out */
 reg [7:0]  sr_next;         /* next byte for SR */
 reg        tack_prev;       /* previous TACK state for edge detect */
 
-/* Startup timer: after reset, Cuda proactively asserts TREQ_N to send
-   a power-on notification.  ROM polls ORB bit3 waiting for this.
-   startup_done gates the IDLE→RECV transition: Cuda must stay in CS_IDLE
-   until the startup packet is queued, because orb reset=0xFF (bit5=1=TIP)
-   would otherwise immediately push Cuda into CS_RECV on clock 1. */
-reg [10:0] startup_ctr;
+/* startup_done: set when host enables SR interrupt (IER SR bit).
+   Gates IDLE→RECV: Cuda stays in CS_IDLE until startup packet is
+   launched, since orb reset=0xFF (bit5=1=TIP) would otherwise push
+   Cuda into CS_RECV immediately at reset. */
 reg        startup_done;
 
 /* PRAM: 256 bytes.  Sensible defaults for boot. */
@@ -260,7 +263,6 @@ always @(posedge clk or negedge rst_n) begin : via_bus
         t1_counter  <= 16'hFFFF;
         t1_latch    <= 16'hFFFF;
         t2_counter  <= 16'hFFFF;
-        tick_div    <= 6'h0;
         rdata       <= 32'h0;
         ack         <= 1'b0;
         cuda_state  <= CS_IDLE;
@@ -270,7 +272,6 @@ always @(posedge clk or negedge rst_n) begin : via_bus
         resp_ptr    <= 4'h0;
         sr_pending  <= 1'b0;
         tack_prev   <= 1'b0;
-        startup_ctr <= 11'd2047;
         startup_done <= 1'b0;
         rtc_secs    <= 32'hB68E0100; /* ~2004-01-01 as a rough default */
         for (i = 0; i < 256; i = i + 1)
@@ -284,42 +285,37 @@ always @(posedge clk or negedge rst_n) begin : via_bus
         end
     end else begin
         ack <= 1'b0;
-        tick_div <= tick_div + 6'h1;
 
         /* Timer 1 (free-run or one-shot per ACR) */
-        if (tick) begin
-            if (t1_counter == 16'h0) begin
-                t1_counter <= t1_latch;
-                ifr[6] <= 1'b1;  /* T1 timeout */
-            end else
-                t1_counter <= t1_counter - 16'h1;
+        if (t1_counter == 16'h0) begin
+            t1_counter <= t1_latch;
+            ifr[6] <= 1'b1;  /* T1 timeout */
+        end else
+            t1_counter <= t1_counter - 16'h1;
 
-            if (t2_counter == 16'h0)
-                ifr[5] <= 1'b1;
-            else
-                t2_counter <= t2_counter - 16'h1;
-        end
+        if (t2_counter == 16'h0)
+            ifr[5] <= 1'b1;
+        else
+            t2_counter <= t2_counter - 16'h1;
 
         /* IFR bit 7 = any enabled flag */
         ifr[7] <= ifr_any;
 
         /* ---------------------------------------------------------- */
-        /* Startup timer: proactively send power-on notification      */
+        /* Startup trigger: fire device-initiated exchange when host  */
+        /* enables SR interrupt (IER write bit7=1, bit2=1).          */
+        /* This fires at fff052d0 (IER=0x84), 2 cycles before the    */
+        /* BootROM reads ORB at fff052dc to check TREQ.               */
         /* ---------------------------------------------------------- */
-        if (startup_ctr != 11'h0) begin
-            startup_ctr <= startup_ctr - 11'h1;
-            if (startup_ctr == 11'h1 && cuda_state == CS_IDLE) begin
-                /* Queue a minimal Pseudo reply as the power-on packet */
-                resp_buf[0] <= 8'h01; /* Pseudo reply */
-                resp_buf[1] <= 8'h00; /* sub-command 0x00 */
-                resp_len    <= 4'd2;
-                resp_ptr    <= 4'd0;
-                cuda_state  <= CS_SEND_REQ;
-                startup_done <= 1'b1;
-            end
-        end else begin
-            /* Timer exhausted: allow host-initiated transfers regardless */
+        if (!startup_done && we && (addr[12:9] == 4'hE)
+                          && wdata[7] && wdata[2]) begin
+            $display("CUDA startup: IER SR-enable write, launching exchange");
+            resp_buf[0] <= 8'h01;
+            resp_buf[1] <= 8'h00;
+            resp_len    <= 4'd2;
+            resp_ptr    <= 4'd0;
             startup_done <= 1'b1;
+            cuda_state   <= CS_SEND_REQ;
         end
 
         /* ---------------------------------------------------------- */
@@ -334,30 +330,32 @@ always @(posedge clk or negedge rst_n) begin : via_bus
             end
 
             CS_SEND_REQ: begin
-                /* Assert TREQ to signal the host we have data */
+                /* Assert TREQ, preload first byte, enter CS_SEND immediately.
+                 * TREQ stays asserted through CS_SEND until all bytes sent.
+                 * BootROM's fff052f0 delay (3333 reads) gives us time to hold
+                 * TREQ before it checks bit3 at fff052f8. */
+                $display("CUDA CS_SEND_REQ: startup exchange, sr=%02x", resp_buf[0]);
                 cuda_treq_n <= 1'b0;
-                /* Wait for host to bring TIP=0 */
-                if (!tip_n) begin
-                    /* Host has acknowledged; load first response byte to SR */
-                    sr          <= resp_buf[0];
-                    resp_ptr    <= 4'd1;
-                    ifr[2]      <= 1'b1;  /* SR interrupt: byte ready */
-                    cuda_state  <= CS_SEND;
-                end
+                sr          <= resp_buf[0];
+                resp_ptr    <= 4'd1;
+                ifr[2]      <= 1'b1;
+                cuda_state  <= CS_SEND;
             end
 
             CS_SEND: begin
                 /* On each TACK toggle, advance to next byte */
                 if (tack != tack_prev) begin
                     if (resp_ptr < resp_len) begin
+                        $display("CUDA CS_SEND: TACK toggle, advance ptr=%0d->%0d sr=0x%02x->0x%02x",
+                                 resp_ptr, resp_ptr+1, sr, resp_buf[resp_ptr]);
                         sr       <= resp_buf[resp_ptr];
                         resp_ptr <= resp_ptr + 4'd1;
                         ifr[2]   <= 1'b1;
                     end else begin
-                        /* All sent; wait for host to release TIP */
+                        $display("CUDA CS_SEND: all_sent ptr=%0d len=%0d treq_n=>1",
+                                 resp_ptr, resp_len);
                         cuda_treq_n <= 1'b1;
-                        if (tip_n)
-                            cuda_state <= CS_IDLE;
+                        cuda_state  <= CS_IDLE;
                     end
                 end else if (tip_n) begin
                     /* Host ended transfer early */
@@ -395,12 +393,16 @@ always @(posedge clk or negedge rst_n) begin : via_bus
             default: cuda_state <= CS_IDLE;
         endcase
 
-        /* When host sets TIP=0, start receiving (only after startup packet
-           sent; prevents orb=0xFF reset value from immediately pushing
-           Cuda into CS_RECV before the startup timer fires). */
+        /* When host asserts TIP (bit5=1, tip_n=0), start receiving (only
+           after startup packet sent; prevents orb=0xFF reset value from
+           immediately pushing Cuda into CS_RECV before the startup timer
+           fires).  Assert TREQ=0 to acknowledge the transfer start. */
         if (!tip_n && cuda_state == CS_IDLE && startup_done) begin
-            cmd_len    <= 4'd0;
-            cuda_state <= CS_RECV;
+            cmd_len      <= 4'd0;
+            cuda_state   <= CS_RECV;
+            cuda_treq_n  <= 1'b0;   /* ack: host transfer started */
+            tack_prev    <= tack;   /* snapshot: ignore TACK change that accompanied
+                                       the TIP assertion (ORB write sets both bits) */
         end
 
         /* ---------------------------------------------------------- */
@@ -411,7 +413,12 @@ always @(posedge clk or negedge rst_n) begin : via_bus
             /* Register select: addr[12:9] picks the VIA register */
             case (addr[12:9])
                 4'h0: begin   /* ORB / ORBnh (0x0000, 0x1E00) */
-                    if (re) rdata <= {24'h0, portb_read};
+                    if (re) begin
+                        $display("DBG ORB_READ: orb=%02x ddrb=%02x treq_n=%b treq_all_sent=%b treq_out=%b portb=%02x cs=%0d resp_ptr=%0d resp_len=%0d tack=%b tack_prev=%b",
+                                 orb, ddrb, cuda_treq_n, treq_all_sent, treq_out, portb_read,
+                                 cuda_state, resp_ptr, resp_len, tack, tack_prev);
+                        rdata <= {24'h0, portb_read};
+                    end
                     if (we) begin
                         orb <= wdata[7:0];
                     end
@@ -466,12 +473,13 @@ always @(posedge clk or negedge rst_n) begin : via_bus
                     end
                 end
                 4'hA: begin   /* SR - Shift Register */
-                    if (re) rdata <= {24'h0, sr};
+                    if (re) begin
+                        rdata  <= {24'h0, sr};
+                        ifr[2] <= 1'b0;  /* 6522: reading SR clears SR interrupt */
+                    end
                     if (we) begin
                         sr    <= wdata[7:0];
-                        /* Writing SR triggers a byte transfer to Cuda */
-                        ifr[2] <= 1'b0;  /* clear SR flag first */
-                        /* next tack edge will latch this into cmd_buf */
+                        ifr[2] <= 1'b0;  /* writing SR also clears SR flag */
                     end
                 end
                 4'hB: begin   /* ACR */
