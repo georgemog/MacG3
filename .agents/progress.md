@@ -16,3 +16,9 @@ Key decisions:
 Committed as `sw/g3cpu/patches/jit/0105-MacG3-alu-shifts.patch` (commit 2b81a48).
 Pushed branch `claude/determined-nash-fcbde8` to origin (DNS was broken via
 router; resolved through Tailscale DNS 100.100.100.100 on retry).
+
+## 2026-11-14 — Status review
+
+Wrote `docs/STATUS_2026-11-14.md`. Key findings: JIT 0100–0109 never built with
+`--enable-cpu=jitc_armv7` (all 11/11 claims were generic interpreter); Phase 1b, Phase 2,
+Rage Pro model all unmerged; Beige ROM present locally so Phase 2 sim run is unblocked.
