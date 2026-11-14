@@ -103,3 +103,11 @@ fails with 58 pre-existing errors — JIT has never compiled. Not merged here, n
 Correction: GNU patch on the build box reports offsets in phase0/0004, jit/0106, 0107 and fuzz 1 in jit/0100
 (macOS BSD patch reported none). Series still applies; HANDOFF's "no fuzz/offset" is too strong. Handoff note:
 side-session-notes/local_903e9206-…/HANDOFF_merge_phase1b.md.
+
+## 2026-11-14 — Landed on main
+
+Pushed this branch and fast-forwarded `origin/main` to 2b2e079 (Phase 1b, jit/0110, status, test plan,
+handoff). Push from the app worked this time. Main checkout's uncommitted log/baseline edits committed as
+86b0b9d on local `main`, rebased on origin/main (progress.md union-merged); local main 1 ahead, not pushed.
+Not committed: `sw/ROM/` (never), `.codegraph/` (consider .gitignore). Repo has a local branch named
+`origin` — use `refs/remotes/origin/main` in commands. Phase 2 worktree has uncommitted `rtl/cuda_via.v`.
