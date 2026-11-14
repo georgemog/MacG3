@@ -1,155 +1,171 @@
 #!/usr/bin/env python3
 """
-nvram_gen.py -- Generate a Beige G3 NVRAM image with Open Firmware variables.
+nvram_gen.py -- build or edit the Open Firmware block of a Beige G3 NVRAM image.
 
-NVRAM partition format (Apple / PearPC):
-  Byte  0: partition magic
-             0x70 = OF "common" (environment variables)
-             0x7F = free
-  Byte  1: checksum (1's-complement sum of all 16 header bytes, with this
-             field = 0 during computation)
-  Bytes 2-3: length / 16  (big-endian, so total_bytes = value * 16)
-  Bytes 4-15: partition name (12 bytes, NUL-padded)
+The Beige G3 (Gossamer, Old World) has an 8 KB NVRAM on Heathrow, mapped one
+byte per 16 bus bytes at Heathrow +0x60000 (rtl/nvram.v, index = addr[16:4]).
+Its layout (Old World, OF 2.x):
 
-Data after each header: partition contents.
-  "common" data: NUL-terminated "name=value" pairs, end-of-list = empty string (\x00).
-  "free"   data: all zeros (or don't-care).
+  0x0000-0x12FF  Mac OS / name registry areas (zero = unused)
+  0x1300-0x13FF  XPRAM copy (Mac OS)
+  0x1800-0x1FFF  Open Firmware configuration block (this tool)
 
-The 8KB chip is mapped in NVRAM bus space as one byte per 16 bus bytes, so
-the flat 8192-byte file maps directly to the RTL nvram.v model (index = addr[16:4]).
+OF block (offsets relative to 0x1800, all big-endian):
+  +0x00 u16  signature 0x1275
+  +0x02 u8   version 5
+  +0x03 u8   pages (8 x 256 bytes)
+  +0x04 u16  checksum: the 16-bit one's-complement sum of all words of the
+             block, including this field, is 0xFFFF
+  +0x06 u16  here: NVRAM offset of the first free byte after the fixed part
+  +0x08 u16  top:  NVRAM offset of the lowest string (heap grows down
+             from 0x2000)
+  +0x0C u32  flags, bit 31 down: little-endian? real-mode? auto-boot?
+             diag-switch? fcode-debug? oem-banner? oem-logo? use-nvramrc?
+  +0x10 u32 x 9  integers: real-base real-size virt-base virt-size load-base
+             pci-probe-list screen-#columns screen-#rows selftest-#megs
+  +0x34 (u16 offset, u16 length) x 10  strings: boot-device boot-file
+             diag-device diag-file input-device output-device oem-banner
+             oem-logo nvramrc boot-command (offset = absolute NVRAM offset)
 
 Usage:
-  # Create auto-boot?=false image:
-  python3 nvram_gen.py --var 'auto-boot?=false' -o nvram_ab_false.bin
-
-  # Create multiple variables:
-  python3 nvram_gen.py --var 'auto-boot?=false' --var 'diag-switch?=true' -o out.bin
-
-  # List variables in an existing image:
-  python3 nvram_gen.py --list existing.bin
+  # Fresh image, defaults + overrides (console on the ESCC):
+  nvram_gen.py -o nvram_ab_false.bin --var 'auto-boot?=false' \
+      --var input-device=ttya --var output-device=ttya
+  # Edit an existing image (e.g. one the ROM wrote back), keep the rest:
+  nvram_gen.py -i saved.bin -o out.bin --var 'auto-boot?=false'
+  # Print the variables of an image:
+  nvram_gen.py --list image.bin
 """
 
 import argparse
 import struct
 import sys
 
-NVRAM_SIZE      = 8192
-HDR_SIZE        = 16
-MAGIC_COMMON    = 0x70
-MAGIC_FREE      = 0x7F
-COMMON_BLOCKS   = 32          # 32 × 16 = 512 bytes for the common partition
-COMMON_NAME     = b'common\x00\x00\x00\x00\x00\x00'   # 12 bytes
+NVRAM_SIZE = 8192
+OF_BASE = 0x1800
+OF_SIZE = 0x800
+
+FLAGS = ["little-endian?", "real-mode?", "auto-boot?", "diag-switch?",
+         "fcode-debug?", "oem-banner?", "oem-logo?", "use-nvramrc?"]
+INTS = ["real-base", "real-size", "virt-base", "virt-size", "load-base",
+        "pci-probe-list", "screen-#columns", "screen-#rows", "selftest-#megs"]
+STRS = ["boot-device", "boot-file", "diag-device", "diag-file", "input-device",
+        "output-device", "oem-banner", "oem-logo", "nvramrc", "boot-command"]
+INT_OFF = 0x10
+STR_OFF = INT_OFF + 4 * len(INTS)          # 0x34
+FIXED_END = STR_OFF + 4 * len(STRS)        # 0x5C
+
+DEFAULTS = {
+    "little-endian?": "false", "real-mode?": "false", "auto-boot?": "true",
+    "diag-switch?": "false", "fcode-debug?": "false", "oem-banner?": "false",
+    "oem-logo?": "false", "use-nvramrc?": "false",
+    "real-base": "-1", "real-size": "-1", "virt-base": "-1", "virt-size": "-1",
+    "load-base": "0x4000", "pci-probe-list": "-1", "screen-#columns": "100",
+    "screen-#rows": "40", "selftest-#megs": "0",
+    "boot-device": "/AAPL,ROM", "boot-file": "", "diag-device": "fd:diags",
+    "diag-file": "", "input-device": "keyboard", "output-device": "screen",
+    "oem-banner": "", "oem-logo": "", "nvramrc": "", "boot-command": "boot",
+}
 
 
-def checksum(buf):
-    """1's-complement 8-bit sum of 16 header bytes (checksum field = 0 during computation)."""
-    y = 0
-    for b in buf[:HDR_SIZE]:
-        x = (y + b) & 0xFF
-        if x < y:
-            x = (x + 1) & 0xFF
-        y = x
-    return y
+def checksum(block):
+    acc = 0
+    for i in range(0, len(block), 2):
+        acc += (block[i] << 8) | block[i + 1]
+    while acc >> 16:
+        acc = (acc & 0xFFFF) + (acc >> 16)
+    return acc
 
 
-def make_header(magic, name12, length_div_16):
-    hdr = bytearray(HDR_SIZE)
-    hdr[0] = magic
-    hdr[1] = 0                          # checksum placeholder
-    struct.pack_into('>H', hdr, 2, length_div_16)
-    hdr[4:16] = name12
-    hdr[1] = checksum(hdr)
-    return bytes(hdr)
+def parse(image):
+    """Return {name: value} from an image's OF block, or None if invalid."""
+    b = image[OF_BASE:OF_BASE + OF_SIZE]
+    sig, ver, pages = struct.unpack_from(">HBB", b, 0)
+    if sig != 0x1275 or ver != 5 or pages != OF_SIZE // 256:
+        return None
+    ok = checksum(b) == 0xFFFF
+    flags = struct.unpack_from(">I", b, 0x0C)[0]
+    v = {}
+    for i, n in enumerate(FLAGS):
+        v[n] = "true" if flags & (0x80000000 >> i) else "false"
+    for i, n in enumerate(INTS):
+        x = struct.unpack_from(">I", b, INT_OFF + 4 * i)[0]
+        v[n] = "-1" if x == 0xFFFFFFFF else hex(x)
+    for i, n in enumerate(STRS):
+        off, ln = struct.unpack_from(">HH", b, STR_OFF + 4 * i)
+        s = image[off:off + ln] if ln and OF_BASE <= off < NVRAM_SIZE else b""
+        v[n] = s.decode("latin-1").replace("\r", "\n")
+    v["(checksum)"] = "ok" if ok else "BAD"
+    return v
 
 
-def make_common(variables):
-    """
-    Build the "common" partition (512 bytes = 32 blocks).
-    variables: list of "name=value" strings (no NUL needed; we add them).
-    """
-    data = bytearray(COMMON_BLOCKS * HDR_SIZE - HDR_SIZE)  # 512 - 16 = 496 bytes of data
-    offset = 0
-    for var in variables:
-        encoded = var.encode('ascii') + b'\x00'
-        if offset + len(encoded) > len(data) - 1:
-            raise ValueError(f'Variables too large for common partition ({offset + len(encoded)} > {len(data) - 1})')
-        data[offset:offset + len(encoded)] = encoded
-        offset += len(encoded)
-    data[offset] = 0  # end-of-list NUL
-    hdr = make_header(MAGIC_COMMON, COMMON_NAME, COMMON_BLOCKS)
-    return hdr + bytes(data)
-
-
-def make_free(size):
-    """Build a "free" partition of exactly `size` bytes (must be a multiple of 16)."""
-    assert size % HDR_SIZE == 0
-    free_name = b'wwwwwwwwwwww'
-    hdr = make_header(MAGIC_FREE, free_name, size // HDR_SIZE)
-    return hdr + bytes(size - HDR_SIZE)
-
-
-def generate(variables):
-    """Return an 8192-byte NVRAM image with the given OF variables."""
-    common_size = COMMON_BLOCKS * HDR_SIZE   # 512
-    free_size   = NVRAM_SIZE - common_size   # 7680
-    image = make_common(variables) + make_free(free_size)
-    assert len(image) == NVRAM_SIZE
+def build(image, values):
+    """Rewrite the OF block of image (bytearray) from values (all names)."""
+    blk = bytearray(OF_SIZE)
+    flags = 0
+    for i, n in enumerate(FLAGS):
+        if values[n] == "true":
+            flags |= 0x80000000 >> i
+    struct.pack_into(">HBBHHHI", blk, 0, 0x1275, 5, OF_SIZE // 256, 0, 0, 0, flags)
+    for i, n in enumerate(INTS):
+        x = int(values[n], 0) & 0xFFFFFFFF
+        struct.pack_into(">I", blk, INT_OFF + 4 * i, x)
+    top = OF_BASE + OF_SIZE
+    for i, n in enumerate(STRS):
+        s = values[n].replace("\n", "\r").encode("latin-1")
+        if s:
+            top -= len(s)
+            if top < OF_BASE + FIXED_END:
+                sys.exit("strings do not fit in the OF block")
+            blk[top - OF_BASE:top - OF_BASE + len(s)] = s
+            struct.pack_into(">HH", blk, STR_OFF + 4 * i, top, len(s))
+        else:
+            struct.pack_into(">HH", blk, STR_OFF + 4 * i, top, 0)
+    struct.pack_into(">HH", blk, 6, OF_BASE + FIXED_END, top)
+    struct.pack_into(">H", blk, 4, (~checksum(blk)) & 0xFFFF)
+    assert checksum(blk) == 0xFFFF
+    image[OF_BASE:OF_BASE + OF_SIZE] = blk
     return image
 
 
-def list_vars(path):
-    with open(path, 'rb') as f:
-        data = f.read()
-    offset = 0
-    while offset < len(data):
-        if offset + HDR_SIZE > len(data):
-            break
-        hdr = data[offset:offset + HDR_SIZE]
-        magic = hdr[0]
-        length_div_16 = struct.unpack_from('>H', hdr, 2)[0]
-        name = hdr[4:16].rstrip(b'\x00').decode('ascii', errors='replace')
-        length = length_div_16 * HDR_SIZE
-        print(f'  Partition @{offset:#06x}: magic={magic:#04x} ({("common" if magic==MAGIC_COMMON else "free" if magic==MAGIC_FREE else "?")}) '
-              f'size={length:#06x} name="{name}"')
-        if magic == MAGIC_COMMON:
-            pos = offset + HDR_SIZE
-            end = offset + length
-            while pos < end:
-                nul = data.find(b'\x00', pos, end)
-                if nul == pos:
-                    break  # end-of-list
-                if nul < 0:
-                    break
-                s = data[pos:nul].decode('ascii', errors='replace')
-                print(f'    {s}')
-                pos = nul + 1
-        offset += max(length, HDR_SIZE)  # guard against zero-length
-
-
 def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--var', metavar='NAME=VALUE', action='append', default=[],
-                   help='OF variable to store (can be repeated)')
-    p.add_argument('-o', '--output', metavar='FILE', default='nvram.bin',
-                   help='Output file (default: nvram.bin)')
-    p.add_argument('--list', metavar='FILE', help='List variables in an existing NVRAM image')
-    args = p.parse_args()
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--var", metavar="NAME=VALUE", action="append", default=[])
+    p.add_argument("-i", "--input", metavar="FILE", help="start from this image")
+    p.add_argument("-o", "--output", metavar="FILE")
+    p.add_argument("--list", metavar="FILE", help="print the OF variables of an image")
+    a = p.parse_args()
 
-    if args.list:
-        list_vars(args.list)
-        return
+    if a.list:
+        v = parse(open(a.list, "rb").read())
+        if v is None:
+            print("no valid Old World OF block at 0x1800")
+            return 1
+        for n in FLAGS + INTS + STRS + ["(checksum)"]:
+            print("%-16s %s" % (n, v[n]))
+        return 0
 
-    if not args.var:
-        p.error('Supply at least one --var NAME=VALUE (or --list FILE)')
+    if not a.output:
+        p.error("-o FILE required")
+    image = bytearray(open(a.input, "rb").read()) if a.input else bytearray(NVRAM_SIZE)
+    if len(image) != NVRAM_SIZE:
+        sys.exit("image must be %d bytes" % NVRAM_SIZE)
+    values = dict(DEFAULTS)
+    if a.input:
+        old = parse(image)
+        if old:
+            values.update({k: old[k] for k in DEFAULTS})
+    for kv in a.var:
+        k, _, val = kv.partition("=")
+        if k not in DEFAULTS:
+            sys.exit("unknown variable %s (have: %s)" % (k, ", ".join(DEFAULTS)))
+        values[k] = val
+    build(image, values)
+    open(a.output, "wb").write(image)
+    print("wrote %s" % a.output)
+    return 0
 
-    image = generate(args.var)
-    with open(args.output, 'wb') as f:
-        f.write(image)
-    print(f'Wrote {len(image)} bytes to {args.output}')
-    print('Variables:')
-    for v in args.var:
-        print(f'  {v}')
 
-
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    sys.exit(main())

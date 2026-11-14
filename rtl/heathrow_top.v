@@ -6,19 +6,20 @@
  * parameter from macg3_top (it reflects what Grackle programmed).
  *
  * Sub-block memory map (offsets from heathrow BAR):
- *   +0x00000..+0x07FFF  PIC, feature control, misc system registers
- *     +0x000  Device registers (Media Bay, etc.)
- *     +0x020..+0x03F  PIC group 1 (IntEvents1/Mask1/Clear1/Levels1)
- *     +0x030..+0x03F  PIC group 2 (IntEvents2/Mask2/Clear2/Levels2)
- *     +0x038  Feature Control Register (FCR)
- *   +0x08000..+0x0FFFF  DBDMA (8 channels × 0x200)
- *   +0x10000..+0x12FFF  (reserved / VIA-related aux)
- *   +0x13000..+0x13FFF  ESCC Z85C30 serial
+ *   +0x00000..+0x000FF  system registers
+ *     +0x010..+0x02F  PIC (heathrow_pic)
+ *     +0x034  ID, +0x038 Feature Control, +0x03C Aux Control
+ *   +0x08000..+0x0FFFF  DBDMA (channels x 0x100)
+ *   +0x10000..+0x10FFF  MESH SCSI (stub)
+ *   +0x11000..+0x11FFF  BMac Ethernet (not modelled: ack, reads 0)
+ *   +0x12000..+0x12FFF  ESCC legacy addressing (not modelled: ack, reads 0)
+ *   +0x13000..+0x13FFF  ESCC Z85C30, MacRISC addressing
  *   +0x14000..+0x14FFF  AWACS sound codec interface
  *   +0x15000..+0x15FFF  SWIM3 floppy (stub)
- *   +0x16000..+0x16FFF  Cuda / 6522 VIA
- *   +0x18000..+0x1BFFF  MESH SCSI (stub)
+ *   +0x16000..+0x17FFF  Cuda / 6522 VIA
+ *   +0x20000..+0x21FFF  ATA 0/1 (not modelled: ack, reads 0)
  *   +0x60000..+0x7FFFF  NVRAM (8 KB, byte-mapped every 16 bytes)
+ *   anything else in the window: ack, reads 0 (no bus timeouts)
  *
  * Feature Control Register (+0x38):
  *   Various device enable bits; Phase 2 just stores the value.
@@ -45,7 +46,16 @@ module heathrow_top (
 
     /* ESCC channel A TX (console output in sim) */
     output wire [7:0]  escc_tx_char,
-    output wire        escc_tx_valid
+    output wire        escc_tx_valid,
+    input  wire [7:0]  escc_rx_char,
+    input  wire        escc_rx_valid,
+    output wire        escc_rx_ready,
+
+    /* Cuda PRAM/RTC backdoor (HPS / sim save-restore) */
+    input  wire [8:0]  bd_addr,
+    input  wire        bd_we,
+    input  wire [7:0]  bd_wdata,
+    output wire [7:0]  bd_rdata
 );
 
 /* Offset within heathrow window */
@@ -58,12 +68,23 @@ wire cs_escc  = (h_off[23:12] == 12'h013);         /* +0x13000..+0x13FFF */
 wire cs_awacs = (h_off[23:12] == 12'h014);         /* +0x14000..+0x14FFF */
 wire cs_swim3 = (h_off[23:12] == 12'h015);         /* +0x15000..+0x15FFF */
 wire cs_via   = (h_off[23:13] == 11'h00B);          /* +0x16000..+0x17FFF (VIA regs span 8 KB) */
-wire cs_mesh  = (h_off[23:14] == 10'h006);         /* +0x18000..+0x1BFFF */
+wire cs_mesh  = (h_off[23:12] == 12'h010);         /* +0x10000..+0x10FFF */
 wire cs_nvram = (h_off[23:17] == 7'h03);            /* +0x60000..+0x7FFFF */
+wire cs_known = cs_pic || cs_dbdma || cs_escc || cs_awacs || cs_swim3 ||
+                cs_via || cs_mesh || cs_nvram;
 
-/* Feature Control Register (+0x038) */
-reg [31:0] fcr;
-wire cs_fcr = cs_pic && (h_off[7:0] == 8'h38);
+/* Misc system registers handled here (little-endian on the chip; kept
+   as raw bus values, byte-swapped where the value is defined):
+   +0x34 ID (cpu/media-bay/monitor/flat-panel IDs, read-only)
+   +0x38 Feature Control, +0x3C Aux Control (stored) */
+reg [31:0] fcr, aux_ctrl;
+wire cs_id  = cs_pic && (h_off[7:2] == 6'h0D);
+wire cs_fcr = cs_pic && (h_off[7:2] == 6'h0E);
+wire cs_aux = cs_pic && (h_off[7:2] == 6'h0F);
+wire cs_sys = cs_id || cs_fcr || cs_aux;
+/* ID: cpu_id 0xF0 (CPUID0-3 pulled up), media bay 0x70, monitor 0x10,
+   flat panel 0x70; LE register 0x701070F0 -> PPC-order bytes F0 70 10 70 */
+localparam [31:0] HEATHROW_ID_BE = 32'hF0701070;
 
 /* PIC sub-block */
 wire [31:0] pic_rdata;
@@ -77,10 +98,10 @@ heathrow_pic u_pic (
     .addr   (h_off[23:0]),
     .wdata  (wdata),
     .rdata  (pic_rdata),
-    .we     (we && cs_pic && !cs_fcr),
-    .re     (re && cs_pic && !cs_fcr),
+    .we     (we && cs_pic && !cs_sys),
+    .re     (re && cs_pic && !cs_sys),
     .ack    (pic_ack),
-    .src1   (32'h0),   /* Phase 2: no hardware IRQ sources */
+    .src1   ({13'h0, via_irq, 18'h0}),   /* 18 = VIA/Cuda */
     .src2   (32'h0),
     .irq_out(irq_pic)
 );
@@ -117,7 +138,10 @@ escc u_escc (
     .ack      (escc_ack),
     .tx_char  (escc_tx_char_w),
     .tx_valid (escc_tx_valid_w),
-    .tx_ready (1'b1)
+    .tx_ready (1'b1),
+    .rx_char  (escc_rx_char),
+    .rx_valid (escc_rx_valid),
+    .rx_ready (escc_rx_ready)
 );
 
 /* AWACS sub-block */
@@ -163,7 +187,11 @@ cuda_via u_via (
     .we     (we && cs_via),
     .re     (re && cs_via),
     .ack    (via_ack),
-    .irq_via(via_irq)
+    .irq_via(via_irq),
+    .bd_addr (bd_addr),
+    .bd_we   (bd_we),
+    .bd_wdata(bd_wdata),
+    .bd_rdata(bd_rdata)
 );
 
 /* MESH stub */
@@ -202,7 +230,8 @@ assign irq_out = irq_pic;
 /* FCR access and read-data/ack mux */
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-        fcr   <= 32'h3AFF3E03;  /* typical reset default from ROM trace */
+        fcr      <= 32'h0;
+        aux_ctrl <= 32'h0;
         rdata <= 32'h0;
         ack   <= 1'b0;
         err   <= 1'b0;
@@ -210,15 +239,18 @@ always @(posedge clk or negedge rst_n) begin
         ack <= 1'b0;
         err <= 1'b0;
 
-        if (cs_fcr && (we || re)) begin
+        if (cs_sys && (we || re)) begin
             ack <= 1'b1;
-            if (re) rdata <= fcr;
-            if (we) fcr   <= wdata;
-        end else if (we || re) begin
-            /* Only propagate sub-block acks when this heathrow is actively
-               selected.  Without this guard, via_ack from tick N persists
-               into the bus-idle tick N+1 and injects stale rdata into the
-               next transaction. */
+            if (re) rdata <= cs_id ? HEATHROW_ID_BE : cs_fcr ? fcr : aux_ctrl;
+            if (we && cs_fcr) fcr      <= wdata;
+            if (we && cs_aux) aux_ctrl <= wdata;
+        end else if (!cs_known && (we || re)) begin
+            /* unmodelled cell: complete the access, read 0 */
+            ack   <= 1'b1;
+            rdata <= 32'h0;
+        end else begin
+            /* we/re are one-clock strobes (macg3_top), so a sub-block ack
+               is a one-clock pulse belonging to the current access. */
             if      (pic_ack)   begin ack <= 1'b1; rdata <= pic_rdata;   end
             else if (dbdma_ack) begin ack <= 1'b1; rdata <= dbdma_rdata; end
             else if (escc_ack)  begin ack <= 1'b1; rdata <= escc_rdata;  end

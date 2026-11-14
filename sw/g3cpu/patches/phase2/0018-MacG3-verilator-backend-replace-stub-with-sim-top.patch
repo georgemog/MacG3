@@ -1,25 +1,119 @@
 From 0000000000000000000000000000000000000018 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
-Date: Thu, 12 Nov 2026 00:00:00 +0000
-Subject: [PATCH 0018] MacG3: verilator backend -- replace stub with sim_top
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0018] MacG3: verilator backend -- real backend over sim_top
+ under MACG3_VERILATOR
 
-Replace the Phase 2 stub in bus_verilator.cc with real calls to the
-Verilated macg3_top model via sim_top.h (built by sim/Makefile in the
-MacG3 repo).
+Applies after phase1b (0012-0017).
 
-sim_top_read/write step the Verilated model synchronously; sim_top_poll_irq
-advances the model by POLL_CLOCKS bus clocks and returns the IRQ state.
-NVRAM load/save is wired to the "bus_nvram_file" config key.
+With -DMACG3_VERILATOR (sw/g3cpu/build_x86.sh) bus_verilator.cc calls
+the Verilated macg3_top model through sim/sim_top.h: MMIO read/write
+step the model synchronously, write_burst is split into PPC-order word
+writes, and poll_irq advances the model by 4 bus clocks per guest
+timebase tick (66.8 / 16.7 MHz on the Beige) and mirrors the IRQ line
+into irq_word. In that build only, the generic CPU core calls
+gBus->poll_irq() in its every-64-instructions block, so VIA/Cuda timers
+run with guest time instead of only on MMIO accesses.
+
+New config keys (registered by the backend's init_config):
+bus_nvram_file, an 8 KB Heathrow NVRAM image, and bus_pram_file, a
+260-byte Cuda PRAM + RTC image (loaded through the Cuda backdoor port
+if present); both are written back at exit.
+
+bus_platform_linux.cc: guard the g3mem / sched_setaffinity parts with
+__linux__ so the co-sim also builds on macOS (Verilator runs there).
+
+Without MACG3_VERILATOR (armhf, native test ELFs, bare metal) the
+backend stays the loud stub and nothing else changes.
 
 Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/io/bus/bus_verilator.cc | 89 +++++++++++++++++++++++++++++++-----------
- 1 file changed, 55 insertions(+), 34 deletions(-)
+ src/cpu/cpu_generic/ppc_cpu.cc   |   5 ++
+ src/io/bus/bus_platform_linux.cc |  14 ++++
+ src/io/bus/bus_verilator.cc      | 154 +++++++++++++++++++++++++++++++++------
+ 3 files changed, 149 insertions(+), 24 deletions(-)
 
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index a1663d2..c2a9ec0 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -174,6 +174,11 @@ void ppc_cpu_run()
+                 gCPU.exception_pending = true;
+                 gCPU.dec_exception = true;
+             }
++#ifdef MACG3_VERILATOR
++            /* Verilator co-sim: step the FPGA model with guest time and
++               refresh its IRQ mirror (Phase 2 sim build only) */
++            gBus->poll_irq();
++#endif
+             if (__builtin_expect(*gBusIrqWord != gBusIrqSeen, 0)) {
+                 gBusIrqSeen = *gBusIrqWord;
+                 if (gBusIrqSeen) {
+diff --git a/src/io/bus/bus_platform_linux.cc b/src/io/bus/bus_platform_linux.cc
+index 4bfbd76..6ad024c 100644
+--- a/src/io/bus/bus_platform_linux.cc
++++ b/src/io/bus/bus_platform_linux.cc
+@@ -22,12 +22,16 @@
+ #include <unistd.h>
+ #include <sys/mman.h>
+ #include <sys/ioctl.h>
++#ifdef __linux__
+ #include <sched.h>
++#endif
+ #include <time.h>
+ 
+ #include "system/types.h"
+ #include "bus.h"
++#ifdef __linux__
+ #include "g3mem_uapi.h"
++#endif
+ 
+ /*
+  *	Guest RAM providers
+@@ -52,6 +56,10 @@ static byte *ram_from_devmem(unsigned long base, uint32 size, bool sync)
+ 
+ static byte *ram_from_g3mem(uint32 size, uint64 &ram_pa)
+ {
++#ifndef __linux__
++	fprintf(stderr, "[MacG3] bus_ram=g3mem needs Linux\n");
++	return NULL;
++#else
+ 	int fd = open(G3MEM_DEVICE, O_RDWR);
+ 	if (fd < 0) {
+ 		fprintf(stderr, "[MacG3] open %s: %s (is g3mem.ko loaded?)\n", G3MEM_DEVICE, strerror(errno));
+@@ -80,6 +88,7 @@ static byte *ram_from_g3mem(uint32 size, uint64 &ram_pa)
+ 		size >> 20, info.flags & G3MEM_FLAG_CMA ? "CMA" : "reserved DDR, cacheable",
+ 		(unsigned long long)info.phys, p);
+ 	return (byte *)p;
++#endif
+ }
+ 
+ byte *bus_ram_alloc(const char *source, uint32 size, uint64 &ram_pa)
+@@ -119,6 +128,10 @@ byte *bus_ram_alloc(const char *source, uint32 size, uint64 &ram_pa)
+ void bus_platform_place(int cpu)
+ {
+ 	if (cpu < 0) return;
++#ifndef __linux__
++	/* host build of the co-sim (macOS): no affinity API, nothing to pin */
++	return;
++#else
+ 	cpu_set_t set;
+ 	CPU_ZERO(&set);
+ 	CPU_SET(cpu, &set);
+@@ -127,6 +140,7 @@ void bus_platform_place(int cpu)
+ 		return;
+ 	}
+ 	fprintf(stderr, "[MacG3] g3cpu pinned to host CPU%d\n", cpu);
++#endif
+ }
+ 
+ 
+diff --git a/src/io/bus/bus_verilator.cc b/src/io/bus/bus_verilator.cc
+index c4e5053..59d88a0 100644
 --- a/src/io/bus/bus_verilator.cc
 +++ b/src/io/bus/bus_verilator.cc
-@@ -1,79 +1,102 @@
+@@ -1,30 +1,27 @@
  /*
   *	PearPC / MacG3
 - *	bus_verilator.cc - BusBackend over a Verilated FPGA top (STUB).
@@ -45,117 +139,155 @@ Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
 - *	    into ram (irq_word points there).
 - *	  - ROM: rom_file loaded into host memory (bus_rom_load_file); the
 - *	    model's Grackle ROM decode reads the same buffer.
-+ *	The Verilated model of the FPGA top (macg3_top) is linked into this
-+ *	process via sim_top.cpp / sim_top.h (in sim/ of the MacG3 repo).
-+ *	No threads: the model is stepped synchronously from read()/write()/
-+ *	poll_irq().
++ *	Built with -DMACG3_VERILATOR (sw/g3cpu/build_x86.sh in the MacG3
++ *	repo), the Verilated model of the FPGA top (rtl/macg3_top.v, wrapped
++ *	by sim/sim_top.cpp) is linked into this process. No threads: the
++ *	model is stepped synchronously from read()/write() and from
++ *	poll_irq(), which the CPU core calls every 64 instructions in this
++ *	build only; poll_irq() advances the model by the bus clocks that
++ *	match the guest timebase delta (bus clock = 4 x TB, as on the Beige)
++ *	and mirrors the IRQ line into irq_word. Runs are deterministic.
   *
 - *	Until then every access fails loudly, so nothing silently runs
 - *	against a missing model.
-+ *	Build: sim/Makefile runs verilator on rtl/macg3_top.v, compiles the
-+ *	Verilated sources, and produces sim/obj_dir/Vmacg3_top__ALL.a plus
-+ *	headers.  Link flags are passed via VERILATOR_LDADD / VERILATOR_CPPFLAGS
-+ *	in the g3cpu build (see sw/g3cpu/build_x86.sh).
-  *
-+ *	NVRAM: if bus_nvram_file is set in the config the NVRAM is loaded at
-+ *	init and saved at done.  Generate nvram_ab_false.bin to boot with
-+ *	auto-boot?=false.
++ *	ROM and guest RAM stay host memory (rom_file / bus_ram), accessed
++ *	directly by the CPU core; only MMIO goes to the model.
 + *
++ *	NVRAM: bus_nvram_file = <8 KB image> is loaded into the model at
++ *	init and written back at exit (so pass a scratch copy).
++ *	PRAM/RTC: bus_pram_file = <260-byte image> (256 bytes Cuda PRAM +
++ *	4-byte RTC) is loaded through the Cuda backdoor port if it exists
++ *	and written back at exit.
++ *
++ *	Without MACG3_VERILATOR (every other build: armhf, native test
++ *	ELFs, bare metal) this backend stays a stub that fails loudly.
+  *
   *	This program is free software; you can redistribute it and/or modify
   *	it under the terms of the GNU General Public License version 2 as
-  *	published by the Free Software Foundation.
-  */
- 
- #include <cstdio>
-+#include <cstdlib>
-+#include <cstring>
- #include "system/types.h"
-+#include "configparser.h"
- #include "bus.h"
-+#include "sim_top.h"
+@@ -37,6 +34,111 @@
  
  static volatile uint32 gVerilatorIrq = 0;
  
- static int verilator_read(uint32 pa, uint64 &data, int size)
- {
--	fprintf(stderr, "[MacG3] verilator backend: read%d %08x: not implemented (Phase 2)\n", size, pa);
--	data = 0;
--	return BUS_FATAL;
++#ifdef MACG3_VERILATOR
++
++#include <cstring>
++#include "configparser.h"
++uint64 ppc_tb_read();	/* cpu_generic/ppc_cpu.h */
++#include "sim_top.h"
++
++static uint64 gVerilatorLastTB;
++static String gVerilatorNvramFile;
++static String gVerilatorPramFile;
++
++static void verilator_init_config()
++{
++	gConfig->acceptConfigEntryStringDef("bus_nvram_file", "");
++	gConfig->acceptConfigEntryStringDef("bus_pram_file", "");
++}
++
++static int verilator_read(uint32 pa, uint64 &data, int size)
++{
 +	uint64_t v = 0;
 +	int rc = sim_top_read(pa, &v, size);
 +	data = (uint64)v;
 +	return rc;
- }
- 
- static int verilator_write(uint32 pa, uint64 data, int size)
- {
--	fprintf(stderr, "[MacG3] verilator backend: write%d %08x: not implemented (Phase 2)\n", size, pa);
--	return BUS_FATAL;
++}
++
++static int verilator_write(uint32 pa, uint64 data, int size)
++{
 +	return sim_top_write(pa, (uint64_t)data, size);
- }
- 
- static int verilator_write_burst(uint32 pa, const byte *src, uint32 len)
- {
--	return verilator_write(pa, 0, 4);
-+	/* Serialise as word writes (model handles alignment) */
-+	uint32 off;
-+	for (off = 0; off < len; off += 4) {
-+		uint32 wlen = (len - off >= 4) ? 4 : (len - off);
-+		uint32 wdata = 0;
-+		memcpy(&wdata, src + off, wlen);
-+		verilator_write(pa + off, wdata, wlen);
++}
++
++static int verilator_write_burst(uint32 pa, const byte *src, uint32 len)
++{
++	/* src is guest memory (big-endian): assemble PPC-significance words */
++	for (uint32 off = 0; off < len; off += 4) {
++		uint32 n = len - off >= 4 ? 4 : len - off;
++		uint64 w = 0;
++		for (uint32 i = 0; i < n; i++) w = (w << 8) | src[off + i];
++		int rc = verilator_write(pa + off, w, n == 3 ? 4 : n);
++		if (rc != BUS_OK) return rc;
 +	}
 +	return BUS_OK;
- }
- 
- static uint32 verilator_poll_irq()
- {
--	return gVerilatorIrq;
-+	uint32 irq = sim_top_poll_irq();
-+	gVerilatorIrq = irq;
-+	return irq;
- }
- 
- static byte *verilator_alloc_ram(uint32 size, uint64 &ram_pa)
- {
--	fprintf(stderr, "[MacG3] verilator backend is a stub (Phase 2)\n");
--	return NULL;
++}
++
++static uint32 verilator_poll_irq()
++{
++	uint64 tb = ppc_tb_read();
++	uint64 d = tb - gVerilatorLastTB;
++	gVerilatorLastTB = tb;
++	/* bus clock = 4 x timebase on the Beige (66.8 / 16.7 MHz) */
++	uint32 clocks = d > 4096 ? 16384 : (uint32)d * 4;
++	gVerilatorIrq = sim_top_poll_irq(clocks);
++	return gVerilatorIrq;
++}
++
++static byte *verilator_alloc_ram(uint32 size, uint64 &ram_pa)
++{
 +	String s;
 +	gConfig->getConfigString("bus_ram", s);
 +	return bus_ram_alloc(s.contentChar(), size, ram_pa);
- }
- 
- static bool verilator_init()
- {
--	fprintf(stderr, "[MacG3] verilator backend is a stub (Phase 2)\n");
--	return false;
++}
++
++static bool verilator_init()
++{
 +	if (sim_top_init() != 0) {
 +		fprintf(stderr, "[MacG3] sim_top_init failed\n");
 +		return false;
 +	}
 +	if (gBusRomFile[0] && !bus_rom_load_file(gBusRomFile, gBus)) return false;
 +
-+	String nvram_file;
-+	gConfig->getConfigString("bus_nvram_file", nvram_file);
-+	if (nvram_file.contentChar()[0]) {
-+		if (sim_top_nvram_load(nvram_file.contentChar()) != 0)
++	gConfig->getConfigString("bus_nvram_file", gVerilatorNvramFile);
++	if (gVerilatorNvramFile.contentChar()[0]) {
++		if (sim_top_nvram_load(gVerilatorNvramFile.contentChar()) != 0) {
 +			fprintf(stderr, "[MacG3] NVRAM load failed: %s\n",
-+				nvram_file.contentChar());
++				gVerilatorNvramFile.contentChar());
++			return false;
++		}
++		fprintf(stderr, "[MacG3] NVRAM loaded from %s\n",
++			gVerilatorNvramFile.contentChar());
 +	}
++	gConfig->getConfigString("bus_pram_file", gVerilatorPramFile);
++	if (gVerilatorPramFile.contentChar()[0]) {
++		if (sim_top_pram_load(gVerilatorPramFile.contentChar()) == 0)
++			fprintf(stderr, "[MacG3] PRAM/RTC loaded from %s\n",
++				gVerilatorPramFile.contentChar());
++		else
++			fprintf(stderr, "[MacG3] PRAM/RTC: %s missing, starting from defaults\n",
++				gVerilatorPramFile.contentChar());
++	}
++	gVerilatorLastTB = ppc_tb_read();
 +	return true;
- }
- 
- static void verilator_done()
- {
-+	String nvram_file;
-+	gConfig->getConfigString("bus_nvram_file", nvram_file);
-+	if (nvram_file.contentChar()[0])
-+		sim_top_nvram_save(nvram_file.contentChar());
++}
 +
++static void verilator_done()
++{
++	if (gVerilatorNvramFile.contentChar()[0])
++		sim_top_nvram_save(gVerilatorNvramFile.contentChar());
++	if (gVerilatorPramFile.contentChar()[0])
++		sim_top_pram_save(gVerilatorPramFile.contentChar());
 +	sim_top_done();
++}
++
++#define VERILATOR_INIT_CONFIG verilator_init_config
++
++#else /* !MACG3_VERILATOR: stub */
++
+ static int verilator_read(uint32 pa, uint64 &data, int size)
+ {
+ 	fprintf(stderr, "[MacG3] verilator backend: read%d %08x: not implemented (Phase 2)\n", size, pa);
+@@ -76,9 +178,13 @@ static void verilator_done()
+ {
  }
  
++#define VERILATOR_INIT_CONFIG NULL
++
++#endif /* MACG3_VERILATOR */
++
  BusBackend gBusVerilator = {
-
--- 
-2.39.5 (Apple Git-154)
+ 	"verilator",
+-	NULL,
++	VERILATOR_INIT_CONFIG,
+ 	verilator_init,
+ 	verilator_done,
+ 	verilator_alloc_ram,

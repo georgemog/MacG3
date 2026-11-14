@@ -1,92 +1,65 @@
 #!/usr/bin/env bash
-# build_x86.sh -- build g3cpu with the Verilator backend on macOS (x86_64 or arm64)
+# build_x86.sh -- build g3cpu (rom flavour) with the Verilator backend on the
+# host (macOS arm64/x86_64 or Linux x86_64). Phase 2 co-sim.
 #
 # Usage:
-#   ./build_x86.sh [SIM_DIR] [ROM_PATH]
+#   sw/g3cpu/build_x86.sh [BUILD_DIR]
 #
-#   SIM_DIR   path to the sim/ directory containing the already-built
-#             sim/obj_dir/ from "make" in that directory.
-#             Default: ../../sim  (relative to this script)
+#   BUILD_DIR  where the patched tree is built (default: sw/g3cpu/build-x86).
+#              The binary ends up at BUILD_DIR/ppc.
 #
-#   ROM_PATH  path to the Beige G3 ROM image (not committed; never hardcode).
-#             If supplied the build embeds the path as the default rom_file.
-#             Default: (empty; must be set at runtime via bus_rom_file= config key)
+#   PEARPC=<dir>  pristine PearPC 2e27a1f source (default: sw/g3cpu/pearpc;
+#                 in a worktree the submodule is empty, so pass a copy made
+#                 with  git -C <main>/sw/g3cpu/pearpc archive 2e27a1f | tar -x -C <dir>)
+#   SIM=<dir>     the sim/ directory (default: ../../sim from this script);
+#                 built here with "make" if needed.
 #
-# Prerequisites:
-#   1. Verilator 5.x (brew install verilator)
-#   2. sim/ built:  cd sim && make
-#   3. PearPC patches applied:
-#        cd pearpc && git am ../patches/phase0/*.patch
-#                   git am ../patches/phase1/*.patch
-#                   git am ../patches/phase2/*.patch
-#        autoreconf -fi && ./configure CC=clang CXX=clang++ \
-#          --enable-macg3-rom --disable-jit --disable-gui
+# Applies patches phase0 -> phase1 -> phase1b -> phase2 (jit/ is not applied:
+# this is a --enable-cpu=generic build), configures with
+#   --enable-cpu=generic --enable-ui=none --enable-macg3=rom
+# and CPPFLAGS=-DMACG3_VERILATOR, which turns bus_verilator.cc from a stub
+# into the real backend and makes the CPU core call gBus->poll_irq() every
+# 64 instructions. Links sim/obj_dir/libsimtop.a + libVmacg3_top.a +
+# libverilated.a.
 #
-# This script then compiles the patched PearPC interpreter against the
-# Verilated model library so "verilator" is a valid --bus_backend choice.
-
+# Run (ROM is user-supplied, never committed):
+#   cp sw/g3cpu/tools/nvram_ab_false.bin /scratch/nvram.bin   # written back at exit
+#   BUILD_DIR/ppc --bus-backend=verilator --rom-file=/path/to/rom \
+#       --bus-nvram-file=/scratch/nvram.bin --bus-trace=40000
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SIM_DIR="${1:-$SCRIPT_DIR/../../sim}"
-ROM_PATH="${2:-}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+OUT="${1:-$HERE/build-x86}"
+PEARPC="${PEARPC:-$HERE/pearpc}"
+SIM="$(cd "${SIM:-$HERE/../../sim}" && pwd)"
+OBJ="$SIM/obj_dir"
 
-SIM_DIR="$(cd "$SIM_DIR" && pwd)"
-PEARPC_DIR="$SCRIPT_DIR/pearpc"
-OBJ_DIR="$SIM_DIR/obj_dir"
-
-VERILATOR_ROOT="$(verilator --getenv VERILATOR_ROOT)"
-
-if [[ ! -f "$OBJ_DIR/libVmacg3_top.a" ]]; then
-    echo "ERROR: $OBJ_DIR/libVmacg3_top.a not found." >&2
-    echo "       Run:  cd '$SIM_DIR' && make" >&2
-    exit 1
+if [[ ! -f "$PEARPC/configure.ac" ]]; then
+	echo "ERROR: no PearPC source at $PEARPC (set PEARPC=<dir>)" >&2
+	exit 1
 fi
 
-if [[ ! -f "$PEARPC_DIR/configure" ]]; then
-    echo "ERROR: $PEARPC_DIR/configure not found." >&2
-    echo "       Apply patches and run autoreconf -fi first." >&2
-    exit 1
-fi
+make -C "$SIM"
+VROOT="$(verilator --getenv VERILATOR_ROOT)"
 
-echo "=== Building g3cpu with verilator backend ==="
-echo "  SIM_DIR      = $SIM_DIR"
-echo "  PEARPC_DIR   = $PEARPC_DIR"
-echo "  VERILATOR_ROOT = $VERILATOR_ROOT"
+mkdir -p "$OUT"
+rm -rf "$OUT/src"
+cp -a "$PEARPC" "$OUT/src"
+rm -rf "$OUT/src/.git"
+cd "$OUT/src"
+for p in "$HERE"/patches/phase0/*.patch "$HERE"/patches/phase1/*.patch \
+	 "$HERE"/patches/phase1b/*.patch "$HERE"/patches/phase2/*.patch; do
+	[ -e "$p" ] || continue
+	echo "applying $(basename "$p")"
+	patch -p1 -s --no-backup-if-mismatch < "$p"
+done
 
-# Extra CPPFLAGS so bus_verilator.cc can find sim_top.h and Vmacg3_top.h
-VCPPFLAGS="-I$SIM_DIR -I$OBJ_DIR -I$VERILATOR_ROOT/include"
-
-# Extra LDFLAGS / LIBS to link the Verilated model
-VLDADD="$OBJ_DIR/libVmacg3_top.a $OBJ_DIR/libverilated.a"
-
-cd "$PEARPC_DIR"
-
-# Configure only if Makefile doesn't exist or configure.ac is newer
-if [[ ! -f Makefile ]] || [[ configure -nt Makefile ]]; then
-    echo "--- running configure ---"
-    ./configure \
-        CC=clang CXX=clang++ \
-        --enable-macg3-rom \
-        --disable-jit \
-        --disable-gui \
-        CPPFLAGS="$VCPPFLAGS" \
-        LDFLAGS="-L$OBJ_DIR" \
-        LIBS="$VLDADD" \
-        ${ROM_PATH:+CPPFLAGS="$VCPPFLAGS -DDEFAULT_ROM_FILE='\"$ROM_PATH\"'"}
-fi
-
-echo "--- building ---"
-make -j"$(sysctl -n hw.logicalcpu)" ppc
-
-echo ""
-echo "=== Build done: $PEARPC_DIR/ppc ==="
-echo ""
-echo "Run the sim:"
-echo "  $PEARPC_DIR/ppc --bus_backend=verilator \\"
-echo "    --bus_rom_file=/path/to/beige.rom \\"
-echo "    --bus_trace=200 \\"
-echo "    --ram_size=\$((128 * 1024 * 1024))"
-echo ""
-echo "To use auto-boot?=false, also pass:"
-echo "  --bus_nvram_file=/path/to/nvram_ab_false.bin"
+./autogen.sh >/dev/null 2>&1 || autoreconf -fi >/dev/null 2>&1
+NCPU="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
+./configure -q --enable-cpu=generic --enable-ui=none --enable-macg3=rom \
+	--enable-release --disable-debug \
+	CPPFLAGS="-DMACG3_VERILATOR -I$SIM -I$OBJ -isystem $VROOT/include -isystem $VROOT/include/vltstd" \
+	LIBS="$OBJ/libsimtop.a $OBJ/libVmacg3_top.a $OBJ/libverilated.a"
+make -s -j"$NCPU" >build.log 2>&1 || { tail -40 build.log; exit 1; }
+cp src/ppc "$OUT/ppc"
+echo "=== built $OUT/ppc (bus backend 'verilator' live) ==="

@@ -6,6 +6,8 @@
 #   last (default): apply the whole series, build native testelf + rom and
 #                   armhf testelf, run the 11 test ELFs natively.
 #   all:            the same after each phase1b patch in turn (slow).
+# With the full phase1b set, patches/phase2/* and then patches/jit/* are
+# applied too (series order phase0 -> 1 -> 1b -> 2 -> jit); JIT=0 skips jit/.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${1:?work dir}"
@@ -25,6 +27,18 @@ build_and_test() {   # $1 = number of phase1b patches to apply
 		[ "$i" -lt "$n" ] || break
 		echo "  + $(basename "$p")"
 		patch -p1 -s --no-backup-if-mismatch < "$p"; i=$((i+1)); done
+	  if [ "$n" -ge "$N" ]; then
+		for p in "$HERE"/patches/phase2/*.patch; do
+			[ -e "$p" ] || continue
+			echo "  + $(basename "$p")"
+			patch -p1 -s --no-backup-if-mismatch < "$p"; done
+		if [ "${JIT:-1}" != 0 ]; then
+			for p in "$HERE"/patches/jit/*.patch; do
+				[ -e "$p" ] || continue
+				echo "  + $(basename "$p")"
+				patch -p1 -s --no-backup-if-mismatch < "$p"; done
+		fi
+	  fi
 	  ./autogen.sh >/dev/null 2>&1 || autoreconf -fi >/dev/null 2>&1 )
 	for fl in testelf rom; do
 		cp -a "$d/src" "$d/nat-$fl"

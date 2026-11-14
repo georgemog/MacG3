@@ -25,7 +25,10 @@
  *   cpu_addr[31:0]      guest physical address
  *   cpu_wdata[31:0]     write data (PPC significance: MSB at addr+0)
  *   cpu_rdata[31:0]     read data
- *   cpu_we, cpu_re      write/read enable (not both simultaneously)
+ *   cpu_we, cpu_re      write/read enable (not both simultaneously); held
+ *                       by the master until cpu_ack. Internally turned
+ *                       into a one-clock request strobe (req_we/req_re)
+ *                       so every access has exactly one side effect.
  *   cpu_size[1:0]       0=byte, 1=halfword, 2=word
  *   cpu_ack             access complete (registered: valid next cycle)
  *   cpu_err             not-decoded (registered)
@@ -50,16 +53,58 @@ module macg3_top (
 
     output wire        irq_out,
     output wire [7:0]  escc_tx_char,
-    output wire        escc_tx_valid
+    output wire        escc_tx_valid,
+    input  wire [7:0]  escc_rx_char,     /* console input, ch A */
+    input  wire        escc_rx_valid,
+    output wire        escc_rx_ready,
+
+    /* Cuda PRAM (0x000-0x0FF) / RTC (0x100-0x103) backdoor */
+    input  wire [8:0]  bd_addr,
+    input  wire        bd_we,
+    input  wire [7:0]  bd_wdata,
+    output wire [7:0]  bd_rdata
 );
+
+/* ------------------------------------------------------------------ */
+/* Request strobe: one clock per access                                */
+/* ------------------------------------------------------------------ */
+reg  req_busy;
+wire req_start = (cpu_re || cpu_we) && !req_busy;
+wire req_we    = cpu_we && req_start;
+wire req_re    = cpu_re && req_start;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n)          req_busy <= 1'b0;
+    else if (req_start)  req_busy <= 1'b1;
+    else if (cpu_ack || !(cpu_re || cpu_we)) req_busy <= 1'b0;
+end
+
+/* ------------------------------------------------------------------ */
+/* Gossamer machine ID / system register (0xFF000004, 16-bit, r/o)      */
+/*   bit 15 SWIM3 floppy, 14 burst ROM present (0), 13:8 PCI PRSNT     */
+/*   pulled up, 7:5 PID = 1 (CPU:cache 2:1), 4 no all-in-one card,     */
+/*   3:1 bus speed 6 = 66.82 MHz, 0 no Bose module.                    */
+/* ------------------------------------------------------------------ */
+localparam [15:0] GOSSAMER_ID = 16'hBF3D;
+wire cs_mid = (cpu_addr[31:12] == 20'hFF000);
+reg  mid_ack;
+reg  [31:0] mid_rdata;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        mid_ack   <= 1'b0;
+        mid_rdata <= 32'h0;
+    end else begin
+        mid_ack <= (req_re || req_we) && cs_mid;
+        mid_rdata <= (cpu_addr[11:0] == 12'h004 && cpu_size == 2'd1) ? {16'h0, GOSSAMER_ID} : 32'h0;
+    end
+end
 
 /* ------------------------------------------------------------------ */
 /* Grackle                                                              */
 /* ------------------------------------------------------------------ */
 wire [31:0] grackle_heathrow_bar;
 
-wire cs_grackle = (cpu_addr == 32'hFEC00000) ||
-                  (cpu_addr == 32'hFEE00000);
+wire cs_grackle = (cpu_addr[31:20] == 12'hFEC) || (cpu_addr[31:20] == 12'hFED) ||
+                  (cpu_addr[31:20] == 12'hFEE);
 
 wire [31:0] grackle_rdata;
 wire        grackle_ack;
@@ -71,8 +116,8 @@ grackle u_grackle (
     .addr         (cpu_addr),
     .wdata        (cpu_wdata),
     .rdata        (grackle_rdata),
-    .we           (cpu_we && cs_grackle),
-    .re           (cpu_re && cs_grackle),
+    .we           (req_we && cs_grackle),
+    .re           (req_re && cs_grackle),
     .size         (cpu_size),
     .ack          (grackle_ack),
     .err          (grackle_err),
@@ -83,11 +128,10 @@ grackle u_grackle (
 /* ------------------------------------------------------------------ */
 /* Heathrow                                                             */
 /* ------------------------------------------------------------------ */
-/* Heathrow BAR defaults to 0xF3000000; decode the upper byte.
-   After the ROM programs the BAR, grackle_heathrow_bar reflects it.
-   The window is 16 MB (BAR + 0..0xFFFFFF).                            */
-wire cs_heathrow = (cpu_addr[31:24] == grackle_heathrow_bar[31:24]) &&
-                   (grackle_heathrow_bar != 32'h0);
+/* Heathrow BAR (Grackle config dev 0x10, BAR0) defaults to 0xF3000000;
+   the ROM reprograms it. The window is 512 KB.                        */
+wire cs_heathrow = (cpu_addr[31:19] == grackle_heathrow_bar[31:19]) &&
+                   (grackle_heathrow_bar != 32'h0);   /* 512 KB window */
 
 wire [31:0] heathrow_rdata;
 wire        heathrow_ack;
@@ -100,13 +144,20 @@ heathrow_top u_heathrow (
     .addr         (cpu_addr),
     .wdata        (cpu_wdata),
     .rdata        (heathrow_rdata),
-    .we           (cpu_we && cs_heathrow),
-    .re           (cpu_re && cs_heathrow),
+    .we           (req_we && cs_heathrow),
+    .re           (req_re && cs_heathrow),
     .ack          (heathrow_ack),
     .err          (heathrow_err),
     .irq_out      (heathrow_irq),
     .escc_tx_char (escc_tx_char),
-    .escc_tx_valid(escc_tx_valid)
+    .escc_tx_valid(escc_tx_valid),
+    .escc_rx_char (escc_rx_char),
+    .escc_rx_valid(escc_rx_valid),
+    .escc_rx_ready(escc_rx_ready),
+    .bd_addr      (bd_addr),
+    .bd_we        (bd_we),
+    .bd_wdata     (bd_wdata),
+    .bd_rdata     (bd_rdata)
 );
 
 /* ------------------------------------------------------------------ */
@@ -131,6 +182,9 @@ always @(posedge clk or negedge rst_n) begin
             cpu_ack   <= 1'b1;
             cpu_rdata <= grackle_rdata;
             cpu_err   <= grackle_err;
+        end else if (mid_ack) begin
+            cpu_ack   <= 1'b1;
+            cpu_rdata <= mid_rdata;
         end else if (heathrow_ack) begin
             cpu_ack   <= 1'b1;
             cpu_rdata <= heathrow_rdata;

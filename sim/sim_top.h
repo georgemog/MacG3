@@ -33,10 +33,10 @@ int sim_top_read(uint32_t pa, uint64_t *data, int size);
 /* Perform an MMIO write.  data is in PPC significance. */
 int sim_top_write(uint32_t pa, uint64_t data, int size);
 
-/* Advance the model by a number of bus clocks proportional to the
-   CPU instruction count since the last call, then return the current
-   IRQ state (0 = no interrupt, non-zero = INT asserted). */
-uint32_t sim_top_poll_irq(void);
+/* Advance the model by `clocks` bus clocks (the caller converts guest
+   time to bus clocks), then return the current IRQ state
+   (0 = no interrupt, non-zero = INT asserted). */
+uint32_t sim_top_poll_irq(uint32_t clocks);
 
 /* Drain any bytes the ESCC channel A TX FIFO has buffered.  Called
    periodically by poll_irq and by the read/write paths.  Each byte
@@ -49,6 +49,12 @@ int sim_top_nvram_load(const char *path);
 
 /* Save the current NVRAM contents to a file. */
 int sim_top_nvram_save(const char *path);
+
+/* Load / save the Cuda PRAM (256 bytes) + RTC (4 bytes, BE seconds
+   since 1904) as one 260-byte image. Returns 0 on success, -1 if the
+   file is missing or has the wrong size. */
+int sim_top_pram_load(const char *path);
+int sim_top_pram_save(const char *path);
 
 #ifdef __cplusplus
 } /* extern "C" */

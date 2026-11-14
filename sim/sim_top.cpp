@@ -9,7 +9,8 @@
  *   treat as master-abort and return all-ones / BUS_OK (not an
  *   exception: Grackle master-abort behaviour).
  *
- * poll_irq: advance model by POLL_CLOCKS bus clocks, check irq_out.
+ * poll_irq: advance model by the given number of bus clocks (the caller
+ * derives it from the guest timebase), check irq_out.
  *
  * ESCC console: when escc_tx_valid is asserted, write the character to
  * stderr so it appears in the sim terminal.
@@ -34,13 +35,73 @@ double sc_time_stamp() { return 0; }
 /* Maximum clocks to wait for ack (should be <= 8 for combinatorial) */
 #define MAX_WAIT_CLOCKS 32
 
-/* Bus clocks to advance per poll_irq call.  Each call corresponds to
-   ~64 CPU instructions; the Beige bus is 66.8 MHz, TB is 16.7 MHz.
-   64 PPC instructions at 6.8 MIPS ≈ 9.4 µs ≈ 628 bus clocks.
-   We use a smaller number to stay responsive: 64. */
-#define POLL_CLOCKS 64
-
 static Vmacg3_top *top = nullptr;
+
+/* ------------------------------------------------------------------ */
+/* Compressed MMIO trace (debug aid, off by default)                    */
+/*   MACG3_SIM_TRACE=<file>      log every MMIO access + IRQ change      */
+/*   MACG3_SIM_TRACE_MAX=<n>     stop after n lines (default 500000)     */
+/* Consecutive identical accesses (same R/W, size, pa, data, pc) are    */
+/* folded into one line with a repeat count, so poll loops cost 1 line. */
+/* ------------------------------------------------------------------ */
+uint32_t ppc_cpu_get_pc(int cpu);   /* PearPC, C++ linkage */
+
+static FILE    *tr_f = nullptr;
+static long     tr_left = 0;
+static char     tr_rw;
+static int      tr_size;
+static uint32_t tr_pa, tr_data, tr_pc;
+static unsigned long tr_rep = 0;
+
+static void tr_flush(void)
+{
+    if (!tr_f || !tr_rep) return;
+    if (tr_left > 0) {
+        if (tr_rep > 1)
+            fprintf(tr_f, "%c%d %08x %08x pc=%08x x%lu\n", tr_rw, tr_size, tr_pa, tr_data, tr_pc, tr_rep);
+        else
+            fprintf(tr_f, "%c%d %08x %08x pc=%08x\n", tr_rw, tr_size, tr_pa, tr_data, tr_pc);
+        if (--tr_left == 0) { fprintf(tr_f, "-- trace limit --\n"); fflush(tr_f); }
+    }
+    tr_rep = 0;
+}
+
+static void tr_access(char rw, int size, uint32_t pa, uint32_t data)
+{
+    if (!tr_f || tr_left <= 0) return;
+    uint32_t pc = ppc_cpu_get_pc(0);
+    if (tr_rep && rw == tr_rw && size == tr_size && pa == tr_pa && data == tr_data && pc == tr_pc) {
+        tr_rep++;
+        return;
+    }
+    tr_flush();
+    tr_rw = rw; tr_size = size; tr_pa = pa; tr_data = data; tr_pc = pc; tr_rep = 1;
+}
+
+/* MACG3_SIM_PCLOG=1: on each poll (every 64 instructions) note the PC in
+   the MMIO trace when it moves to another 4 KB page, so the control flow
+   between MMIO accesses is visible. */
+static bool     pc_log = false;
+static uint32_t pc_last_page = 0xFFFFFFFF;
+
+static void tr_note(const char *what, uint32_t v);
+static void pc_sample(void)
+{
+    if (!pc_log || !tr_f || tr_left <= 0) return;
+    uint32_t pc = ppc_cpu_get_pc(0);
+    if ((pc >> 16) != pc_last_page) {
+        pc_last_page = pc >> 16;
+        tr_note("PC", pc);
+    }
+}
+
+static void tr_note(const char *what, uint32_t v)
+{
+    if (!tr_f || tr_left <= 0) return;
+    tr_flush();
+    fprintf(tr_f, "## %s %08x pc=%08x\n", what, v, ppc_cpu_get_pc(0));
+    tr_left--;
+}
 static uint64_t    sim_time = 0;
 static uint32_t    irq_state = 0;
 
@@ -62,6 +123,8 @@ static void bus_idle(void)
     top->cpu_addr = 0;
     top->cpu_wdata= 0;
     top->cpu_size = 2; /* word */
+    top->bd_we    = 0;
+    top->escc_rx_valid = 0;
 }
 
 int sim_top_init(void)
@@ -77,11 +140,22 @@ int sim_top_init(void)
         tick();
     top->rst_n = 1;
     tick();
+    con_in = getenv("MACG3_SIM_CONSOLE_IN");
+
+    const char *tf = getenv("MACG3_SIM_TRACE");
+    if (tf && *tf) {
+        tr_f = fopen(tf, "w");
+        const char *m = getenv("MACG3_SIM_TRACE_MAX");
+        tr_left = m ? atol(m) : 500000;
+        const char *pl = getenv("MACG3_SIM_PCLOG");
+        pc_log = pl && *pl == '1';
+    }
     return 0;
 }
 
 void sim_top_done(void)
 {
+    if (tr_f) { tr_flush(); fclose(tr_f); tr_f = nullptr; }
     if (top) {
         top->final();
         delete top;
@@ -89,12 +163,42 @@ void sim_top_done(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Console input (debug aid)                                            */
+/*   MACG3_SIM_CONSOLE_IN=<text>  typed into ESCC ch A once the first   */
+/*   Open Firmware prompt ("> ") has been printed; "\n" -> CR. One char */
+/*   per CONSOLE_GAP polls once the receive buffer is empty.            */
+/* ------------------------------------------------------------------ */
+#define CONSOLE_GAP 2000
+static const char *con_in = nullptr;
+static bool        con_armed = false;
+static int         con_gap = 0;
+static char        tx_prev = 0;
+
+static void console_feed(void)
+{
+    if (!con_in || !*con_in || !con_armed) return;
+    if (con_gap > 0) { --con_gap; return; }
+    if (!top->escc_rx_ready) return;
+    char c = *con_in++;
+    if (c == '\\' && *con_in == 'n') { c = '\r'; ++con_in; }
+    else if (c == '\n') c = '\r';
+    top->escc_rx_char  = (uint8_t)c;
+    top->escc_rx_valid = 1;
+    tick();
+    top->escc_rx_valid = 0;
+    con_gap = CONSOLE_GAP;
+}
+
 /* Drain ESCC TX: check tx_valid, write to stderr */
 void sim_top_escc_drain(void)
 {
     if (top->escc_tx_valid) {
-        fputc(top->escc_tx_char, stderr);
+        char c = (char)top->escc_tx_char;
+        fputc(c, stderr);
         fflush(stderr);
+        if (tx_prev == '>' && c == ' ') con_armed = true;
+        tx_prev = c;
     }
 }
 
@@ -126,6 +230,7 @@ int sim_top_read(uint32_t pa, uint64_t *data, int size)
         sim_top_escc_drain();
         if (top->cpu_ack) {
             *data = top->cpu_rdata;
+            tr_access('R', size, pa, (uint32_t)*data);
             bus_idle();
             tick();  /* one idle clock */
             return BUS_OK;
@@ -134,6 +239,7 @@ int sim_top_read(uint32_t pa, uint64_t *data, int size)
 
     /* Timeout: master abort */
     *data = 0xFFFFFFFF;
+    tr_access('r', size, pa, 0xFFFFFFFF);   /* lower case: no ack */
     bus_idle();
     tick();
     return BUS_OK;
@@ -149,31 +255,32 @@ int sim_top_write(uint32_t pa, uint64_t data, int size)
     top->cpu_re   = 0;
     top->cpu_size = (uint8_t)size_enc(size);
     top->eval();
+    bool acked = false;
 
     for (int i = 0; i < MAX_WAIT_CLOCKS; ++i) {
         tick();
         sim_top_escc_drain();
-        if (top->cpu_ack) {
-            bus_idle();
-            tick();
-            return BUS_OK;
-        }
+        if (top->cpu_ack) { acked = true; break; }
     }
-
+    tr_access(acked ? 'W' : 'w', size, pa, (uint32_t)data);
     bus_idle();
     tick();
     return BUS_OK;
 }
 
-uint32_t sim_top_poll_irq(void)
+uint32_t sim_top_poll_irq(uint32_t clocks)
 {
     if (!top) return 0;
+    pc_sample();
     bus_idle();
-    for (int i = 0; i < POLL_CLOCKS; ++i) {
+    for (uint32_t i = 0; i < clocks; ++i) {
         tick();
         sim_top_escc_drain();
     }
-    irq_state = top->irq_out ? 1u : 0u;
+    console_feed();
+    uint32_t n = top->irq_out ? 1u : 0u;
+    if (n != irq_state) tr_note(n ? "IRQ on" : "IRQ off", n);
+    irq_state = n;
     return irq_state;
 }
 
@@ -181,13 +288,14 @@ uint32_t sim_top_poll_irq(void)
    We access it by performing bus cycles (clean, works with any backend). */
 int sim_top_nvram_load(const char *path)
 {
+    long tr_save = tr_left; tr_left = 0;   /* keep NVRAM image I/O out of the trace */
     FILE *f = fopen(path, "rb");
-    if (!f) return -1;
+    if (!f) { tr_left = tr_save; return -1; }
 
     uint8_t buf[8192];
     size_t  n = fread(buf, 1, sizeof(buf), f);
     fclose(f);
-    if (n != 8192) return -1;
+    if (n != 8192) { tr_left = tr_save; return -1; }
 
     /* Write via bus: each NVRAM byte is at heathrow_bar+0x60000+idx*16
        (the top-level decoder passes offset to nvram module which divides
@@ -198,13 +306,15 @@ int sim_top_nvram_load(const char *path)
         uint64_t d = buf[i];
         sim_top_write(pa, d, 1);
     }
+    tr_left = tr_save;
     return 0;
 }
 
 int sim_top_nvram_save(const char *path)
 {
+    long tr_save = tr_left; tr_left = 0;   /* keep NVRAM image I/O out of the trace */
     FILE *f = fopen(path, "wb");
-    if (!f) return -1;
+    if (!f) { tr_left = tr_save; return -1; }
 
     uint8_t buf[8192];
     for (int i = 0; i < 8192; ++i) {
@@ -214,6 +324,45 @@ int sim_top_nvram_save(const char *path)
         buf[i] = (uint8_t)(d & 0xFF);
     }
     fwrite(buf, 1, 8192, f);
+    fclose(f);
+    tr_left = tr_save;
+    return 0;
+}
+
+/* PRAM + RTC image: 256 bytes PRAM, then the RTC (4 bytes, big-endian
+   seconds since 1904). Goes through the Cuda backdoor port, the same
+   path the HPS uses for battery-backed state on the board. */
+int sim_top_pram_load(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    uint8_t buf[260];
+    size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    if (n != sizeof buf) return -1;
+    bus_idle();
+    for (int i = 0; i < 260; ++i) {
+        top->bd_addr  = (i < 256) ? i : (0x100 | (i - 256));
+        top->bd_wdata = buf[i];
+        top->bd_we    = 1;
+        tick();
+    }
+    top->bd_we = 0;
+    tick();
+    return 0;
+}
+
+int sim_top_pram_save(const char *path)
+{
+    uint8_t buf[260];
+    for (int i = 0; i < 260; ++i) {
+        top->bd_addr = (i < 256) ? i : (0x100 | (i - 256));
+        top->eval();
+        buf[i] = top->bd_rdata;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fwrite(buf, 1, sizeof buf, f);
     fclose(f);
     return 0;
 }

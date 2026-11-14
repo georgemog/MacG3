@@ -1,24 +1,24 @@
 /*
- * escc.v -- Zilog Z85C30 ESCC (Heathrow +0x13000)
+ * escc.v -- Zilog Z85C30 ESCC, MacRISC addressing (Heathrow +0x13000)
  *
- * Models the Z85C30 serial controller in polling mode.
- * The ROM uses ESCC channel A for the Open Firmware serial console.
+ * Offsets from the ESCC base:
+ *   +0x00 ch B control   +0x10 ch B data
+ *   +0x20 ch A control   +0x30 ch A data
  *
- * Address map (offsets from ESCC base at heathrow+0x13000):
- *   Ch A control:  +0x0020  (write WR, read RR)
- *   Ch A data:     +0x0030
- *   Ch B control:  +0x0000
- *   Ch B data:     +0x0010
- *
- * WR0 = command register (write to control port)
- * RR0 = status register (read from control port):
- *   bit 2: TX buffer empty (always 1 in Phase 2)
- *   bit 0: RX character available (0 = no input)
- *
- * Phase 2: TX output is captured in an internal FIFO and exported to
- * the C++ wrapper via DPI-C (see sim_top.cpp escc_tx_read()).  RX
- * is always empty.  All register writes are accepted but ignored
- * (we just need TxRDY=1 so the ROM can write to the console).
+ * Polled operation only (what the ROM and Open Firmware use on ttya):
+ *   - Control accesses go through the WR0 register pointer: a write to
+ *     the control port with the pointer at 0 is WR0 (bits 2:0 = next
+ *     register, command 001 in bits 5:3 = "point high" adds 8); the next
+ *     control access (read or write) uses the pointer, then it returns
+ *     to 0. Write registers are stored; only the pointer has effect.
+ *   - RR0: bit 0 Rx character available, bit 2 Tx buffer empty (always,
+ *     transmission is instant), bit 3 DCD, bit 5 CTS (both asserted).
+ *     RR1: bit 0 all sent. Other RRs read 0.
+ *   - Ch A data write: byte goes out on tx_char/tx_valid (console).
+ *   - Ch A data read: returns the received byte and empties the buffer.
+ *     rx_char/rx_valid load a one-byte receive buffer (rx_ready = empty).
+ *   - Channel B: transmit discarded, never receives.
+ * No interrupts, no DMA (DBDMA ESCC channels are not used by OF).
  */
 `include "macg3_bus.vh"
 
@@ -26,7 +26,6 @@ module escc (
     input  wire        clk,
     input  wire        rst_n,
 
-    /* bus slave; addr is offset from heathrow BAR */
     input  wire [23:0] addr,
     input  wire [31:0] wdata,
     output reg  [31:0] rdata,
@@ -34,79 +33,87 @@ module escc (
     input  wire        re,
     output reg         ack,
 
-    /* TX output FIFO interface (connected to sim_top for console) */
     output reg  [7:0]  tx_char,
-    output reg         tx_valid,   /* strobe: 1 for one cycle when byte ready */
-    input  wire        tx_ready    /* 1 = consumer ready (always 1 in sim) */
+    output reg         tx_valid,
+    input  wire        tx_ready,
+
+    input  wire [7:0]  rx_char,
+    input  wire        rx_valid,
+    output wire        rx_ready
 );
 
-/* WR pointer for multi-byte register access (Z85C30 uses WR0 to select
-   which WR to write next).  Phase 2: just track pointer, ignore content. */
-reg [2:0] wr_ptr_a;
-reg [2:0] wr_ptr_b;
+wire chn_a = addr[5];
+wire data  = addr[4];
 
-/* RR0 status bits for channel A:
-   bit 2 = TxRDY (always 1)
-   bit 0 = RxRDY (always 0 in Phase 2)
-*/
-wire [7:0] rr0_a = 8'h04;  /* TxRDY=1, RxRDY=0 */
-wire [7:0] rr0_b = 8'h04;
+reg [3:0] ptr_a, ptr_b;
+reg [7:0] wr_a [0:15];
+reg [7:0] wr_b [0:15];
+reg [7:0] rx_buf;
+reg       rx_full;
 
-/* ESCC address decode (relative to heathrow BAR base, upper bits from
-   the top-level decoder):
-   Offset from ESCC base (Heathrow+0x13000):
-     +0x0000  Ch B control
-     +0x0010  Ch B data
-     +0x0020  Ch A control
-     +0x0030  Ch A data
-   Each register occupies multiple bus bytes; we look at addr[5:4]. */
-wire escc_chn_a  = (addr[5] == 1'b1);  /* bit 5: 1=ch A, 0=ch B */
-wire escc_data   = (addr[4] == 1'b1);  /* bit 4: 1=data, 0=ctrl */
+assign rx_ready = !rx_full;
 
+function [7:0] rr(input [3:0] n, input full);
+    case (n)
+        4'd0:    rr = {2'b00, 1'b1, 1'b0, 1'b1, 1'b1, 1'b0, full};
+        4'd1:    rr = 8'h01;
+        default: rr = 8'h00;
+    endcase
+endfunction
+
+integer i;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         rdata    <= 32'h0;
         ack      <= 1'b0;
         tx_char  <= 8'h0;
         tx_valid <= 1'b0;
-        wr_ptr_a <= 3'h0;
-        wr_ptr_b <= 3'h0;
+        ptr_a    <= 4'h0;
+        ptr_b    <= 4'h0;
+        rx_buf   <= 8'h0;
+        rx_full  <= 1'b0;
+        for (i = 0; i < 16; i = i + 1) begin wr_a[i] <= 8'h0; wr_b[i] <= 8'h0; end
     end else begin
         ack      <= 1'b0;
         tx_valid <= 1'b0;
 
+        if (rx_valid && !rx_full) begin
+            rx_buf  <= rx_char;
+            rx_full <= 1'b1;
+        end
+
         if (we || re) begin
             ack <= 1'b1;
-            if (escc_data) begin
-                /* Data register */
+            if (data) begin
                 if (re) begin
-                    rdata <= 32'h00;  /* no RX data */
+                    if (chn_a) begin
+                        rdata   <= {24'h0, rx_buf};
+                        rx_full <= 1'b0;
+                    end else
+                        rdata <= 32'h0;
                 end
-                if (we && escc_chn_a) begin
-                    /* TX: output byte to console */
+                if (we && chn_a && tx_ready) begin
                     tx_char  <= wdata[7:0];
                     tx_valid <= 1'b1;
                 end
-            end else begin
-                /* Control register */
-                if (re) begin
-                    rdata <= {24'h0, (escc_chn_a ? rr0_a : rr0_b)};
-                end
+            end else if (chn_a) begin
+                if (re) rdata <= {24'h0, rr(ptr_a, rx_full)};
                 if (we) begin
-                    /* Track WR pointer (WR0 write with bits [2:0] != 0
-                       selects next register; 0 = reset pointer) */
-                    if (escc_chn_a) begin
-                        if (wr_ptr_a == 3'h0)
-                            wr_ptr_a <= wdata[2:0];  /* new pointer */
-                        else
-                            wr_ptr_a <= 3'h0;        /* consumed */
-                    end else begin
-                        if (wr_ptr_b == 3'h0)
-                            wr_ptr_b <= wdata[2:0];
-                        else
-                            wr_ptr_b <= 3'h0;
-                    end
+                    if (ptr_a == 4'h0)
+                        ptr_a <= {wdata[5:3] == 3'b001, wdata[2:0]};
+                    else
+                        wr_a[ptr_a] <= wdata[7:0];
                 end
+                if (!(we && ptr_a == 4'h0)) ptr_a <= 4'h0;
+            end else begin
+                if (re) rdata <= {24'h0, rr(ptr_b, 1'b0)};
+                if (we) begin
+                    if (ptr_b == 4'h0)
+                        ptr_b <= {wdata[5:3] == 3'b001, wdata[2:0]};
+                    else
+                        wr_b[ptr_b] <= wdata[7:0];
+                end
+                if (!(we && ptr_b == 4'h0)) ptr_b <= 4'h0;
             end
         end
     end

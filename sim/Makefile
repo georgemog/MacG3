@@ -48,7 +48,7 @@ CPP_SRCS := sim_top.cpp
 
 .PHONY: all verilate clean sim
 
-all: $(VOBJ_DIR)/libVmacg3_top.a
+all: $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libsimtop.a
 
 verilate: $(VOBJ_DIR)/Vmacg3_top.h
 
@@ -60,6 +60,15 @@ $(VOBJ_DIR)/libVmacg3_top.a: $(VOBJ_DIR)/Vmacg3_top.h
 	$(MAKE) -C $(VOBJ_DIR) -f Vmacg3_top.mk
 	@echo "Verilated model built: $(VOBJ_DIR)/libVmacg3_top.a"
 	@echo "Headers: $(VOBJ_DIR)/Vmacg3_top.h"
+
+# sim_top.cpp (the C API bus_verilator.cc calls) as its own archive
+VERILATOR_ROOT ?= $(shell $(VERILATOR) --getenv VERILATOR_ROOT)
+$(VOBJ_DIR)/sim_top.o: sim_top.cpp sim_top.h $(VOBJ_DIR)/libVmacg3_top.a
+	$(CXX) -std=c++14 -O2 -Wall -I. -I$(VOBJ_DIR) -isystem $(VERILATOR_ROOT)/include \
+		-isystem $(VERILATOR_ROOT)/include/vltstd -c -o $@ sim_top.cpp
+
+$(VOBJ_DIR)/libsimtop.a: $(VOBJ_DIR)/sim_top.o
+	rm -f $@ && ar rcs $@ $^
 
 clean:
 	rm -rf $(VOBJ_DIR) $(SIM_BIN)
