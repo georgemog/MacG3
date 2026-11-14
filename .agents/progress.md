@@ -111,3 +111,13 @@ handoff). Push from the app worked this time. Main checkout's uncommitted log/ba
 86b0b9d on local `main`, rebased on origin/main (progress.md union-merged); local main 1 ahead, not pushed.
 Not committed: `sw/ROM/` (never), `.codegraph/` (consider .gitignore). Repo has a local branch named
 `origin` — use `refs/remotes/origin/main` in commands. Phase 2 worktree has uncommitted `rtl/cuda_via.v`.
+
+## 2026-11-14 — JIT compile + Phase 2 sessions reported
+
+- JIT (`claude/eloquent-hugle-f01a90`, 024a482, `docs/jit_j1.md`): jit/0111–0114; armhf jitc_armv7 builds,
+  11/11 ELFs pass under JIT on board. CMP was encoded as ADC, bc skip bug, A9 has no SDIV/UDIV. test_bench
+  live-locks under JIT; lock-step never run; no BE8 JIT build. J1 exit not met.
+- Phase 2 (`claude/sleepy-hugle-ce5d83`, 9047fe3, `docs/phase2.md`): rebased on 1b; POST pass, OF `ok` +
+  `auto-boot? false` pass, PRAM/RTC pass at sim level; boot-device search blocked by DSI at EA 0 in 68k
+  emulator after `bye`. DingusPPC trace diff not done (build refused by permissions).
+- Neither pushed or merged; asked user whether to merge both into main.
