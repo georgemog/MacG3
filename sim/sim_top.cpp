@@ -49,6 +49,7 @@ static void on_signal(int) { stop_req = 1; }
 /* folded into one line with a repeat count, so poll loops cost 1 line. */
 /* ------------------------------------------------------------------ */
 uint32_t ppc_cpu_get_pc(int cpu);   /* PearPC, C++ linkage */
+uint32_t ppc_cpu_get_gpr(int cpu, int i);
 
 static FILE    *tr_f = nullptr;
 static long     tr_left = 0;
@@ -85,7 +86,7 @@ static void tr_access(char rw, int size, uint32_t pa, uint32_t data)
 /* MACG3_SIM_PCLOG=1: on each poll (every 64 instructions) note the PC in
    the MMIO trace when it moves to another 4 KB page, so the control flow
    between MMIO accesses is visible. */
-static bool     pc_log = false;
+static int      pc_log = 0;        /* 1: PC, 2: PC + r1 */
 static uint32_t pc_last_page = 0xFFFFFFFF;
 
 static void tr_note(const char *what, uint32_t v);
@@ -95,7 +96,12 @@ static void pc_sample(void)
     uint32_t pc = ppc_cpu_get_pc(0);
     if ((pc >> 16) != pc_last_page) {
         pc_last_page = pc >> 16;
-        tr_note("PC", pc);
+        if (pc_log >= 2) {
+            tr_flush();
+            fprintf(tr_f, "## PC %08x r1=%08x\n", pc, ppc_cpu_get_gpr(0, 1));
+            tr_left--;
+        } else
+            tr_note("PC", pc);
     }
 }
 
@@ -154,7 +160,7 @@ int sim_top_init(void)
         const char *m = getenv("MACG3_SIM_TRACE_MAX");
         tr_left = m ? atol(m) : 500000;
         const char *pl = getenv("MACG3_SIM_PCLOG");
-        pc_log = pl && *pl == '1';
+        pc_log = pl ? atoi(pl) : 0;
     }
     return 0;
 }

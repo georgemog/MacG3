@@ -144,3 +144,29 @@ Remaining: end-to-end sim run (needs beige.rom on macOS machine), 11/11 test ELF
 2026-11-14 (later): Full exchange protocol traced via ROM disassembly. NO RTL bugs found. BootROM startup exchange needs ~36k bus transactions: 2×3333 delay loop + 2×15000-iteration polling timeouts (IFR at fff05394 times out via bdnz fallthrough; ORB at fff05334 also times out via bdnz → b fff053c8 = SUCCESS). Both bytes 0x01 and 0x00 transfer correctly. Second exchange pass skips to fff0531c when TREQ already deasserted. RTL is correct; just need bus_trace=40000+ to see post-exchange boot progress. Sim running in background.
 
 2026-11-14 (sim failure diagnosis): Sim "keeps failing" root cause: 11:29 rebuild produced binary with bus_backend=pearpc_legacy (default) instead of verilator. Binary DOES have verilator backend compiled in — just needs --bus-backend=verilator on command line. Also requires --rom-file=/path/to/beige.rom (MACG3_ROM_BOOT flavour exits without it). beige.rom not found at ~/beige.rom or in MacG3 worktree. Waiting on user for ROM path. Correct invocation: ./src/ppc --headless --bus-backend=verilator --rom-file=<path> --bus-trace=5000 --bus-nvram-file=<nvram_ab_false.bin>.
+
+## 2026-11-14 — Phase 2 merged, rebased onto 1b, real ROM boots to OF in sim (claude/sleepy-hugle-ce5d83)
+
+Merged `claude/sad-curie-c83453` (7f894bc) into this branch (cut from main 86b0b9d); conflicts only in this file and
+`.gitignore` (kept both). Series is now phase0 → 1 → 1b → **phase2 0018–0020** → jit; phase2 patches apply with no
+fuzz/offset on pristine 2e27a1f (GNU patch); jit/0100 configure.ac fuzz and 0106/0107 offsets are pre-existing.
+M2-2 11/11 (full series, build box), armhf testelf builds, bare-metal firmware LE+BE8 builds; M2-3 `sim && make`
+clean; M2-4 `build_x86.sh` (now applies the series itself, `PEARPC=<pristine>`) builds on macOS.
+
+Decisions / findings:
+- 0018 linked sim_top into every build; now the real backend is only built with `-DMACG3_VERILATOR`, and in that
+  build the CPU calls `gBus->poll_irq()` every 64 instructions (model advanced 4 bus clocks per TB tick). Before,
+  the model only clocked on MMIO, so VIA/Cuda time stood still.
+- Earlier "runs kept failing" causes besides the backend flag: `bus_nvram_file` never registered, PearPC lacks
+  `mcrxr` (ROM OF uses it, new 0019) and SPR 959 (new 0020), and the NVRAM image was a CHRP partition instead of
+  the Old World OF block at 0x1800 (nvram_gen.py rewritten).
+- RTL rewritten where the real ROM diverged: Cuda/VIA (TIP is active low; TREQ release; I2C/SPD for RAM sizing;
+  real VIA timers), Grackle (Heathrow is PCI dev 0x10 ID 0x0010; full MPC106 regs), Heathrow PIC offsets/LE, ID
+  register, machine ID at 0xFF000004, one-clock request strobe (every access had 3 side effects), ESCC pointer/RX.
+- Results: P2-1 bench 42/42; P2-4 POST pass; P2-6 `printenv` on ESCC shows `auto-boot? false` (3 s wall time);
+  P2-7 PRAM/RTC pass at RTL/sim level (save/restore + advance), not yet used by guest code; P2-5 blocked: after
+  `bye`, Mac OS takes a DSI at EA 0 (low memory unmapped) → 68k bus error with A7=0 → endless recursion. Diagnosis
+  and next steps in docs/phase2.md §6.
+- DingusPPC: cloned for reference reading only; building it was refused by the session's permission policy, so
+  P2-3 (trace diff) is not done.
+Not pushed, not merged to main.

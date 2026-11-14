@@ -319,7 +319,7 @@ in the product configuration (bare-metal core #1) once Phase 1b exits; Linux-pro
 Integration: Phase 3 hardware bring-up may start on the interpreter; JIT (J4 level) switched in for Phase 4 so
 Mac OS boots on real hardware at usable speed. Interpreter remains selectable from the OSD for debugging.
 
-### Phase 2 — Co-sim + core chipset RTL → ROM POST and boot-device search ✓ RTL+sim built, end-to-end run pending
+### Phase 2 — Co-sim + core chipset RTL → ROM POST and boot-device search — POST + OF `ok`/`printenv` on ESCC in sim; boot-device search blocked (Mac OS low memory unmapped after `bye`, see `docs/phase2.md` §6)
 - `sim/`: Verilator model of the FPGA top (bus bridge + peripherals), linked into the emulator via `verilator` backend
   (interpreter CPU for determinism). DMA masters write a C++ RAM model shared with the CPU. Trace logging of every MMIO access.
 - RTL, in the order the Beige ROM touches them (Phase 1 trace): Grackle (config regs, PICR1/2, power management,

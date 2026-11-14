@@ -16,7 +16,8 @@
 #include <string>
 #include <vector>
 
-uint32_t ppc_cpu_get_pc(int) { return 0; }   /* sim_top trace hook */
+uint32_t ppc_cpu_get_pc(int) { return 0; }        /* sim_top trace hooks */
+uint32_t ppc_cpu_get_gpr(int, int) { return 0; }
 
 static int fails = 0, checks = 0;
 #define CHECK(cond, ...) do { ++checks; if (!(cond)) { ++fails; \

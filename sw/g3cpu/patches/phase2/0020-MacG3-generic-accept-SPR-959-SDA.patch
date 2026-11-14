@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000020 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0020] MacG3: generic: accept SPR 959 (SDA) on the 750
+
+The Beige G3 ROM's Mac OS path (after "bye" in Open Firmware) writes
+SPR 959, the 604's Sampled Data Address register, together with the
+other performance-monitor SPRs. The 750 has no SDA; the generic core
+stopped with "unknown mtspr: 31:29". Writes are ignored, reads return 0.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_generic/ppc_opc.cc | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/cpu/cpu_generic/ppc_opc.cc b/src/cpu/cpu_generic/ppc_opc.cc
+index 76e692b..99cee8d 100644
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -418,6 +418,7 @@ void ppc_opc_mfspr()
+         case 28: gCPU.gpr[rD] = gCPU.hid[SPR750_MMCR1]; return;
+         case 29: gCPU.gpr[rD] = gCPU.hid[SPR750_PMC3]; return;
+         case 30: gCPU.gpr[rD] = gCPU.hid[SPR750_PMC4]; return;
++        case 31: gCPU.gpr[rD] = 0; return; /* SDA (604 only): reads 0 on the 750 */
+         case 16: case 17: case 18: case 22: case 23: gCPU.gpr[rD] = 0; return;
+         }
+         break;
+@@ -689,6 +690,7 @@ void ppc_opc_mtspr()
+         case 28: gCPU.hid[SPR750_MMCR1] = gCPU.gpr[rS]; return;
+         case 29: gCPU.hid[SPR750_PMC3] = gCPU.gpr[rS]; return;
+         case 30: gCPU.hid[SPR750_PMC4] = gCPU.gpr[rS]; return;
++        case 31: return; /* SDA (604 only): ignored on the 750 */
+         case 17: return;
+         }
+         break;

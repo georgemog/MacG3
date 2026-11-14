@@ -31,8 +31,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/cpu/cpu_generic/ppc_cpu.cc   |   5 ++
  src/io/bus/bus_platform_linux.cc |  14 ++++
- src/io/bus/bus_verilator.cc      | 161 +++++++++++++++++++++++++++++++++------
- 3 files changed, 156 insertions(+), 24 deletions(-)
+ src/io/bus/bus_verilator.cc      | 173 +++++++++++++++++++++++++++++++++------
+ 3 files changed, 168 insertions(+), 24 deletions(-)
 
 diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
 index a1663d2..c2a9ec0 100644
@@ -110,7 +110,7 @@ index 4bfbd76..6ad024c 100644
  
  
 diff --git a/src/io/bus/bus_verilator.cc b/src/io/bus/bus_verilator.cc
-index c4e5053..fb95d51 100644
+index c4e5053..19e6dff 100644
 --- a/src/io/bus/bus_verilator.cc
 +++ b/src/io/bus/bus_verilator.cc
 @@ -1,30 +1,27 @@
@@ -164,7 +164,7 @@ index c4e5053..fb95d51 100644
   *
   *	This program is free software; you can redistribute it and/or modify
   *	it under the terms of the GNU General Public License version 2 as
-@@ -37,6 +34,118 @@
+@@ -37,6 +34,130 @@
  
  static volatile uint32 gVerilatorIrq = 0;
  
@@ -172,6 +172,7 @@ index c4e5053..fb95d51 100644
 +
 +#include <cstring>
 +#include "configparser.h"
++#include "cpu/cpu.h"
 +uint64 ppc_tb_read();	/* cpu_generic/ppc_cpu.h */
 +#include "sim_top.h"
 +
@@ -223,6 +224,17 @@ index c4e5053..fb95d51 100644
 +	if (sim_top_stop_requested()) {
 +		/* SIGINT/SIGTERM or end of console script: save state, exit */
 +		fprintf(stderr, "\n[MacG3] sim stop requested, saving NVRAM/PRAM\n");
++		fprintf(stderr, "[MacG3] pc=%08x", ppc_cpu_get_pc(0));
++		for (int i = 0; i < 32; i++)
++			fprintf(stderr, "%s r%d=%08x", (i % 8) ? "" : "\n[MacG3]", i, ppc_cpu_get_gpr(0, i));
++		fprintf(stderr, "\n");
++		/* debug aid: MACG3_SIM_RAMDUMP=<file> writes guest RAM */
++		const char *rd = getenv("MACG3_SIM_RAMDUMP");
++		FILE *f = rd ? fopen(rd, "wb") : NULL;
++		if (f) {
++			fwrite(gBus->ram_ptr, 1, gBus->ram_size, f);
++			fclose(f);
++		}
 +		verilator_done();
 +		exit(0);
 +	}
@@ -283,7 +295,7 @@ index c4e5053..fb95d51 100644
  static int verilator_read(uint32 pa, uint64 &data, int size)
  {
  	fprintf(stderr, "[MacG3] verilator backend: read%d %08x: not implemented (Phase 2)\n", size, pa);
-@@ -76,9 +185,13 @@ static void verilator_done()
+@@ -76,9 +197,13 @@ static void verilator_done()
  {
  }
  
