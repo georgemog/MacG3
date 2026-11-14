@@ -94,3 +94,12 @@ Checks on the build box (`~/Development/MacG3-jit0110`):
 - Bare-metal firmware `make pearpc` (LE+BE8) still builds with the new header and hooks.
 Not done: JIT link/run; `ppc_heartbeat_ext_asm` still a stub (must call `ppc_cpu_poll_timer`); icount mode needs
 ptb/pdec advanced per block; JIT MMU lacks the phase1 ROM window (gBusRom) the generic core has. Not pushed.
+## 2026-11-14 — JIT platform-hook port split off
+
+Started side session "Port cpu_jitc_armv7 to cpu_platform.h hooks" (user asked). Result: `jit/0110` on
+`claude/nervous-swirles-865adc` (`4f597a4`, on top of merge `99e3fc6` + `ffb2cc7` test-plan doc); grep for
+gConfig/ht_printf/sys_mutex clean, generic 11/11, firmware builds. `--enable-cpu=jitc_armv7` armhf compile still
+fails with 58 pre-existing errors — JIT has never compiled. Not merged here, not pushed.
+Correction: GNU patch on the build box reports offsets in phase0/0004, jit/0106, 0107 and fuzz 1 in jit/0100
+(macOS BSD patch reported none). Series still applies; HANDOFF's "no fuzz/offset" is too strong. Handoff note:
+side-session-notes/local_903e9206-…/HANDOFF_merge_phase1b.md.

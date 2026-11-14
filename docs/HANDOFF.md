@@ -65,23 +65,20 @@ branch already claims `phase2/0018`). The JIT series is `jit/0100–0110`; it co
 
 Git (2026-11-14 evening; nothing pushed, the user pushes from their terminal):
 
-| Branch | Tip | Contains |
-|---|---|---|
-| `claude/nervous-swirles-865adc` | `4f597a4` | **Most complete line**: `origin/main` + status review + Phase 1b merge (`99e3fc6`) + `TEST_PLAN.md` + `jit/0110` |
-| `claude/merge-phase1b-869587` | `99e3fc6` | Phase 1b merge only (+ an uncommitted `.agents/progress.md` entry in its worktree) |
-| `claude/work-review-status-report-aa3881` | (this page) | Status review, test plan, progress entries, this handoff; **not** the 1b merge or 0110 |
-| `claude/sad-curie-c83453` | `09a7b22` | Phase 2 RTL + sim (unmerged; local one commit ahead of origin) |
-| `claude/affectionate-williamson-4a8c09` | `4109611` | Rage Pro model (unmerged) |
-| `origin/main` | `cbd54c8` | Phases 0/1, J0, `jit/0100–0109`; local `main` is behind it (`cc64ae5`) |
+| Branch | Contains |
+|---|---|
+| `claude/work-review-status-report-aa3881` | **Everything, one line**: `origin/main` + status review + Phase 1b merge (`99e3fc6`) + `TEST_PLAN.md` + `jit/0110` (`4f597a4`) + the merge session's progress commit (`0688225`) + this handoff. Land this into `main` |
+| `claude/nervous-swirles-865adc`, `claude/merge-phase1b-869587` | Fully contained in the line above; delete after landing |
+| `claude/sad-curie-c83453` (`09a7b22`) | Phase 2 RTL + sim (unmerged; local one commit ahead of origin) |
+| `claude/affectionate-williamson-4a8c09` (`4109611`) | Rage Pro model (unmerged) |
+| `origin/main` (`cbd54c8`) | Phases 0/1, J0, `jit/0100–0109`; local `main` is behind it (`cc64ae5`) |
 
-To land: merge `claude/work-review-status-report-aa3881` into `claude/nervous-swirles-865adc` (only conflicts
-expected: `docs/HANDOFF.md` — take this version — and `.agents/progress.md` — keep both sides), then that into
-`main`. Phase 2 and the Rage Pro model stay separate until the user says to merge them; re-run the series check
-after each merge.
+Phase 2 and the Rage Pro model stay separate until the user says to merge them; re-run the series check after
+each merge.
 
 ### Things to know about the JIT patches
 
-- `jit/0100–0109` apply cleanly on top of `phase1b/0012–0017` (checked 2026-11-14, no fuzz/offset), and the full
+- `jit/0100–0109` apply on top of `phase1b/0012–0017` (checked 2026-11-14; GNU patch reports offsets in phase0/0004, jit/0106, jit/0107 and fuzz 1 in jit/0100 — macOS BSD patch reports none; refresh those patches), and the full
   series still builds and passes 11/11 with `--enable-cpu=generic`.
 - `jit/0110` (2026-11-14) ported `cpu_jitc_armv7/` to the 1b `cpu_platform.h` hooks (`CpuConfig`, `cpu_log`,
   `cpu_lock`, `cpu_platform_*`, timebase via `bus_platform_gt_*`, bus via `bus_read/bus_write`) and added three JIT
@@ -171,7 +168,7 @@ The user wants **each phase run as its own session**, each in its own worktree c
 
 ### 6.0 Housekeeping (needs the user's OK)
 
-- Land the branch line in §3 "Git" into `main` and push; fast-forward local `main`.
+- Push `claude/work-review-status-report-aa3881` and merge it into `main` (§3 "Git"); fast-forward local `main`.
 - Merge Phase 2 (`claude/sad-curie-c83453`) and the Rage Pro model (`claude/affectionate-williamson-4a8c09`);
   rebase `phase2/0018` to apply after 0012–0017 and re-run 11/11 on the merged tree (`TEST_PLAN.md` §1, M1–M3).
 - Delete merged/superseded `claude/*` branches (list in the status review §3.5), checking each is in `main` first (H-1).
