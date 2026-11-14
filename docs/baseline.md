@@ -252,5 +252,5 @@ PLAN's "≥ 5× interpreter" (= 34 MIPS) is too low to call the JIT done.
 | H2F (and LW-H2F) AXI read/write latency | NOT MEASURED (proxy above) | Minimal test core: Template_MiSTer + `cyclonev_hps_interface_hps2fpga_light_weight` / `hps2fpga` atom with a register file (MiSTer `sys/sysmem.sv` currently sets `hps2fpga` `port_size_config = 2'b11`, i.e. unused). Requires switching the running core. |
 | Device-register write latency | NOT MEASURED | Same test core (posted vs non-posted writes). |
 | ACP / F2H DMA throughput | DEFERRED to Phase 3 | F2H bridge + ACP AXI master RTL (`fpga2hps` also unused in `sys/`). |
-| Cacheable reserved-DDR mapping | NOT MEASURED | `g3mem` kernel driver (Finding 2), or bare-metal core #1 with its own MMU map (see Bare-metal option). Expected to match the `malloc` numbers. |
+| Cacheable reserved-DDR mapping | DONE in Phase 1 / 1b | `g3mem` gives 6.83 MIPS, same as `malloc` (`docs/phase1.md`); bare-metal core #1 gives 7.54 LE / 7.79 BE8 (`docs/phase1b.md`, Phase 1b branch). |
 | `perf` profiling | Kernel supports HW perf events; no `perf` binary on the MiSTer | Cross-build `perf` (or `perf_event_open` in-process) before J5 tuning. |
