@@ -103,3 +103,18 @@ fails with 58 pre-existing errors — JIT has never compiled. Not merged here, n
 Correction: GNU patch on the build box reports offsets in phase0/0004, jit/0106, 0107 and fuzz 1 in jit/0100
 (macOS BSD patch reported none). Series still applies; HANDOFF's "no fuzz/offset" is too strong. Handoff note:
 side-session-notes/local_903e9206-…/HANDOFF_merge_phase1b.md.
+## 2026-11-13 — Session cards created; parallel tracks underway
+
+Created session cards for all four §6 next steps from HANDOFF.md:
+- 6.0 merge (skipped — user confirmed phases 0/1/1b already complete)
+- 6.1 JIT (J0+J1): J0 done (`docs/jit_j0.md`, conclusion: fresh A32 emitter using Emu68-A964 ARM.h MPL-2.0 + PearPC jitc_aarch64 structure). J1 sub-sessions 0101–0108 spawned; PRs #1–#6 open (0101, 0104–0108 done). jit-0102 (`jitc_mmu.S`) and jit-0103 (lock-step validator) still idle.
+- 6.2 Phase 2 RTL: 18 files committed on `claude/sad-curie-c83453` (Verilator lint clean); session hit 5-hour limit before end-to-end sim run and docs.
+- 6.3 Phase 5a Rage Pro model: committed on `claude/affectionate-williamson-4a8c09` (1403 lines, 15/15 tests); BusBackend integration and DingusPPC comparison remain.
+
+## 2026-11-14 — Phase 2 Cuda IER progress
+
+6.2 session resumed after usage-limit reset. Cuda IER trigger now working in sim: startup exchange fires at `fff052d0`, CS_SEND_REQ preloads `sr=01`, ORB reads return `0xF7` (TREQ asserted). Session launched a `bus_trace=6000` run to see past the 3333-iteration delay loop and verify full byte exchange, then went idle before the result came back. Branch `claude/sad-curie-c83453`.
+
+## 2026-11-13 — J1 complete; J2 next
+
+6.1 session reported J1 done: all 10 patches (0100–0109) merged to `georgemog/MacG3` main via PRs #1–#7, 11/11 test ELFs pass under `--enable-cpu=generic`. jit-0102/0103 sub-sessions still show idle but patches landed via the parent session. Next step identified by the session: J2 (fast-path TLB inline + `--enable-cpu=jitc_armv7` dispatcher).
