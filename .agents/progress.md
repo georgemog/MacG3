@@ -53,3 +53,31 @@ Wrote `docs/TEST_PLAN.md` for STATUS §4 steps. Key points: JIT needs a real `ji
 build before any J1 claim; Phase 2 patch 0018 must be re-based onto phase1b 0012–0017
 (its docs list phase0/1/2 only); six test tools still to build (emitter golden words,
 differential tester, lock-step runner, DingusPPC trace diff, per-block Verilator benches).
+
+## 2026-11-14 — jit/0110: cpu_jitc_armv7 ported to Phase 1b platform hooks
+
+Rebased this branch onto `claude/merge-phase1b-869587` (one conflict in this file, kept both sides).
+New patch `sw/g3cpu/patches/jit/0110-MacG3-port-cpu_jitc_armv7-to-phase1b-platform-hooks.patch`:
+gConfig → `gCpuConfig`/`cpu_platform_load_config`, ht_printf/fprintf → `cpu_log`, atomic exception helpers
+(never written for ARMv7) → C around `cpu_lock/unlock`, exit/print opcodes → `cpu_platform_exit/console_write`,
+crash dumps → `cpu_platform_crash`, sys_timer/doze semaphore → generic 1b timebase (`ppc_tb_read` etc.) plus new
+`ppc_cpu_poll_timer()`, io/io.h + malloc → `bus_read/bus_write` + `gBus->alloc_ram`, hosted headers removed,
+HLE PROM/gcard behind `MACG3_HLE_PROM`. `cpu_init` renamed `ppc_cpu_init` (cpu.h name). New hooks in
+`cpu_platform.h`: `cpu_platform_code_alloc` (TC, now 16 MB = G3_JIT carve-out), `cpu_platform_alloc`,
+`platform_sync_icache` (extern "C", matches bare-metal mmu.c). Linux: `cpu_jitc_armv7/cpu_platform_linux.cc`
+compiles the generic platform file against the JIT ppc_cpu.h (`#define gCPU (*gCPU)`). Bare-metal:
+`cpu_platform_bm.cc` gains code_alloc (G3_JIT_BASE) and alloc (heap).
+
+Checks on the build box (`~/Development/MacG3-jit0110`):
+- Full series phase0→1→1b→jit/0100–0110 applies on pristine `2e27a1f` with GNU patch, no rejects. 0110 itself
+  clean; pre-existing offsets/fuzz in phase0/0004, jit/0100 (fuzz 1), 0106, 0107 (HANDOFF said none).
+- `grep -nE 'gConfig|ht_printf|sys_mutex' src/cpu/cpu_jitc_armv7/` → nothing.
+- Native `--enable-cpu=generic` testelf: 11/11.
+- armhf `--enable-cpu=jitc_armv7` (Linaro 6.5, `make -k`): rest of tree compiles; cpu dir fails in ppc_alu (4:
+  `ppc_opc_cmp/cmpi/cmpl/cmpli` undeclared), ppc_dec (2), ppc_fpu (43), ppc_mmu (9): AArch64 leftovers `W0/W1/W9/
+  W17`, `V0–V2`, `A64_NE/GE/VS`, `asmAND_val`, `asmORR_val`. Same 58 errors in a 0100–0109-only baseline, which
+  also had 1 in ppc_cpu.cc (static/extern singlestep) that 0110 fixed. All files 0110 touched compile without
+  new warnings. Not fixed (out of scope).
+- Bare-metal firmware `make pearpc` (LE+BE8) still builds with the new header and hooks.
+Not done: JIT link/run; `ppc_heartbeat_ext_asm` still a stub (must call `ppc_cpu_poll_timer`); icount mode needs
+ptb/pdec advanced per block; JIT MMU lacks the phase1 ROM window (gBusRom) the generic core has. Not pushed.

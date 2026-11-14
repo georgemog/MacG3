@@ -1,0 +1,1971 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 13:44:35 +0000
+Subject: [PATCH] MacG3: port cpu_jitc_armv7 to the Phase 1b platform hooks
+
+The ARMv7 JIT directory (jit/0100-0109) was written against the tree
+before Phase 1b and still used PearPC's hosted layer. Port it the way
+phase1b/0012-0016 did for cpu_generic, so the JIT core is freestanding
+and can later link into the bare-metal firmware on A9 core #1.
+
+- Config: ppc_cpu_init() (was cpu_init(), not the cpu.h name) fills
+  gCpuConfig through cpu_platform_load_config(): PVR, HID1, timebase.
+  cpu_init_config() dropped; ppc_cpu_init_config() is platform code.
+- Logging: ht_printf/fprintf/printf -> cpu_log(); debug/tracers.h ->
+  cpu/cpu_trace.h. The lock-step validator log (jitc_debug.cc) goes to
+  cpu_log(CPU_LOG_TRACE) behind gJitcDebugLogOn instead of a file; the
+  PPC disassembler only in the MACG3_HLE_PROM (Linux testelf) flavour.
+- Lock: the ppc_cpu_atomic_* exception helpers (declared, never written
+  for ARMv7; the comment pointed at an AArch64 jitc_tools.S) are now C
+  around cpu_lock()/cpu_unlock(), as in the generic core.
+- Exit, crash and files: the test-ELF exit opcode calls
+  cpu_platform_exit(), the print opcode cpu_platform_console_write();
+  crash dumps go through cpu_log() and cpu_platform_crash() (memory and
+  framebuffer dump files are platform code); ppc_fatal() as in generic.
+  Removed the duplicate crash_dump_cpu_state/jitc_dump_and_exit from
+  ppc_cpu.cc (also defined in ppc_mmu.cc).
+- Timebase: upstream's sys_timer gDECtimer, host clock scaling and the
+  doze semaphore are gone. TB/DEC use the generic core's model and
+  names (ppc_tb_read, ppc_dec_write, ...; timebase = host from
+  bus_platform_gt_read, icount from ptb/pdec). New
+  ppc_cpu_poll_timer() checks the DEC deadline and the bus IRQ word for
+  the dispatcher heartbeat (ppc_heartbeat_ext_asm is still a stub).
+- Bus: ppc_mmu.cc uses bus_read/bus_write and gBus->alloc_ram() instead
+  of io/io.h and malloc (same values: io_mem_* swapped twice).
+- Headers: no tools/, debug/tracers.h, info.h, system/sys*.h,
+  system/display.h, io/io.h, io/pic, <pthread.h>, <unistd.h>,
+  <sys/mman.h>; HLE PROM OSI and gcard OSI only with MACG3_HLE_PROM.
+- JIT memory (docs/jit_abi.md section 8), new hooks in cpu_platform.h:
+  cpu_platform_code_alloc() for the translation cache (was an RWX mmap
+  in jitc.cc), cpu_platform_alloc() for bookkeeping (was ppc_malloc),
+  and platform_sync_icache() (was defined in jitc.cc; extern "C" to
+  match the bare-metal mmu.c). Translation cache 16 MB (the bare-metal
+  G3_JIT carve-out) instead of 32 MB. gCPU is allocated in
+  ppc_cpu_init() (nothing allocated it before).
+- Guest images: ppc_cpu_save_state/restore_state for the JIT state
+  layout (BAT derived fields recomputed), so MACG3_SNAPSHOT_IN/OUT work.
+- Linux: cpu_jitc_armv7/cpu_platform_linux.cc compiles the generic
+  core's cpu_platform_linux.cc against the JIT's ppc_cpu.h (gCPU is a
+  pointer there, bridged by a macro) and adds the three JIT hooks
+  (mmap RWX, malloc, __builtin___clear_cache).
+
+The interpreter build is unchanged apart from the three new
+declarations in cpu_platform.h.
+---
+ src/cpu/cpu_jitc_armv7/Makefile.am           |   3 +-
+ src/cpu/cpu_jitc_armv7/cpu_platform_linux.cc |  52 +++
+ src/cpu/cpu_jitc_armv7/jitc.cc               |  69 ++--
+ src/cpu/cpu_jitc_armv7/jitc.h                |   2 +-
+ src/cpu/cpu_jitc_armv7/jitc_debug.cc         |  87 ++---
+ src/cpu/cpu_jitc_armv7/jitc_debug.h          |   3 +
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc            |  33 +-
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc            | 360 ++++++++++++++-----
+ src/cpu/cpu_jitc_armv7/ppc_cpu.h             |  40 ++-
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc            |  31 +-
+ src/cpu/cpu_jitc_armv7/ppc_exc.cc            |   9 +-
+ src/cpu/cpu_jitc_armv7/ppc_fpu.cc            |  40 +--
+ src/cpu/cpu_jitc_armv7/ppc_fpu.h             |  21 +-
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc            | 128 +++----
+ src/cpu/cpu_jitc_armv7/ppc_opc.cc            |  78 ++--
+ src/cpu/cpu_jitc_armv7/ppc_vec.cc            |   2 +-
+ src/cpu/cpu_jitc_armv7/ppc_vec.h             |   2 -
+ src/cpu/cpu_platform.h                       |  20 ++
+ 18 files changed, 608 insertions(+), 372 deletions(-)
+ create mode 100644 src/cpu/cpu_jitc_armv7/cpu_platform_linux.cc
+
+diff --git a/src/cpu/cpu_jitc_armv7/Makefile.am b/src/cpu/cpu_jitc_armv7/Makefile.am
+index c142d0b..b13bbc0 100644
+--- a/src/cpu/cpu_jitc_armv7/Makefile.am
++++ b/src/cpu/cpu_jitc_armv7/Makefile.am
+@@ -7,6 +7,7 @@ ppc_dec.cc ppc_exc.cc \
+ ppc_fpu.cc ppc_mmu.cc ppc_opc.cc \
+ ppc_vec.cc jitc.cc jitc.h jitc_debug.cc jitc_debug.h \
+ jitc_types.h jitc_mmu.S armv7asm.cc armv7asm.h jitc_asm.h \
+-jitc_common.h
++jitc_common.h \
++cpu_platform_linux.cc ../cpu_platform.h ../cpu_state_image.h
+ 
+ AM_CPPFLAGS = -I ../..
+diff --git a/src/cpu/cpu_jitc_armv7/cpu_platform_linux.cc b/src/cpu/cpu_jitc_armv7/cpu_platform_linux.cc
+new file mode 100644
+index 0000000..f06faf6
+--- /dev/null
++++ b/src/cpu/cpu_jitc_armv7/cpu_platform_linux.cc
+@@ -0,0 +1,52 @@
++/*
++ *	MacG3 Phase 1b port of the ARMv7 JIT (jit/0110): Linux-process
++ *	implementation of the CPU platform hooks (cpu/cpu_platform.h) for
++ *	the cpu_jitc_armv7 build.
++ *
++ *	The hooks shared with the interpreter (config, cpu_log, cpu_lock, run
++ *	lifecycle, console, exit, crash, guest images) are the generic core's
++ *	cpu_generic/cpu_platform_linux.cc, compiled here against the JIT's
++ *	ppc_cpu.h. The only difference it sees is that the JIT reaches the
++ *	guest state through a pointer (PPC_CPU_State *gCPU) where the
++ *	interpreter has a struct, which the gCPU macro below bridges. Both
++ *	ppc_cpu.h files use the same include guard, so the generic one is not
++ *	pulled in.
++ *
++ *	The JIT-only hooks follow: translation cache, bookkeeping memory and
++ *	I-cache maintenance (docs/jit_abi.md §8).
++ *
++ *	This program is free software; you can redistribute it and/or modify
++ *	it under the terms of the GNU General Public License version 2 as
++ *	published by the Free Software Foundation.
++ */
++
++#include "ppc_cpu.h"
++
++extern PPC_CPU_State *gCPU;	/* ppc_cpu.cc */
++#define gCPU (*gCPU)
++#include "cpu/cpu_generic/cpu_platform_linux.cc"
++#undef gCPU
++
++#include <sys/mman.h>
++
++void *cpu_platform_code_alloc(uint32 size)
++{
++	int flags = MAP_PRIVATE;
++#ifdef MAP_ANON
++	flags |= MAP_ANON;
++#elif defined(MAP_ANONYMOUS)
++	flags |= MAP_ANONYMOUS;
++#endif
++	void *p = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
++	return p == MAP_FAILED ? NULL : p;
++}
++
++void *cpu_platform_alloc(uint32 size)
++{
++	return malloc(size);
++}
++
++extern "C" void platform_sync_icache(void *addr, uint32 len)
++{
++	__builtin___clear_cache((char *)addr, (char *)addr + len);
++}
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 3177807..f21d1d4 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -22,9 +22,8 @@
+  * Patch 0101: fills in the translation cache infrastructure.
+  *
+  * Implements:
+- *   platform_sync_icache()       — __builtin___clear_cache wrapper
+- *   JITC::init()                 — mmap TC, build fragment/page/reg LRU lists
+- *   JITC::done()                 — munmap TC
++ *   JITC::init()                 — allocate TC, build fragment/page/reg LRU lists
++ *   JITC::done()                 — forget TC (platform owns the memory)
+  *   jitcDestroyAndFreeClientPage() — invalidate + recycle a client page
+  *   jitcNewPC()                  — dispatch: look up / compile, return NativeAddress
+  *   jitcStartTranslation()       — allocate first fragment, enter jitcNewEntrypoint
+@@ -33,20 +32,19 @@
+  * All asmXXX emitter methods and register-allocator methods remain stubs;
+  * real emission begins in patch 0102+.
+  *
+- * Linux ARMv7 specifics:
+- *   - No MAP_JIT, no W^X (pthread_jit_write_protect_np not used)
+- *   - mmap(MAP_ANON|MAP_PRIVATE, PROT_READ|PROT_WRITE|PROT_EXEC)
+- *   - __builtin___clear_cache for icache maintenance
++ * Platform (MacG3 Phase 1b, cpu/cpu_platform.h, docs/jit_abi.md §8):
++ *   - translation cache from cpu_platform_code_alloc() (Linux: RWX
++ *     anonymous mmap; bare-metal: carve-out region), no W^X
++ *   - bookkeeping from cpu_platform_alloc() (init time only, never freed)
++ *   - platform_sync_icache() for I-cache maintenance (Linux:
++ *     __builtin___clear_cache; bare-metal: DCCMVAU/ICIMVAU + barriers)
+  */
+ 
+-#include <cstdlib>
+-#include <cstring>
+-#include <sys/mman.h>
++#include <string.h>
+ 
+ #include "system/types.h"
+-#include "debug/tracers.h"
+-#include "tools/data.h"
+-#include "tools/snprintf.h"
++#include "cpu/cpu_platform.h"
++#include "cpu/cpu_trace.h"
+ #include "jitc.h"
+ #include "jitc_debug.h"
+ #include "jitc_asm.h"
+@@ -63,12 +61,14 @@
+ static TranslationCacheFragment *jitcAllocFragment(JITC &jitc);
+ 
+ /* --------------------------------------------------------------------------
+- * ICache maintenance
++ * Init-time allocation (platform_sync_icache is a platform hook)
+  * -------------------------------------------------------------------------- */
+ 
+-void platform_sync_icache(void *addr, size_t len)
++static void *jitcAlloc(uint32 size)
+ {
+-	__builtin___clear_cache((char *)addr, (char *)addr + len);
++	void *p = cpu_platform_alloc(size);
++	if (!p) ppc_fatal("[JITC] out of memory (%u bytes)\n", size);
++	return p;
+ }
+ 
+ /* --------------------------------------------------------------------------
+@@ -358,51 +358,42 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	memset(this, 0, sizeof *this);
+ 	loop_align = 4;   /* A32 instructions are 4-byte aligned */
+ 
+-	/* Allocate RWX translation cache via anonymous mmap */
+-	int mmflags = MAP_PRIVATE;
+-#ifdef MAP_ANON
+-	mmflags |= MAP_ANON;
+-#elif defined(MAP_ANONYMOUS)
+-	mmflags |= MAP_ANONYMOUS;
+-#endif
+-	translationCache = (byte *)mmap(NULL, tcSize,
+-	                                PROT_READ | PROT_WRITE | PROT_EXEC,
+-	                                mmflags, -1, 0);
+-	if (translationCache == (byte *)MAP_FAILED) {
+-		translationCache = NULL;
++	/* RWX translation cache from the platform (docs/jit_abi.md §8) */
++	translationCache = (byte *)cpu_platform_code_alloc(tcSize);
++	if (!translationCache) {
+ 		return false;
+ 	}
+ 
+-	ht_printf("translation cache: %p (armv7 JIT, %u KB)\n",
+-	          translationCache, tcSize >> 10);
++	cpu_log(CPU_LOG_NOTE, "translation cache: %p (armv7 JIT, %u KB)\n",
++	        translationCache, tcSize >> 10);
+ 
+ 	/* clientPages array: one slot per 4 KB physical page */
+ 	int maxPages = gMemorySize / 4096;
+-	clientPages = (ClientPage **)ppc_malloc(maxPages * sizeof(ClientPage *));
++	clientPages = (ClientPage **)jitcAlloc(maxPages * sizeof(ClientPage *));
+ 	memset(clientPages, 0, maxPages * sizeof(ClientPage *));
+ 
+ 	/* Build fragment free list: slice TC into FRAGMENT_SIZE chunks */
+ 	TranslationCacheFragment *tcf =
+-		(TranslationCacheFragment *)ppc_malloc(sizeof(TranslationCacheFragment));
++		(TranslationCacheFragment *)jitcAlloc(sizeof(TranslationCacheFragment));
+ 	freeFragmentsList = tcf;
+ 	tcf->base = (NativeAddress)translationCache;
+ 	for (uint32 addr = FRAGMENT_SIZE; addr < tcSize; addr += FRAGMENT_SIZE) {
+ 		tcf->prev = (TranslationCacheFragment *)
+-			ppc_malloc(sizeof(TranslationCacheFragment));
++			jitcAlloc(sizeof(TranslationCacheFragment));
+ 		tcf = tcf->prev;
+ 		tcf->base = (NativeAddress)(translationCache + addr);
+ 	}
+ 	tcf->prev = NULL;
+ 
+ 	/* Build client page free list */
+-	ClientPage *cp = (ClientPage *)ppc_malloc(sizeof(ClientPage));
++	ClientPage *cp = (ClientPage *)jitcAlloc(sizeof(ClientPage));
+ 	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+ 	cp->tcf_current = NULL;
+ 	cp->lessRU = NULL;
+ 	LRUpage = NULL;
+ 	freeClientPages = cp;
+ 	for (uint i = 1; i < maxClientPages; i++) {
+-		cp->moreRU = (ClientPage *)ppc_malloc(sizeof(ClientPage));
++		cp->moreRU = (ClientPage *)jitcAlloc(sizeof(ClientPage));
+ 		cp->moreRU->lessRU = cp;
+ 		cp = cp->moreRU;
+ 		memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+@@ -417,13 +408,13 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 		(int)(sizeof(allocRegs) / sizeof(allocRegs[0]));
+ 
+ 	NativeRegType *nr =
+-		(NativeRegType *)ppc_malloc(sizeof(NativeRegType));
++		(NativeRegType *)jitcAlloc(sizeof(NativeRegType));
+ 	nr->reg     = (NativeReg)allocRegs[0];
+ 	nr->lessRU  = NULL;
+ 	LRUreg      = nr;
+ 	nativeRegsList[allocRegs[0]] = nr;
+ 	for (int i = 1; i < numAllocRegs; i++) {
+-		nr->moreRU = (NativeRegType *)ppc_malloc(sizeof(NativeRegType));
++		nr->moreRU = (NativeRegType *)jitcAlloc(sizeof(NativeRegType));
+ 		nr->moreRU->lessRU = nr;
+ 		nr = nr->moreRU;
+ 		nr->reg = (NativeReg)allocRegs[i];
+@@ -444,8 +435,8 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 
+ void JITC::done()
+ {
+-	/* tcSize is not stored in JITC (added in a later patch).
+-	 * Memory is reclaimed on process exit; skip munmap. */
++	/* The translation cache belongs to the platform
++	 * (cpu_platform_code_alloc); it is never returned. */
+ 	translationCache = NULL;
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index ccbcd1f..ff70b20 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -25,7 +25,7 @@
+ #include "ppc_cpu.h"
+ #include "jitc_types.h"
+ #include "armv7asm.h"
+-#include "debug/tracers.h"
++#include "cpu/cpu_trace.h"
+ #include "cpu/ppc_liveness.h"
+ 
+ /*
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_debug.cc b/src/cpu/cpu_jitc_armv7/jitc_debug.cc
+index 56f0089..8c201bf 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_debug.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_debug.cc
+@@ -18,20 +18,29 @@
+  *  Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+ 
+-#include <cstdio>
+-#include <cstdarg>
+-#include <cstring>
+-#include "tools/snprintf.h"
+-#include "debug/ppcdis.h"
+-#include "tools/data.h"
+-#include "tools/str.h"
+-#include "tools/endianess.h"
++/*
++ *  MacG3 Phase 1b port (jit/0110): the log goes through cpu_log()
++ *  (CPU_LOG_TRACE) instead of a file the core opens; the platform decides
++ *  where it lands (Linux: stdout, bare-metal: the mailbox log ring).
++ *  Logging is off unless gJitcDebugLogOn is set before jitcDebugInit().
++ *  The PPC disassembler (debug/ppcdis, PearPC hosted code) is only used
++ *  in the Linux testelf flavour (MACG3_HLE_PROM); elsewhere the log shows
++ *  the opcode word only.
++ */
++
++#include <stdarg.h>
++#include <string.h>
++#include "cpu/cpu_platform.h"
+ #include "jitc.h"
+ #include "jitc_debug.h"
++#ifdef MACG3_HLE_PROM
++#include "debug/ppcdis.h"
++#endif
+ 
+ extern PPC_CPU_State *gCPU;
+ 
+-static FILE *gDebugLog          = NULL;
++bool gJitcDebugLogOn = false;
++static bool  gDebugLog          = false;
+ static bool  gJitcDebugEnabled  = false;
+ 
+ struct IOReadEntry { uint32 addr; uint32 val; int size; };
+@@ -41,23 +50,21 @@ static int         gIOReplayCount = 0;
+ 
+ /* ------------------------------------------------------------------ */
+ 
+-static void dumpHostRegs(FILE *f)
++static void dumpHostRegs()
+ {
+ #if defined(__arm__) || defined(__ARM_ARCH)
+ 	uint32 regs[13];
+ 	asm volatile("stmia %0, {r0-r12}" : : "r"(regs) : "memory");
+-	fprintf(f, "  host regs:");
++	cpu_log(CPU_LOG_TRACE, "  host regs:");
+ 	for (int i = 0; i <= 12; i++)
+-		fprintf(f, " r%d=%08x", i, regs[i]);
+-	fputc('\n', f);
+-#else
+-	(void)f;
++		cpu_log(CPU_LOG_TRACE, " r%d=%08x", i, regs[i]);
++	cpu_log(CPU_LOG_TRACE, "\n");
+ #endif
+ }
+ 
+-static void dumpNativeRegMap(FILE *f, const JITC &jitc)
++static void dumpNativeRegMap(const JITC &jitc)
+ {
+-	fprintf(f, "  native reg map:");
++	cpu_log(CPU_LOG_TRACE, "  native reg map:");
+ 	for (int i = 0; i < JITC_NUM_NATIVE_REGS; i++) {
+ 		PPC_Register cr = jitc.nativeReg[i];
+ 		if (cr == PPC_REG_NO) continue;
+@@ -65,14 +72,13 @@ static void dumpNativeRegMap(FILE *f, const JITC &jitc)
+ 		uint32 gpr_base = (uint32)offsetof(PPC_CPU_State, gpr);
+ 		if (off >= gpr_base && off < gpr_base + 32 * sizeof(uint32)) {
+ 			int gn = (int)((off - gpr_base) / sizeof(uint32));
+-			fprintf(f, " r%d→gpr%d", i, gn);
++			cpu_log(CPU_LOG_TRACE, " r%d->gpr%d", i, gn);
+ 		} else {
+-			fprintf(f, " r%d→@%u", i, off);
++			cpu_log(CPU_LOG_TRACE, " r%d->@%u", i, off);
+ 		}
+ 	}
+-	fputc('\n', f);
++	cpu_log(CPU_LOG_TRACE, "\n");
+ }
+-
+ /* ------------------------------------------------------------------ */
+ 
+ void jitcDebugEnable()    { gJitcDebugEnabled = true;  }
+@@ -107,7 +113,7 @@ void jitcDebugCompareAndReport(JITC &jitc, const PPC_CPU_State &ref)
+ 	bool mismatch = false;
+ 	for (int i = 0; i < 32; i++) {
+ 		if (gCPU->gpr[i] != ref.gpr[i]) {
+-			fprintf(gDebugLog,
++			cpu_log(CPU_LOG_TRACE,
+ 				"MISMATCH gpr%d: jit=%08x interp=%08x\n",
+ 				i, gCPU->gpr[i], ref.gpr[i]);
+ 			mismatch = true;
+@@ -115,7 +121,7 @@ void jitcDebugCompareAndReport(JITC &jitc, const PPC_CPU_State &ref)
+ 	}
+ #define CMPFIELD(field, fmt) \
+ 	if (gCPU->field != ref.field) { \
+-		fprintf(gDebugLog, "MISMATCH " #field ": jit=" fmt " interp=" fmt "\n", \
++		cpu_log(CPU_LOG_TRACE, "MISMATCH " #field ": jit=" fmt " interp=" fmt "\n", \
+ 			gCPU->field, ref.field); \
+ 		mismatch = true; \
+ 	}
+@@ -127,23 +133,27 @@ void jitcDebugCompareAndReport(JITC &jitc, const PPC_CPU_State &ref)
+ #undef CMPFIELD
+ 
+ 	if (mismatch) {
+-		dumpHostRegs(gDebugLog);
+-		dumpNativeRegMap(gDebugLog, jitc);
+-		fflush(gDebugLog);
++		dumpHostRegs();
++		dumpNativeRegMap(jitc);
+ 	}
+ }
+ 
+ /* ------------------------------------------------------------------ */
+ 
+-static void disasmPPC(uint32 code, uint32 ea, char *result)
++static void disasmPPC(uint32 code, uint32 ea, char *result, uint32 len)
+ {
++#ifdef MACG3_HLE_PROM
+ 	PPCDisassembler dis(PPC_MODE_32);
+ 	CPU_ADDR addr;
+ 	addr.addr32.offset = ea;
+ 	addr_sym_func = NULL;
+-	byte code_buf[4];
+-	createForeignInt(code_buf, code, 4, big_endian);
+-	strcpy(result, dis.str(dis.decode(code_buf, 4, addr), 0));
++	byte code_buf[4] = { (byte)(code >> 24), (byte)(code >> 16), (byte)(code >> 8), (byte)code };
++	strncpy(result, dis.str(dis.decode(code_buf, 4, addr), 0), len - 1);
++	result[len - 1] = 0;
++#else
++	(void)code; (void)ea; (void)len;
++	result[0] = 0;
++#endif
+ }
+ 
+ void jitcDebugLogAdd(const char *fmt, ...)
+@@ -151,15 +161,14 @@ void jitcDebugLogAdd(const char *fmt, ...)
+ 	if (!gDebugLog) return;
+ 	va_list ap;
+ 	va_start(ap, fmt);
+-	ht_vfprintf(gDebugLog, fmt, ap);
++	cpu_vlog(CPU_LOG_TRACE, fmt, ap);
+ 	va_end(ap);
+-	fflush(gDebugLog);
+ }
+ 
+ void jitcDebugLogNewInstruction(JITC &jitc)
+ {
+ 	char str[128];
+-	disasmPPC(jitc.current_opc, jitc.pc, str);
++	disasmPPC(jitc.current_opc, jitc.pc, str, sizeof str);
+ 	jitcDebugLogAdd("%08x  %08x  %s\n", jitc.pc, jitc.current_opc, str);
+ }
+ 
+@@ -175,12 +184,7 @@ void jitcDebugLogEmit(JITC &jitc, const byte *insn, int size)
+ 
+ void jitcDebugInit()
+ {
+-	extern char gJitcLogFile[];
+-	if (gJitcLogFile[0]) {
+-		gDebugLog = fopen(gJitcLogFile, "w");
+-	} else {
+-		gDebugLog = NULL;
+-	}
++	gDebugLog = gJitcDebugLogOn;
+ 	gJitcDebugEnabled = false;
+ 	gIOReplayHead     = 0;
+ 	gIOReplayCount    = 0;
+@@ -188,8 +192,5 @@ void jitcDebugInit()
+ 
+ void jitcDebugDone()
+ {
+-	if (gDebugLog) {
+-		fclose(gDebugLog);
+-		gDebugLog = NULL;
+-	}
++	gDebugLog = false;
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_debug.h b/src/cpu/cpu_jitc_armv7/jitc_debug.h
+index e16d3f4..0d5c2cd 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_debug.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_debug.h
+@@ -39,6 +39,9 @@ struct PPC_CPU_State;
+ 
+ #ifdef JITC_DEBUG
+ 
++/* translation/validator log via cpu_log(CPU_LOG_TRACE); set before jitcDebugInit() */
++extern bool gJitcDebugLogOn;
++
+ void jitcDebugLogNewInstruction(JITC &jitc);
+ void jitcDebugLogEmit(JITC &jitc, const byte *insn, int size);
+ void jitcDebugLogAdd(const char *fmt, ...);
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index d7b569c..4ce3562 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -20,21 +20,17 @@
+  *  Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+ 
+-#include <cstdlib>
+-#include <pthread.h>
+-
+-#include "debug/tracers.h"
++#include "cpu/cpu_platform.h"
++#include "cpu/cpu_trace.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_exc.h"
+ #include "ppc_mmu.h"
+ #include "ppc_opc.h"
+ #include "ppc_tools.h"
+-#include "tools/snprintf.h"
+ 
+ #include "jitc.h"
+ #include "jitc_asm.h"
+-#include "io/graphic/gcard.h"
+ #include "cpu/ppc_semantics_dispatch.h"
+ 
+ /* ARMv7 JIT skeleton — all gen_ functions are GEN_INTERPRET stubs.
+@@ -2933,7 +2929,7 @@ int ppc_opc_bclrx(PPC_CPU_State &aCPU)
+         }
+         aCPU.npc = BD;
+         if (aCPU.lr & 3) {
+-            fprintf(stderr, "[BCLRX-ALIGN] LR=%08x not aligned! pc=%08x npc=%08x\n", aCPU.lr, aCPU.pc, BD);
++            cpu_log(CPU_LOG_WARN, "[BCLRX-ALIGN] LR=%08x not aligned! pc=%08x npc=%08x\n", aCPU.lr, aCPU.pc, BD);
+         }
+         if (BD >= 0xBF000000 && BD < 0xC0000000) {
+             PPC_ALU_ERR("BCLRX PROM dispatch: npc=%08x lr=%08x pc=%08x msr=%08x\n", BD, aCPU.lr, aCPU.pc, aCPU.msr);
+@@ -3164,7 +3160,7 @@ int ppc_opc_mfspr(PPC_CPU_State &aCPU)
+             static int rc = 0;
+             rc++;
+             if (rc <= 100 || rc % 1000 == 0) {
+-                fprintf(stderr, "[SPR] mfspr DEC #%d: dec=%08x pc=%08x\n", rc, aCPU.dec, aCPU.pc);
++                cpu_log(CPU_LOG_TRACE, "[SPR] mfspr DEC #%d: dec=%08x pc=%08x\n", rc, aCPU.dec, aCPU.pc);
+             }
+             return 0;
+         }
+@@ -3175,8 +3171,8 @@ int ppc_opc_mfspr(PPC_CPU_State &aCPU)
+         break;
+     case 8:
+         switch (spr1) {
+-        case 12: aCPU.gpr[rD] = ppc_get_cpu_timebase(); return 0;
+-        case 13: aCPU.gpr[rD] = ppc_get_cpu_timebase() >> 32; return 0;
++        case 12: aCPU.gpr[rD] = ppc_tb_read(); return 0;
++        case 13: aCPU.gpr[rD] = ppc_tb_read() >> 32; return 0;
+         case 16: aCPU.gpr[rD] = aCPU.sprg[0]; return 0;
+         case 17: aCPU.gpr[rD] = aCPU.sprg[1]; return 0;
+         case 18: aCPU.gpr[rD] = aCPU.sprg[2]; return 0;
+@@ -3255,7 +3251,7 @@ int ppc_opc_mfspr(PPC_CPU_State &aCPU)
+             return 0;
+         }
+     }
+-    fprintf(stderr, "unknown mfspr: %i:%i\n", spr1, spr2);
++    cpu_log(CPU_LOG_WARN, "unknown mfspr: %i:%i\n", spr1, spr2);
+     SINGLESTEP("invalid mfspr\n");
+     return 0;
+ }
+@@ -3305,9 +3301,9 @@ int ppc_opc_mftb(PPC_CPU_State &aCPU)
+     switch (spr2) {
+     case 8:
+         switch (spr1) {
+-        case 12: aCPU.gpr[rD] = ppc_get_cpu_timebase(); return 0;
++        case 12: aCPU.gpr[rD] = ppc_tb_read(); return 0;
+         case 13:
+-            aCPU.gpr[rD] = ppc_get_cpu_timebase() >> 32;
++            aCPU.gpr[rD] = ppc_tb_read() >> 32;
+             return 0;
+             /*		case 12: aCPU.gpr[rD] = aCPU.tb; return 0;
+ 		case 13: aCPU.gpr[rD] = aCPU.tb >> 32; return 0;*/
+@@ -3466,7 +3462,7 @@ int ppc_opc_mtspr(PPC_CPU_State &aCPU)
+             static int wc = 0;
+             wc++;
+             if (wc <= 100 || wc % 1000 == 0) {
+-                fprintf(stderr, "[SPR] mtspr DEC #%d: val=%08x pc=%08x\n", wc, aCPU.gpr[rS], aCPU.pc);
++                cpu_log(CPU_LOG_TRACE, "[SPR] mtspr DEC #%d: val=%08x pc=%08x\n", wc, aCPU.gpr[rS], aCPU.pc);
+             }
+             writeDEC(aCPU, aCPU.gpr[rS]);
+             return 0;
+@@ -3596,7 +3592,7 @@ int ppc_opc_mtspr(PPC_CPU_State &aCPU)
+         case 31: return 0;
+         }
+     }
+-    fprintf(stderr, "unknown mtspr: %i:%i\n", spr1, spr2);
++    cpu_log(CPU_LOG_WARN, "unknown mtspr: %i:%i\n", spr1, spr2);
+     SINGLESTEP("unknown mtspr\n");
+     return 0;
+ }
+@@ -3650,12 +3646,19 @@ int ppc_opc_rfi(PPC_CPU_State &aCPU)
+     return 0;
+ }
+ 
++#ifdef MACG3_HLE_PROM
++#include "io/graphic/gcard.h"
++#endif
++
+ int ppc_opc_sc(PPC_CPU_State &aCPU)
+ {
++#ifdef MACG3_HLE_PROM
++    /* gcard OSI hypercall: Linux testelf flavour only (as in the generic core) */
+     if (aCPU.gpr[3] == 0x113724fa && aCPU.gpr[4] == 0x77810f9b) {
+         gcard_osi(0);
+         return 0;
+     }
++#endif
+     ppc_exception(aCPU, PPC_EXC_SC);
+     return 0;
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 440c6bd..4bdaa95 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -19,29 +19,31 @@
+  *  Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+ 
+-#include <cerrno>
+-#include <csignal>
+-#include <cstdarg>
+-#include <cstring>
+-#include <cstdlib>
+-#include <unistd.h>
+-
+-#include "debug/tracers.h"
+-#include "system/sys.h"
+-#include "system/sysbt.h"
+-#include "system/sysclk.h"
+-#include "system/systhread.h"
+-#include "system/systimer.h"
++/*
++ *  MacG3 Phase 1b port (jit/0110): freestanding like cpu_generic. All
++ *  host services go through cpu/cpu_platform.h: configuration
++ *  (gCpuConfig), logging (cpu_log), the exception-state lock
++ *  (cpu_lock/cpu_unlock), run lifecycle, exit and crash
++ *  (cpu_platform_*), memory for the JIT (cpu_platform_alloc) and the
++ *  global timer (bus_platform_gt_*). No sys_timer, semaphores,
++ *  backtraces or stdio.
++ */
++
++#include <stdarg.h>
++#include <string.h>
++
++#include "system/types.h"
+ #include "cpu/cpu.h"
++#include "cpu/cpu_platform.h"
++#include "cpu/cpu_trace.h"
++#include "cpu/cpu_state_image.h"
++#include "io/bus/bus.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_mmu.h"
+ #include "jitc.h"
+ #include "jitc_asm.h"
+ #include "jitc_debug.h"
+-#include "system/display.h"
+-
+-extern "C" void gcard_osi(int cpu);
+ 
+ PPC_CPU_State *gCPU;
+ bool gSinglestep = false;
+@@ -55,60 +57,62 @@ uint64 gJITCRunTicksStart;
+ uint64 gClientClockFrequency;
+ uint64 gClientBusFrequency;
+ uint64 gClientTimeBaseFrequency;
+-uint64 gStartHostCLKTicks;
+-uint64 gTBreadITB;
+-int gHostClockScale;
+ 
+-uint64 ppc_get_cpu_ideal_timebase()
+-{
+-	uint64 ticks = sys_get_hiresclk_ticks();
+-	if (gHostClockScale < 0) {
+-		return (ticks - gStartHostCLKTicks) >> (-gHostClockScale);
+-	} else {
+-		return (ticks - gStartHostCLKTicks) << gHostClockScale;
+-	}
+-}
++/* MacG3: filled by the platform (cpu_platform_load_config) */
++CpuConfig gCpuConfig;
+ 
+-uint64 ppc_get_cpu_timebase()
++/* MacG3: retired guest instructions (MIPS report) and trace switch */
++uint64 gCpuOps = 0;
++bool gCpuTraceOn = false;
++
++/*
++ *	Exception-state updates (were upstream's lock-free asm helpers in
++ *	jitc_tools.S, never written for ARMv7). MacG3 Phase 1b: cpu_lock()
++ *	around the flags, as the generic core does.
++ */
++extern "C" void ppc_cpu_atomic_raise_ext_exception(PPC_CPU_State &aCPU)
+ {
+-	uint64 ticks = sys_get_hiresclk_ticks();
+-	if (gHostClockScale < 0) {
+-		gCPU->tb += (ticks - gTBreadITB) >> (-gHostClockScale);
+-	} else {
+-		gCPU->tb += (ticks - gTBreadITB) << gHostClockScale;
+-	}
+-	gTBreadITB = ticks;
+-	return gCPU->tb;
++	cpu_lock();
++	aCPU.ext_exception = true;
++	aCPU.exception_pending = true;
++	cpu_unlock();
+ }
+ 
+-sys_timer gDECtimer;
+-sys_semaphore gCPUDozeSem;
+-
+-extern "C" void cpu_doze()
++extern "C" void ppc_cpu_atomic_cancel_ext_exception(PPC_CPU_State &aCPU)
+ {
+-	if (!gCPU->exception_pending) {
+-		sys_lock_semaphore(gCPUDozeSem);
+-		sys_wait_semaphore_bounded(gCPUDozeSem, 10);
+-		sys_unlock_semaphore(gCPUDozeSem);
++	cpu_lock();
++	aCPU.ext_exception = false;
++	if (!aCPU.dec_exception) {
++		aCPU.exception_pending = false;
+ 	}
++	cpu_unlock();
+ }
+ 
+-void ppc_cpu_wakeup()
++extern "C" void ppc_cpu_atomic_raise_dec_exception(PPC_CPU_State &aCPU)
+ {
+-	sys_signal_semaphore(gCPUDozeSem);
++	cpu_lock();
++	aCPU.dec_exception = true;
++	aCPU.exception_pending = true;
++	cpu_unlock();
+ }
+ 
+-static void decTimerCB(sys_timer t)
++extern "C" void ppc_cpu_atomic_raise_stop_exception(PPC_CPU_State &aCPU)
+ {
+-	(void)t;
+-	ppc_cpu_atomic_raise_dec_exception(*gCPU);
++	cpu_lock();
++	aCPU.stop_exception = true;
++	aCPU.exception_pending = true;
++	cpu_unlock();
+ }
+ 
++void ppc_cpu_wakeup() {}
++
+ void ppc_cpu_run()
+ {
++	cpu_platform_run_begin();
+ 	PPC_CPU_TRACE("entering JIT at PC=0x%08x\n", gCPU->pc);
+ 	ppc_start_jitc_asm(gCPU->pc, &gCPU, sizeof *gCPU);
+-	ht_printf("JIT returned\n");
++	PPC_CPU_TRACE("JIT returned\n");
++	cpu_platform_run_end();
+ }
+ 
+ void ppc_cpu_map_framebuffer(uint32 pa, uint32 ea)
+@@ -121,29 +125,31 @@ void ppc_cpu_map_framebuffer(uint32 pa, uint32 ea)
+ 	gCPU->dbat_brpn[0] = gCPU->dbatl[0] & gCPU->dbat_bl[0];
+ }
+ 
+-extern "C" void crash_dump_cpu_state()
+-{
+-	fprintf(stderr, "[ARMv7 JIT] crash at PC=%08x\n", gCPU ? gCPU->pc : 0u);
+-}
+-
+-extern void jitc_dump_and_exit(int code)
+-{
+-	_exit(code);
+-}
++/* crash_dump_cpu_state() and jitc_dump_and_exit() live in ppc_mmu.cc */
++extern "C" void crash_dump_cpu_state();
++extern void jitc_dump_and_exit(int code);
+ 
+ void ppc_fatal(const char *fmt, ...)
+ {
++	static bool already_crashing = false;
++	if (already_crashing) {
++		cpu_platform_abort(1);
++	}
++	already_crashing = true;
++
+ 	va_list ap;
+ 	va_start(ap, fmt);
+-	vfprintf(stderr, fmt, ap);
++	cpu_log(CPU_LOG_ERR, "\n*** FATAL: ");
++	cpu_vlog(CPU_LOG_ERR, fmt, ap);
++	cpu_log(CPU_LOG_ERR, "\n");
+ 	va_end(ap);
+-	_exit(1);
++
++	ppc_cpu_crash_dump(1);
+ }
+ 
+ void ppc_cpu_crash_dump(int code)
+ {
+-	crash_dump_cpu_state();
+-	sys_print_backtrace(64);
++	cpu_log(CPU_LOG_ERR, "[ARMv7 JIT] crash at PC=%08x\n", gCPU ? gCPU->pc : 0u);
+ 	jitc_dump_and_exit(code);
+ }
+ 
+@@ -163,20 +169,25 @@ void ppc_machine_check_exception()
+ 
+ uint32 ppc_cpu_get_gpr(int cpu, int i)   { (void)cpu; return gCPU->gpr[i]; }
+ void   ppc_cpu_set_gpr(int cpu, int i, uint32 v) { (void)cpu; gCPU->gpr[i] = v; }
++void   ppc_cpu_set_msr(int cpu, uint32 v) { (void)cpu; gCPU->msr = v; }
++void   ppc_cpu_set_pc(int cpu, uint32 v)  { (void)cpu; gCPU->pc = v; }
++uint32 ppc_cpu_get_pc(int cpu)            { (void)cpu; return gCPU->pc; }
++uint32 ppc_cpu_get_pvr(int cpu)           { (void)cpu; return gCPU->pvr; }
+ 
+ void ppc_display_jitc_stats(PPC_CPU_State &aCPU)
+ {
+ 	(void)aCPU;
+ }
+ 
+-static void ppc_set_singlestep_v(bool v, const char *file, int line,
+-                                  const char *fmt, ...)
++void ppc_set_singlestep_v(bool v, const char *file, int line, const char *fmt, ...)
+ {
+-	(void)file; (void)line;
++	va_list ap;
++	va_start(ap, fmt);
++	cpu_log(CPU_LOG_TRACE, "singlestep %s from %s:%d, info: ", v ? "set" : "cleared", file, line);
++	cpu_vlog(CPU_LOG_TRACE, fmt, ap);
++	cpu_log(CPU_LOG_TRACE, "\n");
++	va_end(ap);
+ 	gSinglestep = v;
+-	if (v) {
+-		va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
+-	}
+ }
+ 
+ void ppc_set_singlestep_nonverbose(bool v)
+@@ -184,33 +195,208 @@ void ppc_set_singlestep_nonverbose(bool v)
+ 	gSinglestep = v;
+ }
+ 
+-bool cpu_init()
++/*
++ *	MacG3 timebase helpers (see ppc_cpu.h); same as cpu_generic.
++ */
++bool gTimebaseHost = false;
++uint64 gTbBase = 0;
++uint64 gDecDeadline = 0;
++
++/* pdec value that an icount decrement never reaches in host mode */
++#define PDEC_PARKED	0xffffffffffffffffULL
++
++uint64 ppc_tb_read()
++{
++	if (gTimebaseHost) return (bus_platform_gt_read() - gTbBase) / GT_PER_TB;
++	return gCPU->ptb / TB_TO_PTB_FACTOR;
++}
++
++static void ppc_tb_write(uint64 tb)
+ {
+-	if (!gCPU) return false;
+-	if (!gCPU->jitc) {
+-		gCPU->jitc = (JITC *)malloc(sizeof(JITC));
+-		if (!gCPU->jitc) return false;
++	if (gTimebaseHost) {
++		gTbBase = bus_platform_gt_read() - tb * GT_PER_TB;
++	} else {
++		gCPU->ptb = tb * TB_TO_PTB_FACTOR;
+ 	}
+-	if (!gCPU->jitc->init(1024, 32 * 1024 * 1024)) return false;
++	gCPU->tb = tb;
++}
+ 
+-	gClientClockFrequency   = PPC_CLOCK_FREQUENCY;
+-	gClientBusFrequency     = PPC_BUS_FREQUENCY;
+-	gClientTimeBaseFrequency = PPC_TIMEBASE_FREQUENCY;
++void ppc_tb_write_lo(uint32 v)
++{
++	ppc_tb_write((ppc_tb_read() & 0xffffffff00000000ULL) | v);
++}
++
++void ppc_tb_write_hi(uint32 v)
++{
++	ppc_tb_write((ppc_tb_read() & 0xffffffffULL) | ((uint64)v << 32));
++}
+ 
+-	uint64 ticks = sys_get_hiresclk_ticks();
+-	gStartHostCLKTicks = ticks;
+-	gTBreadITB         = ticks;
+-	gHostClockScale    = 0;
++uint32 ppc_dec_read()
++{
++	if (gTimebaseHost) {
++		/* ticks left until the 0 -> -1 transition, minus one */
++		sint64 left = (sint64)(gDecDeadline - bus_platform_gt_read());
++		gCPU->dec = (uint32)(left / GT_PER_TB) - 1;
++	} else {
++		gCPU->dec = gCPU->pdec / TB_TO_PTB_FACTOR;
++	}
++	return gCPU->dec;
++}
++
++void ppc_dec_write(uint32 v)
++{
++	gCPU->dec = v;
++	if (gTimebaseHost) {
++		/* the exception fires when DEC passes 0 -> 0xffffffff: v + 1 ticks from now */
++		gDecDeadline = bus_platform_gt_read() + ((uint64)v + 1) * GT_PER_TB;
++		gCPU->pdec = PDEC_PARKED;
++	} else {
++		gCPU->pdec = (uint64)v * TB_TO_PTB_FACTOR;
++	}
++}
+ 
+-	sys_create_semaphore(&gCPUDozeSem);
++/*
++ *	DEC/IRQ poll for the dispatcher heartbeat (docs/jit_abi.md §6/§7;
++ *	ppc_heartbeat_ext_asm is still a stub in jitc_mmu.S). timebase =
++ *	host: one global-timer compare against the DEC deadline. Both
++ *	modes: level-sensitive external interrupt from the bus IRQ word.
++ */
++static uint32 gBusIrqSeen = 0;
++
++extern "C" void ppc_cpu_poll_timer()
++{
++	if (gTimebaseHost && (sint64)(bus_platform_gt_read() - gDecDeadline) >= 0) {
++		gDecDeadline += 0x100000000ULL * GT_PER_TB;
++		ppc_cpu_atomic_raise_dec_exception(*gCPU);
++	}
++	if (__builtin_expect(*gBusIrqWord != gBusIrqSeen, 0)) {
++		gBusIrqSeen = *gBusIrqWord;
++		if (gBusIrqSeen) {
++			ppc_cpu_atomic_raise_ext_exception(*gCPU);
++		} else {
++			ppc_cpu_atomic_cancel_ext_exception(*gCPU);
++		}
++	}
++}
++
++static void ppc_timebase_init()
++{
++	gTimebaseHost = gCpuConfig.timebase_host;
++	if (gTimebaseHost) bus_platform_gt_init();
++	ppc_tb_write(0);
++	ppc_dec_write(0xffffffff);
++	cpu_log(CPU_LOG_NOTE, "[MacG3] timebase: %s\n",
++		gTimebaseHost ? "host (global timer / 12 = 16.667 MHz)" : "icount (ptb / 10)");
++}
++
++bool ppc_cpu_init()
++{
++	if (!gCPU) {
++		/* 16-byte aligned for vr[] (bump allocator on bare-metal, malloc on Linux) */
++		size_t p = (size_t)cpu_platform_alloc(sizeof(PPC_CPU_State) + 15);
++		if (!p) return false;
++		gCPU = (PPC_CPU_State *)((p + 15) & ~(size_t)15);
++	}
++	memset(gCPU, 0, sizeof *gCPU);
++	if (!cpu_platform_load_config(gCpuConfig)) return false;
++	gCPU->pvr = gCpuConfig.pvr;
++	gCPU->hid[SPR750_HID1] = gCpuConfig.hid1;
++
++	gClientClockFrequency    = PPC_CLOCK_FREQUENCY;
++	gClientBusFrequency      = PPC_BUS_FREQUENCY;
++	gClientTimeBaseFrequency = PPC_TIMEBASE_FREQUENCY;
++	ppc_timebase_init();
++
++	gCPU->jitc = (JITC *)cpu_platform_alloc(sizeof(JITC));
++	if (!gCPU->jitc) return false;
++	/* 16 MB translation cache: the size of the bare-metal G3_JIT carve-out */
++	if (!gCPU->jitc->init(1024, 16 * 1024 * 1024)) return false;
+ 
+ 	ppc_dec_init();
++	// initialize srs (mostly for prom)
++	for (int i = 0; i < 16; i++) {
++		gCPU->sr[i] = 0x2aa * i;
++	}
+ 	return true;
+ }
+ 
+-void cpu_init_config() {}
++/* ppc_cpu_init_config() (config file keys) is platform code (cpu_platform_linux.cc) */
++
++/*
++ *	MacG3 Phase 1b: architected state as words (cpu/cpu_state_image.h),
++ *	same layout as the generic core so guest images are interchangeable.
++ */
++static void ppc_cpu_bat_derive(PPC_CPU_State &c, int i)
++{
++	c.ibat_bl[i]   = (~c.ibatu[i] << 15) & 0xfffe0000;
++	c.ibat_nbl[i]  = ~c.ibat_bl[i];
++	c.ibat_bepi[i] = c.ibatu[i] & c.ibat_bl[i];
++	c.ibat_brpn[i] = c.ibatl[i] & c.ibat_bl[i];
++	c.dbat_bl[i]   = (~c.dbatu[i] << 15) & 0xfffe0000;
++	c.dbat_nbl[i]  = ~c.dbat_bl[i];
++	c.dbat_bepi[i] = c.dbatu[i] & c.dbat_bl[i];
++	c.dbat_brpn[i] = c.dbatl[i] & c.dbat_bl[i];
++}
++
++void ppc_cpu_save_state(uint32 *w)
++{
++	PPC_CPU_State &c = *gCPU;
++	for (int i = 0; i < CS_NUM_WORDS; i++) w[i] = 0;
++	w[CS_MAGIC] = CPU_STATE_MAGIC;
++	w[CS_VERSION] = CPU_STATE_VERSION;
++	w[CS_NWORDS] = CS_NUM_WORDS;
++	for (int i = 0; i < 32; i++) {
++		w[CS_GPR + i] = c.gpr[i];
++		w[CS_FPR + 2 * i] = (uint32)(c.fpr[i] >> 32);
++		w[CS_FPR + 2 * i + 1] = (uint32)c.fpr[i];
++	}
++	w[CS_CR] = c.cr; w[CS_FPSCR] = c.fpscr; w[CS_XER] = c.xer; w[CS_XER_CA] = c.xer_ca;
++	w[CS_LR] = c.lr; w[CS_CTR] = c.ctr; w[CS_MSR] = c.msr; w[CS_PVR] = c.pvr;
++	for (int i = 0; i < 4; i++) {
++		w[CS_IBATU + i] = c.ibatu[i]; w[CS_IBATL + i] = c.ibatl[i];
++		w[CS_DBATU + i] = c.dbatu[i]; w[CS_DBATL + i] = c.dbatl[i];
++		w[CS_SPRG + i] = c.sprg[i];
++	}
++	w[CS_SDR1] = c.sdr1;
++	for (int i = 0; i < 16; i++) { w[CS_SR + i] = c.sr[i]; w[CS_HID + i] = c.hid[i]; }
++	w[CS_DAR] = c.dar; w[CS_DSISR] = c.dsisr;
++	w[CS_SRR] = c.srr[0]; w[CS_SRR + 1] = c.srr[1];
++	w[CS_DEC] = ppc_dec_read(); w[CS_EAR] = c.ear; w[CS_PIR] = c.pir;
++	uint64 tb = ppc_tb_read();
++	w[CS_TB_HI] = (uint32)(tb >> 32); w[CS_TB_LO] = (uint32)tb;
++	w[CS_PC] = c.pc; w[CS_VSCR] = c.vscr; w[CS_VRSAVE] = c.vrsave;
++}
+ 
+-void cpu_wakeup()
++bool ppc_cpu_restore_state(const uint32 *w)
+ {
+-	ppc_cpu_wakeup();
++	PPC_CPU_State &c = *gCPU;
++	if (w[CS_MAGIC] != CPU_STATE_MAGIC || w[CS_VERSION] != CPU_STATE_VERSION || w[CS_NWORDS] != CS_NUM_WORDS)
++		return false;
++	for (int i = 0; i < 32; i++) {
++		c.gpr[i] = w[CS_GPR + i];
++		c.fpr[i] = ((uint64)w[CS_FPR + 2 * i] << 32) | w[CS_FPR + 2 * i + 1];
++	}
++	c.cr = w[CS_CR]; c.fpscr = w[CS_FPSCR]; c.xer = w[CS_XER]; c.xer_ca = w[CS_XER_CA];
++	c.lr = w[CS_LR]; c.ctr = w[CS_CTR]; c.msr = w[CS_MSR]; c.pvr = w[CS_PVR];
++	for (int i = 0; i < 4; i++) {
++		c.ibatu[i] = w[CS_IBATU + i]; c.ibatl[i] = w[CS_IBATL + i];
++		c.dbatu[i] = w[CS_DBATU + i]; c.dbatl[i] = w[CS_DBATL + i];
++		ppc_cpu_bat_derive(c, i);
++		c.sprg[i] = w[CS_SPRG + i];
++	}
++	for (int i = 0; i < 16; i++) { c.sr[i] = w[CS_SR + i]; c.hid[i] = w[CS_HID + i]; }
++	c.dar = w[CS_DAR]; c.dsisr = w[CS_DSISR];
++	c.srr[0] = w[CS_SRR]; c.srr[1] = w[CS_SRR + 1];
++	c.ear = w[CS_EAR]; c.pir = w[CS_PIR];
++	c.pc = w[CS_PC]; c.npc = c.pc + 4;
++	c.vscr = w[CS_VSCR]; c.vrsave = w[CS_VRSAVE];
++	c.sdr1 = 0;
++	ppc_mmu_set_sdr1(c, w[CS_SDR1], false);
++	ppc_tb_write_hi(w[CS_TB_HI]);
++	ppc_tb_write_lo(w[CS_TB_LO]);
++	ppc_dec_write(w[CS_DEC]);
++	c.exception_pending = c.dec_exception = c.ext_exception = c.stop_exception = false;
++	c.have_reservation = false;
++	ppc_mmu_tlb_invalidate(c);
++	return true;
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.h b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+index 1424528..2f4dddf 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+@@ -232,14 +232,39 @@ enum PPC_CRx {
+ #define PPC_DBATU(n) ((PPC_Register)(offsetof(PPC_CPU_State, dbatu) + (n) * sizeof(uint32)))
+ #define PPC_DBATL(n) ((PPC_Register)(offsetof(PPC_CPU_State, dbatl) + (n) * sizeof(uint32)))
+ 
+-#include "system/systimer.h"
+-
+ extern uint64 gClientClockFrequency;
+ extern uint64 gClientTimeBaseFrequency;
+-extern sys_timer gDECtimer;
+ 
+-uint64 ppc_get_cpu_timebase();
+-uint64 ppc_get_cpu_ideal_timebase();
++/*
++ *	MacG3 timebase (docs/jit_abi.md section 7), same model and names as
++ *	the generic core (cpu_generic/ppc_cpu.h), implemented in ppc_cpu.cc.
++ *	timebase = icount: TB/DEC from ptb/pdec (deterministic; the JIT must
++ *	  add each block's instruction count to ptb/pdec at block exit, J2).
++ *	timebase = host: TB = A9 global timer / GT_PER_TB; the DEC deadline
++ *	  is checked by ppc_cpu_poll_timer() from the dispatcher heartbeat.
++ *	No host timer thread or semaphore (upstream's sys_timer gDECtimer).
++ */
++#define TB_TO_PTB_FACTOR	10
++#define GT_PER_TB	12
++extern bool   gTimebaseHost;
++extern uint64 gTbBase;		/* global-timer value at TB = 0 */
++extern uint64 gDecDeadline;	/* global-timer value at which DEC goes 0 -> -1 */
++uint64 ppc_tb_read();
++void   ppc_tb_write_lo(uint32 v);
++void   ppc_tb_write_hi(uint32 v);
++uint32 ppc_dec_read();
++void   ppc_dec_write(uint32 v);
++extern "C" void ppc_cpu_poll_timer();
++
++/* 750 implementation SPRs in hid[] and reset values, as in the generic core */
++#define SPR750_HID0	0	/* spr 1008 */
++#define SPR750_HID1	1	/* spr 1009, read-only PLL_CFG */
++#define PPC_PVR_750		0x00080202
++#define PPC_HID1_750_DEFAULT	0x80000000
++
++/* MacG3 Phase 1b: architected state as words (cpu/cpu_state_image.h) */
++void ppc_cpu_save_state(uint32 *w);
++bool ppc_cpu_restore_state(const uint32 *w);
+ 
+ void ppc_run();
+ void ppc_stop();
+@@ -252,10 +277,7 @@ extern "C" void ppc_cpu_atomic_raise_ext_exception(PPC_CPU_State &aCPU);
+ extern "C" void ppc_cpu_atomic_raise_stop_exception(PPC_CPU_State &aCPU);
+ extern "C" void ppc_cpu_atomic_cancel_ext_exception(PPC_CPU_State &aCPU);
+ 
+-void cpu_wakeup();
+-
+-bool cpu_init();
+-void cpu_init_config();
++/* ppc_cpu_init(), ppc_cpu_init_config() etc.: cpu/cpu.h */
+ 
+ 
+ #define SINGLESTEP(info...) ppc_set_singlestep_v(true, __FILE__, __LINE__, info)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index ae10195..1d6069b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -19,10 +19,11 @@
+  */
+ 
+ 
+-#include <cstring>
++#include <string.h>
+ 
+ #include "system/types.h"
+-#include "debug/tracers.h"
++#include "cpu/cpu_platform.h"
++#include "cpu/cpu_trace.h"
+ #include "cpu/cpu.h"
+ #include "ppc_alu.h"
+ #include "ppc_cpu.h"
+@@ -35,11 +36,13 @@
+ #include "ppc_opc.h"
+ #include "jitc_asm.h"
+ 
++#ifdef MACG3_HLE_PROM
+ #include "io/prom/promosi.h"
++#endif
+ 
+ static int ppc_opc_invalid(PPC_CPU_State &aCPU)
+ {
+-    fprintf(stderr, "[INVALID] opc=%08x pc=%08x\n", aCPU.current_opc,
++    cpu_log(CPU_LOG_WARN, "[INVALID] opc=%08x pc=%08x\n", aCPU.current_opc,
+         aCPU.current_code_base + aCPU.pc_ofs);
+     SINGLESTEP("unknown instruction\n");
+ 	return 0;
+@@ -47,7 +50,7 @@ static int ppc_opc_invalid(PPC_CPU_State &aCPU)
+ 
+ static JITCFlow ppc_opc_gen_invalid(JITC &jitc)
+ {
+-    fprintf(stderr, "[JITC] WARNING: unknown opcode %08x\n", jitc.current_opc);
++    cpu_log(CPU_LOG_WARN, "[JITC] WARNING: unknown opcode %08x\n", jitc.current_opc);
+     ppc_opc_gen_interpret(jitc, ppc_opc_invalid);
+     return flowEndBlockUnreachable;
+ }
+@@ -225,10 +228,12 @@ GEN_INTERPRET(dcbi)
+ 
+ static int ppc_opc_special(PPC_CPU_State &aCPU)
+ {
++#ifdef MACG3_HLE_PROM
+     if (aCPU.pc == gPromOSIEntry && aCPU.current_opc == PROM_MAGIC_OPCODE) {
+         call_prom_osi();
+         return 0;
+     }
++#endif
+     if (aCPU.current_opc == 0x00333301) {
+         // memset(r3, r4, r5)
+         uint32 dest = aCPU.gpr[3];
+@@ -285,19 +290,25 @@ static int ppc_opc_special(PPC_CPU_State &aCPU)
+         // print string: r3 = address, r4 = length
+         uint32 addr = aCPU.gpr[3];
+         uint32 len = aCPU.gpr[4];
++        char buf[64];
++        uint32 n = 0;
+         for (uint32 i = 0; i < len; i++) {
+             uint8 ch;
+             if (ppc_read_effective_byte(aCPU, addr + i, ch) == PPC_MMU_OK) {
+-                ht_printf("%c", ch);
++                buf[n++] = ch;
++                if (n == sizeof buf) {
++                    cpu_platform_console_write(buf, n);
++                    n = 0;
++                }
+             }
+         }
++        if (n) cpu_platform_console_write(buf, n);
+         aCPU.pc = aCPU.npc;
+         return 0;
+     }
+     if (aCPU.current_opc == 0x00333304) {
+-        // exit: r3 = exit code
+-        ht_printf("[TEST] exit with code %d\n", aCPU.gpr[3]);
+-        exit(aCPU.gpr[3]);
++        // exit: r3 = exit code (MacG3: the platform reports MIPS)
++        cpu_platform_exit(aCPU.gpr[3]);
+     }
+     ppc_opc_invalid(aCPU);
+ 	return 0;
+@@ -307,7 +318,7 @@ static JITCFlow ppc_opc_gen_special(JITC &jitc)
+ {
+     // Handle custom opcodes and PROM OSI calls via interpreter
+     ppc_opc_gen_interpret(jitc, ppc_opc_special);
+-    // Exit opcode (0x00333304) calls exit() and never returns.
++    // Exit opcode (0x00333304) calls cpu_platform_exit() and never returns.
+     if (jitc.current_opc == 0x00333304) {
+         return flowEndBlockUnreachable;
+     }
+@@ -1180,7 +1191,7 @@ void ppc_dec_init()
+ {
+     ppc_opc_init_group2();
+     if ((ppc_cpu_get_pvr(0) & 0xffff0000) == 0x000c0000) {
+-        ht_printf("[PPC/VEC] AltiVec enabled\n");
++        cpu_log(CPU_LOG_NOTE, "[PPC/VEC] AltiVec enabled\n");
+         ppc_opc_table_main[4] = ppc_opc_group_v;
+         ppc_opc_table_gen_main[4] = ppc_opc_gen_group_v;
+         ppc_opc_init_groupv();
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_exc.cc b/src/cpu/cpu_jitc_armv7/ppc_exc.cc
+index e3067ef..4292b63 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_exc.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_exc.cc
+@@ -18,9 +18,8 @@
+  *	Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+ 
+-#include "tools/snprintf.h"
+-#include "debug/tracers.h"
+-#include "info.h"
++#include "cpu/cpu_platform.h"
++#include "cpu/cpu_trace.h"
+ #include "ppc_cpu.h"
+ #include "ppc_exc.h"
+ #include "ppc_mmu.h"
+@@ -29,8 +28,8 @@
+  *	The atomic exception raise/cancel functions
+  *	(ppc_cpu_atomic_raise_dec_exception, ppc_cpu_atomic_raise_ext_exception,
+  *	 ppc_cpu_atomic_raise_stop_exception, ppc_cpu_atomic_cancel_ext_exception)
+- *	are defined in jitc_tools.S using AArch64 load-exclusive/store-exclusive
+- *	instructions for proper atomicity.
++ *	are defined in ppc_cpu.cc around cpu_lock()/cpu_unlock() (MacG3 Phase 1b,
++ *	as in the generic core).
+  */
+ 
+ extern PPC_CPU_State *gCPU;
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+index 2a80bef..14b864b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+@@ -19,7 +19,7 @@
+  *	Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+  */
+ 
+-#include "debug/tracers.h"
++#include "cpu/cpu_trace.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_fpu.h"
+@@ -344,13 +344,13 @@ inline void ppc_fpu_mul(ppc_double &res, const ppc_double &a, const ppc_double &
+         res.type = ppc_fpr_norm;
+         res.e = a.e + b.e;
+         //		printf("new exp: %d\n", res.e);
+-        //		ht_printf("MUL:\na.m: %qb\nb.m: %qb\n", a.m, b.m);
++        //		cpu_log(CPU_LOG_TRACE, "MUL:\na.m: %qb\nb.m: %qb\n", a.m, b.m);
+         uint64 fH, fM1, fM2, fL;
+         fL = (a.m & 0xffffffff) * (b.m & 0xffffffff); // [32] * [32] = [63,64]
+         fM1 = (a.m >> 32) * (b.m & 0xffffffff);       // [24] * [32] = [55,56]
+         fM2 = (a.m & 0xffffffff) * (b.m >> 32);       // [32] * [24] = [55,56]
+         fH = (a.m >> 32) * (b.m >> 32);               // [24] * [24] = [47,48]
+-        //		ht_printf("fH: %qx fM1: %qx fM2: %qx fL: %qx\n", fH, fM1, fM2, fL);
++        //		cpu_log(CPU_LOG_TRACE, "fH: %qx fM1: %qx fM2: %qx fL: %qx\n", fH, fM1, fM2, fL);
+ 
+         // calulate fH * 2^64 + (fM1 + fM2) * 2^32 + fL
+         uint64 rL, rH;
+@@ -372,7 +372,7 @@ inline void ppc_fpu_mul(ppc_double &res, const ppc_double &a, const ppc_double &
+         res.m |= rL >> (64 - 9);
+         // res.m = [58]
+ 
+-        //		ht_printf("fH: %qx fM1: %qx fM2: %qx fL: %qx\n", fH, fM1, fM2, fL);
++        //		cpu_log(CPU_LOG_TRACE, "fH: %qx fM1: %qx fM2: %qx fL: %qx\n", fH, fM1, fM2, fL);
+         if (res.m & (1ULL << 57)) {
+             res.m >>= 2;
+             res.e += 2;
+@@ -418,13 +418,13 @@ inline void ppc_fpu_mul_quadro(ppc_quadro &res, ppc_double &a, ppc_double &b, in
+         res.type = ppc_fpr_norm;
+         res.e = a.e + b.e;
+         //		printf("new exp: %d\n", res.e);
+-        //		ht_printf("MUL:\na.m: %016qx\nb.m: %016qx\n", a.m, b.m);
++        //		cpu_log(CPU_LOG_TRACE, "MUL:\na.m: %016qx\nb.m: %016qx\n", a.m, b.m);
+         uint64 fH, fM1, fM2, fL;
+         fL = (a.m & 0xffffffff) * (b.m & 0xffffffff); // [32] * [32] = [63,64]
+         fM1 = (a.m >> 32) * (b.m & 0xffffffff);       // [24] * [32] = [55,56]
+         fM2 = (a.m & 0xffffffff) * (b.m >> 32);       // [32] * [24] = [55,56]
+         fH = (a.m >> 32) * (b.m >> 32);               // [24] * [24] = [47,48]
+-        //		ht_printf("fH: %016qx fM1: %016qx fM2: %016qx fL: %016qx\n", fH, fM1, fM2, fL);
++        //		cpu_log(CPU_LOG_TRACE, "fH: %016qx fM1: %016qx fM2: %016qx fL: %016qx\n", fH, fM1, fM2, fL);
+ 
+         // calulate fH * 2^64 + (fM1 + fM2) * 2^32 + fL
+         uint64 rL, rH;
+@@ -446,7 +446,7 @@ inline void ppc_fpu_mul_quadro(ppc_quadro &res, ppc_double &a, ppc_double &b, in
+         res.m1 = rL;
+         // res.m0|res.m1 = [111,112,113]
+ 
+-        //		ht_printf("res = %016qx%016qx\n", res.m0, res.m1);
++        //		cpu_log(CPU_LOG_TRACE, "res = %016qx%016qx\n", res.m0, res.m1);
+         if (res.m0 & (1ULL << 48)) {
+             ppc_fpu_quadro_mshr(res, 2 + (111 - prec));
+             res.e += 2;
+@@ -496,16 +496,16 @@ inline void ppc_fpu_mul_quadro(ppc_quadro &res, ppc_double &a, ppc_double &b, in
+ inline void ppc_fpu_mul_add(uint32 fpscr, ppc_double &res, ppc_double &m1, ppc_double &m2, ppc_double &s)
+ {
+     ppc_quadro p;
+-    /*	ht_printf("m1 = %d * %016qx * 2^%d, %s\n", m1.s, m1.m, m1.e,
++    /*	cpu_log(CPU_LOG_TRACE, "m1 = %d * %016qx * 2^%d, %s\n", m1.s, m1.m, m1.e,
+ 		ppc_fpu_get_fpr_type(m1.type));
+-	ht_printf("m2 = %d * %016qx * 2^%d, %s\n", m2.s, m2.m, m2.e,
++	cpu_log(CPU_LOG_TRACE, "m2 = %d * %016qx * 2^%d, %s\n", m2.s, m2.m, m2.e,
+ 		ppc_fpu_get_fpr_type(m2.type));*/
+     // create product with 106 significant bits
+     ppc_fpu_mul_quadro(p, m1, m2, 106);
+-    /*	ht_printf("p = %d * %016qx%016qx * 2^%d, %s\n", p.s, p.m0, p.m1, p.e,
++    /*	cpu_log(CPU_LOG_TRACE, "p = %d * %016qx%016qx * 2^%d, %s\n", p.s, p.m0, p.m1, p.e,
+ 		ppc_fpu_get_fpr_type(p.type));*/
+     // convert s into ppc_quadro
+-    /*	ht_printf("s = %d * %016qx * 2^%d %s\n", s.s, s.m, s.e,
++    /*	cpu_log(CPU_LOG_TRACE, "s = %d * %016qx * 2^%d %s\n", s.s, s.m, s.e,
+ 		ppc_fpu_get_fpr_type(s.type));*/
+     ppc_quadro q;
+     q.e = s.e;
+@@ -515,13 +515,13 @@ inline void ppc_fpu_mul_add(uint32 fpscr, ppc_double &res, ppc_double &m1, ppc_d
+     q.m1 = s.m;
+     // .. with 106 significant bits
+     ppc_fpu_quadro_mshl(q, 106 - 56);
+-    /*	ht_printf("q = %d * %016qx%016qx * 2^%d %s\n", q.s, q.m0, q.m1, q.e,
++    /*	cpu_log(CPU_LOG_TRACE, "q = %d * %016qx%016qx * 2^%d %s\n", q.s, q.m0, q.m1, q.e,
+ 		ppc_fpu_get_fpr_type(q.type));*/
+     // now we must add p, q.
+     ppc_quadro x;
+     ppc_fpu_add_quadro(fpscr, x, p, q);
+     // x = [107]
+-    /*	ht_printf("x = %d * %016qx%016qx * 2^%d %s\n", x.s, x.m0, x.m1, x.e,
++    /*	cpu_log(CPU_LOG_TRACE, "x = %d * %016qx%016qx * 2^%d %s\n", x.s, x.m0, x.m1, x.e,
+ 		ppc_fpu_get_fpr_type(x.type));*/
+     res.type = x.type;
+     res.s = x.s;
+@@ -531,7 +531,7 @@ inline void ppc_fpu_mul_add(uint32 fpscr, ppc_double &res, ppc_double &m1, ppc_d
+         res.m |= (x.m1 >> (64 - 12)) << 1; // 12 bits from m1
+         res.m |= x.m1 & 1;                 // X' bit from m1
+     }
+-    /*	ht_printf("res = %d * %016qx * 2^%d %s\n", res.s, res.m, res.e,
++    /*	cpu_log(CPU_LOG_TRACE, "res = %d * %016qx * 2^%d %s\n", res.s, res.m, res.e,
+ 		ppc_fpu_get_fpr_type(res.type));*/
+ }
+ 
+@@ -644,7 +644,7 @@ void ppc_fpu_test(uint32 fpscr)
+ 	ppc_double B;
+ 	ppc_double D;
+ 	ppc_fpu_unpack_double(B, b);
+-	ht_printf("%d\n", B.e);
++	cpu_log(CPU_LOG_TRACE, "%d\n", B.e);
+ 	ppc_fpu_sqrt(fpscr, D, B);
+ 	uint64 d;
+ 	fpscr |= ppc_fpu_pack_double(fpscr, D, d);
+@@ -656,7 +656,7 @@ void ppc_fpu_test(uint32 fpscr)
+ 	ppc_fpu_add(E, A, B);
+ 	uint64 e;
+ 	ppc_fpu_pack_double(E, e);
+-	ht_printf("%qx\n", e);
++	cpu_log(CPU_LOG_TRACE, "%qx\n", e);
+ 	ppc_fpu_add(D, E, B);*/
+ 
+ /*	ppc_double A, B, C;
+@@ -666,7 +666,7 @@ void ppc_fpu_test(uint32 fpscr)
+ 	A.e = 0;
+ 	A.m = 0;
+ 	A.m = ((1ULL<<56)-1)-((1ULL<<10)-1);
+-	ht_printf("%qb\n", A.m);
++	cpu_log(CPU_LOG_TRACE, "%qb\n", A.m);
+ 	B.s = 1;
+ 	B.e = 0;
+ 	B.m = 0;
+@@ -678,14 +678,14 @@ void ppc_fpu_test(uint32 fpscr)
+ 	uint64 d;
+ 	uint32 s;
+ 	ppc_fpu_pack_double_as_single(C, d);
+-	ht_printf("%064qb\n", d);
++	cpu_log(CPU_LOG_TRACE, "%064qb\n", d);
+ 	ppc_fpu_unpack_double(C, d);
+ 	ppc_fpu_pack_single(C, s);
+-	ht_printf("single: %032b\n", s);
++	cpu_log(CPU_LOG_TRACE, "single: %032b\n", s);
+ 	ppc_single Cs;
+ 	ppc_fpu_unpack_single(Cs, s);
+ 	ppc_fpu_single_to_double(Cs, C);
+-//	ht_printf("%d\n", ppc_fpu_double_to_int(C));
++//	cpu_log(CPU_LOG_TRACE, "%d\n", ppc_fpu_double_to_int(C));
+ 	c = ppc_fpu_get_double(C);
+ 	printf("%f\n", c);*/
+ #endif
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.h b/src/cpu/cpu_jitc_armv7/ppc_fpu.h
+index 1918b54..d493653 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.h
+@@ -171,11 +171,10 @@ inline int ppc_fpu_normalize_single(ppc_single &s)
+     return ret;
+ }
+ 
+-#include "tools/snprintf.h"
+ inline void ppc_fpu_unpack_double(ppc_double &res, uint64 d)
+ {
+     FPD_UNPACK_VAR(d, res.s, res.e, res.m);
+-    //	ht_printf("ud: %qx: s:%d e:%d m:%qx\n", d, res.s, res.e, res.m);
++    //	cpu_log(CPU_LOG_TRACE, "ud: %qx: s:%d e:%d m:%qx\n", d, res.s, res.e, res.m);
+     // .124
+     if (res.e == 2047) {
+         if (res.m == 0) {
+@@ -200,7 +199,7 @@ inline void ppc_fpu_unpack_double(ppc_double &res, uint64 d)
+         res.m |= 1ULL << 52;
+         res.m <<= 3;
+     }
+-    //	ht_printf("ud: %qx: s:%d e:%d m:%qx\n", d, res.s, res.e, res.m);
++    //	cpu_log(CPU_LOG_TRACE, "ud: %qx: s:%d e:%d m:%qx\n", d, res.s, res.e, res.m);
+ }
+ 
+ 
+@@ -388,12 +387,12 @@ inline uint32 ppc_fpu_pack_double(uint32 fpscr, ppc_double &d, uint64 &res)
+ {
+     // .124
+     uint32 ret = 0;
+-    //	ht_printf("pd_type: %d\n", d.type);
++    //	cpu_log(CPU_LOG_TRACE, "pd_type: %d\n", d.type);
+     switch (d.type) {
+     case ppc_fpr_norm:
+-        //		ht_printf("pd: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
++        //		cpu_log(CPU_LOG_TRACE, "pd: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
+         d.e += 1023; // bias exponent
+-                     //		ht_printf("pd: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
++                     //		cpu_log(CPU_LOG_TRACE, "pd: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
+         if (d.e > 0) {
+             bool guardbit = d.m & 4;
+             ret |= ppc_fpu_round(fpscr, d);
+@@ -449,7 +448,7 @@ inline uint32 ppc_fpu_pack_double(uint32 fpscr, ppc_double &d, uint64 &res)
+         d.m = 0;
+         break;
+     }
+-    //	ht_printf("pd: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
++    //	cpu_log(CPU_LOG_TRACE, "pd: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
+     FPD_PACK_VAR(res, d.s, d.e, d.m);
+     return ret;
+ }
+@@ -460,10 +459,10 @@ inline uint32 ppc_fpu_pack_single(uint32 fpscr, ppc_double &d, uint32 &res)
+     uint32 ret = 0;
+     switch (d.type) {
+     case ppc_fpr_norm:
+-        //		ht_printf("ps: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
++        //		cpu_log(CPU_LOG_TRACE, "ps: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
+         d.e += 127; // bias exponent
+         d.m >>= 29;
+-        //		ht_printf("ps: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
++        //		cpu_log(CPU_LOG_TRACE, "ps: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
+         if (d.e > 0) {
+             ret |= ppc_fpu_round_single(fpscr, d);
+             if (d.m & (1ULL << 27)) {
+@@ -513,7 +512,7 @@ inline uint32 ppc_fpu_pack_single(uint32 fpscr, ppc_double &d, uint32 &res)
+         d.m = 0;
+         break;
+     }
+-    //	ht_printf("ps: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
++    //	cpu_log(CPU_LOG_TRACE, "ps: %qx: s:%d e:%d m:%qx\n", d, d.s, d.e, d.m);
+     FPS_PACK_VAR(res, d.s, d.e, d.m);
+     return ret;
+ }
+@@ -595,7 +594,7 @@ inline uint32 ppc_fpu_pack_double_as_single(uint32 fpscr, ppc_double &d, uint64
+     } else {
+         d.m = s.m;
+     }
+-    //	ht_printf("dm: %qx\n", d.m);
++    //	cpu_log(CPU_LOG_TRACE, "dm: %qx\n", d.m);
+     ret |= ppc_fpu_pack_double(fpscr, d, res);
+     return ret;
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 58868a9..b825ea4 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -27,12 +27,14 @@
+  *	which returns flowEndBlockUnreachable.
+  */
+ 
+-#include <cstdlib>
+-#include <cstring>
+-#include "tools/snprintf.h"
+-#include "debug/tracers.h"
++#include <string.h>
++#include "system/arch/sysendian.h"
++#include "cpu/cpu_platform.h"
++#include "cpu/cpu_trace.h"
++#ifdef MACG3_HLE_PROM
+ #include "io/prom/prom.h"
+-#include "io/io.h"
++#endif
++#include "io/bus/bus.h"
+ #include "ppc_cpu.h"
+ #include "ppc_fpu.h"
+ #include "ppc_vec.h"
+@@ -42,7 +44,6 @@
+ 
+ #include "jitc.h"
+ #include "jitc_asm.h"
+-#include "system/display.h"
+ #include "ppc_dec.h"
+ #include "ppc_opc.h"
+ 
+@@ -70,66 +71,40 @@
+ 
+ 
+ extern PPC_CPU_State *gCPU;
+-extern FILE *gTraceLog;
+ 
++/*
++ *	MacG3 Phase 1b: the JIT's crash path. Guest state goes to cpu_log();
++ *	memory/framebuffer dump files and the exit are platform code
++ *	(cpu_platform_crash), as in the generic core.
++ */
+ extern "C" void crash_dump_cpu_state()
+ {
+     if (gCPU) {
+-        fprintf(stderr, "  PPC state: pc=%08x npc=%08x lr=%08x ctr=%08x cr=%08x msr=%08x\n", gCPU->pc, gCPU->npc,
++        cpu_log(CPU_LOG_ERR, "  PPC state: pc=%08x npc=%08x lr=%08x ctr=%08x cr=%08x msr=%08x\n", gCPU->pc, gCPU->npc,
+                 gCPU->lr, gCPU->ctr, gCPU->cr, gCPU->msr);
+-        fprintf(stderr, "  srr0=%08x srr1=%08x current_opc=%08x code_base=%08x\n", gCPU->srr[0], gCPU->srr[1],
++        cpu_log(CPU_LOG_ERR, "  srr0=%08x srr1=%08x current_opc=%08x code_base=%08x\n", gCPU->srr[0], gCPU->srr[1],
+                 gCPU->current_opc, gCPU->current_code_base);
+-        fprintf(stderr, "  xer=%08x xer_ca=%d fpscr=%08x\n", gCPU->xer, gCPU->xer_ca, gCPU->fpscr);
++        cpu_log(CPU_LOG_ERR, "  xer=%08x xer_ca=%d fpscr=%08x\n", gCPU->xer, gCPU->xer_ca, gCPU->fpscr);
+         for (int i = 0; i < 32; i += 4) {
+-            fprintf(stderr, "  r%-2d=%08x r%-2d=%08x r%-2d=%08x r%-2d=%08x\n", i, gCPU->gpr[i], i + 1, gCPU->gpr[i + 1],
+-                    i + 2, gCPU->gpr[i + 2], i + 3, gCPU->gpr[i + 3]);
++            cpu_log(CPU_LOG_ERR, "  r%-2d=%08x r%-2d=%08x r%-2d=%08x r%-2d=%08x\n", i, gCPU->gpr[i], i + 1,
++                    gCPU->gpr[i + 1], i + 2, gCPU->gpr[i + 2], i + 3, gCPU->gpr[i + 3]);
+         }
+     }
+ }
+ 
+ void jitc_dump_and_exit(int code)
+ {
+-    extern byte *gMemory;
+-    extern uint32 gMemorySize;
+-    if (gTraceLog) {
+-        fflush(gTraceLog);
+-    }
+     crash_dump_cpu_state();
+-    extern char gMemdumpFile[];
+-    extern char gFramebufferDumpFile[];
+-    if (gMemdumpFile[0]) {
+-        FILE *df = fopen(gMemdumpFile, "wb");
+-        if (df) {
+-            fwrite(gMemory, 1, gMemorySize, df);
+-            fclose(df);
+-            fprintf(stderr, "[DUMP] wrote %s (%u bytes)\n", gMemdumpFile, gMemorySize);
+-        }
+-    }
+-    extern byte *gFrameBuffer;
+-    if (gFramebufferDumpFile[0] && gFrameBuffer) {
+-        extern SystemDisplay *gDisplay;
+-        uint32 fbSize =
+-            gDisplay->mClientChar.width * gDisplay->mClientChar.height * gDisplay->mClientChar.bytesPerPixel;
+-        FILE *df = fopen(gFramebufferDumpFile, "wb");
+-        if (df) {
+-            fwrite(gFrameBuffer, 1, fbSize, df);
+-            fclose(df);
+-            fprintf(stderr, "[DUMP] wrote %s (%u bytes)\n", gFramebufferDumpFile, fbSize);
+-        }
+-    }
+-    exit(code);
++    cpu_platform_crash(code);
+ }
+ 
+ extern "C" void jitc_fatal_gpr9_corrupt(PPC_CPU_State *cpu)
+ {
+-    fprintf(stderr, "[FATAL-GPR9] gpr[9]=%08x at pc=%08x ccb=%08x pc_ofs=%08x opc=%08x\n", cpu->gpr[9], cpu->pc,
++    cpu_log(CPU_LOG_ERR, "[FATAL-GPR9] gpr[9]=%08x at pc=%08x ccb=%08x pc_ofs=%08x opc=%08x\n", cpu->gpr[9], cpu->pc,
+             cpu->current_code_base, cpu->pc_ofs, cpu->current_opc);
+-    fprintf(stderr, "  npc=%08x lr=%08x msr=%08x r0=%08x r1=%08x r10=%08x\n", cpu->npc, cpu->lr, cpu->msr, cpu->gpr[0],
+-            cpu->gpr[1], cpu->gpr[10]);
+-    fprintf(stderr, "  temp=%08x temp2=%08x\n", cpu->temp, cpu->temp2);
+-    if (gTraceLog) {
+-        fflush(gTraceLog);
+-    }
++    cpu_log(CPU_LOG_ERR, "  npc=%08x lr=%08x msr=%08x r0=%08x r1=%08x r10=%08x\n", cpu->npc, cpu->lr, cpu->msr,
++            cpu->gpr[0], cpu->gpr[1], cpu->gpr[10]);
++    cpu_log(CPU_LOG_ERR, "  temp=%08x temp2=%08x\n", cpu->temp, cpu->temp2);
+     PPC_CPU_ERR("gpr[9] corrupt: %08x at pc=%08x\n", cpu->gpr[9], cpu->pc);
+ }
+ 
+@@ -398,14 +373,14 @@ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int fla
+                     result = addr;
+                     if (trace) {
+                         e2p_trace++;
+-                        fprintf(stderr, "[E2P] ea=%08x → IBAT%d → pa=%08x\n", result, i, result);
++                        cpu_log(CPU_LOG_TRACE, "[E2P] ea=%08x → IBAT%d → pa=%08x\n", result, i, result);
+                     }
+                     return PPC_MMU_OK;
+                 }
+             }
+         }
+         if (trace) {
+-            fprintf(stderr, "[E2P] ea=%08x CODE: no IBAT match, trying page table (msr=%08x)\n", addr, aCPU.msr);
++            cpu_log(CPU_LOG_TRACE, "[E2P] ea=%08x CODE: no IBAT match, trying page table (msr=%08x)\n", addr, aCPU.msr);
+         }
+     } else {
+         if (!(aCPU.msr & MSR_DR)) {
+@@ -428,7 +403,7 @@ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int fla
+     uint32 sr = aCPU.sr[EA_SR(addr)];
+     if (trace) {
+         e2p_trace++;
+-        fprintf(stderr, "[E2P] ea=%08x sr[%d]=%08x VSID=%06x flags=%x pagetable=%08x mask=%08x\n", addr, EA_SR(addr),
++        cpu_log(CPU_LOG_TRACE, "[E2P] ea=%08x sr[%d]=%08x VSID=%06x flags=%x pagetable=%08x mask=%08x\n", addr, EA_SR(addr),
+                 sr, SR_VSID(sr), flags, aCPU.pagetable_base, aCPU.pagetable_hashmask);
+     }
+     if (sr & SR_T) {
+@@ -436,7 +411,7 @@ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int fla
+     } else {
+         if ((flags & PPC_MMU_CODE) && (sr & SR_N)) {
+             if (trace) {
+-                fprintf(stderr, "[E2P] ea=%08x FATAL: SR_N set\n", addr);
++                cpu_log(CPU_LOG_TRACE, "[E2P] ea=%08x FATAL: SR_N set\n", addr);
+             }
+             return PPC_MMU_FATAL;
+         }
+@@ -448,7 +423,7 @@ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int fla
+         uint32 hash1 = (VSID ^ page_index);
+         uint32 pteg_addr = ((hash1 & aCPU.pagetable_hashmask) << 6) | aCPU.pagetable_base;
+         if (trace) {
+-            fprintf(stderr, "[E2P] hash1=%08x pteg=%08x api=%x\n", hash1, pteg_addr, api);
++            cpu_log(CPU_LOG_TRACE, "[E2P] hash1=%08x pteg=%08x api=%x\n", hash1, pteg_addr, api);
+         }
+         for (int i = 0; i < 8; i++) {
+             uint32 pte;
+@@ -614,9 +589,7 @@ int FASTCALL ppc_read_physical_dword(uint32 addr, uint64 &result)
+         result = ppc_dword_from_BE(*((uint64 *)&gMemory[addr]));
+         return PPC_MMU_OK;
+     }
+-    int ret = io_mem_read64(addr, result);
+-    result = ppc_bswap_dword(result);
+-    return ret;
++    return bus_read(addr, result, 8);
+ }
+ 
+ int FASTCALL ppc_read_physical_word(uint32 addr, uint32 &result)
+@@ -626,8 +599,9 @@ int FASTCALL ppc_read_physical_word(uint32 addr, uint32 &result)
+         // Trace reads from jiffies (PA 0025abe4)
+         return PPC_MMU_OK;
+     }
+-    int ret = io_mem_read(addr, result, 4);
+-    result = ppc_bswap_word(result);
++    uint64 r;
++    int ret = bus_read(addr, r, 4);
++    result = (uint32)r;
+     return ret;
+ }
+ 
+@@ -637,9 +611,9 @@ int FASTCALL ppc_read_physical_half(uint32 addr, uint16 &result)
+         result = ppc_half_from_BE(*((uint16 *)(gMemory + addr)));
+         return PPC_MMU_OK;
+     }
+-    uint32 r;
+-    int ret = io_mem_read(addr, r, 2);
+-    result = ppc_bswap_half(r);
++    uint64 r;
++    int ret = bus_read(addr, r, 2);
++    result = (uint16)r;
+     return ret;
+ }
+ 
+@@ -649,9 +623,9 @@ int FASTCALL ppc_read_physical_byte(uint32 addr, uint8 &result)
+         result = gMemory[addr];
+         return PPC_MMU_OK;
+     }
+-    uint32 r;
+-    int ret = io_mem_read(addr, r, 1);
+-    result = r;
++    uint64 r;
++    int ret = bus_read(addr, r, 1);
++    result = (uint8)r;
+     return ret;
+ }
+ 
+@@ -766,7 +740,7 @@ int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
+         *((uint64 *)&gMemory[addr]) = ppc_dword_to_BE(data);
+         return PPC_MMU_OK;
+     }
+-    if (io_mem_write64(addr, ppc_bswap_dword(data)) == IO_MEM_ACCESS_OK) {
++    if (bus_write(addr, data, 8) == BUS_OK) {
+         return PPC_MMU_OK;
+     } else {
+         return PPC_MMU_FATAL;
+@@ -779,7 +753,7 @@ int FASTCALL ppc_write_physical_word(uint32 addr, uint32 data)
+         *((uint32 *)(gMemory + addr)) = ppc_word_to_BE(data);
+         return PPC_MMU_OK;
+     }
+-    return io_mem_write(addr, ppc_bswap_word(data), 4);
++    return bus_write(addr, data, 4);
+ }
+ 
+ int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
+@@ -788,7 +762,7 @@ int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
+         *((uint16 *)(gMemory + addr)) = ppc_half_to_BE(data);
+         return PPC_MMU_OK;
+     }
+-    return io_mem_write(addr, ppc_bswap_half(data), 2);
++    return bus_write(addr, data, 2);
+ }
+ 
+ int FASTCALL ppc_write_physical_byte(uint32 addr, uint8 data)
+@@ -797,7 +771,7 @@ int FASTCALL ppc_write_physical_byte(uint32 addr, uint8 data)
+         gMemory[addr] = data;
+         return PPC_MMU_OK;
+     }
+-    return io_mem_write(addr, data, 1);
++    return bus_write(addr, data, 1);
+ }
+ 
+ int FASTCALL ppc_write_effective_dword(PPC_CPU_State &aCPU, uint32 addr, uint64 data)
+@@ -890,16 +864,18 @@ bool FASTCALL ppc_init_physical_memory(uint size)
+     if (size < 64 * 1024 * 1024) {
+         PPC_MMU_ERR("Main memory size must >= 64MB!\n");
+     }
+-    gMemory = (byte *)malloc(size + 4095);
+-    if ((uint64)gMemory & 0x0fff) {
+-        gMemory += 4096 - ((uint64)gMemory & 0x0fff);
+-    }
+-    printf("&gMemory: %p\n", gMemory);
+-    if (gMemory == 0) {
+-        PPC_MMU_ERR("Cannot allocate memory!\n");
+-    }
++    /*
++     * MacG3: guest RAM comes from the BusBackend (malloc, g3mem driver,
++     * /dev/mem, or the bare-metal carve-out), as in the generic core.
++     */
++    uint64 pa = 0;
++    gMemory = gBus->alloc_ram(size, pa);
++    if (!gMemory) return false;
+     gMemorySize = size;
+-    return gMemory != NULL;
++    gBus->ram_ptr = gMemory;
++    gBus->ram_size = size;
++    gBus->ram_pa = pa;
++    return true;
+ }
+ 
+ uint32 ppc_get_memory_size()
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_opc.cc b/src/cpu/cpu_jitc_armv7/ppc_opc.cc
+index e918964..6b99572 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_opc.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_opc.cc
+@@ -26,9 +26,8 @@
+  *  Actual AArch64 code generation will be implemented incrementally.
+  */
+ 
+-#include "debug/tracers.h"
+-#include "io/pic/pic.h"
+-#include "info.h"
++#include "cpu/cpu_platform.h"
++#include "cpu/cpu_trace.h"
+ #include "ppc_cpu.h"
+ #include "ppc_exc.h"
+ #include "ppc_mmu.h"
+@@ -38,79 +37,53 @@
+ #include "jitc.h"
+ #include "jitc_asm.h"
+ 
+-// Per-instruction trace log
+-static FILE *gInsnLog = NULL;
++/*
++ *	Per-instruction trace (debug aid, not called by default). MacG3
++ *	Phase 1b: goes through cpu_log(CPU_LOG_TRACE) instead of a file the
++ *	core opens itself.
++ */
+ static uint64 gInsnCount = 0;
+ 
+ void ppc_opc_trace_insn(PPC_CPU_State &aCPU)
+ {
+-    if (!gInsnLog) {
+-        gInsnLog = fopen("jitc_insn.log", "w");
+-        if (!gInsnLog) return;
+-    }
+     gInsnCount++;
+-    fprintf(gInsnLog, "%llu pc=%08x opc=%08x msr=%08x cr=%08x lr=%08x "
++    cpu_log(CPU_LOG_TRACE, "%llu pc=%08x opc=%08x msr=%08x cr=%08x lr=%08x "
+         "r0=%08x r3=%08x r30=%08x r31=%08x npc=%08x\n",
+-        gInsnCount, aCPU.pc, aCPU.current_opc, aCPU.msr,
++        (unsigned long long)gInsnCount, aCPU.pc, aCPU.current_opc, aCPU.msr,
+         aCPU.cr, aCPU.lr, aCPU.gpr[0], aCPU.gpr[3],
+         aCPU.gpr[30], aCPU.gpr[31], aCPU.npc);
+-    if (gInsnCount % 1000 == 0) fflush(gInsnLog);
+ }
+ 
+-static uint64 gDECwriteITB = 0;
+-static uint64 gDECwriteValue = 0;
+-static bool gDECinitialized = false;
+-
++/*
++ *	DEC and TB SPR accesses. MacG3 Phase 1b: same model as the generic
++ *	core (ppc_tb_read/ppc_dec_write etc. in ppc_cpu.cc): timebase = host
++ *	derives TB/DEC from the A9 global timer (bus_platform_gt_read), with
++ *	the DEC deadline polled by ppc_cpu_poll_timer(); timebase = icount
++ *	uses ptb/pdec. No host timer thread (upstream's sys_timer gDECtimer).
++ */
+ void readDEC(PPC_CPU_State &aCPU)
+ {
+-    if (!gDECinitialized) {
+-        gDECwriteITB = ppc_get_cpu_ideal_timebase();
+-        gDECinitialized = true;
+-    }
+-    uint64 itb = ppc_get_cpu_ideal_timebase() - gDECwriteITB;
+-    aCPU.dec = gDECwriteValue - itb;
++    aCPU.dec = ppc_dec_read();
+ }
+ 
+ void FASTCALL writeDEC(PPC_CPU_State &aCPU, uint32 newdec)
+ {
+-    if (!(aCPU.dec & 0x80000000) && (newdec & 0x80000000)) {
+-        aCPU.dec = newdec;
+-        sys_set_timer(gDECtimer, 0, 0, false);
+-    } else {
+-        aCPU.dec = newdec;
+-        /*
+-         *  1000000000ULL and aCPU.dec are both smaller than 2^32
+-         *  so this expression can't overflow
+-         */
+-        uint64 q = 1000000000ULL * aCPU.dec / gClientTimeBaseFrequency;
+-
+-        if (q > 20 * 1000 * 1000) {
+-            PPC_OPC_WARN("write dec > 20 millisec := %08x (%qu)\n", aCPU.dec, q);
+-            q = 10 * 1000 * 1000;
+-        }
+-        static int stc = 0; stc++;
+-        if (stc <= 20)
+-            fprintf(stderr, "[TIMER] set_timer #%d: dec=%08x q=%llu ns (%.1f ms)\n", stc, aCPU.dec, q, q / 1e6);
+-        sys_set_timer(gDECtimer, 0, q, false);
+-    }
+-    gDECwriteValue = aCPU.dec;
+-    gDECwriteITB = ppc_get_cpu_ideal_timebase();
++    (void)aCPU;
++    ppc_dec_write(newdec);
+ }
+ 
+ void FASTCALL writeTBL(PPC_CPU_State &aCPU, uint32 newtbl)
+ {
+-    uint64 tbBase = ppc_get_cpu_timebase();
+-    aCPU.tb = (tbBase & 0xffffffff00000000ULL) | (uint64)newtbl;
++    (void)aCPU;
++    ppc_tb_write_lo(newtbl);
+ }
+ 
+ void FASTCALL writeTBU(PPC_CPU_State &aCPU, uint32 newtbu)
+ {
+-    uint64 tbBase = ppc_get_cpu_timebase();
+-    aCPU.tb = ((uint64)newtbu << 32) | (tbBase & 0xffffffff);
++    (void)aCPU;
++    ppc_tb_write_hi(newtbu);
+ }
+ 
+-extern "C" void cpu_doze();
+-
+ void ppc_set_msr(PPC_CPU_State &aCPU, uint32 newmsr)
+ {
+     ppc_mmu_tlb_invalidate(aCPU);
+@@ -125,13 +98,14 @@ void ppc_set_msr(PPC_CPU_State &aCPU, uint32 newmsr)
+     static bool msrTraced = false;
+     if ((newmsr & PPC_CPU_UNSUPPORTED_MSR_BITS) && !msrTraced) {
+         msrTraced = true;
+-        fprintf(stderr, "[MSR-FIRST] unsupported=%08x new=%08x old=%08x pc=%08x srr0=%08x srr1=%08x\n",
++        cpu_log(CPU_LOG_ERR, "[MSR-FIRST] unsupported=%08x new=%08x old=%08x pc=%08x srr0=%08x srr1=%08x\n",
+             newmsr & PPC_CPU_UNSUPPORTED_MSR_BITS, newmsr, aCPU.msr, aCPU.pc, aCPU.srr[0], aCPU.srr[1]);
+         PPC_CPU_ERR("unsupported bits in MSR set: %08x (msr=%08x)\n",
+             newmsr & PPC_CPU_UNSUPPORTED_MSR_BITS, newmsr);
+     }
+     if (newmsr & MSR_POW) {
+-        cpu_doze();
++        /* MacG3: no host doze (was a semaphore wait); the 750 wakes on
++           the next DEC/external interrupt, which the dispatcher polls */
+         newmsr &= ~MSR_POW;
+     }
+     aCPU.msr = newmsr;
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_vec.cc b/src/cpu/cpu_jitc_armv7/ppc_vec.cc
+index 1f5a59c..6756f43 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_vec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_vec.cc
+@@ -37,7 +37,7 @@
+ #define exp2(x)	pow(2, x)
+ #endif /* HAS_EXP2 */
+ 
+-#include "debug/tracers.h"
++#include "cpu/cpu_trace.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_fpu.h"
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_vec.h b/src/cpu/cpu_jitc_armv7/ppc_vec.h
+index 7dca030..dd653ad 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_vec.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_vec.h
+@@ -77,8 +77,6 @@
+ 
+ #include "system/types.h"
+ 
+-#include "tools/snprintf.h"
+-
+ #include "jitc_types.h"
+ 
+ struct PPC_CPU_State;
+diff --git a/src/cpu/cpu_platform.h b/src/cpu/cpu_platform.h
+index 1618fcd..797c7c2 100644
+--- a/src/cpu/cpu_platform.h
++++ b/src/cpu/cpu_platform.h
+@@ -97,4 +97,24 @@ void cpu_platform_crash(int code) __attribute__((noreturn));
+ /* immediate stop, no dumps (recursive fatal error) */
+ void cpu_platform_abort(int code) __attribute__((noreturn));
+ 
++/*
++ *	ARMv7 JIT (Track C, cpu_jitc_armv7; docs/jit_abi.md §8). Only the
++ *	JIT calls these; the interpreter build needs no implementation.
++ *	  cpu_platform_code_alloc: the translation cache, size bytes,
++ *	    readable, writable and executable, 4 KB aligned, or NULL.
++ *	    Linux: anonymous RWX mmap. Bare-metal: carve-out region mapped
++ *	    RWX (Normal, cacheable).
++ *	  cpu_platform_alloc: JIT bookkeeping (client page table, fragment
++ *	    and LRU lists). Called at init only, never freed. NULL on
++ *	    failure. Linux: malloc. Bare-metal: bump allocator.
++ *	  platform_sync_icache: make freshly written code in
++ *	    [addr, addr + len) visible to instruction fetch. Linux:
++ *	    __builtin___clear_cache (cacheflush syscall; batch per
++ *	    translation group). Bare-metal: DCCMVAU + ICIMVAU per line,
++ *	    BPIALL, DSB, ISB; no syscall.
++ */
++void *cpu_platform_code_alloc(uint32 size);
++void *cpu_platform_alloc(uint32 size);
++extern "C" void platform_sync_icache(void *addr, uint32 len);	/* C: bare-metal mmu.c */
++
+ #endif
+-- 
+2.54.0 (Apple Git-157)
+

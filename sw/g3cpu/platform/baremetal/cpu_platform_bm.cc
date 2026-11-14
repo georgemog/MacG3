@@ -3,6 +3,7 @@
  * bare-metal firmware on core #1: mailbox config, log ring, doorbell,
  * global timer. Single core, IRQs masked, so cpu_lock is a barrier.
  */
+#include <stdlib.h>
 #include "fw.h"
 #include "system/types.h"
 #include "cpu/cpu.h"
@@ -143,3 +144,19 @@ void cpu_platform_crash(int code)
 }
 
 void cpu_platform_abort(int code) { cpu_platform_crash(code); }
+
+/*
+ * ARMv7 JIT hooks (docs/jit_abi.md §8; PearPC jit/0110). The translation
+ * cache is the G3_JIT carve-out (mapped RWX, cacheable, see mmu.c), handed
+ * out once. Bookkeeping comes from the firmware heap. platform_sync_icache
+ * is in mmu.c. The interpreter images never call these.
+ */
+void *cpu_platform_code_alloc(uint32 size)
+{
+	static bool taken = false;
+	if (taken || size > G3_JIT_SIZE) return NULL;
+	taken = true;
+	return (void *)(uintptr_t)G3_JIT_BASE;
+}
+
+void *cpu_platform_alloc(uint32 size) { return malloc(size); }

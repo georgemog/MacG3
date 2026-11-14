@@ -66,9 +66,13 @@ are still separate branches; merge each only on the user's word, and re-run the 
 
 - `jit/0100–0109` apply cleanly on top of `phase1b/0012–0017` (checked 2026-11-14, no fuzz/offset), and the full
   series still builds and passes 11/11 with `--enable-cpu=generic`.
-- `cpu_jitc_armv7/` was written against the pre-1b tree: `jitc.cc`, `ppc_cpu.cc`, `ppc_dec.cc`, `ppc_fpu.{cc,h}`
-  still use `gConfig`/`ht_printf`/`sys_mutex` instead of the `cpu_platform.h` hooks (`CpuConfig`, `cpu_log`,
-  `cpu_lock`). It must be ported to those hooks before it can go into the bare-metal firmware.
+- `jit/0110` (2026-11-14) ported `cpu_jitc_armv7/` to the 1b `cpu_platform.h` hooks (`CpuConfig`, `cpu_log`,
+  `cpu_lock`, `cpu_platform_*`, timebase via `bus_platform_gt_*`, bus via `bus_read/bus_write`) and added three JIT
+  hooks: `cpu_platform_code_alloc`, `cpu_platform_alloc`, `platform_sync_icache` (Linux in
+  `cpu_jitc_armv7/cpu_platform_linux.cc`, bare-metal in `cpu_platform_bm.cc` + `mmu.c`). The first
+  `--enable-cpu=jitc_armv7` armhf compile still fails in `ppc_alu/dec/fpu/mmu.cc` on AArch64 emitter leftovers
+  (`W0`, `V0`, `A64_NE`, ...) and undeclared `ppc_opc_cmp*` (58 errors, all present before 0110); the dispatcher
+  heartbeat stub must call the new `ppc_cpu_poll_timer()`, and icount mode needs ptb/pdec advanced per block (J2).
 - `build_armhf.sh` and `check_series.sh` know only `--enable-cpu=generic` and do not apply `jit/`.
 - 0109's fallback does not check for a pending exception after a non-load/store helper; verify under lock-step.
 
