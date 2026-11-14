@@ -1,8 +1,12 @@
 # MacG3 — session handoff
 
-State on 2026-11-12 (updated after Phase 1b finished): Phases 0, 1 and 1b done; Rage Pro method revised. Read this first, then
-the document for your phase. Everything here points at files in the repo; the repo is the
-source of truth, this page is the map.
+State on 2026-11-14 (evening), after the Phase 1b merge and `jit/0110`: Phases 0, 1 and 1b done; Track C J0 done;
+J1 code written and ported to the 1b platform hooks, but the first `--enable-cpu=jitc_armv7` compile fails with
+58 errors, so the JIT has still never run; Phase 2 and the Rage Pro model on unmerged branches. **None of this is
+pushed or in `main` yet — see §3 "Git".** Read this first, then the document for your phase. Everything here
+points at files in the repo; the repo is the source of truth, this page is the map. The full review behind this
+page is [`docs/STATUS_2026-11-14.md`](STATUS_2026-11-14.md); tests and pass criteria for every open step are in
+[`docs/TEST_PLAN.md`](TEST_PLAN.md).
 
 ## 1. The project in five lines
 
@@ -12,10 +16,10 @@ source of truth, this page is the map.
   now, an ARMv7 JIT (`cpu_jitc_armv7`) later. **Every other block is FPGA RTL**: Grackle, Heathrow
   (PIC, ATA, DBDMA, ESCC, AWACS), Cuda/ADB, NVRAM, Rage Pro. No HLE Open Firmware, no HLE devices
   in the product.
-- Product configuration: g3cpu runs **bare-metal on A9 core #1**; Linux + Main_MiSTer keep core #0
-  (`maxcpus=1`). The Linux-process build is the dev, CI and lock-step target and the fallback.
-- Two tracks after Phase 1: **Track C** (CPU software: Phase 1b, JIT J1–J5) and **Track H**
-  (RTL: Phases 2–6). The JIT is on the critical path (interpreter is ≈6.8 MIPS, ~1/50 of a real 750).
+- Product configuration: g3cpu runs **bare-metal on A9 core #1** (working since Phase 1b); Linux + Main_MiSTer keep
+  core #0 (`maxcpus=1` via `MacG3.txt`). The Linux-process build is the dev, CI and lock-step target and the fallback.
+- Two tracks: **Track C** (CPU software: JIT J1–J5) and **Track H** (RTL: Phases 2–6). The JIT is on the critical
+  path (interpreter ≈ 7.5–7.8 MIPS bare-metal, ~1/50 of a real 750).
 - OS target Mac OS 8/9; Mac OS X up to 10.2.8. No USB/FireWire.
 
 ## 2. Where everything is
@@ -23,181 +27,206 @@ source of truth, this page is the map.
 | What | Where |
 |---|---|
 | Master plan (architecture, phases, resources, risks, open decisions) | [`PLAN.md`](../PLAN.md) |
+| Status review 2026-11-14 (what is done, what is only written, problems, order of work) | [`docs/STATUS_2026-11-14.md`](STATUS_2026-11-14.md) |
 | Phase 0 measurements, bare-metal option analysis | [`docs/baseline.md`](baseline.md) |
 | Phase 1 results, exit status, reproduce steps, ROM boot trace | [`docs/phase1.md`](phase1.md) |
 | JIT ABI (pinned regs, soft-TLB, helpers, IRQ word, timebase) | [`docs/jit_abi.md`](jit_abi.md) |
-| **Phase 1b task plan, core #1 reservation, carve-out map, mailbox** | [`docs/phase1b_plan.md`](phase1b_plan.md) |
-| **Phase 1b results** (board facts, Menu-core finding, MIPS, decisions 4/5, plan deltas, reproduce) | `docs/phase1b.md` — **on branch `claude/phase1b-baremetal-ebf146` only, not yet merged** |
-| Bare-metal firmware, `g3core` loader/CLI (Phase 1b) | `sw/g3cpu/platform/baremetal/`, `sw/kernel/g3mem/` (`g3mem_drv.c`, `g3core_uapi.h`) — same branch |
+| Track C J0 result: emitter approach, A64→A32 mapping | [`docs/jit_j0.md`](jit_j0.md) |
+| Phase 1b task plan (mechanism, carve-out map, mailbox protocol; plan deltas folded in) | [`docs/phase1b_plan.md`](phase1b_plan.md) |
+| Phase 1b results, board facts, decisions 4/5, reproduce steps | [`docs/phase1b.md`](phase1b.md) |
 | PearPC fork (pinned upstream submodule `2e27a1f`, never modified) | `sw/g3cpu/pearpc` |
-| MacG3 changes to PearPC, as a patch series | `sw/g3cpu/patches/phase0/0001–0004`, `phase1/0005–0011` |
-| How the patch series works, build | [`sw/g3cpu/README.md`](../sw/g3cpu/README.md), `sw/g3cpu/build_armhf.sh` |
-| Benchmarks, test scripts, ROM generators | `sw/g3cpu/bench`, `sw/g3cpu/tests`, `sw/g3cpu/tools` |
-| Cacheable guest-RAM carve-out kernel module (dev config) | `sw/kernel/g3mem` |
+| MacG3 changes to PearPC, as a patch series | `sw/g3cpu/patches/phase0/0001–0004`, `phase1/0005–0011`, `phase1b/0012–0017`, `jit/0100–0110` |
+| Test plan for all open steps (gates, where each test runs, tests still to build) | [`docs/TEST_PLAN.md`](TEST_PLAN.md) |
+| How the patch series works, build | [`sw/g3cpu/README.md`](../sw/g3cpu/README.md), `sw/g3cpu/build_armhf.sh` (phase0/1/1b only, `--enable-cpu=generic`) |
+| CPU-core platform hooks (logging, lock, config, exit, console, poll) | `src/cpu/cpu_platform.h` in the patched tree; Linux: `cpu_generic/cpu_platform_linux.cc` |
+| Bare-metal firmware (start-up, MMU, runtime, PearPC glue, self-tests, LE + BE8) | `sw/g3cpu/platform/baremetal/` (`memmap.h`, `mailbox.h`, `Makefile`) |
+| Core #1 loader (`/dev/g3core`) + guest-RAM mapping (`/dev/g3mem`) | `sw/kernel/g3mem` (`g3mem_drv.c`, `g3core.c`, `g3core_uapi.h`) |
+| Core #1 CLI (`run`, `stop`, `status`, `log`, `selftest`, `run-tests`, `stress`) | `sw/g3cpu/tools/g3core` |
+| Guest images (PROM snapshots) for firmware and Linux | `sw/g3cpu/tools/mk_guest_image.sh`, `tests/run_images_linux.sh` |
+| Series check (Linux 11/11 after every phase1b patch), board soak/stress scripts | `sw/g3cpu/tests/check_series.sh`, `soak.sh`, `stress_full.sh` |
+| Benchmarks, ROM generators | `sw/g3cpu/bench`, `sw/g3cpu/tools` |
 | Persistent requirements memory | `~/.claude/projects/-Volumes-Home-nigelshearman-Development-MacG3/memory/` |
 
-Patch numbering: Phase 1b used 0012–0017 (`patches/phase1b/`, on its branch; 0018–0019 unused, BE8 needed no
-patch). **Next free: 0018.** The JIT series starts at 0100 (`patches/jit/`).
+Patch numbering: Phase 1b used 0012–0017 (0018/0019 unused; BE8 needed no patch). **Next free: 0018** (Phase 2's
+branch already claims `phase2/0018`). The JIT series is `jit/0100–0110`; it continues at 0111.
 
 ## 3. Status
 
-| Phase | Status | Key result |
+| Phase | Status | Key result / where |
 |---|---|---|
 | 0 Baselines | done 2026-11-10 | Interpreter 6.83 MIPS; `/dev/mem` uncached (2.7 MIPS) → g3mem; `__clear_cache` 3.1 µs/KB + 2.4 µs/call; dispatcher 28 cyc/block vs 11 linked; no FMA on A9 |
-| 1 Bus seam | done 2026-11-11 | `BusBackend` (`pearpc_legacy`, `null`, `verilator`/`mister` stubs); 11/11 test ELFs; g3mem = malloc = 6.83 MIPS; real Beige ROM runs from `0xFFF00100` through Grackle/Heathrow/Cuda set-up on `null`; IRQ polled every 64 instr; TB = global timer / 12 |
-| 1b Bare-metal core #1 | **done 2026-11-12** (branch, unmerged) | `test_bench` bare-metal **7.54 MIPS LE / 7.79 MIPS BE8** (Linux 6.83); 11/11 ELFs LE and BE8; ROM's first 1000 MMIO accesses byte-identical to Linux build; 25/25 soak exact (~1 h, not the full 8 h); 200/200 start/stop; product boot with `MacG3.txt` `maxcpus=1` verified. JTAG (T0.5) not set up |
-| Track C J0/J1 | not started | J0 = evaluate Emu68-A964 A64-on-A32 encoder approach (≤1 wk), then J1 |
-| 2 Co-sim + chipset RTL | not started | Order of blocks taken from the Phase 1 ROM trace; DingusPPC Gossamer as trace-diff reference (PLAN.md Phase 2) |
-| 5 Rage Pro | not started; **method revised** | Software model first (`sim/ragepro/`), RTL checked against it; 5a = registers/display/2D (v1), 5b = 3D (post-v1). Model can start alongside Phase 2 |
-| 3–8 | not started | |
+| 1 Bus seam | done 2026-11-11 | `BusBackend` (`pearpc_legacy`, `null`, `verilator`/`mister` stubs); 11/11 test ELFs; real Beige ROM runs from `0xFFF00100` through Grackle/Heathrow/Cuda set-up on `null`; IRQ polled every 64 instr; TB = global timer / 12 |
+| 1b Bare-metal core #1 | **done 2026-11-12, merged 2026-11-14** | `test_bench` on core #1 **7.54 MIPS LE, 7.79 MIPS BE8** (Linux 6.83); 11/11 ELFs LE and BE8; ROM's first 1000 MMIO accesses identical to Linux; soak 25/25 (~1 h); 200/200 start/stop; product boot (`MacG3.txt`, `maxcpus=1`) verified. Not done: JTAG (T0.5), full 8 h soak |
+| Track C J0 | done | `docs/jit_j0.md`: fresh A32 emitter at the JITC method layer, PearPC translator/translation-cache structure kept |
+| Track C J1 | **code written, never compiled or run as a JIT** | Patches `jit/0100–0109` (skeleton, dispatch, entry/exit, lock-step validator, ALU, shifts, mul/div, CR ops, branches, interpreter fallback). Every "11/11 PASS" in those commits was an `--enable-cpu=generic` build; no `--enable-cpu=jitc_armv7` build exists, the 0103 validator has never run. 0109's "completes J1" is not true against the J1 exit. `jit/0110` ports the JIT to the 1b platform hooks; first `jitc_armv7` armhf compile: **58 errors** (see below) |
+| 2 Co-sim + chipset RTL | RTL written, lints; exit unverified; **not merged** | Branch `claude/sad-curie-c83453` (local tip `09a7b22`, one commit ahead of origin): Grackle, Heathrow (+PIC), Cuda/VIA, AWACS, NVRAM, ESCC, DBDMA, stubs; `sim/` Verilator harness; `docs/phase2.md` |
+| 5a Rage Pro model | model + 15/15 unit checks; integration missing; **not merged** | Branch `claude/affectionate-williamson-4a8c09`: `sim/ragepro/` (PCI config `0x1002:0x4749` rev `0x5C`, register file, PLL, DAC, CRTC, FIFO/GUI_STAT, 2D engine, framebuffer dump) |
+| 3, 4, 5 RTL, 6–8; JIT J2–J5 | not started | |
 
-Git (checked 2026-11-12): remote is the private repo `https://github.com/georgemog/MacG3`. `main` is **4 commits
-ahead of `origin/main`** (Phase 1b plan, handoff, Rage Pro plan, handoff update) plus this edit, not pushed — the
-user pushes from their terminal. Phase 1b is **13 commits** on `refs/heads/claude/phase1b-baremetal-ebf146`
-(worktree `.claude/worktrees/phase1b-baremetal-ebf146`, forked from `6131b49`), already pushed to
-`origin/claude/phase1b-baremetal-ebf146`, **not merged into `main`**; merge only on the user's word.
-It also carries small `PLAN.md` edits (Phase 1b result line), its own rewrite of this file (**conflicts with
-`main`'s copy on merge**: keep `main`'s and carry over anything newer from the branch), and 8 proposed deltas to
-`docs/phase1b_plan.md` listed at the end of `docs/phase1b.md`.
+Git (2026-11-14 evening; nothing pushed, the user pushes from their terminal):
+
+| Branch | Tip | Contains |
+|---|---|---|
+| `claude/nervous-swirles-865adc` | `4f597a4` | **Most complete line**: `origin/main` + status review + Phase 1b merge (`99e3fc6`) + `TEST_PLAN.md` + `jit/0110` |
+| `claude/merge-phase1b-869587` | `99e3fc6` | Phase 1b merge only (+ an uncommitted `.agents/progress.md` entry in its worktree) |
+| `claude/work-review-status-report-aa3881` | (this page) | Status review, test plan, progress entries, this handoff; **not** the 1b merge or 0110 |
+| `claude/sad-curie-c83453` | `09a7b22` | Phase 2 RTL + sim (unmerged; local one commit ahead of origin) |
+| `claude/affectionate-williamson-4a8c09` | `4109611` | Rage Pro model (unmerged) |
+| `origin/main` | `cbd54c8` | Phases 0/1, J0, `jit/0100–0109`; local `main` is behind it (`cc64ae5`) |
+
+To land: merge `claude/work-review-status-report-aa3881` into `claude/nervous-swirles-865adc` (only conflicts
+expected: `docs/HANDOFF.md` — take this version — and `.agents/progress.md` — keep both sides), then that into
+`main`. Phase 2 and the Rage Pro model stay separate until the user says to merge them; re-run the series check
+after each merge.
+
+### Things to know about the JIT patches
+
+- `jit/0100–0109` apply cleanly on top of `phase1b/0012–0017` (checked 2026-11-14, no fuzz/offset), and the full
+  series still builds and passes 11/11 with `--enable-cpu=generic`.
+- `jit/0110` (2026-11-14) ported `cpu_jitc_armv7/` to the 1b `cpu_platform.h` hooks (`CpuConfig`, `cpu_log`,
+  `cpu_lock`, `cpu_platform_*`, timebase via `bus_platform_gt_*`, bus via `bus_read/bus_write`) and added three JIT
+  hooks: `cpu_platform_code_alloc`, `cpu_platform_alloc`, `platform_sync_icache` (Linux in
+  `cpu_jitc_armv7/cpu_platform_linux.cc`, bare-metal in `cpu_platform_bm.cc` + `mmu.c`). The first
+  `--enable-cpu=jitc_armv7` armhf compile still fails in `ppc_alu/dec/fpu/mmu.cc` on AArch64 emitter leftovers
+  (`W0`, `V0`, `A64_NE`, ...) and undeclared `ppc_opc_cmp*` (58 errors, all present before 0110); the dispatcher
+  heartbeat stub must call the new `ppc_cpu_poll_timer()`, and icount mode needs ptb/pdec advanced per block (J2).
+- `build_armhf.sh` and `check_series.sh` know only `--enable-cpu=generic` and do not apply `jit/`.
+- 0109's fallback does not check for a pending exception after a non-load/store helper; verify under lock-step.
 
 ### Phase 0 carry-overs (still open)
 
 From `docs/baseline.md` "Not measured / follow-ups"; none blocks Phase 2 or J1.
 
-- **H2F / LW-H2F AXI read and write latency: not measured.** Stock MiSTer `sys/` leaves both bridges unused, so it
-  needs a test core (Template_MiSTer + an `hps2fpga_light_weight` register file). The only proxy so far is HPS L4
-  register reads: 186 ns (fpgamgr GPI) and 342 ns (rstmgr). Measure it in Phase 2/3, when the first MacG3 core
-  has the bridge; the JIT MMIO path (J4) and the IRQ-word design depend on the number.
+- **H2F / LW-H2F AXI read and write latency: not measured.** Needs a test core with an `hps2fpga_light_weight`
+  register file. Proxy so far: HPS L4 register reads 186 ns (fpgamgr GPI) and 342 ns (rstmgr). Measure in Phase
+  2/3; the JIT MMIO path (J4) and the IRQ-word design depend on it.
 - **ACP / F2H DMA throughput: deferred to Phase 3**, with the DBDMA RTL.
-- **`perf` on the MiSTer:** the kernel has HW perf events but there is no `perf` binary. Cross-build it before J5 tuning.
-- **J5 target** from Phase 0: >= 60 MIPS on `test_bench.elf`, stretch 100; J2 gate >= 25 MIPS (already in `PLAN.md`).
-  The basis was the Linux 6.83 MIPS; bare-metal starts at 7.5-7.8, so the targets are conservative there.
-- Phase 0 tools: `sw/g3cpu/bench/hpsbench.c` (memory/register latency; read-only on device registers) and
-  `jitbench.c` (`__clear_cache`, call/return, dispatcher, LDR+REV, VFP, RWX mmap). Both are built with the Linaro
-  6.5 cross compiler (`-mfpu=vfpv3`, since GCC 6.5 rejects `vfpv3-d32`) and run pinned with `taskset -c 0`.
+- **`perf` on the MiSTer:** HW perf events exist but no `perf` binary. Cross-build it before J5 tuning.
+- **J5 target:** ≥ 60 MIPS on `test_bench.elf`, stretch 100; J2 gate ≥ 25 MIPS. Basis was Linux 6.83 MIPS;
+  bare-metal starts at 7.5–7.8.
+- Phase 0 tools: `sw/g3cpu/bench/hpsbench.c`, `jitbench.c`; Linaro 6.5 (`-mfpu=vfpv3`), run with `taskset -c 0`.
 
 ### Phase 1 details worth knowing
 
-- Interpreter config: `timebase=host` (TB = A9 global timer / 12, DEC as a deadline checked every 256 instr)
-  is the default in the `rom` flavour, `timebase=icount` (TB = instr/10) in `testelf`. Both give the same
-  `test_bench` speed (6.88 icount / 6.85 host MIPS). `mttbl`/`mttbu` implemented (patch 0011).
-- ROM window sized to the image, up to 8 MB, ending at `0xFFFFFFFF` (patch 0010): the 4 MB Beige ROM maps at
+- Interpreter config: `timebase=host` (TB = A9 global timer / 12, DEC deadline checked every 256 instr) is the
+  default in the `rom` flavour, `timebase=icount` (TB = instr/10) in `testelf`. `mttbl`/`mttbu` implemented (0011).
+- ROM window sized to the image, up to 8 MB, ending at `0xFFFFFFFF` (0010): the 4 MB Beige ROM maps at
   `0xFFC00000`, reset vector at image offset `0x300100`.
 - On the `null` backend the Beige ROM ends spinning at `pc 0xfff042b8` after the AWACS codec write — expected;
-  this is where Phase 2's RTL takes over. Full trace and access list in `docs/phase1.md` §4/§4b.
-- `bus_trace=N`: negative values are rejected, use a large N to log everything. Don't write big traces to
-  `/media/fat` (exFAT mounted `sync`, throttles the emulator); pipe through `awk` instead.
-- Phase 1 board files: `/media/fat/macg3/p1/` (`ppc-testelf`, `ppc-rom`, `ppc-rom2`, `ppc-*-0011`, `beige.rom`,
-  `tb.rom`, `tbtest.sh`, logs). Timebase test: `sw/g3cpu/tools/mk_tb_rom.py` + `sw/g3cpu/tests/tbtest.sh`
-  (4 × 1 s TB intervals = 4.02 s wall, 3 DEC IRQs ~1 s apart).
-- Loose ends (not blocking): HID1 PLL default still models 3×; Rage Pro PCI device ID still to be read from the
-  ROM's device tree (ROM names both `ATY,mach64_3DUPro` and `ATY,mach64_3DU`) — Phase 5a's first task.
+  Phase 2's RTL takes over there. Trace in `docs/phase1.md` §4/§4b.
+- `bus_trace=N`: negative values rejected; use a large N. Don't write big traces to `/media/fat` (mounted `sync`);
+  pipe through `awk`.
+- Loose ends: HID1 PLL default still models 3×; Rage Pro PCI device ID from the ROM's device tree (the 5a branch
+  uses `0x4749`).
 
 ## 4. Decisions already made (do not reopen)
 
 - Machine: Beige G3 + Rage Pro (2026-11-11; replaced B&W G3 + Rage 128 of 2026-11-10 because the Beige ROM is available).
 - CPU only in software, on the HPS; no soft CPU in fabric; no HLE firmware or devices in the product.
-- ARMv7 JIT early, parallel Track C (2026-11-10). A32 encodings first; basis is PearPC `cpu_jitc_aarch64` structure.
+- ARMv7 JIT early, parallel Track C (2026-11-10). A32 encodings, fresh emitter at the JITC method layer (J0).
 - PearPC changes carried as a patch series on a pinned submodule (not a fork branch).
-- **Bare-metal core #1 is the product configuration** (decision 5, confirmed at Phase 1b exit: +10 % LE / +14 % BE8,
-  no jitter, ~10× cheaper I-cache maintenance). Core reservation via `maxcpus=1` in `MacG3.txt`; CPU hotplug
+- **Bare-metal core #1 is the product configuration** (decision 5, confirmed 2026-11-12: +10 % LE / +14 % BE8, no
+  jitter, ~10× cheaper I-cache maintenance). Core reservation via `maxcpus=1` in `MacG3.txt`; CPU hotplug
   (`cpu1/online=0`) for development. The Linux process build stays the dev/CI/lock-step target.
 - **Host byte order: BE8 for the product firmware, LE for the Linux build** (decision 4). The JIT emitter supports
-  both from J1 via one `emit_load_be32()`/`emit_store_be32()` macro (`docs/jit_abi.md` rule 3); BE8 code
-  generators must store opcodes byte-swapped (instruction words stay LE in BE8).
+  both via one `emit_load_be32()`/`emit_store_be32()` macro (`docs/jit_abi.md` rule 3); BE8 code generators must
+  store opcodes byte-swapped (instruction words stay LE in BE8).
 - Core #1 maps only its carve-out and the MPCore private page (read-only); no H2F/LW-H2F windows until Phase 3
   needs them. ACTLR = `0x4F`. Loader cleans+invalidates PL310 over the firmware area before each release.
-- Rage Pro: C++ software model is the golden reference; RTL checked against it; exact `CONFIG_CHIP_ID`/ASIC rev
-  (`0x5C`)/`CONFIG_STAT0`; DingusPPC (GPL-3.0) is reference only, never linked into GPL-2.0-only PearPC code.
-- JIT ABI per `docs/jit_abi.md`: `r11` = `&gCPU`, `r10` = soft-TLB base; IRQ state polled from a word
-  (no Linux interrupts in the CPU path); timebase from the A9 global timer.
+- Guest test images are **PROM snapshots** (patch 0017), not a host re-implementation of the PROM's ELF loader.
+- Rage Pro: C++ software model is the golden reference; RTL checked against it; 5a = registers/display/2D (v1),
+  5b = 3D (post-v1). DingusPPC (GPL-3.0) is reference only, never linked into GPL-2.0-only PearPC code.
+- JIT ABI per `docs/jit_abi.md`: `r11` = `&gCPU`, `r10` = soft-TLB base; IRQ state polled from a word; timebase
+  from the A9 global timer.
 - Device-model reuse: PearPC `pic.cc`, `cuda.cc` etc. are **specs** for RTL and the `pearpc_legacy` test bench only.
 
-Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing. (Decisions 4 and 5 are settled
-above; `PLAN.md` §9 gets updated when the Phase 1b branch is merged.)
+Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 ## 5. Rules for every session
 
-- **Never commit the ROM** (`beige.rom`, `79D68D63`) or any Apple binary. It lives only on the board in
-  `/media/fat/macg3/p1/` and locally outside git.
-- **Board** (`root@mister`): put every file under `/media/fat/macg3/…`, **never `/tmp`**.
+- **Never commit the ROM** (`beige.rom`, `79D68D63`) or any Apple binary. It lives on the board in
+  `/media/fat/macg3/p1/` and locally, untracked, at `sw/ROM/` in the main checkout.
+- **Board** (`root@mister`): put every file under `/media/fat/macg3/…`, **never `/tmp`**. Phase 1b files are in
+  `/media/fat/macg3/p1b/`.
+- **Never run core #1 firmware or g3mem tests with the MiSTer Menu core loaded.** It zero-fills DDR
+  0x24000000–0x3FFFFFFF continuously, wiping the carve-out (two board hangs in Phase 1b). Check `/tmp/CORENAME`;
+  use the NeXT core (DDR only at 0x1FF00000 and 0x30000000+) or the MacG3 placeholder. Any MacG3 core must leave the
+  carve-out alone.
 - **Ask the user before** changing board boot config (`MiSTer.ini`, `MacG3.txt`, u-boot, kernel args),
-  rebooting the board, or anything else hard to undo on it.
-- **Never run core #1 work with the MiSTer Menu core loaded.** Its RTL zero-fills DDR 0x24000000–0x3FFFFFFF
-  forever (outside framebuffer mode), wiping the firmware and guest RAM under a running core #1; that caused the
-  two board hangs in Phase 1b. Use the NeXT core (touches only 0x1FF00000 and 0x30000000+) or a MacG3 core.
-- **Board state now:** `/media/fat/_Computer/MacG3.rbf` (copy of the NeXT core, placeholder) and `MacG3.txt`
-  (`maxcpus=1`) are installed. Picking Computer → MacG3 in the OSD boots Linux on one CPU with core #1 held in reset.
-  Loading another core afterwards does **not** give Linux cpu1 back. Undo now: `echo 1 >
-  /sys/devices/system/cpu/cpu1/online`; permanently: delete `MacG3.txt` (and the placeholder `.rbf`) and reboot.
-  Phase 1b board files are in `/media/fat/macg3/p1b`.
-- **Quartus builds** run on the Linux box: `ssh nshearman@192.168.1.65`, Quartus 17.0 at
-  `/opt/altera/17.0/quartus/bin/quartus_sh`, one compile at a time, detached with nohup (details in the
-  user's global CLAUDE.md). The ARM cross-build of g3cpu also runs there or locally per `build_armhf.sh`.
+  rebooting the board, loading a different FPGA core, or anything else hard to undo on it.
+- **Builds** run on the Linux box `ssh nshearman@192.168.1.65` (4 cores / ~4 GB seen, not the 6/7 in the global
+  CLAUDE.md): Quartus 17.0 at `/opt/altera/17.0/quartus/bin/quartus_sh`, one compile at a time, detached with nohup;
+  g3cpu cross-builds (Linaro 6.5 for Linux, Arm GNU 10.2 freestanding for the firmware and `g3mem.ko`). Don't run a
+  g3cpu `make -j` while a Quartus fit is running.
 - Don't push, merge session branches, or open PRs without the user's OK.
 - Keep the user's personal details out of anything sent to external services.
-- Keep the Linux build passing 11/11 test ELFs after every new patch.
+- Keep the Linux build passing 11/11 test ELFs after every new patch (`sw/g3cpu/tests/check_series.sh <dir> all`).
+  For anything touching the CPU core, also rebuild the firmware (`make -C sw/g3cpu/platform/baremetal PP=<tree>`).
+  A JIT claim needs a `--enable-cpu=jitc_armv7` build; a generic build proves only that nothing else broke.
 - Record measurements and results in a `docs/phaseN.md`, and update the Status line in `PLAN.md` at exit.
 
-## 6. Next steps
+## 6. Next steps (order from `docs/STATUS_2026-11-14.md` §4)
 
-The user wants **each phase run as its own session** ("start each phase as a new card"). Step 6.0 comes first
-because the others build on Phase 1b's code; 6.1–6.3 are then independent and can run in parallel, each in its
-own worktree cut from `main`. Briefs are self-contained.
+The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.0 Merge Phase 1b (needs the user's OK)
+### 6.0 Housekeeping (needs the user's OK)
 
-Merge `refs/heads/claude/phase1b-baremetal-ebf146` into `main` (11 commits; touches `PLAN.md`, so resolve against
-the Rage Pro edit `3c27f99`), apply the 8 plan deltas listed at the end of `docs/phase1b.md` to
-`docs/phase1b_plan.md`, mark decisions 4 and 5 done in `PLAN.md` §9, rebuild and re-run the Linux 11/11 check.
-Phase 1b session: [phase-1b](#local_2d3ec583-c959-42c6-ba36-8bbd86492178) (idle; it has the full context).
+- Land the branch line in §3 "Git" into `main` and push; fast-forward local `main`.
+- Merge Phase 2 (`claude/sad-curie-c83453`) and the Rage Pro model (`claude/affectionate-williamson-4a8c09`);
+  rebase `phase2/0018` to apply after 0012–0017 and re-run 11/11 on the merged tree (`TEST_PLAN.md` §1, M1–M3).
+- Delete merged/superseded `claude/*` branches (list in the status review §3.5), checking each is in `main` first (H-1).
+- Linked sessions `merge-phase1b` and `port-cpu-jitc-armv7-to-c` are idle; archive once their branches are landed.
 
-### 6.1 Track C J0 + J1 — ARMv7 JIT start
+### 6.1 Track C — finish J1 for real
 
-> Start Track C of MacG3 (read `docs/HANDOFF.md`, `PLAN.md` "Track C", `docs/jit_abi.md`, `docs/phase1b.md` and
-> §7 of `docs/phase1b_plan.md`). J0 (≤ 1 week): evaluate Emu68-A964's approach of implementing an A64 encoder
-> interface in A32 against PearPC `src/cpu/cpu_jitc_aarch64`, respecting licences (MPL-2.0 reusable, GPL-3.0
-> files excluded); write the result and chosen approach in `docs/jit_j0.md`. Then J1: ARM emitter, dispatcher,
-> translation cache, integer ALU/logic/rotate, branches, CR ops, interpreter fallback for the rest, lock-step
-> validator adapted from `jitc_debug.cc`. Host byte order is decided: **BE8 in the bare-metal firmware, LE in the
-> Linux build**, so the emitter supports both from the start through `emit_load_be32()`/`emit_store_be32()` and
-> stores BE8 opcodes byte-swapped. Develop and lock-step on Linux LE; check BE8 with the firmware's `run-tests`.
-> Use `platform_sync_icache` and the code-buffer hooks so one JIT runs in both builds. Patch series
-> `sw/g3cpu/patches/jit/` from 0100. Never load the Menu core while core #1 runs (it zero-fills the carve-out).
-> Exit: `test/` ELFs pass under the JIT in both builds; lock-step clean over 10⁹ instructions.
+> Get MacG3's ARMv7 JIT (`sw/g3cpu/patches/jit/0100–0110`) compiling and running (read `docs/HANDOFF.md`,
+> `docs/STATUS_2026-11-14.md`, `docs/TEST_PLAN.md` §2, `docs/jit_abi.md`, `docs/jit_j0.md`). `jit/0110` already ports
+> `cpu_jitc_armv7` to the `cpu_platform.h` hooks. First fix the 58 errors of the `--enable-cpu=jitc_armv7` armhf
+> compile in `ppc_alu/dec/fpu/mmu.cc` (AArch64 emitter leftovers `W0`, `V0`, `A64_NE`…, undeclared `ppc_opc_cmp*`);
+> make the dispatcher heartbeat call `ppc_cpu_poll_timer()`. Add the `jitc_armv7` path to `build_armhf.sh` /
+> `check_series.sh` (and apply `jit/` there). Then fix the emitter until the 11 `test/` ELFs pass under the JIT, LE
+> (Linux) and BE8 (bare-metal `g3core run-tests`, NeXT core loaded, never the Menu core), and the 0103 lock-step
+> validator is clean over 10⁹ instructions (J1 exit; gates J1-B*, J1-S1–S3 in the test plan). New patches from
+> `jit/0111`. Then J2 (load/store fast path + soft-TLB, `lwarx/stwcx.`, SMC invalidation, block linking, ≥ 25 MIPS).
 
-### 6.2 Phase 2 — Verilator co-sim + Beige chipset RTL (Track H)
+### 6.2 Phase 2 — reach exit criteria
 
-> Start Phase 2 of MacG3 (read `docs/HANDOFF.md`, `PLAN.md` §2–§3 and Phase 2, and the ROM boot trace in
-> `docs/phase1.md`). Build `sim/`: a Verilator model of the FPGA top linked into g3cpu through the `verilator`
-> BusBackend stub (interpreter CPU, shared C++ RAM model, MMIO trace log). Then write RTL in the order the Beige
-> ROM touches it: Grackle (config, PICR1/2, MCCR, error regs) → ROM decode → Heathrow config/BAR, feature
-> control, PIC → Cuda/VIA (ADB, PRAM, RTC) → AWACS ready/busy → NVRAM → ESCC polling → DBDMA → stubs for MESH,
-> SWIM3 and Rage Pro PCI config. Diff MMIO traces against DingusPPC's Gossamer machine run as a separate program
-> (GPL-3.0: reference only, never linked). PearPC device models are specs only. Never commit the ROM; load it from
-> a local path. Exit: in sim the ROM passes POST, the Toolbox searches for a boot device, OF `ok` prompt on ESCC
-> with `auto-boot? false`, PRAM/RTC work.
+> On the merged tree, apply Phase 2's patch on top of Phase 1b and build g3cpu with the `verilator` backend. Run
+> the real ROM end-to-end in sim (ROM is local, untracked: `sw/ROM/` in the main checkout): POST, Toolbox
+> boot-device search, OF `ok` on ESCC with `auto-boot? false`, PRAM/RTC. Diff MMIO traces against DingusPPC's
+> Gossamer machine run as a separate program (reference only). Keep the core's DDR use clear of the core #1
+> carve-out (`memmap.h`: 0x24000000–0x37FFFFFF, mailbox 0x27F00000).
 
-### 6.3 Phase 5a model — Rage Pro software model (Track H, can run alongside Phase 2)
+### 6.3 Phase 5a model — finish
 
-> Start the Rage Pro software model for MacG3 (read `docs/HANDOFF.md` and `PLAN.md` §2a and Phase 5a). Write a
-> C++ model in `sim/ragepro/` behind the BusBackend (usable from `pearpc_legacy` and the `verilator` bench):
-> PCI config + BARs → register file with both aperture views and exact `CONFIG_CHIP_ID`/ASIC rev (`0x5C`)/
-> `CONFIG_STAT0` for 6 MB SGRAM → PLL/CRTC/DAC/cursor → `FIFO_STAT` (128 entries)/`GUI_STAT` busy-idle →
-> 2D engine (fill, blit + ROP, host-data expand, clipping), driven by traces of what the Mac OS ATI driver
-> actually issues. References: Linux `include/video/mach64.h`, Xorg `atiregs.h`, DingusPPC `atirage.cpp`
-> (GPL-3.0: read as reference, write the model fresh). Add a framebuffer dump for later RTL comparison. 3D stays
-> absent/idle. Exit: the Beige ROM's ATI driver brings up a screen in the model (grey/happy Mac image from the
-> dump), and the model's register reads match DingusPPC on the same ROM trace.
+> BusBackend integration of `sim/ragepro/` (usable from `pearpc_legacy` and the Verilator bench); drive it with the
+> real ROM's ATI driver until the framebuffer dump shows the grey/happy-Mac screen and register reads match
+> DingusPPC on the same trace.
 
-## 7. Known environment issues
+### 6.4 Phase 1b leftovers (small, any session)
 
-- The desktop app's PreToolUse hook was timing out on 2026-11-11/12 ("PreToolUse hook did not respond before
-  its timeout"), which blocked starting sessions and the task-list/wrap-up tools. If it recurs, restart the app
-  or check the configured hooks.
-- `gh` was not authenticated inside the app (keychain not readable, SSH key not on GitHub); `git fetch`/`push`
-  fail here with "could not read Username". Push from the user's terminal, or `gh auth login -h github.com
-  --insecure-storage` in the app.
+- **T0.5 JTAG**: OpenOCD (or Arm DS) over the on-board USB-Blaster II, halt/resume core #1 alone while Linux runs.
+- **Full 8 h soak**: `./soak.sh 210` in `/media/fat/macg3/p1b` (NeXT or MacG3 placeholder core loaded).
+- **Placeholder core**: `/media/fat/_Computer/MacG3.rbf` is a copy of the NeXT core; replace with a minimal MacG3
+  test core (no DDR traffic in the carve-out) or the Phase 3 core.
+
+## 7. Board state (last recorded 2026-11-12, ~15:30)
+
+- Booted through **Computer → MacG3** with `maxcpus=1` (core #1 held in reset); NeXT-based placeholder core;
+  `g3mem.ko` unloaded.
+- Product boot files: `/media/fat/_Computer/MacG3.rbf` (NeXT copy) and `MacG3.txt` (`v=loglevel=4 maxcpus=1`). The
+  `.txt` only takes effect when MacG3 is **picked in the OSD**; `load_core` via `/dev/MiSTer_cmd` ignores it.
+- **Undo**: `echo 1 > /sys/devices/system/cpu/cpu1/online` gives Linux core #1 back without a reboot; deleting
+  `MacG3.txt` (and `MacG3.rbf`) stops the single-CPU boot. Loading another core does **not** restore cpu1.
+
+## 8. Known environment issues
+
+- The desktop app's PreToolUse hook has timed out intermittently, blocking some tool calls. Retry or restart the app.
+- No working GitHub credentials in the app (keychain `-25308`, invalid `gh` token, SSH key not on GitHub): push from
+  the user's terminal. DNS via the router has been flaky; Tailscale DNS worked.
+- The build box has no `arm-none-eabi` toolchain; the firmware uses Arm GNU 10.2 `arm-none-linux-gnueabihf`
+  freestanding, with its own AEABI runtime (`platform/baremetal/rt/`).
+- The pearpc submodule is not initialised in worktrees; copy it from the main checkout
+  (`git -C <main>/sw/g3cpu/pearpc archive 2e27a1f`).
 - The context7 MCP server failed to connect (keychain credential read failure).
-- The Linux build box (`192.168.1.65`) reported **4 cores / 3.9 GB RAM** during Phase 0, not the 6 cores / 7 GB in
-  the user's global CLAUDE.md. Don't run a g3cpu `make -j` while a Quartus fit is running there.
+- `/media/fat` on the board is mounted `sync`: writing big traces there is slow.

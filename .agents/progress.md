@@ -43,3 +43,10 @@ differential tester, lock-step runner, DingusPPC trace diff, per-block Verilator
 - JIT ported to Phase 1b hooks as `jit/0110` (4f597a4, `claude/nervous-swirles-865adc`).
   Generic 11/11; `jitc_armv7` build still fails with 58 compile errors (pre-existing).
   Confirms STATUS finding: JIT never compiled. Next JIT step = fix those errors.
+
+## 2026-11-14 — Handoff rewritten
+
+`docs/HANDOFF.md` taken from `claude/nervous-swirles-865adc` (4f597a4, most current) and updated: 0110 +
+58-error state, TEST_PLAN link, branch map with landing order, J1 brief now starts at fixing the compile.
+Couldn't write in a separate worktree (hook blocks cross-worktree edits), so it's committed on this branch;
+merging into nervous-swirles will conflict on HANDOFF (take this one) and progress.md (keep both).
