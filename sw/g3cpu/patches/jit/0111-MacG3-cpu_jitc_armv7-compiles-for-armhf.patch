@@ -1,0 +1,570 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 15:26:23 +0000
+Subject: [PATCH 1/4] MacG3: cpu_jitc_armv7 compiles for armhf (J1-B2)
+
+First --enable-cpu=jitc_armv7 armhf build (Linaro 6.5): 58 errors, all
+from jit/0100-0109, none from 0110.
+
+- ppc_alu.cc: GEN_INTERPRET(cmp/cmpi/cmpl/cmpli) used ppc_opc_cmp* before
+  their declaration; include ppc_alu.h.
+- ppc_dec.cc: ppc_opc_gen_check_fpu() used the AArch64 names W0/A64_NE;
+  now REG_r0/CC_NE (TST r0, #MSR_FP is an A32 immediate, r12 untouched).
+- ppc_fpu.cc (43 errors): every FPU op is already GEN_INTERPRET. The
+  unused native sketches carried over from the AArch64 JIT (gen_check_fpu,
+  gen_check_rounding, gen_fp_binop/fma/compare, sign-bit helpers on
+  V0-V2/X registers, asmAND_val/asmORR_val) are removed; VFP versions are
+  J3 work.
+- ppc_mmu.cc (9 errors): every load/store is GEN_INTERPRET_LOADSTORE. The
+  unused AArch64 EA/stub helpers (W0/W9/W17) and the duplicate
+  gen_check_fpu are removed; the soft-TLB fast path is J2.
+- -Wall: no warnings from JIT-authored code. gen_alu_reg() (unused) is
+  removed; unused decode fields in gen_bclrx/bcctrx/mcrf/mcrxr are cast to
+  void. The remaining -Wunused-but-set-variable / -Wmaybe-uninitialized
+  warnings come from the interpreter functions copied from upstream PearPC
+  (ppc_opc_*, ppc_fpu.h, cpu/ppc_semantics_*.h).
+
+With this the jitc_armv7 armhf binary compiles and links.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc |  17 +-
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  11 +-
+ src/cpu/cpu_jitc_armv7/ppc_fpu.cc | 283 +-----------------------------
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc |  90 +---------
+ 4 files changed, 18 insertions(+), 383 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 4ce3562..8a77c77 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -22,6 +22,7 @@
+ 
+ #include "cpu/cpu_platform.h"
+ #include "cpu/cpu_trace.h"
++#include "ppc_alu.h"
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_exc.h"
+@@ -428,6 +429,7 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+ {
+     uint32 BO, BI, BD;
+     PPC_OPC_TEMPL_XL(jitc.current_opc, BO, BI, BD);
++    (void)BD;
+     bool lk             = jitc.current_opc & PPC_OPC_LK;
+     bool ctr_ok_always  = (BO & 4);
+     bool cond_ok_always = (BO & 16);
+@@ -474,6 +476,7 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+ {
+     uint32 BO, BI, BD;
+     PPC_OPC_TEMPL_XL(jitc.current_opc, BO, BI, BD);
++    (void)BI; (void)BD;
+     bool lk             = jitc.current_opc & PPC_OPC_LK;
+     bool cond_ok_always = (BO & 16);
+ 
+@@ -577,18 +580,6 @@ int ppc_opc_srawix(PPC_CPU_State &);
+         gen_update_cr0(jitc, resultReg);                                                                               \
+     }
+ 
+-static JITCFlow gen_alu_reg(JITC &jitc, uint32 (*op)(int, int, int))
+-{
+-    int rD, rA, rB;
+-    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
+-    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
+-    jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
+-    jitc.emit32(op(16, 16, 17));
+-    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
+-    RC_UPDATE(W16);
+-    return flowContinue;
+-}
+-
+ /* add rD, rA, rB */
+ JITCFlow ppc_opc_gen_addx(JITC &jitc)
+ {
+@@ -2019,6 +2010,7 @@ JITCFlow ppc_opc_gen_mcrf(JITC &jitc)
+     jitc.clobberFlags();
+     int crD, crS, bla;
+     PPC_OPC_TEMPL_X(jitc.current_opc, crD, crS, bla);
++    (void)bla;
+     crD >>= 2;
+     crS >>= 2;
+     crD = 7 - crD;
+@@ -2039,6 +2031,7 @@ JITCFlow ppc_opc_gen_mcrxr(JITC &jitc)
+     jitc.clobberFlags();
+     int crD, a, b;
+     PPC_OPC_TEMPL_X(jitc.current_opc, crD, a, b);
++    (void)a; (void)b;
+     crD >>= 2;
+     crD = 7 - crD;
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 1d6069b..caab70c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -666,20 +666,19 @@ static void ppc_opc_gen_check_fpu(JITC &jitc)
+     if (!jitc.checkedFloat) {
+         jitc.clobberAll();
+         // Load MSR, test MSR_FP (bit 13)
+-        jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, msr));
+-        // TST W0, #(1<<13) = ANDS WZR, W0, #0x2000 (MSR_FP)
+-        // Logical immediate encoding for (1<<13): immr=19, imms=0
+-        jitc.asmTSTw_val(W0, MSR_FP);
++        jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, msr));
++        // TST r0, #MSR_FP (0x2000 is an A32 imm12, so r12 is not touched)
++        jitc.asmTSTw_val(REG_r0, MSR_FP);
+ 
+         // Precompute body size: MOV(pc) + BL(exception)
+         uint body = a64_movw_size(jitc.pc)
+                   + JITC::asmCALL_cpu_size;
+         jitc.emitAssure(4 + body);
+         NativeAddress target = jitc.asmHERE() + 4 + body;
+-        jitc.asmBccForward(A64_NE, body); // B.NE skip (FP enabled)
++        jitc.asmBccForward(CC_NE, body); // B.NE skip (FP enabled)
+ 
+         // FP disabled: raise NO_FPU exception
+-        jitc.asmMOV(W0, jitc.pc);
++        jitc.asmMOV(REG_r0, jitc.pc);
+         jitc.asmCALL_cpu(PPC_STUB_NO_FPU_EXC);
+         // ppc_no_fpu_exception_asm does not return
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+index 14b864b..d822dbb 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+@@ -1433,41 +1433,11 @@ int ppc_opc_fsubsx(PPC_CPU_State &aCPU)
+     }
+ 
+ 
+-#define FPR_OFS(n) (offsetof(PPC_CPU_State, fpr) + (n) * sizeof(uint64))
+-
+-static void gen_check_fpu(JITC &jitc)
+-{
+-	if (!jitc.checkedFloat) {
+-		jitc.clobberAll();
+-		jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, msr));
+-		jitc.asmTSTw_val(W0, MSR_FP);
+-
+-		uint body = a64_movw_size(jitc.pc) + JITC::asmCALL_cpu_size;
+-		jitc.emitAssure(4 + body);
+-		NativeAddress target = jitc.asmHERE() + 4 + body;
+-		jitc.asmBccForward(A64_NE, body);
+-
+-		jitc.asmMOV(W0, jitc.pc);
+-		jitc.asmCALL_cpu(PPC_STUB_NO_FPU_EXC);
+-
+-		jitc.asmAssertHERE(target, "check_fpu_fpu");
+-		jitc.checkedFloat = true;
+-	}
+-}
+-
+-// Returns the B.NE fixup address, or NULL if check was skipped (already validated).
+-// If NULL, the caller must NOT emit the interpreter fallback path.
+-static NativeAddress gen_check_rounding(JITC &jitc)
+-{
+-	if (jitc.checkedRounding) {
+-		return NULL;
+-	}
+-	jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, fpscr));
+-	jitc.asmTSTw_val(W0, 0x3); // RN bits
+-	NativeAddress fixup = jitc.asmBccFixup(A64_NE);
+-	jitc.checkedRounding = true;
+-	return fixup;
+-}
++/*
++ * J1: every FPU op runs through the interpreter (GEN_INTERPRET). The native
++ * AArch64 sketches carried over in 0100 (FMADD/FCMP/FCVT on V0-V2) were removed
++ * in jit/0111; the VFP versions are J3 work.
++ */
+ 
+ /* fmr frD, frB — copy 64-bit fpr */
+ GEN_INTERPRET(fmrx)
+@@ -1475,125 +1445,12 @@ GEN_INTERPRET(fmrx)
+ /* fneg frD, frB — negate (flip sign bit 63) */
+ GEN_INTERPRET(fnegx)
+ 
+-/* Helper: clear sign bit — AND Xd, Xn, #0x7FFFFFFFFFFFFFFF */
+-static void gen_clear_sign_bit(JITC &jitc, NativeReg rd, NativeReg rn)
+-{
+-	jitc.asmAND_val(rd, rn, 0x7FFFFFFFFFFFFFFFULL); // clear sign bit
+-}
+-
+-/* Helper: set sign bit — ORR Xd, Xn, #0x8000000000000000 */
+-static void gen_set_sign_bit(JITC &jitc, NativeReg rd, NativeReg rn)
+-{
+-	jitc.asmORR_val(rd, rn, 0x8000000000000000ULL); // set sign bit
+-}
+-
+-/*
+- * Helper: Check FPSCR rounding mode == RN_NEAR (bits 0-1 == 0).
+- * If not, fall back to interpreter.
+- * Returns the fixup address of the B.NE (to be resolved to the interpreter path).
+- * The caller must arrange the interpreter fallback and resolve the fixup.
+- *
+- * Pattern:
+- *   LDR W0, [X20, #fpscr]
+- *   TST W0, #3
+- *   B.NE interpreter_fallback
+- *   ... native path ...
+- *   B done
+- *   interpreter_fallback:
+- *   ... GEN_INTERPRET ...
+- *   done:
+- */
+-
+ /* fabs frD, frB — clear sign bit */
+ GEN_INTERPRET(fabsx)
+ 
+ /* fnabs frD, frB — set sign bit */
+ GEN_INTERPRET(fnabsx)
+ 
+-/*
+- * === FP arithmetic with rounding mode guard ===
+- *
+- * Pattern for double-precision binary ops (fadd, fsub, fmul, fdiv):
+- *   gen_check_fpu
+- *   if Rc: fallback to interpret
+- *   LDR W0, [X20, #fpscr]   // check rounding mode
+- *   TST W0, #3
+- *   B.NE fallback
+- *   <native FP>
+- *   B done
+- *   fallback: GEN_INTERPRET
+- *   done:
+- */
+-
+-typedef void (*FPBinopEmitter)(JITC &jitc);
+-
+-/* Emit rounding-mode check + native double-precision binary op. */
+-static JITCFlow gen_fp_binop_double(JITC &jitc, int (*op_fn)(PPC_CPU_State &),
+-                                     FPBinopEmitter emit_op,
+-                                     int frD, int frA, int frB_or_frC)
+-{
+-	gen_check_fpu(jitc);
+-	if (jitc.current_opc & PPC_OPC_Rc) {
+-		ppc_opc_gen_interpret(jitc, op_fn);
+-		return flowContinue;
+-	}
+-
+-	jitc.clobberAll();
+-
+-	NativeAddress bne_fixup = gen_check_rounding(jitc);
+-
+-	jitc.asmLDR_D_cpu(V0, FPR_OFS(frA));
+-	jitc.asmLDR_D_cpu(V1, FPR_OFS(frB_or_frC));
+-	emit_op(jitc);
+-	jitc.asmSTR_D_cpu(V0, FPR_OFS(frD));
+-
+-	if (bne_fixup) {
+-		NativeAddress b_fixup = jitc.asmBFixup();
+-		jitc.asmResolveFixup(bne_fixup);
+-		ppc_opc_gen_interpret(jitc, op_fn);
+-		jitc.asmResolveFixup(b_fixup);
+-	}
+-
+-	return flowContinue;
+-}
+-
+-/* Same but for single-precision: compute in double, round to single, extend back */
+-static JITCFlow gen_fp_binop_single(JITC &jitc, int (*op_fn)(PPC_CPU_State &),
+-                                     FPBinopEmitter emit_op,
+-                                     int frD, int frA, int frB_or_frC)
+-{
+-	gen_check_fpu(jitc);
+-	if (jitc.current_opc & PPC_OPC_Rc) {
+-		ppc_opc_gen_interpret(jitc, op_fn);
+-		return flowContinue;
+-	}
+-
+-	jitc.clobberAll();
+-
+-	NativeAddress bne_fixup = gen_check_rounding(jitc);
+-
+-	jitc.asmLDR_D_cpu(V0, FPR_OFS(frA));
+-	jitc.asmLDR_D_cpu(V1, FPR_OFS(frB_or_frC));
+-	emit_op(jitc);
+-	jitc.asmFCVT_S_D(V0, V0);
+-	jitc.asmFCVT_D_S(V0, V0);
+-	jitc.asmSTR_D_cpu(V0, FPR_OFS(frD));
+-
+-	if (bne_fixup) {
+-		NativeAddress b_fixup = jitc.asmBFixup();
+-		jitc.asmResolveFixup(bne_fixup);
+-		ppc_opc_gen_interpret(jitc, op_fn);
+-		jitc.asmResolveFixup(b_fixup);
+-	}
+-
+-	return flowContinue;
+-}
+-
+-static void emit_fadd(JITC &jitc) { jitc.asmFADD_D(V0, V0, V1); }
+-static void emit_fsub(JITC &jitc) { jitc.asmFSUB_D(V0, V0, V1); }
+-static void emit_fmul(JITC &jitc) { jitc.asmFMUL_D(V0, V0, V1); }
+-static void emit_fdiv(JITC &jitc) { jitc.asmFDIV_D(V0, V0, V1); }
+-
+ GEN_INTERPRET(faddx)
+ 
+ GEN_INTERPRET(fsubx)
+@@ -1610,82 +1467,6 @@ GEN_INTERPRET(fmulsx)
+ 
+ GEN_INTERPRET(fdivsx)
+ 
+-/*
+- * === Fused multiply-add family ===
+- *
+- * PPC fmadd:  frD = frA * frC + frB   → AArch64 FMADD D0, D0, D1, D2  (D2 + D0*D1)
+- * PPC fmsub:  frD = frA * frC - frB   → AArch64 FNMSUB D0, D0, D1, D2 (D0*D1 - D2)
+- * PPC fnmadd: frD = -(frA * frC + frB)→ AArch64 FNMADD D0, D0, D1, D2 (-(D2 + D0*D1))
+- * PPC fnmsub: frD = -(frA * frC - frB)→ AArch64 FMSUB D0, D0, D1, D2  (D2 - D0*D1)
+- */
+-static void emit_fmadd(JITC &jitc)  { jitc.asmFMADD_D(V0, V0, V1, V2); }
+-static void emit_fmsub(JITC &jitc)  { jitc.asmFMSUB_D(V0, V0, V1, V2); }
+-static void emit_fnmadd(JITC &jitc) { jitc.asmFNMADD_D(V0, V0, V1, V2); }
+-static void emit_fnmsub(JITC &jitc) { jitc.asmFNMSUB_D(V0, V0, V1, V2); }
+-
+-static JITCFlow gen_fp_fma_double(JITC &jitc, int (*op_fn)(PPC_CPU_State &),
+-                                   FPBinopEmitter emit_op,
+-                                   int frD, int frA, int frB, int frC)
+-{
+-	gen_check_fpu(jitc);
+-	if (jitc.current_opc & PPC_OPC_Rc) {
+-		ppc_opc_gen_interpret(jitc, op_fn);
+-		return flowContinue;
+-	}
+-
+-	jitc.clobberAll();
+-
+-	NativeAddress bne_fixup = gen_check_rounding(jitc);
+-
+-	// D0=frA (Dn), D1=frC (Dm), D2=frB (Da)
+-	jitc.asmLDR_D_cpu(V0, FPR_OFS(frA));
+-	jitc.asmLDR_D_cpu(V1, FPR_OFS(frC));
+-	jitc.asmLDR_D_cpu(V2, FPR_OFS(frB));
+-	emit_op(jitc);
+-	jitc.asmSTR_D_cpu(V0, FPR_OFS(frD));
+-
+-	if (bne_fixup) {
+-		NativeAddress b_fixup = jitc.asmBFixup();
+-		jitc.asmResolveFixup(bne_fixup);
+-		ppc_opc_gen_interpret(jitc, op_fn);
+-		jitc.asmResolveFixup(b_fixup);
+-	}
+-
+-	return flowContinue;
+-}
+-
+-static JITCFlow gen_fp_fma_single(JITC &jitc, int (*op_fn)(PPC_CPU_State &),
+-                                   FPBinopEmitter emit_op,
+-                                   int frD, int frA, int frB, int frC)
+-{
+-	gen_check_fpu(jitc);
+-	if (jitc.current_opc & PPC_OPC_Rc) {
+-		ppc_opc_gen_interpret(jitc, op_fn);
+-		return flowContinue;
+-	}
+-
+-	jitc.clobberAll();
+-
+-	NativeAddress bne_fixup = gen_check_rounding(jitc);
+-
+-	jitc.asmLDR_D_cpu(V0, FPR_OFS(frA));
+-	jitc.asmLDR_D_cpu(V1, FPR_OFS(frC));
+-	jitc.asmLDR_D_cpu(V2, FPR_OFS(frB));
+-	emit_op(jitc);
+-	jitc.asmFCVT_S_D(V0, V0);
+-	jitc.asmFCVT_D_S(V0, V0);
+-	jitc.asmSTR_D_cpu(V0, FPR_OFS(frD));
+-
+-	if (bne_fixup) {
+-		NativeAddress b_fixup = jitc.asmBFixup();
+-		jitc.asmResolveFixup(bne_fixup);
+-		ppc_opc_gen_interpret(jitc, op_fn);
+-		jitc.asmResolveFixup(b_fixup);
+-	}
+-
+-	return flowContinue;
+-}
+-
+ GEN_INTERPRET(fmaddx)
+ 
+ GEN_INTERPRET(fmsubx)
+@@ -1702,10 +1483,6 @@ GEN_INTERPRET(fnmaddsx)
+ 
+ GEN_INTERPRET(fnmsubsx)
+ 
+-/*
+- * === Other FP ops ===
+- */
+-
+ /* fsqrt frD, frB */
+ GEN_INTERPRET(fsqrtx)
+ 
+@@ -1718,55 +1495,6 @@ GEN_INTERPRET(fctiwzx)
+ /* fsel frD, frA, frC, frB — if frA >= 0.0 then frC else frB */
+ GEN_INTERPRET(fselx)
+ 
+-/*
+- * Native fcmpu/fcmpo: FCMP D0, D1 then map NZCV to PPC CR + FPSCR FPCC.
+- * NaN (V=1) falls back to interpreter (needs VXSNAN/VXVC flags).
+- */
+-static JITCFlow gen_fp_compare(JITC &jitc, int (*op_fn)(PPC_CPU_State &),
+-                                int crfD, int frA, int frB)
+-{
+-	gen_check_fpu(jitc);
+-	jitc.clobberAll();
+-
+-	// Load FP registers and compare
+-	jitc.asmLDR_D_cpu(V0, FPR_OFS(frA));
+-	jitc.asmLDR_D_cpu(V1, FPR_OFS(frB));
+-	jitc.asmFCMP_D(V0, V1);
+-
+-	// If unordered (NaN), fall back to interpreter
+-	NativeAddress bvs_fixup = jitc.asmBccFixup(A64_VS);
+-
+-	// Build compare result: EQ→0, GT→1, LT→2 (same as integer signed)
+-	jitc.asmCSETw(W0, A64_NE);            // W0 = !EQ ? 1 : 0
+-	jitc.asmCSINCw(W0, W0, W0, A64_GE);   // if LT: W0++ → EQ=0, GT=1, LT=2
+-	jitc.asmMOV(W1, (uint32)2);
+-	jitc.asmLSLVw(W0, W1, W0);            // W0 = 2 << index = EQ→2, GT→4, LT→8
+-
+-	// Update FPSCR FPCC (bits 15:12) and clear C bit (bit 16)
+-	// Use BFI to insert a 5-bit field at bits 16:12, clearing C and setting FPCC
+-	// W0 has 4-bit result (8/4/2) in bits 3:0, bit 4 is already 0 → clears C
+-	jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, fpscr));
+-	jitc.asmBFIw(W1, W0, 12, 5);          // insert 5 bits at 16:12
+-	jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, fpscr));
+-
+-	// Insert 4-bit CR field using BFI (no SO bit for FP compares)
+-	int cr_shift = (7 - (crfD >> 2)) * 4;
+-	jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+-	jitc.asmBFIw(W1, W0, cr_shift, 4);
+-	jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+-
+-	// Skip over interpreter fallback
+-	NativeAddress b_fixup = jitc.asmBFixup();
+-
+-	// NaN fallback: use interpreter
+-	jitc.asmResolveFixup(bvs_fixup);
+-	ppc_opc_gen_interpret(jitc, op_fn);
+-
+-	jitc.asmResolveFixup(b_fixup);
+-
+-	return flowContinue;
+-}
+-
+ /* fcmpu crfD, frA, frB — floating compare unordered */
+ GEN_INTERPRET(fcmpu)
+ 
+@@ -1778,4 +1506,3 @@ GEN_INTERPRET(fcmpo)
+  * mffs. (Rc=1) updates CR1 — fall back to interpreter for that.
+  */
+ GEN_INTERPRET(mffsx)
+-
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index b825ea4..8586eae 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2111,72 +2111,9 @@ int ppc_opc_dss(PPC_CPU_State &aCPU)
+ }
+ 
+ /*
+- *  ========================================================
+- *  Native AArch64 code generation for load/store opcodes
+- *  ========================================================
+- *
+- *  These emit code that:
+- *  1. Computes the effective address (rA + SIMM, or rA + rB)
+- *  2. Calls the asm TLB stub (ppc_read/write_effective_*_asm)
+- *     which has an inline TLB fast path
+- *  3. Stores/uses the result
+- *
+- *  Convention:
+- *    X20 = PPC_CPU_State pointer
+- *    W16, W17 = scratch (IP0/IP1)
+- *    W0 = effective address for asm stubs
+- *    W0 = return value from read stubs
+- *    W1 = value for write stubs
+- */
+-
+-#define GPR_OFS(n) (offsetof(PPC_CPU_State, gpr) + (n) * 4)
+-
+-/*
+- *  Helper: emit code to compute EA = (rA ? gpr[rA] : 0) + SIMM into W0
+- */
+-static void gen_ea_D(JITC &jitc, int rA, sint32 simm)
+-{
+-    if (rA == 0) {
+-        jitc.asmMOV(W0, (uint32)simm);
+-    } else {
+-        jitc.asmLDRw_cpu(W0, GPR_OFS(rA));
+-        if (simm > 0 && simm < 4096) {
+-            jitc.asmADDw(W0, W0, (uint32)simm);
+-        } else if (simm < 0 && (-simm) < 4096) {
+-            jitc.asmSUBw(W0, W0, (uint32)(-simm));
+-        } else if (simm != 0) {
+-            jitc.asmMOV(W17, (uint32)simm);
+-            jitc.asmADDw(W0, W0, W17);
+-        }
+-    }
+-}
+-
+-
+-/*
+- *  Helpers for load/store codegen.
+- */
+-
+-// Pass pc_ofs to asm stub in W9.  The stub stores pc_ofs and computes
+-// pc = current_code_base + pc_ofs only on the slow path (TLB miss/DSI).
+-static void gen_prologue(JITC &jitc)
+-{
+-    jitc.asmMOV(W9, jitc.pc);
+-}
+-
+-// Compute EA = (rA ? gpr[rA] : 0) + gpr[rB] into W0  (X-form)
+-static void gen_ea_X(JITC &jitc, int rA, int rB)
+-{
+-    if (rA == 0) {
+-        jitc.asmLDRw_cpu(W0, GPR_OFS(rB));
+-    } else {
+-        jitc.asmLDRw_cpu(W0, GPR_OFS(rA));
+-        jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
+-        jitc.asmADDw(W0, W0, W17);
+-    }
+-}
+-
+-/*
+- *  === D-form loads ===
++ *  J1: every load/store runs through the interpreter (GEN_INTERPRET_LOADSTORE).
++ *  The AArch64 EA/stub helpers from 0100 were removed in jit/0111; the inline
++ *  soft-TLB fast path is J2.
+  */
+ 
+ GEN_INTERPRET_LOADSTORE(lwz)
+@@ -2318,27 +2255,6 @@ GEN_INTERPRET_LOADSTORE(dcbz)
+  *  Dword stub: W0 = EA, W9 = pc_ofs → returns X0 = 64-bit value
+  */
+ 
+-#define FPR_OFS(n) (offsetof(PPC_CPU_State, fpr) + (n) * sizeof(uint64))
+-
+-static void gen_check_fpu(JITC &jitc)
+-{
+-    if (!jitc.checkedFloat) {
+-        jitc.clobberAll();
+-        jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, msr));
+-        jitc.asmTSTw_val(W0, MSR_FP);
+-
+-        uint body = a64_movw_size(jitc.pc) + JITC::asmCALL_cpu_size;
+-        jitc.emitAssure(4 + body);
+-        NativeAddress target = jitc.asmHERE() + 4 + body;
+-        jitc.asmBccForward(A64_NE, body); // B.NE skip (FP enabled)
+-
+-        jitc.asmMOV(W0, jitc.pc);
+-        jitc.asmCALL_cpu(PPC_STUB_NO_FPU_EXC);
+-
+-        jitc.asmAssertHERE(target, "check_fpu_mmu");
+-        jitc.checkedFloat = true;
+-    }
+-}
+ 
+ GEN_INTERPRET_LOADSTORE(lfd)
+ 
+-- 
+2.54.0 (Apple Git-157)
+

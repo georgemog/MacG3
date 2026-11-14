@@ -118,3 +118,23 @@ Created session cards for all four §6 next steps from HANDOFF.md:
 ## 2026-11-13 — J1 complete; J2 next
 
 6.1 session reported J1 done: all 10 patches (0100–0109) merged to `georgemog/MacG3` main via PRs #1–#7, 11/11 test ELFs pass under `--enable-cpu=generic`. jit-0102/0103 sub-sessions still show idle but patches landed via the parent session. Next step identified by the session: J2 (fast-path TLB inline + `--enable-cpu=jitc_armv7` dispatcher).
+
+## 2026-11-14 — J1: first real jitc_armv7 build and run (branch claude/eloquent-hugle-f01a90)
+
+New patches `jit/0111–0114`, results in `docs/jit_j1.md`:
+- 0111: the 58 compile errors (cmp* decl; ppc_dec FPU check W0/A64_NE → r0/CC_NE; unused AArch64 FPU/MMU
+  native sketches removed — all those ops were GEN_INTERPRET already). No -Wall warnings from JIT code; 151
+  remain from upstream interpreter copies.
+- 0112: runtime glue that never existed: stubs[] table was empty (calls to 0), dispatcher/exception helpers
+  were `bx lr`, interpreter fallback stored no pc/npc, fragments never linked. Dispatcher now C
+  (`ppc_new_pc_c`, heartbeat = `ppc_cpu_poll_timer()`); post-call npc check added (0109 review finding).
+- 0113: emitter bugs found on the board: CMP encoded as ADC (0x5 vs 0xA), CMN as RSC; shift #0 = LSR #32/RRX;
+  bl offset +1 (LK bit); bc/bclr skip one instr too far; divw/divwu SDIV/UDIV don't exist on Cortex-A9.
+- 0114: configure refuses jitc_armv7 on non-arm and unknown --enable-cpu (J1-B3); "[MacG3] CPU core: …" (B4).
+- Scripts: `CPU=jitc_armv7 build_armhf.sh`; `check_series.sh` applies jit/ and cross-builds the JIT (JIT=1);
+  `tests/run_jit_board.sh` (board copy `/media/fat/macg3/j1/run_jit.sh`).
+Results: board (NeXT core, taskset -c 0) 11/11 ELFs PASS under the JIT (`/media/fat/macg3/j1/run3/`).
+`test_bench` live-locks in phase 3 at 0x100750–0x1007a8 (killed at 400 s) → next: 0103 lock-step.
+Build box: generic native 11/11 after each of 0110..0114; check_series last OK; firmware LE+BE8 builds.
+Not done: refreshing GNU-patch offsets/fuzz in phase0/0004, jit/0100/0106/0107; icount TB/DEC frozen under
+JIT; no BE8 JIT build; lock-step never run. Not pushed.

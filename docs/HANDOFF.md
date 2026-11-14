@@ -58,7 +58,7 @@ branch already claims `phase2/0018`). The JIT series is `jit/0100–0110`; it co
 | 1 Bus seam | done 2026-11-11 | `BusBackend` (`pearpc_legacy`, `null`, `verilator`/`mister` stubs); 11/11 test ELFs; real Beige ROM runs from `0xFFF00100` through Grackle/Heathrow/Cuda set-up on `null`; IRQ polled every 64 instr; TB = global timer / 12 |
 | 1b Bare-metal core #1 | **done 2026-11-12, merged 2026-11-14** | `test_bench` on core #1 **7.54 MIPS LE, 7.79 MIPS BE8** (Linux 6.83); 11/11 ELFs LE and BE8; ROM's first 1000 MMIO accesses identical to Linux; soak 25/25 (~1 h); 200/200 start/stop; product boot (`MacG3.txt`, `maxcpus=1`) verified. Not done: JTAG (T0.5), full 8 h soak |
 | Track C J0 | done | `docs/jit_j0.md`: fresh A32 emitter at the JITC method layer, PearPC translator/translation-cache structure kept |
-| Track C J1 | **code written, never compiled or run as a JIT** | Patches `jit/0100–0109` (skeleton, dispatch, entry/exit, lock-step validator, ALU, shifts, mul/div, CR ops, branches, interpreter fallback). Every "11/11 PASS" in those commits was an `--enable-cpu=generic` build; no `--enable-cpu=jitc_armv7` build exists, the 0103 validator has never run. 0109's "completes J1" is not true against the J1 exit. `jit/0110` ports the JIT to the 1b platform hooks; first `jitc_armv7` armhf compile: **58 errors** (see below) |
+| Track C J1 | **first real JIT build 2026-11-14: builds, links, 11/11 ELFs under the JIT on Linux; J1 exit not met** (`docs/jit_j1.md`) — earlier status: code written, never compiled or run as a JIT | Patches `jit/0100–0109` (skeleton, dispatch, entry/exit, lock-step validator, ALU, shifts, mul/div, CR ops, branches, interpreter fallback). Every "11/11 PASS" in those commits was an `--enable-cpu=generic` build; no `--enable-cpu=jitc_armv7` build exists, the 0103 validator has never run. 0109's "completes J1" is not true against the J1 exit. `jit/0110` ports the JIT to the 1b platform hooks; first `jitc_armv7` armhf compile: **58 errors** (see below) |
 | 2 Co-sim + chipset RTL | RTL written, lints; exit unverified; **not merged** | Branch `claude/sad-curie-c83453` (local tip `09a7b22`, one commit ahead of origin): Grackle, Heathrow (+PIC), Cuda/VIA, AWACS, NVRAM, ESCC, DBDMA, stubs; `sim/` Verilator harness; `docs/phase2.md` |
 | 5a Rage Pro model | model + 15/15 unit checks; integration missing; **not merged** | Branch `claude/affectionate-williamson-4a8c09`: `sim/ragepro/` (PCI config `0x1002:0x4749` rev `0x5C`, register file, PLL, DAC, CRTC, FIFO/GUI_STAT, 2D engine, framebuffer dump) |
 | 3, 4, 5 RTL, 6–8; JIT J2–J5 | not started | |
@@ -87,7 +87,12 @@ each merge.
   `--enable-cpu=jitc_armv7` armhf compile still fails in `ppc_alu/dec/fpu/mmu.cc` on AArch64 emitter leftovers
   (`W0`, `V0`, `A64_NE`, ...) and undeclared `ppc_opc_cmp*` (58 errors, all present before 0110); the dispatcher
   heartbeat stub must call the new `ppc_cpu_poll_timer()`, and icount mode needs ptb/pdec advanced per block (J2).
-- `build_armhf.sh` and `check_series.sh` know only `--enable-cpu=generic` and do not apply `jit/`.
+- 2026-11-14 (`docs/jit_j1.md`): `jit/0111–0114` fix the 58 errors, add the runtime glue that was missing
+  (stub table, C dispatcher with `ppc_cpu_poll_timer()` heartbeat, interpreter pc/npc + post-call npc check,
+  fragment linking) and emitter bugs (CMP encoded as ADC, shift-0, bl LK bit, bc skip, no SDIV/UDIV on A9).
+  11/11 test ELFs pass under `jitc_armv7` on the board; `test_bench` live-locks in phase 3 (lock-step 0103
+  next). `CPU=jitc_armv7 build_armhf.sh`, `check_series.sh` applies `jit/` and cross-builds the JIT;
+  configure refuses `jitc_armv7` on non-ARM; binaries log `[MacG3] CPU core: …`. Next free JIT patch: 0115.
 - 0109's fallback does not check for a pending exception after a non-load/store helper; verify under lock-step.
 
 ### Phase 0 carry-overs (still open)
