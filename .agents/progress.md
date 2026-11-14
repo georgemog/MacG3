@@ -39,3 +39,17 @@ because the submodule is not initialised in worktrees):
 - Found: `cpu_jitc_armv7/` (jitc.cc, ppc_cpu.cc, ppc_dec.cc, ppc_fpu.*) still uses gConfig/ht_printf/sys_mutex,
   not the 1b `cpu_platform.h` hooks — must be ported before the JIT can go bare-metal. Not fixed (out of scope).
 Not pushed.
+
+## 2026-11-14 — Phase 1b merge handed off
+
+User approved merging Phase 1b, then asked for it as a separate task. Trial merge here
+showed one conflict (`docs/HANDOFF.md`); aborted it and started session `merge-phase1b`
+(worktree cut from this branch, includes the status report commit). Report committed here
+as 90746e2, not pushed.
+
+## 2026-11-14 — Test plan
+
+Wrote `docs/TEST_PLAN.md` for STATUS §4 steps. Key points: JIT needs a real `jitc_armv7`
+build before any J1 claim; Phase 2 patch 0018 must be re-based onto phase1b 0012–0017
+(its docs list phase0/1/2 only); six test tools still to build (emitter golden words,
+differential tester, lock-step runner, DingusPPC trace diff, per-block Verilator benches).
