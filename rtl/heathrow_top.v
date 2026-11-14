@@ -1,0 +1,270 @@
+/*
+ * heathrow_top.v -- Apple Heathrow MacIO ASIC top (BAR = 0xF3000000)
+ *
+ * Decodes accesses in the Heathrow BAR window [0xF3000000, 0xF4000000)
+ * and routes them to sub-blocks.  The BAR base is passed in as a
+ * parameter from macg3_top (it reflects what Grackle programmed).
+ *
+ * Sub-block memory map (offsets from heathrow BAR):
+ *   +0x00000..+0x000FF  system registers
+ *     +0x010..+0x02F  PIC (heathrow_pic)
+ *     +0x034  ID, +0x038 Feature Control, +0x03C Aux Control
+ *   +0x08000..+0x0FFFF  DBDMA (channels x 0x100)
+ *   +0x10000..+0x10FFF  MESH SCSI (stub)
+ *   +0x11000..+0x11FFF  BMac Ethernet (not modelled: ack, reads 0)
+ *   +0x12000..+0x12FFF  ESCC legacy addressing (not modelled: ack, reads 0)
+ *   +0x13000..+0x13FFF  ESCC Z85C30, MacRISC addressing
+ *   +0x14000..+0x14FFF  AWACS sound codec interface
+ *   +0x15000..+0x15FFF  SWIM3 floppy (stub)
+ *   +0x16000..+0x17FFF  Cuda / 6522 VIA
+ *   +0x20000..+0x21FFF  ATA 0/1 (not modelled: ack, reads 0)
+ *   +0x60000..+0x7FFFF  NVRAM (8 KB, byte-mapped every 16 bytes)
+ *   anything else in the window: ack, reads 0 (no bus timeouts)
+ *
+ * Feature Control Register (+0x38):
+ *   Various device enable bits; Phase 2 just stores the value.
+ *   Bit layout per Apple Feature Control spec (Heathrow):
+ *   bits 2:0 = media bay mode; bit 25 = IDE/ATA enable; etc.
+ */
+`include "macg3_bus.vh"
+
+module heathrow_top (
+    input  wire        clk,
+    input  wire        rst_n,
+
+    /* bus slave; full 32-bit guest address */
+    input  wire [31:0] addr,
+    input  wire [31:0] wdata,
+    output reg  [31:0] rdata,
+    input  wire        we,
+    input  wire        re,
+    output reg         ack,
+    output reg         err,
+
+    /* IRQ output (combined from all sub-blocks) */
+    output wire        irq_out,
+
+    /* ESCC channel A TX (console output in sim) */
+    output wire [7:0]  escc_tx_char,
+    output wire        escc_tx_valid,
+    input  wire [7:0]  escc_rx_char,
+    input  wire        escc_rx_valid,
+    output wire        escc_rx_ready,
+
+    /* Cuda PRAM/RTC backdoor (HPS / sim save-restore) */
+    input  wire [8:0]  bd_addr,
+    input  wire        bd_we,
+    input  wire [7:0]  bd_wdata,
+    output wire [7:0]  bd_rdata
+);
+
+/* Offset within heathrow window */
+wire [23:0] h_off = addr[23:0];
+
+/* Sub-block chip-selects */
+wire cs_pic   = (h_off[23:8] == 16'h0000);        /* +0x00000..+0x000FF */
+wire cs_dbdma = (h_off[23:13] == 11'h004);         /* +0x08000..+0x09FFF */
+wire cs_escc  = (h_off[23:12] == 12'h013);         /* +0x13000..+0x13FFF */
+wire cs_awacs = (h_off[23:12] == 12'h014);         /* +0x14000..+0x14FFF */
+wire cs_swim3 = (h_off[23:12] == 12'h015);         /* +0x15000..+0x15FFF */
+wire cs_via   = (h_off[23:13] == 11'h00B);          /* +0x16000..+0x17FFF (VIA regs span 8 KB) */
+wire cs_mesh  = (h_off[23:12] == 12'h010);         /* +0x10000..+0x10FFF */
+wire cs_nvram = (h_off[23:17] == 7'h03);            /* +0x60000..+0x7FFFF */
+wire cs_known = cs_pic || cs_dbdma || cs_escc || cs_awacs || cs_swim3 ||
+                cs_via || cs_mesh || cs_nvram;
+
+/* Misc system registers handled here (little-endian on the chip; kept
+   as raw bus values, byte-swapped where the value is defined):
+   +0x34 ID (cpu/media-bay/monitor/flat-panel IDs, read-only)
+   +0x38 Feature Control, +0x3C Aux Control (stored) */
+reg [31:0] fcr, aux_ctrl;
+wire cs_id  = cs_pic && (h_off[7:2] == 6'h0D);
+wire cs_fcr = cs_pic && (h_off[7:2] == 6'h0E);
+wire cs_aux = cs_pic && (h_off[7:2] == 6'h0F);
+wire cs_sys = cs_id || cs_fcr || cs_aux;
+/* ID: cpu_id 0xF0 (CPUID0-3 pulled up), media bay 0x70, monitor 0x10,
+   flat panel 0x70; LE register 0x701070F0 -> PPC-order bytes F0 70 10 70 */
+localparam [31:0] HEATHROW_ID_BE = 32'hF0701070;
+
+/* PIC sub-block */
+wire [31:0] pic_rdata;
+wire        pic_ack;
+wire        irq_pic;
+wire        via_irq;
+
+heathrow_pic u_pic (
+    .clk    (clk),
+    .rst_n  (rst_n),
+    .addr   (h_off[23:0]),
+    .wdata  (wdata),
+    .rdata  (pic_rdata),
+    .we     (we && cs_pic && !cs_sys),
+    .re     (re && cs_pic && !cs_sys),
+    .ack    (pic_ack),
+    .src1   ({13'h0, via_irq, 18'h0}),   /* 18 = VIA/Cuda */
+    .src2   (32'h0),
+    .irq_out(irq_pic)
+);
+
+/* DBDMA sub-block */
+wire [31:0] dbdma_rdata;
+wire        dbdma_ack;
+
+dbdma u_dbdma (
+    .clk    (clk),
+    .rst_n  (rst_n),
+    .addr   (h_off[23:0]),
+    .wdata  (wdata),
+    .rdata  (dbdma_rdata),
+    .we     (we && cs_dbdma),
+    .re     (re && cs_dbdma),
+    .ack    (dbdma_ack)
+);
+
+/* ESCC sub-block */
+wire [31:0] escc_rdata;
+wire        escc_ack;
+wire [7:0]  escc_tx_char_w;
+wire        escc_tx_valid_w;
+
+escc u_escc (
+    .clk      (clk),
+    .rst_n    (rst_n),
+    .addr     (h_off[23:0]),
+    .wdata    (wdata),
+    .rdata    (escc_rdata),
+    .we       (we && cs_escc),
+    .re       (re && cs_escc),
+    .ack      (escc_ack),
+    .tx_char  (escc_tx_char_w),
+    .tx_valid (escc_tx_valid_w),
+    .tx_ready (1'b1),
+    .rx_char  (escc_rx_char),
+    .rx_valid (escc_rx_valid),
+    .rx_ready (escc_rx_ready)
+);
+
+/* AWACS sub-block */
+wire [31:0] awacs_rdata;
+wire        awacs_ack;
+
+awacs u_awacs (
+    .clk    (clk),
+    .rst_n  (rst_n),
+    .addr   (h_off[23:0]),
+    .wdata  (wdata),
+    .rdata  (awacs_rdata),
+    .we     (we && cs_awacs),
+    .re     (re && cs_awacs),
+    .ack    (awacs_ack)
+);
+
+/* SWIM3 stub */
+wire [31:0] swim3_rdata;
+wire        swim3_ack;
+
+swim3_stub u_swim3 (
+    .clk    (clk),
+    .rst_n  (rst_n),
+    .addr   (h_off[23:0]),
+    .wdata  (wdata),
+    .rdata  (swim3_rdata),
+    .we     (we && cs_swim3),
+    .re     (re && cs_swim3),
+    .ack    (swim3_ack)
+);
+
+/* Cuda/VIA sub-block */
+wire [31:0] via_rdata;
+wire        via_ack;
+
+cuda_via u_via (
+    .clk    (clk),
+    .rst_n  (rst_n),
+    .addr   (h_off[23:0]),
+    .wdata  (wdata),
+    .rdata  (via_rdata),
+    .we     (we && cs_via),
+    .re     (re && cs_via),
+    .ack    (via_ack),
+    .irq_via(via_irq),
+    .bd_addr (bd_addr),
+    .bd_we   (bd_we),
+    .bd_wdata(bd_wdata),
+    .bd_rdata(bd_rdata)
+);
+
+/* MESH stub */
+wire [31:0] mesh_rdata;
+wire        mesh_ack;
+
+mesh_stub u_mesh (
+    .clk    (clk),
+    .rst_n  (rst_n),
+    .addr   (h_off[23:0]),
+    .wdata  (wdata),
+    .rdata  (mesh_rdata),
+    .we     (we && cs_mesh),
+    .re     (re && cs_mesh),
+    .ack    (mesh_ack)
+);
+
+/* NVRAM sub-block */
+wire [31:0] nvram_rdata;
+wire        nvram_ack;
+
+nvram u_nvram (
+    .clk    (clk),
+    .rst_n  (rst_n),
+    .addr   (h_off[23:0]),
+    .wdata  (wdata),
+    .rdata  (nvram_rdata),
+    .we     (we && cs_nvram),
+    .re     (re && cs_nvram),
+    .ack    (nvram_ack)
+);
+
+/* IRQ output: PIC out */
+assign irq_out = irq_pic;
+
+/* FCR access and read-data/ack mux */
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        fcr      <= 32'h0;
+        aux_ctrl <= 32'h0;
+        rdata <= 32'h0;
+        ack   <= 1'b0;
+        err   <= 1'b0;
+    end else begin
+        ack <= 1'b0;
+        err <= 1'b0;
+
+        if (cs_sys && (we || re)) begin
+            ack <= 1'b1;
+            if (re) rdata <= cs_id ? HEATHROW_ID_BE : cs_fcr ? fcr : aux_ctrl;
+            if (we && cs_fcr) fcr      <= wdata;
+            if (we && cs_aux) aux_ctrl <= wdata;
+        end else if (!cs_known && (we || re)) begin
+            /* unmodelled cell: complete the access, read 0 */
+            ack   <= 1'b1;
+            rdata <= 32'h0;
+        end else begin
+            /* we/re are one-clock strobes (macg3_top), so a sub-block ack
+               is a one-clock pulse belonging to the current access. */
+            if      (pic_ack)   begin ack <= 1'b1; rdata <= pic_rdata;   end
+            else if (dbdma_ack) begin ack <= 1'b1; rdata <= dbdma_rdata; end
+            else if (escc_ack)  begin ack <= 1'b1; rdata <= escc_rdata;  end
+            else if (awacs_ack) begin ack <= 1'b1; rdata <= awacs_rdata; end
+            else if (swim3_ack) begin ack <= 1'b1; rdata <= swim3_rdata; end
+            else if (via_ack)   begin ack <= 1'b1; rdata <= via_rdata;   end
+            else if (mesh_ack)  begin ack <= 1'b1; rdata <= mesh_rdata;  end
+            else if (nvram_ack) begin ack <= 1'b1; rdata <= nvram_rdata; end
+        end
+    end
+end
+
+/* Export ESCC TX to top-level ports */
+assign escc_tx_char  = escc_tx_char_w;
+assign escc_tx_valid = escc_tx_valid_w;
+
+endmodule

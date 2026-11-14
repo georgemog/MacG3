@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000019 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0019] MacG3: generic: implement mcrxr
+
+Upstream PearPC stops with "mcrxr unimplemented". The 750 implements
+mcrxr and the Beige G3 ROM uses it (six sites in its Open Firmware),
+so the real-ROM boot died at the first one. CR field crfD gets
+XER[SO,OV,CA] (bit 3 = 0) and XER[0:3] are cleared.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_generic/ppc_opc.cc | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_generic/ppc_opc.cc b/src/cpu/cpu_generic/ppc_opc.cc
+index 0da2731..76e692b 100644
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -255,7 +255,12 @@ void ppc_opc_mcrfs()
+  */
+ void ppc_opc_mcrxr()
+ {
+-    PPC_OPC_ERR("mcrxr unimplemented.\n");
++    /* MacG3: CR[crfD] = XER[SO,OV,CA,0], then clear XER[0:3]. Valid on the
++       750 and used by the Beige G3 ROM's Open Firmware. */
++    uint32 crD = (gCPU.current_opc >> 23) & 7;
++    gCPU.cr = (gCPU.cr & ~(0xf0000000 >> (crD * 4)))
++            | ((gCPU.xer & 0xe0000000) >> (crD * 4));
++    gCPU.xer &= ~0xf0000000;
+ }
+ /*
+  *	mfcr		Move from Condition Register
