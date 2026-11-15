@@ -245,3 +245,25 @@ warnings (unchanged). Board (NeXT core): JIT 11/11 with counts equal to generic;
 0 skipped, 0 mismatches); `jd_srawi`/`jd_mcrxr` pass and fail on the old 0113 JIT; differential set 36/36.
 **J1-S3 met:** lock-step over the whole test_bench, 1,036,179,152 instructions, 380,547,075 blocks, 0 mismatches,
 0 skipped (139 min at 0.12 MIPS). Not pushed, not merged.
+## 2026-11-15 — main updated
+
+On the user's word, fast-forwarded local `main` to a5841d2 and pushed `origin/main` (86b0b9d..a5841d2):
+JIT compile work + Phase 2 now on main. Only the Rage Pro model branch remains unmerged.
+
+## 2026-11-15 — JIT lock-step session reported
+
+`claude/jit-lockstep-05f4d4` (7be44d1, 9bf4ece; jit/0115–0117): lock-step validator works (`LOCKSTEP=1`),
+JIT counts instructions, srawi./mcrxr fixes, 36/36 differential ELFs. test_bench was never live-locked —
+just slow: 2.91 MIPS under JIT vs 6.9 interpreter (no block linking, C load/store helpers; J2 work).
+The "live-lock" in docs/jit_j1.md was a wrong reading of a 400 s timeout. Full lock-step test_bench run
+(~3 h) still going; merge decision waits for it. Nothing pushed.
+
+## 2026-11-15 — J1-S3 met
+
+Lock-step clean over all of test_bench under the JIT (13d0488 on `claude/jit-lockstep-05f4d4`):
+1,036,179,152 instr, 380,547,075 blocks, 0 mismatches. Branch ff-able onto main; asked user to merge+push.
+J1 still open: BE8 bare-metal JIT (J1-S2); JIT 2.91 MIPS < interpreter until J2.
+
+## 2026-11-15 — lock-step branch on main
+
+User approved: fast-forwarded `main` to 13d0488 (`claude/jit-lockstep-05f4d4`) and pushed (a5841d2..13d0488).
