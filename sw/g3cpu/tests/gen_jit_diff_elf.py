@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""J1-D-style differential test ELF for the ARMv7 JIT (MacG3).
+
+Generates a PowerPC test ELF (no PPC toolchain needed) that runs a random
+sequence of the integer ops the JIT compiles natively (jit/0104-0108:
+add/sub/carry/extended, mul, logical, shifts, rotates, compares, CR logical,
+mcrf, mcrxr, mfcr/mtcrf, mtspr/mfspr XER/LR/CTR, conditional branches) with
+random and edge operands, in a loop, then prints every GPR, CR, XER, LR and
+CTR in hex and exits.
+
+Two oracles:
+  * lock-step build (CPU=jitc_armv7 LOCKSTEP=1): every block is re-run by
+    the interpreter; must end with "0 mismatches" and exit 0;
+  * output diff: the "REGS" lines of the generic interpreter and the JIT
+    must be identical (sw/g3cpu/tests/run_jit_diff.sh).
+
+OE is always 0: neither core implements the OE=1 forms (addo, subfeo., ...;
+the generic core stops with "...o unimplemented", the JIT core's decoder
+treats them as invalid opcodes). The generic core also warns and single-steps
+on divide by zero, so divw/divwu are left out unless --div is given; such
+ELFs are for the lock-step oracle only, name them jl_*.
+
+Usage: gen_jit_diff_elf.py <out.elf> [--seed N] [--ops N] [--iters N]
+                           [--only OPNAME[,OPNAME...]] [--div]
+"""
+import argparse
+import random
+import struct
+import sys
+
+TEXT = 0x00100000
+DATA = 0x00200000        # hex table at DATA, output buffer at DATA + 0x100
+EDGE = [0, 1, 2, 0x7fffffff, 0x80000000, 0x80000001, 0xffffffff, 0xfffffffe,
+        0x0000ffff, 0xffff0000, 0x00008000, 0x7fff, 0x1f, 0x20, 0x21, 0x3f]
+
+# registers the random ops may write: r2..r27 (r28 = data base, r29 = tmp,
+# r30 = tmp, r31 = loop counter; r0/r1 left alone: rA=0 reads as 0 in D-form)
+REGS = list(range(2, 28))
+SRC = [0] + REGS
+
+
+def d_form(op, rd, ra, imm):
+    return (op << 26) | (rd << 21) | (ra << 16) | (imm & 0xffff)
+
+
+def xo(rd, ra, rb, oe, x, rc):
+    return (31 << 26) | (rd << 21) | (ra << 16) | (rb << 11) | (oe << 10) | (x << 1) | rc
+
+
+def xf(rs, ra, rb, x, rc=0):
+    return (31 << 26) | (rs << 21) | (ra << 16) | (rb << 11) | (x << 1) | rc
+
+
+def m_form(op, rs, ra, sh, mb, me, rc):
+    return (op << 26) | (rs << 21) | (ra << 16) | (sh << 11) | (mb << 6) | (me << 1) | rc
+
+
+def spr_field(spr):
+    return ((spr & 0x1f) << 5) | (spr >> 5)
+
+
+def mtspr(spr, rs):
+    return (31 << 26) | (rs << 21) | (spr_field(spr) << 11) | (467 << 1)
+
+
+def mfspr(rd, spr):
+    return (31 << 26) | (rd << 21) | (spr_field(spr) << 11) | (339 << 1)
+
+
+def bc(bo, bi, bd, lk=0):
+    return (16 << 26) | (bo << 21) | (bi << 16) | (bd & 0xfffc) | lk
+
+
+def li32(rd, v):
+    """lis rd, hi; ori rd, rd, lo"""
+    return [d_form(15, rd, 0, (v >> 16) & 0xffff), d_form(24, rd, rd, v & 0xffff)]
+
+
+XO_OPS = {  # name: (xo, has_rb, oe_allowed)
+    'add': (266, 1, 1), 'addc': (10, 1, 1), 'adde': (138, 1, 1),
+    'subf': (40, 1, 1), 'subfc': (8, 1, 1), 'subfe': (136, 1, 1),
+    'mullw': (235, 1, 1), 'mulhw': (75, 1, 0), 'mulhwu': (11, 1, 0),
+    'divw': (491, 1, 1), 'divwu': (459, 1, 1),
+    'neg': (104, 0, 1), 'addme': (234, 0, 1), 'addze': (202, 0, 1),
+    'subfme': (232, 0, 1), 'subfze': (200, 0, 1),
+}
+X_LOGIC = {'and': 28, 'andc': 60, 'or': 444, 'orc': 412, 'xor': 316,
+           'nand': 476, 'nor': 124, 'eqv': 284, 'slw': 24, 'srw': 536, 'sraw': 792}
+X_UNARY = {'cntlzw': 26, 'extsb': 954, 'extsh': 922}
+D_OPS = {'addi': 14, 'addis': 15, 'addic': 12, 'addic.': 13, 'subfic': 8, 'mulli': 7,
+         'ori': 24, 'oris': 25, 'xori': 26, 'xoris': 27, 'andi.': 28, 'andis.': 29}
+CR_OPS = {'crand': 257, 'crandc': 129, 'creqv': 289, 'crnand': 225, 'crnor': 33,
+          'cror': 449, 'crorc': 417, 'crxor': 193}
+OTHER = ['cmp', 'cmpl', 'cmpi', 'cmpli', 'rlwinm', 'rlwnm', 'rlwimi', 'srawi',
+         'mcrf', 'mcrxr', 'mfcr', 'mtcrf', 'mtxer', 'mfxer', 'mtlr', 'mflr', 'mtctr',
+         'mfctr', 'bc', 'li32']
+ALL = list(XO_OPS) + list(X_LOGIC) + list(X_UNARY) + list(D_OPS) + list(CR_OPS) + OTHER
+
+
+def rnd_imm(r):
+    return r.choice([0, 1, 0x7fff, 0x8000, 0xffff, 0xfffe, 0x1f, 0x20, r.getrandbits(16)])
+
+
+DIV = False
+
+
+def gen_op(r, name):
+    """one op -> list of words (bc returns 2 words: branch + skipped insn)"""
+    rd, ra, rb = r.choice(REGS), r.choice(SRC), r.choice(SRC)
+    if name in XO_OPS:
+        x, has_rb, oe_ok = XO_OPS[name]
+        oe = 0  # no OE=1 forms in either core (see module doc)
+        return [xo(rd, ra if ra else r.choice(REGS), rb if has_rb else 0, oe, x, r.randint(0, 1))]
+    if name in X_LOGIC:
+        return [xf(r.choice(SRC), rd, rb, X_LOGIC[name], r.randint(0, 1))]
+    if name in X_UNARY:
+        return [xf(r.choice(SRC), rd, 0, X_UNARY[name], r.randint(0, 1))]
+    if name in D_OPS:
+        op = D_OPS[name]
+        if name in ('ori', 'oris', 'xori', 'xoris', 'andi.', 'andis.'):
+            return [d_form(op, r.choice(SRC), rd, rnd_imm(r))]  # rS, rA order
+        return [d_form(op, rd, ra, rnd_imm(r))]
+    if name in CR_OPS:
+        return [(19 << 26) | (r.randrange(32) << 21) | (r.randrange(32) << 16) |
+                (r.randrange(32) << 11) | (CR_OPS[name] << 1)]
+    if name == 'cmp':
+        return [(31 << 26) | (r.randrange(8) << 23) | (r.choice(SRC) << 16) | (rb << 11)]
+    if name == 'cmpl':
+        return [(31 << 26) | (r.randrange(8) << 23) | (r.choice(SRC) << 16) | (rb << 11) | (32 << 1)]
+    if name == 'cmpi':
+        return [(11 << 26) | (r.randrange(8) << 23) | (r.choice(SRC) << 16) | rnd_imm(r)]
+    if name == 'cmpli':
+        return [(10 << 26) | (r.randrange(8) << 23) | (r.choice(SRC) << 16) | rnd_imm(r)]
+    if name == 'rlwinm':
+        return [m_form(21, r.choice(SRC), rd, r.randrange(32), r.randrange(32), r.randrange(32), r.randint(0, 1))]
+    if name == 'rlwnm':
+        return [m_form(23, r.choice(SRC), rd, rb, r.randrange(32), r.randrange(32), r.randint(0, 1))]
+    if name == 'rlwimi':
+        return [m_form(20, r.choice(SRC), rd, r.randrange(32), r.randrange(32), r.randrange(32), r.randint(0, 1))]
+    if name == 'srawi':
+        return [xf(r.choice(SRC), rd, r.randrange(32), 824, r.randint(0, 1))]
+    if name == 'mcrf':
+        return [(19 << 26) | (r.randrange(8) << 23) | (r.randrange(8) << 18)]
+    if name == 'mcrxr':
+        return [(31 << 26) | (r.randrange(8) << 23) | (512 << 1)]
+    if name == 'mfcr':
+        return [(31 << 26) | (rd << 21) | (19 << 1)]
+    if name == 'mtcrf':
+        return [(31 << 26) | (r.choice(SRC) << 21) | (r.randrange(256) << 12) | (144 << 1)]
+    if name == 'mtxer':
+        return [mtspr(1, r.choice(SRC))]
+    if name == 'mfxer':
+        return [mfspr(rd, 1)]
+    if name == 'mtlr':
+        return [mtspr(8, r.choice(SRC))]
+    if name == 'mflr':
+        return [mfspr(rd, 8)]
+    if name == 'mtctr':
+        return [mtspr(9, r.choice(SRC))]
+    if name == 'mfctr':
+        return [mfspr(rd, 9)]
+    if name == 'bc':
+        # forward over one instruction; every BO class incl. CTR-decrementing
+        bo = r.choice([4, 12, 20, 0, 2, 8, 10, 16, 18, 5, 13])
+        skipped = gen_op(r, r.choice([n for n in list(XO_OPS) + list(X_LOGIC)
+                                      if DIV or n not in ('divw', 'divwu')]))[0]
+        return [bc(bo, r.randrange(32), 8, r.randint(0, 3) == 0), skipped]
+    if name == 'li32':
+        return li32(rd, r.choice(EDGE + [r.getrandbits(32)]))
+    raise ValueError(name)
+
+
+def hexdump_code(nwords):
+    """Store r2..r27, CR, XER, LR, CTR at DATA+0x200, hex them into
+    DATA+0x100 and print one line per value. r28 = DATA."""
+    c = []
+    c += li32(28, DATA)
+    slot = 0
+    for reg in REGS:
+        c.append(d_form(36, reg, 28, 0x200 + 4 * slot))  # stw
+        slot += 1
+    for get in ((31 << 26) | (29 << 21) | (19 << 1), mfspr(29, 1), mfspr(29, 8), mfspr(29, 9)):
+        c.append(get)
+        c.append(d_form(36, 29, 28, 0x200 + 4 * slot))
+        slot += 1
+    assert slot == nwords
+    # line buffer: "REGS nn xxxxxxxx\n" built per value
+    for i in range(nwords):
+        c.append(d_form(32, 29, 28, 0x200 + 4 * i))          # lwz r29, val
+        for k in range(8):
+            sh = (4 * (k + 1)) & 31                           # nibble k from the top
+            c.append(m_form(21, 29, 30, sh, 28, 31, 0))       # rlwinm r30,r29,sh,28,31
+            c.append(xf(30, 30, 28, 87))                      # lbzx r30, r28, r30 (table)
+            c.append(d_form(38, 30, 28, 0x100 + 8 + k))       # stb r30, buf+8+k
+        c.append(d_form(14, 30, 0, ord('0') + i // 10))       # index digits
+        c.append(d_form(38, 30, 28, 0x100 + 5))
+        c.append(d_form(14, 30, 0, ord('0') + i % 10))
+        c.append(d_form(38, 30, 28, 0x100 + 6))
+        c.append(d_form(14, 3, 28, 0x100))                    # addi r3, r28, buf
+        c.append(d_form(14, 4, 0, 17))                        # li r4, 17
+        c.append(0x00333303)                                  # print
+    return c
+
+
+def build(seed, nops, iters, only):
+    r = random.Random(seed)
+    names = only or [n for n in ALL if DIV or n not in ('divw', 'divwu')]
+    code = []
+    # initial register values
+    for reg in REGS:
+        code += li32(reg, r.choice(EDGE + [r.getrandbits(32)] * 3))
+    code += li32(31, iters)
+    code.append(mtspr(1, r.choice(REGS)))
+    body_start = len(code)
+    n = 0
+    while n < nops:
+        ws = gen_op(r, r.choice(names))
+        code += ws
+        n += len(ws)
+        if r.randrange(16) == 0:     # end a block now and then
+            code.append((18 << 26) | 4)                       # b .+4
+    # loop: addic. r31,r31,-1 ; bne body_start
+    code.append(d_form(13, 31, 31, 0xffff))
+    disp = (body_start - len(code)) * 4
+    code.append(bc(4, 2, disp))
+    code += hexdump_code(len(REGS) + 4)
+    code += [d_form(14, 3, 0, 0), 0x00333304]                 # li r3,0 ; exit
+    text = b''.join(struct.pack('>I', w) for w in code)
+    data = bytearray(0x400)
+    data[0:16] = b'0123456789abcdef'
+    data[0x100:0x100 + 17] = b'REGS nn ________\n'
+    return text, bytes(data)
+
+
+def elf(text, data):
+    ehsize, phsize = 52, 32
+    phnum = 2
+    off_text = 0x1000
+    off_data = off_text + ((len(text) + 0xfff) & ~0xfff)
+    hdr = b'\x7fELF' + bytes([1, 2, 1, 0]) + bytes(8)
+    hdr += struct.pack('>HHIIIIIHHHHHH', 2, 20, 1, TEXT, ehsize, 0, 0, ehsize, phsize, phnum, 40, 0, 0)
+    ph = struct.pack('>IIIIIIII', 1, off_text, TEXT, TEXT, len(text), len(text), 5, 0x1000)
+    ph += struct.pack('>IIIIIIII', 1, off_data, DATA, DATA, len(data), len(data), 6, 0x1000)
+    out = bytearray(hdr + ph)
+    out += bytes(off_text - len(out)) + text
+    out += bytes(off_data - len(out)) + data
+    return bytes(out)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('out')
+    ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--ops', type=int, default=400, help='random ops in the loop body')
+    ap.add_argument('--iters', type=int, default=2000, help='loop iterations')
+    ap.add_argument('--only', default='', help='comma-separated op names (default: all)')
+    ap.add_argument('--div', action='store_true', help='add divw/divwu (lock-step oracle only)')
+    a = ap.parse_args()
+    global DIV
+    DIV = a.div
+    only = [x for x in a.only.split(',') if x]
+    for x in only:
+        if x not in ALL:
+            sys.exit('unknown op %s (known: %s)' % (x, ' '.join(ALL)))
+    text, data = build(a.seed, a.ops, a.iters, only)
+    with open(a.out, 'wb') as f:
+        f.write(elf(text, data))
+
+
+if __name__ == '__main__':
+    main()

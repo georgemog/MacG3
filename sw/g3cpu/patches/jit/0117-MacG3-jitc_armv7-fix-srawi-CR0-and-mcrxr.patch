@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 12:48:19 +0000
+Subject: [PATCH] MacG3: jitc_armv7: fix srawi. CR0 and mcrxr
+
+Bugs found by the lock-step validator (0115) and the J1-D differential
+ELFs (sw/g3cpu/tests/gen_jit_diff_elf.py, run_jit_diff.sh). None of them
+is on test_bench's path: test_bench was never live-locked, see
+docs/jit_j1.md section 6.
+
+- srawi. (JIT): the result was kept in the scratch alias W17 = r12, and
+  asmANDw_val() loads a non-encodable immediate into r12. For SH >= 9 the
+  lost-bits mask (1 << SH) - 1 is not an A32 immediate, so RC_UPDATE(W17)
+  compared the mask instead of the result: CR0 was always GT. rA and CA
+  were right. Every immediate helper (asmADDw/SUBw/CMPw/TSTw_val/CMNw/
+  SUBSw/ANDw_val, *_imm_or_reg) uses r12 that way, so W17 now maps to r2,
+  which no helper touches (the explicit r2 uses, the UMULL/SMULL low word
+  in mulhwx/mulhwux, do not use W17). An audit of all gen functions
+  found no other W17 value live across an immediate helper.
+- srawi. rA,rS,0 (JIT): the SH == 0 path stored rS from W16 and used W17
+  as the zero for CA, then RC_UPDATE(W17) tested that zero: CR0 was always
+  EQ. The result is now moved to W17 and W0 carries the zero.
+- mcrxr (JIT native and the core's interpreter function): the CR field's
+  low bit was copied from XER bit 3, which is reserved (0 on the 750; the
+  generic core masks 0xe0000000). Now SO, OV from XER, CA from xer_ca,
+  bit 3 = 0.
+- mcrxr (interpreter function of this core, used by the lock-step
+  replay): "aCPU.xer = ~0xf0000000" set XER to 0x0fffffff instead of
+  clearing bits 0-3 (now &=).
+---
+  src/cpu/cpu_jitc_armv7/ppc_alu.cc | 31 ++++++++++++++++++++++++-------
+  1 file changed, 24 insertions(+), 7 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 26e2d1f..5f90255 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -75,11 +75,20 @@
+  */
+ 
+ 
+-/* A32 scratch register aliases */
++/* A32 scratch register aliases
++ *
++ * jit/0117: W17 was r12. r12 is the implicit temporary of every emitter
++ * helper that takes an immediate (asmADDw/SUBw/CMPw/TSTw_val/CMNw/SUBSw/
++ * ANDw_val and the *_imm_or_reg forms load a non-encodable immediate into
++ * r12), so a W17 value did not survive such a helper: srawi. with SH >= 9
++ * (mask (1 << SH) - 1 is not an A32 immediate) set CR0 from the mask instead
++ * of the result, i.e. always GT. r2 is never an implicit temporary; the
++ * only explicit r2 uses (UMULL/SMULL low word in mulhwx/mulhwux) do not
++ * use W17. */
+ #define W0   REG_r0
+ #define W1   REG_r1
+ #define W16  REG_r3
+-#define W17  REG_r12
++#define W17  REG_r2
+ /* Condition code aliases (A64 names → A32) */
+ #define A64_CS  CC_CS
+ #define A64_NE  CC_NE
+@@ -1044,9 +1053,12 @@ JITCFlow ppc_opc_gen_srawix(JITC &jitc)
+     PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, SH);
+     jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
+     if (SH == 0) {
+-        jitc.asmSTRw_cpu(W16, GPR_OFS(rA));
+-        jitc.asmMOV(W17, (uint32)0);
+-        jitc.asmSTRw_cpu(W17, XER_CA_OFS);
++        /* jit/0117: the result must be in W17 for RC_UPDATE below; this
++         * path used W17 as the zero for CA, so srawi. rA,rS,0 set CR0 = EQ */
++        jitc.asmMOV(W17, W16);
++        jitc.asmSTRw_cpu(W17, GPR_OFS(rA));
++        jitc.asmMOV(W0, (uint32)0);
++        jitc.asmSTRw_cpu(W0, XER_CA_OFS);
+     } else {
+         jitc.asmASRw_imm(W17, W16, SH);
+         jitc.asmSTRw_cpu(W17, GPR_OFS(rA));
+@@ -2018,8 +2030,12 @@ JITCFlow ppc_opc_gen_mcrxr(JITC &jitc)
+     crD >>= 2;
+     crD = 7 - crD;
+ 
++    /* CR field = SO OV CA 0. jit/0117: XER bit 3 is reserved and reads 0
++     * on the 750 (the generic core masks 0xe0000000); the low bit of the
++     * nibble was copied from it. */
+     jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, xer));
+     jitc.asmLSRw_imm(W0, W0, 28);
++    jitc.asmANDw_val(W0, W0, 0xcu);	/* SO, OV; CA comes from xer_ca */
+     jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, xer_ca));
+     jitc.asmBFIw(W0, W1, 1, 1);
+ 
+@@ -3047,8 +3063,9 @@ int ppc_opc_mcrxr(PPC_CPU_State &aCPU)
+     crD >>= 2;
+     crD = 7 - crD;
+     aCPU.cr &= ppc_cmp_and_mask[crD];
+-    aCPU.cr |= (((aCPU.xer & 0xf0000000) | (aCPU.xer_ca ? XER_CA : 0)) >> 28) << (crD * 4);
+-    aCPU.xer = ~0xf0000000;
++    /* jit/0117: SO, OV from xer, CA from xer_ca, reserved bit 3 = 0 */
++    aCPU.cr |= (((aCPU.xer & 0xc0000000) | (aCPU.xer_ca ? XER_CA : 0)) >> 28) << (crD * 4);
++    aCPU.xer &= ~0xf0000000;	/* jit/0117: was "xer = ~0xf0000000" */
+     aCPU.xer_ca = 0;
+     return 0;
+ }

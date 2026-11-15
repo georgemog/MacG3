@@ -217,3 +217,29 @@ phase0 → 1 → 1b → 2 → jit; `JIT=0` skips only the jitc_armv7 cross-build
 build box (`~/Development/MacG3-merge`, `check_series.sh last`): 35 patches apply, native 11/11, armhf
 generic + jitc_armv7 link, 151 warnings (upstream interpreter code). HANDOFF rewritten (b5d932b).
 Fast-forward + push of `main` was denied by the auto-mode permission check — user runs it.
+
+## 2026-11-15 — J1: lock-step validator, instruction count, test_bench exact, 4 op fixes (claude/jit-lockstep-05f4d4)
+
+New patches `jit/0115` (lock-step validator, `--enable-jitc-lockstep` / `LOCKSTEP=1 build_armhf.sh`), `0116`
+(retired-instruction count from an exit-site word after every dispatch-stub call; icount ptb/pdec; progress
+line), `0117` (fixes). New tests without a PPC toolchain: `sw/g3cpu/tests/gen_jit_diff_elf.py` (Python-encoded
+random native-op ELFs with a final register dump), `mk_jit_diff_set.sh`, `run_jit_diff.sh` (board: generic vs
+JIT vs lock-step). Details in `docs/jit_j1.md` §6.
+
+Findings:
+- **test_bench was never live-locked.** The JIT runs it at 2.91 MIPS (interpreter 6.9): 356 s, exact count
+  1,036,179,152, `BENCHMARK PASSED`. The earlier 400 s kill came just before the end; the "stuck" loop is LZSS's
+  match search. Cause of the slowness: every load/store ends the block, every dispatch is a C call with a
+  page-table walk; no chaining/TLB (J2).
+- Lock-step was clean on test_bench and the 11 ELFs, so differential ELFs were written to exercise all native
+  ops. They found: `srawi.` CR0 wrong for SH >= 9 (result in W17 = r12, clobbered by the immediate helpers'
+  implicit r12 temp → W17 remapped to r2) and for SH = 0 (W17 used as the CA zero); `mcrxr` copied reserved
+  XER bit 3 (JIT + interpreter); the core's interpreter `mcrxr` set XER = 0x0fffffff (oracle bug).
+- OE=1 forms decode as invalid in the JIT core and are unimplemented in the generic core (PearPC never had
+  them) — follow-up, generator keeps OE = 0.
+- Validator artifacts fixed: `cpu_log` (ht_vfprintf) has no %llu/%p; print host call must be replayed as its
+  reads (PTE R bits). Constraint: board has only cpu0 online (maxcpus=1), so runs are sequential.
+
+Checks: `check_series.sh last` with 0115–0117: native generic 11/11, armhf generic + jitc_armv7 link, 151
+warnings (unchanged). Board (NeXT core): JIT 11/11 with counts equal to generic; lock-step 11/11 (4251 blocks,
+0 skipped, 0 mismatches); `jd_srawi`/`jd_mcrxr` pass and fail on the old 0113 JIT. Not pushed, not merged.

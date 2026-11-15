@@ -37,7 +37,7 @@ this page); tests and pass criteria for every open step are in [`docs/TEST_PLAN.
 | Phase 1b task plan (mechanism, carve-out map, mailbox protocol; plan deltas folded in) | [`docs/phase1b_plan.md`](phase1b_plan.md) |
 | Phase 1b results, board facts, decisions 4/5, reproduce steps | [`docs/phase1b.md`](phase1b.md) |
 | PearPC fork (pinned upstream submodule `2e27a1f`, never modified) | `sw/g3cpu/pearpc` |
-| MacG3 changes to PearPC, as a patch series | `sw/g3cpu/patches/phase0/0001–0004`, `phase1/0005–0011`, `phase1b/0012–0017`, `phase2/0018–0020`, `jit/0100–0114` (apply in that order) |
+| MacG3 changes to PearPC, as a patch series | `sw/g3cpu/patches/phase0/0001–0004`, `phase1/0005–0011`, `phase1b/0012–0017`, `phase2/0018–0020`, `jit/0100–0117` (apply in that order) |
 | Test plan for all open steps (gates, where each test runs, tests still to build) | [`docs/TEST_PLAN.md`](TEST_PLAN.md) |
 | How the patch series works, build | [`sw/g3cpu/README.md`](../sw/g3cpu/README.md), `sw/g3cpu/build_armhf.sh` (phase0/1/1b only, `--enable-cpu=generic`) |
 | CPU-core platform hooks (logging, lock, config, exit, console, poll) | `src/cpu/cpu_platform.h` in the patched tree; Linux: `cpu_generic/cpu_platform_linux.cc` |
@@ -49,7 +49,7 @@ this page); tests and pass criteria for every open step are in [`docs/TEST_PLAN.
 | Benchmarks, ROM generators | `sw/g3cpu/bench`, `sw/g3cpu/tools` |
 | Persistent requirements memory | `~/.claude/projects/-Volumes-Home-nigelshearman-Development-MacG3/memory/` |
 
-Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0020` (verilator backend, generic `mcrxr`, SPR 959). **Next free: 0021.** The JIT series is `jit/0100–0114`; it continues at 0115.
+Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0020` (verilator backend, generic `mcrxr`, SPR 959). **Next free: 0021.** The JIT series is `jit/0100–0117`; it continues at 0118.
 
 ## 3. Status
 
@@ -59,7 +59,7 @@ Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0020` (v
 | 1 Bus seam | done 2026-11-11 | `BusBackend` (`pearpc_legacy`, `null`, `verilator`/`mister` stubs); 11/11 test ELFs; real Beige ROM runs from `0xFFF00100` through Grackle/Heathrow/Cuda set-up on `null`; IRQ polled every 64 instr; TB = global timer / 12 |
 | 1b Bare-metal core #1 | **done 2026-11-12, merged 2026-11-14** | `test_bench` on core #1 **7.54 MIPS LE, 7.79 MIPS BE8** (Linux 6.83); 11/11 ELFs LE and BE8; ROM's first 1000 MMIO accesses identical to Linux; soak 25/25 (~1 h); 200/200 start/stop; product boot (`MacG3.txt`, `maxcpus=1`) verified. Not done: JTAG (T0.5), full 8 h soak |
 | Track C J0 | done | `docs/jit_j0.md`: fresh A32 emitter at the JITC method layer, PearPC translator/translation-cache structure kept |
-| Track C J1 | **JIT builds, links, 11/11 ELFs under the JIT on the board (2026-11-14); J1 exit not met** | `jit/0100–0114`, results in `docs/jit_j1.md`. Open: `test_bench` live-lock (phase 3 loop at `0x00100750`), lock-step validator (0103) never run, no BE8/bare-metal JIT build, JIT doesn't count instructions, TB/DEC frozen in icount mode, no ROM-window execution |
+| Track C J1 | **JIT builds, links, 11/11 ELFs and test_bench (exact count, 2.92 MIPS) under the JIT; lock-step validator runs (2026-11-15); J1 exit not met** | `jit/0100–0117`, results in `docs/jit_j1.md` §6. test_bench was never live-locked (JIT 2.4× slower than the interpreter). Lock-step + J1-D differential ELFs found and fixed `srawi.` CR0 (×2) and `mcrxr` (×2). JIT counts instructions, TB/DEC advance in icount. Open: no BE8/bare-metal JIT build (J1-S2), JIT slower than the interpreter (J2), no ROM-window execution, OE=1 ops unimplemented in both cores |
 | 2 Co-sim + chipset RTL | **merged 2026-11-14; P2-1/4/6/7/8 pass, P2-5 blocked, P2-3 not done** | ROM → POST → OF `ok` on ESCC with `auto-boot? false` in Verilator sim; 42/42 block bench checks; PRAM/RTC persist via `bus_pram_file`/`bus_nvram_file`. After `bye`: DSI at EA 0 in the 68k emulator (`docs/phase2.md` §6). DingusPPC trace diff not done (building it was refused by the session's permissions) |
 | 5a Rage Pro model | model + 15/15 unit checks; integration missing; **not merged** | Branch `claude/affectionate-williamson-4a8c09`: `sim/ragepro/` (PCI config `0x1002:0x4749` rev `0x5C`, register file, PLL, DAC, CRTC, FIFO/GUI_STAT, 2D engine, framebuffer dump) |
 | 3, 4, 5 RTL, 6–8; JIT J2–J5 | not started | |
@@ -88,6 +88,15 @@ local branch named `origin`: write `refs/remotes/origin/main` in git commands.
   next). `CPU=jitc_armv7 build_armhf.sh`, `check_series.sh` applies `jit/` and cross-builds the JIT;
   configure refuses `jitc_armv7` on non-ARM; binaries log `[MacG3] CPU core: …`. Next free JIT patch: 0115.
 - 0109's missing post-call exception/npc check is fixed in 0112; still to be confirmed under lock-step.
+- 2026-11-15 (`docs/jit_j1.md` §6): `jit/0115` lock-step validator (`CPU=jitc_armv7 LOCKSTEP=1
+  build_armhf.sh`; every JIT block re-run by the core's interpreter functions and compared, first mismatch
+  reported with disassembly + A32 words, exit 97), `jit/0116` instruction count from an exit-site word after
+  each dispatch stub call (+ icount ptb/pdec, progress line), `jit/0117` fixes (`srawi.` CR0: scratch alias
+  W17 was r12, the emitter helpers' implicit immediate temp → W17 = r2; `srawi.` SH=0; `mcrxr` reserved bit and
+  the interpreter's `xer = ~…`). Differential ELFs without a PPC toolchain: `sw/g3cpu/tests/gen_jit_diff_elf.py`,
+  `mk_jit_diff_set.sh`, `run_jit_diff.sh` (generic vs JIT vs lock-step). Board files: `/media/fat/macg3/ls/`.
+  test_bench under the JIT: 1,036,179,152 instructions, 2.92 MIPS — slower than the interpreter because every
+  load/store ends the block and every dispatch does a page-table walk in C (J2).
 - `build_armhf.sh` and `check_series.sh` apply phase0 → 1 → 1b → 2 → jit. `check_series.sh` `JIT=0` skips only the `jitc_armv7` cross-build.
 
 ### Phase 0 carry-overs (still open)
@@ -173,14 +182,13 @@ The user wants **each phase run as its own session**, each in its own worktree c
 
 ### 6.1 Track C — J1 exit
 
-> Finish J1 of MacG3's ARMv7 JIT (read `docs/HANDOFF.md`, `docs/jit_j1.md`, `docs/TEST_PLAN.md` §2,
-> `docs/jit_abi.md`). The JIT builds (`CPU=jitc_armv7 sw/g3cpu/build_armhf.sh`) and passes the 11 ELFs on the
-> board, but `test_bench.elf` live-locks in phase 3 (loop at `0x00100750–0x001007a8`). Get the 0103 lock-step
-> validator running (JIT vs interpreter after every block) and use it to find the wrong op; then run lock-step
-> clean over 10⁹ instructions across `test_bench` + the 11 ELFs (J1-S3), build the JIT into the bare-metal BE8
-> firmware and pass `g3core run-tests` (J1-S2), and make the JIT count retired instructions. Add the J1-U/J1-D
-> emitter tests from the test plan where they help. New patches from `jit/0115`. Board: NeXT core loaded, never
-> the Menu core; files under `/media/fat/macg3/`. Then J2.
+> Finish J1 of MacG3's ARMv7 JIT (read `docs/HANDOFF.md`, `docs/jit_j1.md` §6, `docs/TEST_PLAN.md` §2,
+> `docs/jit_abi.md`). Done 2026-11-15: lock-step validator, instruction count, test_bench exact under the JIT,
+> J1-D differential ELFs, four op fixes (`jit/0115–0117`). Left: build the JIT into the bare-metal BE8 firmware
+> and pass `g3core run-tests` (J1-S2), J1-U encoder golden tests. Keep the 11 ELFs, `run_jit_diff.sh` and the
+> lock-step build clean after each patch. New patches from `jit/0118`. Board: NeXT core loaded, never the Menu
+> core; files under `/media/fat/macg3/`. Then J2 — speed first: the JIT (2.9 MIPS) is slower than the
+> interpreter (6.9).
 
 ### 6.2 Phase 2 — boot-device search (P2-5)
 

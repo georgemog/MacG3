@@ -1,0 +1,784 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 11:43:31 +0000
+Subject: [PATCH] MacG3: jitc_armv7 lock-step validator (--enable-jitc-lockstep)
+
+Lock-step validation of the ARMv7 JIT against the interpreter functions
+of the same core, one block at a time (J1-S3 of docs/TEST_PLAN.md). The
+0103 jitc_debug.cc pieces (compare + MISMATCH lines to gDebugLog) were
+never called from anywhere; this wires a working validator into the
+dispatcher instead.
+
+- configure: --enable-jitc-lockstep (default off) defines
+  MACG3_JIT_LOCKSTEP. Without it every hook is an empty macro.
+- jitc_lockstep.cc/.h: jitcLockstepBlockBegin() is called by
+  ppc_new_pc_c() right before it returns the translated code (saves the
+  CPU state, starts a RAM write log); jitcLockstepBlockEnd(ea) on the next
+  dispatcher entry, before any interrupt is delivered: undoes the block's
+  RAM writes, re-runs the block from the saved state with ppc_exec_opc()
+  until pc == ea, compares GPRs, FPRs, CR, FPSCR, XER, xer_ca, LR, CTR,
+  MSR, SRR0/1, DAR, DSISR, SPRG0-3, SRs, reservation, VSCR, VRs and the
+  RAM bytes either side wrote, then restores the JIT's result. If the
+  first arrival at ea differs, later arrivals (up to 1100 instructions)
+  are tried before reporting.
+- First mismatch: entry pc, JIT exit pc, every replayed instruction with
+  PPC disassembly, guest pc range, MISMATCH <field> lines, pre-block,
+  JIT and interpreter state, and the A32 words from the native entry;
+  then exit code 97. At exit: blocks checked/skipped, instructions.
+- Blocks with I/O (bus_read/bus_write in ppc_mmu.cc) or a host call
+  other than print (0x00333301/02/04) are skipped (side effects); print
+  is replayed as a no-op.
+- MACG3_LOCKSTEP=0 turns it off at run time in a lock-step build.
+---
+  configure.ac                            |   8 +
+  src/cpu/cpu_jitc_armv7/Makefile.am      |   1 +
+  src/cpu/cpu_jitc_armv7/jitc_lockstep.cc | 434 ++++++++++++++++++++++++
+  src/cpu/cpu_jitc_armv7/jitc_lockstep.h  |  83 +++++
+  src/cpu/cpu_jitc_armv7/ppc_cpu.cc       |  10 +-
+  src/cpu/cpu_jitc_armv7/ppc_dec.cc       |   5 +
+  src/cpu/cpu_jitc_armv7/ppc_mmu.cc       |  13 +
+  7 files changed, 553 insertions(+), 1 deletion(-)
+
+diff --git a/configure.ac b/configure.ac
+index 592f78d..b708abc 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -23,6 +23,9 @@ AC_ARG_ENABLE(cpu,
+ AC_ARG_ENABLE(ui,
+ 	[  --enable-ui             choose ui (beos, gtk, qt, sdl, win32, x11, or none) [system-specific defaults]],,enable_ui="no")
+ 
++AC_ARG_ENABLE(jitc-lockstep,
++	[  --enable-jitc-lockstep  MacG3: jitc_armv7 lock-step validator, every JIT block re-run by the interpreter and compared [default=no]],,enable_jitc_lockstep="no")
++
+ AC_ARG_ENABLE(macg3,
+ 	[  --enable-macg3          MacG3 build flavour: testelf (HLE PROM, test opcodes; default) or rom (real boot ROM, no HLE firmware)],,enable_macg3="testelf")
+ 
+@@ -41,6 +44,10 @@ xtestelf)
+ 	;;
+ esac
+ AM_CONDITIONAL(MACG3_ROM_BOOT, test "x$enable_macg3" = "xrom")
++if test "x$enable_jitc_lockstep" = "xyes"; then
++	PPC_CFLAGS="$PPC_CFLAGS -DMACG3_JIT_LOCKSTEP"
++	PPC_CXXFLAGS="$PPC_CXXFLAGS -DMACG3_JIT_LOCKSTEP"
++fi
+ PPC_LDADD=""
+ PPC_LDFLAGS="$LDFLAGS"
+ PPC_CCASFLAGS=""
+@@ -666,6 +673,7 @@ AC_MSG_RESULT([enable profiling:                    $enable_profiling])
+ AC_MSG_RESULT([make release build:                  $enable_release])
+ AC_MSG_RESULT([omit frame pointer:                  $enable_fpo])
+ AC_MSG_RESULT([MacG3 flavour:                      $enable_macg3])
++AC_MSG_RESULT([MacG3 JIT lock-step validator:      $enable_jitc_lockstep])
+ AC_MSG_RESULT([final C compiler flags:              $PPC_CFLAGS])
+ AC_MSG_RESULT([final C++ compiler flags:            $PPC_CXXFLAGS])
+ AC_MSG_RESULT([final linker flags:                  $PPC_LDFLAGS])
+diff --git a/src/cpu/cpu_jitc_armv7/Makefile.am b/src/cpu/cpu_jitc_armv7/Makefile.am
+index b13bbc0..d5cb0e5 100644
+--- a/src/cpu/cpu_jitc_armv7/Makefile.am
++++ b/src/cpu/cpu_jitc_armv7/Makefile.am
+@@ -6,6 +6,7 @@ libcpu_a_SOURCES = ppc_alu.cc ppc_cpu.cc ppc_cpu.h \
+ ppc_dec.cc ppc_exc.cc \
+ ppc_fpu.cc ppc_mmu.cc ppc_opc.cc \
+ ppc_vec.cc jitc.cc jitc.h jitc_debug.cc jitc_debug.h \
++jitc_lockstep.cc jitc_lockstep.h \
+ jitc_types.h jitc_mmu.S armv7asm.cc armv7asm.h jitc_asm.h \
+ jitc_common.h \
+ cpu_platform_linux.cc ../cpu_platform.h ../cpu_state_image.h
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+new file mode 100644
+index 0000000..5c63dac
+--- /dev/null
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+@@ -0,0 +1,434 @@
++/*
++ *  PearPC
++ *  jitc_lockstep.cc  —  ARMv7 JIT lock-step validator (MacG3 jit/0115)
++ *
++ *  Copyright (C) 2026 MacG3 ARMv7 port
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License version 2 as
++ *  published by the Free Software Foundation.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
++ */
++
++/* See jitc_lockstep.h for the method. */
++
++#ifdef MACG3_JIT_LOCKSTEP
++
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "system/types.h"
++#include "system/arch/sysendian.h"
++#include "cpu/cpu_platform.h"
++#include "debug/ppcdis.h"
++#include "ppc_cpu.h"
++#include "ppc_dec.h"
++#include "ppc_mmu.h"
++#include "jitc_lockstep.h"
++
++extern PPC_CPU_State *gCPU;
++extern byte *gMemory;
++extern uint64 gCpuOps;
++
++bool gJitcLsLogWrites = false;
++bool gJitcLsSideEffect = false;
++
++#define LS_MAX_STEPS	1100	/* a block is at most one page (1024 insns) */
++#define LS_MAX_WRITES	4096
++#define LS_EXIT_CODE	97
++
++struct LsWrite {
++	uint32 pa;
++	int size;
++	byte old[8];
++	byte fin[8];	/* JIT log only: value the JIT left */
++};
++
++struct LsLog {
++	LsWrite w[LS_MAX_WRITES];
++	int n;
++	bool overflow;
++};
++
++/* stdio, not cpu_log(): ht_vfprintf has no %llu / %p (Linux-only module) */
++static void __attribute__((format(printf, 1, 2))) lsLog(const char *fmt, ...)
++{
++	va_list ap;
++	va_start(ap, fmt);
++	vfprintf(stderr, fmt, ap);
++	va_end(ap);
++}
++
++static bool gLsEnabled = false;
++static bool gLsValid = false;		/* a JIT block is in flight */
++static PPC_CPU_State gLsPre;		/* state at block entry */
++static PPC_CPU_State gLsJit;		/* JIT state at block exit */
++static PPC_CPU_State gLsHit;		/* interpreter state at the first hit of ea */
++static LsLog gLsJitLog, gLsIntLog;
++static LsLog *gLsCur = &gLsJitLog;
++static byte *gLsNative;			/* translated code of the block */
++
++static struct { uint32 pc, opc; } gLsTrace[LS_MAX_STEPS];
++
++static uint64 gLsBlocks, gLsChecked, gLsSkipped, gLsRetried, gLsInsns;
++static uint64 gLsNextProgress = 100000000ULL;
++
++static void jitcLockstepSummary()
++{
++	if (!gLsEnabled) return;
++	lsLog("[LOCKSTEP] summary: %llu blocks, %llu checked, %llu skipped (I/O or host call), "
++		"%llu needed a later hit of the exit pc, %llu guest instructions replayed, 0 mismatches\n",
++		(unsigned long long)gLsBlocks, (unsigned long long)gLsChecked,
++		(unsigned long long)gLsSkipped, (unsigned long long)gLsRetried,
++		(unsigned long long)gLsInsns);
++}
++
++void jitcLockstepInit()
++{
++	const char *e = getenv("MACG3_LOCKSTEP");
++	gLsEnabled = !(e && e[0] == '0');
++	lsLog("[LOCKSTEP] JIT lock-step validator %s (every block vs ppc_exec_opc)\n",
++		gLsEnabled ? "on" : "off (MACG3_LOCKSTEP=0)");
++	if (gLsEnabled) atexit(jitcLockstepSummary);
++}
++
++void jitcLockstepInvalidate()
++{
++	gLsValid = false;
++	gJitcLsLogWrites = false;
++}
++
++void jitcLockstepLogWrite(uint32 pa, int size)
++{
++	LsLog *l = gLsCur;
++	if (l->n >= LS_MAX_WRITES) {
++		l->overflow = true;
++		return;
++	}
++	LsWrite &w = l->w[l->n++];
++	w.pa = pa;
++	w.size = size;
++	memcpy(w.old, gMemory + pa, size);
++}
++
++void jitcLockstepBlockBegin(byte *native)
++{
++	if (!gLsEnabled || !native) {
++		gLsValid = false;
++		return;
++	}
++	gLsPre = *gCPU;
++	gLsNative = native;
++	gLsJitLog.n = 0;
++	gLsJitLog.overflow = false;
++	gLsCur = &gLsJitLog;
++	gJitcLsSideEffect = false;
++	gJitcLsLogWrites = true;
++	gLsValid = true;
++}
++
++/* ---------------------------------------------------------------- */
++
++static void undo(const LsLog &l)
++{
++	for (int i = l.n - 1; i >= 0; i--) memcpy(gMemory + l.w[i].pa, l.w[i].old, l.w[i].size);
++}
++
++static const LsWrite *covering(const LsLog &l, uint32 b, bool last)
++{
++	const LsWrite *r = NULL;
++	for (int i = 0; i < l.n; i++) {
++		if (b >= l.w[i].pa && b < l.w[i].pa + (uint32)l.w[i].size) {
++			r = &l.w[i];
++			if (!last) break;
++		}
++	}
++	return r;
++}
++
++/*
++ * RAM now holds pre-block contents plus the interpreter's writes. The JIT
++ * value of a byte is the final value it logged, or the pre-block value if
++ * the JIT did not write it.
++ */
++static int memDiff(uint32 *badpa, byte *jv, byte *iv)
++{
++	for (int i = 0; i < gLsJitLog.n; i++) {
++		const LsWrite &w = gLsJitLog.w[i];
++		for (int k = 0; k < w.size; k++) {
++			uint32 b = w.pa + k;
++			const LsWrite *lw = covering(gLsJitLog, b, true);
++			byte j = lw->fin[b - lw->pa];
++			if (j != gMemory[b]) {
++				*badpa = b; *jv = j; *iv = gMemory[b];
++				return 1;
++			}
++		}
++	}
++	for (int i = 0; i < gLsIntLog.n; i++) {
++		const LsWrite &w = gLsIntLog.w[i];
++		for (int k = 0; k < w.size; k++) {
++			uint32 b = w.pa + k;
++			if (covering(gLsJitLog, b, false)) continue;
++			const LsWrite *fw = covering(gLsIntLog, b, false);
++			byte pre = fw->old[b - fw->pa];
++			if (pre != gMemory[b]) {
++				*badpa = b; *jv = pre; *iv = gMemory[b];
++				return 1;
++			}
++		}
++	}
++	return 0;
++}
++
++struct LsField { const char *name; size_t ofs; size_t size; int count; };
++
++#define F(n, f, cnt) { n, offsetof(PPC_CPU_State, f), sizeof(((PPC_CPU_State *)0)->f) / (cnt), cnt }
++static const LsField gLsFields[] = {
++	F("gpr", gpr, 32),
++	F("fpr", fpr, 32),
++	F("cr", cr, 1),
++	F("fpscr", fpscr, 1),
++	F("xer", xer, 1),
++	F("xer_ca", xer_ca, 1),
++	F("lr", lr, 1),
++	F("ctr", ctr, 1),
++	F("msr", msr, 1),
++	F("srr", srr, 2),
++	F("dar", dar, 1),
++	F("dsisr", dsisr, 1),
++	F("sprg", sprg, 4),
++	F("sr", sr, 16),
++	F("reserve", reserve, 1),
++	F("have_reservation", have_reservation, 1),
++	F("vscr", vscr, 1),
++	F("vr", vr, 32),
++};
++#undef F
++
++static bool regsEqual(const PPC_CPU_State &a, const PPC_CPU_State &b)
++{
++	for (size_t i = 0; i < sizeof gLsFields / sizeof gLsFields[0]; i++) {
++		const LsField &f = gLsFields[i];
++		if (memcmp((const byte *)&a + f.ofs, (const byte *)&b + f.ofs, f.size * f.count)) return false;
++	}
++	return true;
++}
++
++static void hexField(char *buf, const byte *p, size_t size)
++{
++	char *o = buf;
++	if (size == 4) {
++		o += sprintf(o, "%08x", *(const uint32 *)p);
++	} else if (size == 8) {
++		o += sprintf(o, "%016llx", *(const unsigned long long *)p);
++	} else {
++		for (size_t i = 0; i < size; i++) o += sprintf(o, "%02x", p[i]);
++	}
++	*o = 0;
++}
++
++static void reportFieldDiffs(const PPC_CPU_State &jit, const PPC_CPU_State &ref)
++{
++	char jb[40], ib[40];
++	for (size_t i = 0; i < sizeof gLsFields / sizeof gLsFields[0]; i++) {
++		const LsField &f = gLsFields[i];
++		for (int k = 0; k < f.count; k++) {
++			const byte *jp = (const byte *)&jit + f.ofs + k * f.size;
++			const byte *ip = (const byte *)&ref + f.ofs + k * f.size;
++			if (memcmp(jp, ip, f.size)) {
++				hexField(jb, jp, f.size);
++				hexField(ib, ip, f.size);
++				if (f.count > 1) {
++					lsLog("MISMATCH %s%d: jit=%s interp=%s\n", f.name, k, jb, ib);
++				} else {
++					lsLog("MISMATCH %s: jit=%s interp=%s\n", f.name, jb, ib);
++				}
++			}
++		}
++	}
++}
++
++static void disasm(uint32 pc, uint32 opc, char *out, size_t outlen)
++{
++	PPCDisassembler dis(PPC_MODE_32);
++	CPU_ADDR addr;
++	addr.addr32.offset = pc;
++	addr_sym_func = NULL;
++	byte code[4] = { (byte)(opc >> 24), (byte)(opc >> 16), (byte)(opc >> 8), (byte)opc };
++	strncpy(out, dis.str(dis.decode(code, 4, addr), 0), outlen - 1);
++	out[outlen - 1] = 0;
++}
++
++static void reportState(const char *what, const PPC_CPU_State &s)
++{
++	lsLog("[LOCKSTEP] %s:\n", what);
++	for (int i = 0; i < 32; i += 8) {
++		lsLog("  r%-2d %08x %08x %08x %08x %08x %08x %08x %08x\n", i,
++			s.gpr[i], s.gpr[i + 1], s.gpr[i + 2], s.gpr[i + 3],
++			s.gpr[i + 4], s.gpr[i + 5], s.gpr[i + 6], s.gpr[i + 7]);
++	}
++	lsLog("  pc %08x cr %08x xer %08x xer_ca %u lr %08x ctr %08x msr %08x\n",
++		s.pc, s.cr, s.xer, s.xer_ca, s.lr, s.ctr, s.msr);
++}
++
++static void __attribute__((noreturn)) report(const char *why, uint32 ea, int steps, bool haveHit,
++	bool memBad, uint32 badpa, byte jv, byte iv)
++{
++	lsLog("\n[LOCKSTEP] MISMATCH in block #%llu: entry pc %08x, JIT exit to %08x: %s\n",
++		(unsigned long long)gLsBlocks, gLsPre.pc, ea, why);
++	lsLog("[LOCKSTEP] guest instructions replayed by the interpreter (%d):\n", steps);
++	for (int i = 0; i < steps; i++) {
++		char d[128];
++		disasm(gLsTrace[i].pc, gLsTrace[i].opc, d, sizeof d);
++		lsLog("  %08x  %08x  %s\n", gLsTrace[i].pc, gLsTrace[i].opc, d);
++	}
++	if (steps) {
++		lsLog("[LOCKSTEP] guest pc range %08x..%08x\n", gLsPre.pc, gLsTrace[steps - 1].pc);
++	}
++	if (haveHit) {
++		reportFieldDiffs(gLsJit, gLsHit);
++	}
++	if (memBad) {
++		lsLog("MISMATCH mem pa %08x: jit=%02x interp=%02x\n", badpa, jv, iv);
++	}
++	reportState("pre-block state", gLsPre);
++	reportState("JIT state at exit", gLsJit);
++	if (haveHit) reportState("interpreter state at exit pc", gLsHit);
++	lsLog("[LOCKSTEP] JIT writes %d, interpreter writes %d\n", gLsJitLog.n, gLsIntLog.n);
++	/* the code from the block's entry; fragments may continue elsewhere
++	 * through a B at the end of a 512-byte fragment */
++	int words = steps * 24 + 32;
++	if (words > 512) words = 512;
++	lsLog("[LOCKSTEP] A32 code from native entry %p (%d words, LE hex; "
++		"decode with objdump -D -b binary -marm):\n", gLsNative, words);
++	const uint32 *w = (const uint32 *)gLsNative;
++	for (int i = 0; i < words; i += 8) {
++		lsLog("  %p: %08x %08x %08x %08x %08x %08x %08x %08x\n", (const void *)(w + i),
++			w[i], w[i + 1], w[i + 2], w[i + 3], w[i + 4], w[i + 5], w[i + 6], w[i + 7]);
++	}
++	lsLog("[LOCKSTEP] %llu blocks checked before this one, stopping (exit %d)\n",
++		(unsigned long long)gLsChecked, LS_EXIT_CODE);
++	gLsEnabled = false;
++	cpu_platform_exit(LS_EXIT_CODE);
++}
++
++void jitcLockstepBlockEnd(uint32 ea)
++{
++	if (!gLsValid) return;
++	gLsValid = false;
++	gJitcLsLogWrites = false;
++	gLsBlocks++;
++	if (gJitcLsSideEffect || gLsJitLog.overflow) {
++		gLsSkipped++;
++		return;
++	}
++	PPC_CPU_State &c = *gCPU;
++
++	gLsJit = c;
++	for (int i = 0; i < gLsJitLog.n; i++) {
++		LsWrite &w = gLsJitLog.w[i];
++		memcpy(w.fin, gMemory + w.pa, w.size);
++	}
++	undo(gLsJitLog);
++
++	c = gLsPre;
++	gLsIntLog.n = 0;
++	gLsIntLog.overflow = false;
++	gLsCur = &gLsIntLog;
++	gJitcLsLogWrites = true;
++
++	int steps = 0;
++	bool haveHit = false, ok = false, firstMemBad = false;
++	uint32 badpa = 0;
++	byte jv = 0, iv = 0;
++	const char *why = "interpreter never reached the JIT exit pc";
++	while (steps < LS_MAX_STEPS) {
++		uint32 pc = c.pc, pa;
++		c.npc = pc + 4;
++		if (ppc_effective_to_physical(c, pc, PPC_MMU_READ | PPC_MMU_CODE, pa) != PPC_MMU_OK) {
++			c.pc = c.npc;	/* ISI: npc = vector */
++		} else {
++			if (pa >= gMemorySize) {
++				why = "interpreter left RAM";
++				break;
++			}
++			uint32 opc = ppc_word_from_BE(*(uint32 *)(gMemory + pa));
++			if ((opc >> 26) == 0 && opc != 0x00333303) {
++				why = "interpreter reached a host-call opcode the JIT block did not run";
++				break;
++			}
++			c.current_opc = opc;
++			c.current_code_base = pc & 0xfffff000;
++			c.pc_ofs = pc & 0xfff;
++			gLsTrace[steps].pc = pc;
++			gLsTrace[steps].opc = opc;
++			steps++;
++			if (opc == 0x00333303) {
++				/* print: console output only, the JIT already printed */
++			} else {
++				ppc_exec_opc(c);
++			}
++			c.pc = c.npc;
++			if (gJitcLsSideEffect) {
++				why = "interpreter touched I/O the JIT block did not";
++				break;
++			}
++			if (gLsIntLog.overflow) {
++				why = "interpreter write log overflow";
++				break;
++			}
++		}
++		if (c.pc == ea) {
++			bool regs = regsEqual(gLsJit, c);
++			uint32 bp = 0; byte j = 0, i = 0;
++			bool memBad = memDiff(&bp, &j, &i);
++			if (regs && !memBad) {
++				ok = true;
++				if (haveHit) gLsRetried++;
++				break;
++			}
++			if (!haveHit) {
++				haveHit = true;
++				gLsHit = c;
++				firstMemBad = memBad;
++				badpa = bp; jv = j; iv = i;
++				why = regs ? "RAM writes differ" : "registers differ";
++			}
++		}
++	}
++	gJitcLsLogWrites = false;
++	if (!ok) {
++		if (!haveHit) gLsHit = c;
++		report(why, ea, steps, haveHit, firstMemBad, badpa, jv, iv);
++	}
++
++	/* back to the JIT's result (equal to the interpreter's) */
++	undo(gLsIntLog);
++	for (int i = 0; i < gLsJitLog.n; i++) {
++		const LsWrite &w = gLsJitLog.w[i];
++		memcpy(gMemory + w.pa, w.fin, w.size);
++	}
++	c = gLsJit;
++	gLsChecked++;
++	gLsInsns += steps;
++	gCpuOps += steps;
++	if (gLsInsns >= gLsNextProgress) {
++		gLsNextProgress += 100000000ULL;
++		lsLog("[LOCKSTEP] %llu instructions, %llu blocks checked, %llu skipped, clean\n",
++			(unsigned long long)gLsInsns, (unsigned long long)gLsChecked,
++			(unsigned long long)gLsSkipped);
++	}
++}
++
++#endif /* MACG3_JIT_LOCKSTEP */
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.h b/src/cpu/cpu_jitc_armv7/jitc_lockstep.h
+new file mode 100644
+index 0000000..4525c36
+--- /dev/null
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.h
+@@ -0,0 +1,83 @@
++/*
++ *  PearPC
++ *  jitc_lockstep.h  —  ARMv7 JIT lock-step validator (MacG3 jit/0115)
++ *
++ *  Copyright (C) 2026 MacG3 ARMv7 port
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License version 2 as
++ *  published by the Free Software Foundation.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
++ */
++
++/*
++ * Lock-step validation of the ARMv7 JIT against the interpreter functions
++ * of the same core (ppc_exec_opc), one JIT block at a time.
++ *
++ * Built only with ./configure --enable-jitc-lockstep (MACG3_JIT_LOCKSTEP);
++ * without it every hook below is an empty macro and costs nothing.
++ *
++ * A "block" is everything the translated code runs between two calls of
++ * the dispatcher (ppc_new_pc_c): it is entered at a guest pc and leaves
++ * through a dispatch stub with the next guest pc. The dispatcher calls
++ *
++ *   jitcLockstepBlockBegin()  just before it jumps into translated code:
++ *                             saves the CPU state, starts the write log;
++ *   jitcLockstepBlockEnd(ea)  on the next entry, before it delivers any
++ *                             interrupt: undoes the block's RAM writes,
++ *                             re-runs the block from the saved state with
++ *                             the interpreter until it reaches ea, and
++ *                             compares registers and RAM writes. The JIT
++ *                             result is kept (it equals the interpreter's).
++ *
++ * The first mismatch is reported (cpu_log ERR: guest pc range, PPC
++ * disassembly, differing fields, pre-block state, emitted A32 words) and
++ * the run stops with exit code 97. Blocks that touched I/O (bus_read /
++ * bus_write) or ran a host-call opcode (0x00333301..04) are not replayed:
++ * repeating them would repeat their side effect. They are counted as
++ * skipped.
++ *
++ * Runtime: MACG3_LOCKSTEP=0 in the environment turns checking off in a
++ * lock-step build.
++ */
++
++#ifndef __JITC_LOCKSTEP_H__
++#define __JITC_LOCKSTEP_H__
++
++#include "system/types.h"
++
++#ifdef MACG3_JIT_LOCKSTEP
++
++extern bool gJitcLsLogWrites;	/* a block (JIT or replay) is running */
++extern bool gJitcLsSideEffect;	/* I/O or host call seen in this block */
++
++void jitcLockstepInit();
++void jitcLockstepBlockBegin(byte *native);
++void jitcLockstepBlockEnd(uint32 ea);
++void jitcLockstepInvalidate();
++void jitcLockstepLogWrite(uint32 pa, int size);
++
++#define JITC_LS_WRITE(pa, size) \
++	do { if (gJitcLsLogWrites) jitcLockstepLogWrite((pa), (size)); } while (0)
++#define JITC_LS_SIDE_EFFECT() do { gJitcLsSideEffect = true; } while (0)
++
++#else
++
++static inline void jitcLockstepInit() {}
++static inline void jitcLockstepBlockBegin(byte *) {}
++static inline void jitcLockstepBlockEnd(uint32) {}
++static inline void jitcLockstepInvalidate() {}
++#define JITC_LS_WRITE(pa, size) do { } while (0)
++#define JITC_LS_SIDE_EFFECT() do { } while (0)
++
++#endif
++
++#endif
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index babb01b..e6b472c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -45,6 +45,7 @@
+ #include "jitc.h"
+ #include "jitc_asm.h"
+ #include "jitc_debug.h"
++#include "jitc_lockstep.h"
+ 
+ PPC_CPU_State *gCPU;
+ bool gSinglestep = false;
+@@ -111,6 +112,7 @@ void ppc_cpu_run()
+ {
+ 	cpu_platform_run_begin();
+ 	PPC_CPU_TRACE("entering JIT at PC=0x%08x\n", gCPU->pc);
++	jitcLockstepInvalidate();
+ 	ppc_start_jitc_asm(gCPU->pc, &gCPU, sizeof *gCPU);
+ 	PPC_CPU_TRACE("JIT returned\n");
+ 	cpu_platform_run_end();
+@@ -294,6 +296,8 @@ extern "C" NativeAddress ppc_new_pc_c(uint32 ea)
+ {
+ 	PPC_CPU_State &c = *gCPU;
+ 	ea &= ~3u;
++	/* jit/0115: check the block that just ended, before any interrupt */
++	jitcLockstepBlockEnd(ea);
+ 	ppc_cpu_poll_timer();
+ 	if (c.exception_pending) {
+ 		if (c.stop_exception) {
+@@ -302,6 +306,7 @@ extern "C" NativeAddress ppc_new_pc_c(uint32 ea)
+ 			if (!c.dec_exception && !c.ext_exception) c.exception_pending = false;
+ 			cpu_unlock();
+ 			c.pc = ea;
++			jitcLockstepInvalidate();
+ 			return NULL;
+ 		}
+ 		if (c.msr & MSR_EE) {
+@@ -331,7 +336,9 @@ extern "C" NativeAddress ppc_new_pc_c(uint32 ea)
+ 				ppc_fatal("[JITC] code outside RAM: ea %08x pa %08x (ROM window not mapped in the JIT yet)\n", ea, pa);
+ 			}
+ 			c.current_code_base = ea & 0xfffff000;
+-			return jitcNewPC(*c.jitc, pa);
++			NativeAddress code = jitcNewPC(*c.jitc, pa);
++			jitcLockstepBlockBegin(code);
++			return code;
+ 		}
+ 		/* ISI: ppc_exception() set npc to the vector */
+ 		ea = c.npc;
+@@ -413,6 +420,7 @@ bool ppc_cpu_init()
+ 	gCPU->stubs[PPC_STUB_NO_FPU_EXC] = (NativeAddress)ppc_no_fpu_exception_asm;
+ 
+ 	ppc_dec_init();
++	jitcLockstepInit();
+ 	// initialize srs (mostly for prom)
+ 	for (int i = 0; i < 16; i++) {
+ 		gCPU->sr[i] = 0x2aa * i;
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 7277a3e..01bc38a 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -35,6 +35,7 @@
+ #include "ppc_mmu.h"
+ #include "ppc_opc.h"
+ #include "jitc_asm.h"
++#include "jitc_lockstep.h"
+ 
+ #ifdef MACG3_HLE_PROM
+ #include "io/prom/promosi.h"
+@@ -230,6 +231,10 @@ GEN_INTERPRET(dcbi)
+ 
+ static int ppc_opc_special(PPC_CPU_State &aCPU)
+ {
++    /* jit/0115: host calls other than print change RAM behind the write
++     * log or stop the run: the lock-step validator does not replay them.
++     * print (0x00333303) only writes to the console: replayed as a no-op. */
++    if (aCPU.current_opc != 0x00333303) JITC_LS_SIDE_EFFECT();
+ #ifdef MACG3_HLE_PROM
+     if (aCPU.pc == gPromOSIEntry && aCPU.current_opc == PROM_MAGIC_OPCODE) {
+         call_prom_osi();
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 15ef07a..9cea2eb 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -46,6 +46,7 @@
+ #include "jitc_asm.h"
+ #include "ppc_dec.h"
+ #include "ppc_opc.h"
++#include "jitc_lockstep.h"
+ 
+ /* ARMv7 JIT skeleton — all gen_ functions are GEN_INTERPRET stubs. */
+ #define GEN_INTERPRET(name) \
+@@ -590,6 +591,7 @@ int FASTCALL ppc_read_physical_dword(uint32 addr, uint64 &result)
+         result = ppc_dword_from_BE(*((uint64 *)&gMemory[addr]));
+         return PPC_MMU_OK;
+     }
++    JITC_LS_SIDE_EFFECT();
+     return bus_read(addr, result, 8);
+ }
+ 
+@@ -601,6 +603,7 @@ int FASTCALL ppc_read_physical_word(uint32 addr, uint32 &result)
+         return PPC_MMU_OK;
+     }
+     uint64 r;
++    JITC_LS_SIDE_EFFECT();
+     int ret = bus_read(addr, r, 4);
+     result = (uint32)r;
+     return ret;
+@@ -613,6 +616,7 @@ int FASTCALL ppc_read_physical_half(uint32 addr, uint16 &result)
+         return PPC_MMU_OK;
+     }
+     uint64 r;
++    JITC_LS_SIDE_EFFECT();
+     int ret = bus_read(addr, r, 2);
+     result = (uint16)r;
+     return ret;
+@@ -625,6 +629,7 @@ int FASTCALL ppc_read_physical_byte(uint32 addr, uint8 &result)
+         return PPC_MMU_OK;
+     }
+     uint64 r;
++    JITC_LS_SIDE_EFFECT();
+     int ret = bus_read(addr, r, 1);
+     result = (uint8)r;
+     return ret;
+@@ -738,9 +743,11 @@ int FASTCALL ppc_read_effective_byte(PPC_CPU_State &aCPU, uint32 addr, uint8 &re
+ int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
+ {
+     if (addr < gMemorySize - 7) {
++        JITC_LS_WRITE(addr, 8);
+         *((uint64 *)&gMemory[addr]) = ppc_dword_to_BE(data);
+         return PPC_MMU_OK;
+     }
++    JITC_LS_SIDE_EFFECT();
+     if (bus_write(addr, data, 8) == BUS_OK) {
+         return PPC_MMU_OK;
+     } else {
+@@ -751,27 +758,33 @@ int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
+ int FASTCALL ppc_write_physical_word(uint32 addr, uint32 data)
+ {
+     if (addr < gMemorySize) {
++        JITC_LS_WRITE(addr, 4);
+         *((uint32 *)(gMemory + addr)) = ppc_word_to_BE(data);
+         return PPC_MMU_OK;
+     }
++    JITC_LS_SIDE_EFFECT();
+     return bus_write(addr, data, 4);
+ }
+ 
+ int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
+ {
+     if (addr < gMemorySize) {
++        JITC_LS_WRITE(addr, 2);
+         *((uint16 *)(gMemory + addr)) = ppc_half_to_BE(data);
+         return PPC_MMU_OK;
+     }
++    JITC_LS_SIDE_EFFECT();
+     return bus_write(addr, data, 2);
+ }
+ 
+ int FASTCALL ppc_write_physical_byte(uint32 addr, uint8 data)
+ {
+     if (addr < gMemorySize) {
++        JITC_LS_WRITE(addr, 1);
+         gMemory[addr] = data;
+         return PPC_MMU_OK;
+     }
++    JITC_LS_SIDE_EFFECT();
+     return bus_write(addr, data, 1);
+ }
+ 

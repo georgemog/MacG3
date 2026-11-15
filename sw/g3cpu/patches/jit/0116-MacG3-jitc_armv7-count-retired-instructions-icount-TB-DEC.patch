@@ -1,0 +1,523 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 11:54:57 +0000
+Subject: [PATCH] MacG3: jitc_armv7 counts retired instructions, icount TB/DEC
+
+J1-S4 prerequisite: the JIT did not count retired instructions (the MIPS
+line read "0 guest instructions") and in timebase=icount ptb/pdec never
+advanced, so TB and DEC were frozen.
+
+- asmCALL_cpu() (only ever used for the dispatch stubs, which never
+  return) now emits LDR ip,[r11,#stub]; BLX ip; .word <page offset of the
+  guest instruction being translated>; asmCALL_cpu_size 8 -> 12. The new
+  emitData32() writes it in host byte order (must stay unswapped once a
+  BE8 build swaps instruction words).
+- jitc_mmu.S: ppc_new_pc_asm, ppc_new_pc_rel_asm, ppc_program_exception_asm,
+  ppc_no_fpu_exception_asm read that word through lr into gJitcExitOfs;
+  ppc_start_jitc_asm enters behind the read (no block ran yet).
+- ppc_cpu.cc: ppc_new_pc_c() remembers the entry page offset of the
+  block it starts; on the next entry it adds (exit - entry) / 4 + 1 to
+  gCpuOps (translated code runs linearly from entry to its exit; the
+  leaving instruction is counted, as the generic loop counts a branch or
+  an instruction that takes an exception; the page-end exit carries
+  0xffc). A bad exit site (below the entry, past the page) is fatal.
+  In icount mode the count advances ptb and pdec; DEC is raised at the
+  end of the block in which pdec passes 0 (reload value as the generic
+  loop). The exit host call (0x00333304) counts the instructions before
+  it, not itself, like the generic loop. The generic loop's progress line
+  (cpu_platform_poll, "@pc (n ops)") is printed every 2^20 instructions.
+- Lock-step (0115) now replays exactly the dispatcher's count and checks
+  that the interpreter is then at the JIT's exit pc (this also checks the
+  count itself); the "try a later arrival at ea" heuristic is gone. The
+  print host call is replayed as its guest reads only (they set PTE R
+  bits; without them the PTE bytes differed).
+
+Counts equal the generic core on all 11 test ELFs (e.g. test_loop 222,
+test_mem 4375, test_fpu_arith 1947).
+---
+  src/cpu/cpu_jitc_armv7/jitc.cc          |  15 ++-
+  src/cpu/cpu_jitc_armv7/jitc.h           |   7 +-
+  src/cpu/cpu_jitc_armv7/jitc_lockstep.cc | 117 +++++++++++++-----------
+  src/cpu/cpu_jitc_armv7/jitc_lockstep.h  |  20 ++--
+  src/cpu/cpu_jitc_armv7/jitc_mmu.S       |  20 +++-
+  src/cpu/cpu_jitc_armv7/ppc_cpu.cc       |  67 +++++++++++++-
+  src/cpu/cpu_jitc_armv7/ppc_cpu.h        |   1 +
+  src/cpu/cpu_jitc_armv7/ppc_dec.cc       |   1 +
+  8 files changed, 180 insertions(+), 68 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 9660f1e..9b4ca12 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -579,6 +579,17 @@ void JITC::emit32(uint32 insn)
+ 	currentPage->bytesLeft -= 4;
+ }
+ 
++/* jit/0116: a data word in the code stream, read with LDR: host byte
++ * order (when a BE8 build swaps instruction words in emit32(), this one
++ * must stay unswapped). */
++void JITC::emitData32(uint32 word)
++{
++	emitAssure(4);
++	*(uint32 *)currentPage->tcp = word;
++	currentPage->tcp += 4;
++	currentPage->bytesLeft -= 4;
++}
++
+ void JITC::emit(byte * /*instr*/, uint /*size*/) {}
+ 
+ bool JITC::emitAssure(uint size)
+@@ -654,9 +665,11 @@ void JITC::asmCALL(NativeAddress to)
+ void JITC::asmCALL_cpu(int idx)
+ {
+ 	uint32 ofs = offsetof(PPC_CPU_State, stubs) + (uint32)idx * sizeof(NativeAddress);
+-	emitAssure(8);
++	emitAssure(asmCALL_cpu_size);
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r11, (int)ofs));
+ 	emit32(arm_blx_reg(ARM_CC_AL, REG_r12));
++	/* exit site: the dispatch stubs never return here (jit/0116) */
++	emitData32(pc);
+ }
+ 
+ void JITC::asmB(NativeAddress to)
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index ff70b20..116d72c 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -228,6 +228,7 @@ private:
+ public:
+ 	/* Code-stream emitters */
+ 	void emit32(uint32 insn);
++	void emitData32(uint32 word);
+ 	void emit(byte *instr, uint size);
+ 	bool emitAssure(uint size);
+ 
+@@ -248,8 +249,12 @@ public:
+ 	void asmSTR_cpu(NativeReg rs, uint32 offset);
+ 
+ 	void asmCALL(NativeAddress to);
++	/* jit/0116: LDR ip, [r11, #stub]; BLX ip; .word <page offset of the
++	 * current guest instruction>. Every asmCALL_cpu() target is a dispatch
++	 * stub that never returns; the stub reads the word through lr, so the
++	 * dispatcher knows where the block left (instruction count). */
+ 	void asmCALL_cpu(int stubIndex);
+-	static constexpr uint asmCALL_cpu_size = 8;
++	static constexpr uint asmCALL_cpu_size = 12;
+ 
+ 	void asmAssertHERE(NativeAddress expected, const char * /*label*/)
+ 	{
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+index 5c63dac..e2d7227 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+@@ -38,7 +38,6 @@
+ 
+ extern PPC_CPU_State *gCPU;
+ extern byte *gMemory;
+-extern uint64 gCpuOps;
+ 
+ bool gJitcLsLogWrites = false;
+ bool gJitcLsSideEffect = false;
+@@ -80,17 +79,16 @@ static byte *gLsNative;			/* translated code of the block */
+ 
+ static struct { uint32 pc, opc; } gLsTrace[LS_MAX_STEPS];
+ 
+-static uint64 gLsBlocks, gLsChecked, gLsSkipped, gLsRetried, gLsInsns;
++static uint64 gLsBlocks, gLsChecked, gLsSkipped, gLsInsns;
+ static uint64 gLsNextProgress = 100000000ULL;
+ 
+ static void jitcLockstepSummary()
+ {
+ 	if (!gLsEnabled) return;
+ 	lsLog("[LOCKSTEP] summary: %llu blocks, %llu checked, %llu skipped (I/O or host call), "
+-		"%llu needed a later hit of the exit pc, %llu guest instructions replayed, 0 mismatches\n",
++		"%llu guest instructions replayed, 0 mismatches\n",
+ 		(unsigned long long)gLsBlocks, (unsigned long long)gLsChecked,
+-		(unsigned long long)gLsSkipped, (unsigned long long)gLsRetried,
+-		(unsigned long long)gLsInsns);
++		(unsigned long long)gLsSkipped, (unsigned long long)gLsInsns);
+ }
+ 
+ void jitcLockstepInit()
+@@ -323,7 +321,7 @@ static void __attribute__((noreturn)) report(const char *why, uint32 ea, int ste
+ 	cpu_platform_exit(LS_EXIT_CODE);
+ }
+ 
+-void jitcLockstepBlockEnd(uint32 ea)
++void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+ {
+ 	if (!gLsValid) return;
+ 	gLsValid = false;
+@@ -348,68 +346,80 @@ void jitcLockstepBlockEnd(uint32 ea)
+ 	gLsCur = &gLsIntLog;
+ 	gJitcLsLogWrites = true;
+ 
+-	int steps = 0;
++	/* jit/0116: run exactly the instructions the dispatcher counted for
++	 * this block (an ISI on fetch is not an instruction) */
++	int steps = 0, fetches = 0;
+ 	bool haveHit = false, ok = false, firstMemBad = false;
+ 	uint32 badpa = 0;
+ 	byte jv = 0, iv = 0;
+-	const char *why = "interpreter never reached the JIT exit pc";
+-	while (steps < LS_MAX_STEPS) {
++	const char *why = NULL;
++	if (retired == 0 || retired > LS_MAX_STEPS) why = "bad instruction count for the block";
++	while (!why && (uint32)steps < retired) {
+ 		uint32 pc = c.pc, pa;
+ 		c.npc = pc + 4;
++		if (++fetches > 2 * LS_MAX_STEPS) {
++			why = "interpreter stuck in ISI";
++			break;
++		}
+ 		if (ppc_effective_to_physical(c, pc, PPC_MMU_READ | PPC_MMU_CODE, pa) != PPC_MMU_OK) {
+ 			c.pc = c.npc;	/* ISI: npc = vector */
++			continue;
++		}
++		if (pa >= gMemorySize) {
++			why = "interpreter left RAM";
++			break;
++		}
++		uint32 opc = ppc_word_from_BE(*(uint32 *)(gMemory + pa));
++		if ((opc >> 26) == 0 && opc != 0x00333303) {
++			why = "interpreter reached a host-call opcode the JIT block did not run";
++			break;
++		}
++		c.current_opc = opc;
++		c.current_code_base = pc & 0xfffff000;
++		c.pc_ofs = pc & 0xfff;
++		gLsTrace[steps].pc = pc;
++		gLsTrace[steps].opc = opc;
++		steps++;
++		if (opc != 0x00333303) {
++			ppc_exec_opc(c);
+ 		} else {
+-			if (pa >= gMemorySize) {
+-				why = "interpreter left RAM";
+-				break;
+-			}
+-			uint32 opc = ppc_word_from_BE(*(uint32 *)(gMemory + pa));
+-			if ((opc >> 26) == 0 && opc != 0x00333303) {
+-				why = "interpreter reached a host-call opcode the JIT block did not run";
+-				break;
+-			}
+-			c.current_opc = opc;
+-			c.current_code_base = pc & 0xfffff000;
+-			c.pc_ofs = pc & 0xfff;
+-			gLsTrace[steps].pc = pc;
+-			gLsTrace[steps].opc = opc;
+-			steps++;
+-			if (opc == 0x00333303) {
+-				/* print: console output only, the JIT already printed */
+-			} else {
+-				ppc_exec_opc(c);
+-			}
+-			c.pc = c.npc;
+-			if (gJitcLsSideEffect) {
+-				why = "interpreter touched I/O the JIT block did not";
+-				break;
+-			}
+-			if (gLsIntLog.overflow) {
+-				why = "interpreter write log overflow";
+-				break;
++			/* print: the JIT already wrote the console; repeat only the
++			 * guest reads (they set PTE R bits in the page table) */
++			for (uint32 k = 0; k < c.gpr[4]; k++) {
++				uint8 ch;
++				ppc_read_effective_byte(c, c.gpr[3] + k, ch);
+ 			}
+ 		}
+-		if (c.pc == ea) {
+-			bool regs = regsEqual(gLsJit, c);
+-			uint32 bp = 0; byte j = 0, i = 0;
+-			bool memBad = memDiff(&bp, &j, &i);
+-			if (regs && !memBad) {
+-				ok = true;
+-				if (haveHit) gLsRetried++;
+-				break;
+-			}
+-			if (!haveHit) {
+-				haveHit = true;
+-				gLsHit = c;
+-				firstMemBad = memBad;
+-				badpa = bp; jv = j; iv = i;
+-				why = regs ? "RAM writes differ" : "registers differ";
+-			}
++		c.pc = c.npc;
++		if (gJitcLsSideEffect) {
++			why = "interpreter touched I/O the JIT block did not";
++			break;
++		}
++		if (gLsIntLog.overflow) {
++			why = "interpreter write log overflow";
++			break;
++		}
++	}
++	if (!why) {
++		bool regs = regsEqual(gLsJit, c);
++		firstMemBad = memDiff(&badpa, &jv, &iv);
++		haveHit = true;
++		gLsHit = c;
++		if (c.pc != ea) {
++			why = "after the block's instructions the interpreter is not at the JIT exit pc";
++		} else if (!regs) {
++			why = "registers differ";
++		} else if (firstMemBad) {
++			why = "RAM writes differ";
++		} else {
++			ok = true;
+ 		}
+ 	}
+ 	gJitcLsLogWrites = false;
+ 	if (!ok) {
+ 		if (!haveHit) gLsHit = c;
++		lsLog("[LOCKSTEP] dispatcher count %u, interpreter ran %d, interpreter pc %08x\n",
++			retired, steps, c.pc);
+ 		report(why, ea, steps, haveHit, firstMemBad, badpa, jv, iv);
+ 	}
+ 
+@@ -422,7 +432,6 @@ void jitcLockstepBlockEnd(uint32 ea)
+ 	c = gLsJit;
+ 	gLsChecked++;
+ 	gLsInsns += steps;
+-	gCpuOps += steps;
+ 	if (gLsInsns >= gLsNextProgress) {
+ 		gLsNextProgress += 100000000ULL;
+ 		lsLog("[LOCKSTEP] %llu instructions, %llu blocks checked, %llu skipped, clean\n",
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.h b/src/cpu/cpu_jitc_armv7/jitc_lockstep.h
+index 4525c36..57487e1 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.h
+@@ -31,19 +31,21 @@
+  *
+  *   jitcLockstepBlockBegin()  just before it jumps into translated code:
+  *                             saves the CPU state, starts the write log;
+- *   jitcLockstepBlockEnd(ea)  on the next entry, before it delivers any
++ *   jitcLockstepBlockEnd(ea, n) on the next entry, before it delivers any
+  *                             interrupt: undoes the block's RAM writes,
+  *                             re-runs the block from the saved state with
+- *                             the interpreter until it reaches ea, and
+- *                             compares registers and RAM writes. The JIT
+- *                             result is kept (it equals the interpreter's).
++ *                             the interpreter for the n instructions the
++ *                             dispatcher counted (jit/0116), checks that
++ *                             it is then at ea, and compares registers
++ *                             and RAM writes. The JIT result is kept (it
++ *                             equals the interpreter's).
+  *
+  * The first mismatch is reported (cpu_log ERR: guest pc range, PPC
+  * disassembly, differing fields, pre-block state, emitted A32 words) and
+  * the run stops with exit code 97. Blocks that touched I/O (bus_read /
+- * bus_write) or ran a host-call opcode (0x00333301..04) are not replayed:
+- * repeating them would repeat their side effect. They are counted as
+- * skipped.
++ * bus_write) or ran a host call other than print (0x00333301/02/04) are
++ * not replayed: repeating them would repeat their side effect. They are
++ * counted as skipped. print (0x00333303) is replayed as a no-op.
+  *
+  * Runtime: MACG3_LOCKSTEP=0 in the environment turns checking off in a
+  * lock-step build.
+@@ -61,7 +63,7 @@ extern bool gJitcLsSideEffect;	/* I/O or host call seen in this block */
+ 
+ void jitcLockstepInit();
+ void jitcLockstepBlockBegin(byte *native);
+-void jitcLockstepBlockEnd(uint32 ea);
++void jitcLockstepBlockEnd(uint32 ea, uint32 retired);
+ void jitcLockstepInvalidate();
+ void jitcLockstepLogWrite(uint32 pa, int size);
+ 
+@@ -73,7 +75,7 @@ void jitcLockstepLogWrite(uint32 pa, int size);
+ 
+ static inline void jitcLockstepInit() {}
+ static inline void jitcLockstepBlockBegin(byte *) {}
+-static inline void jitcLockstepBlockEnd(uint32) {}
++static inline void jitcLockstepBlockEnd(uint32, uint32) {}
+ static inline void jitcLockstepInvalidate() {}
+ #define JITC_LS_WRITE(pa, size) do { } while (0)
+ #define JITC_LS_SIDE_EFFECT() do { } while (0)
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index 76dfa3f..1cfc5aa 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -67,7 +67,8 @@ ppc_start_jitc_asm:
+ 	bl	ppc_mmu_tlb_invalidate_all_asm	@ flush TLB on entry
+ 
+ 	mov	r0, r4			@ restore newpc
+-	b	ppc_new_pc_asm		@ enter dispatch loop (never returns here)
++	b	.Lnew_pc_first		@ enter dispatch loop (never returns here);
++					@ no block ran yet, so no exit site to read
+ 
+ /*
+  * jitc_exit_asm — TC-code exit point back to C
+@@ -98,27 +99,44 @@ jitc_exit_asm:
+  *   ppc_program_exception_asm r0 = page offset of the insn, r1 = SRR1 flags
+  *   ppc_no_fpu_exception_asm  r0 = page offset of the insn
+  */
++/*
++ * jit/0116: every asmCALL_cpu() is followed by a data word holding the
++ * page offset of the guest instruction that leaves the block; lr points
++ * at it. Store it for the dispatcher (instruction count). r0/r1 carry the
++ * stub arguments; r2, r3 are free.
++ */
++	.macro exit_site
++	ldr	r2, [lr]
++	ldr	r3, =gJitcExitOfs
++	str	r2, [r3]
++	.endm
++
+ 	.global ppc_new_pc_asm
+ 	.type   ppc_new_pc_asm, %function
+ ppc_new_pc_asm:
++	exit_site
++.Lnew_pc_first:
+ 	bl	ppc_new_pc_c
+ 	b	.Ljump
+ 
+ 	.global ppc_new_pc_rel_asm
+ 	.type   ppc_new_pc_rel_asm, %function
+ ppc_new_pc_rel_asm:
++	exit_site
+ 	bl	ppc_new_pc_rel_c
+ 	b	.Ljump
+ 
+ 	.global ppc_program_exception_asm
+ 	.type   ppc_program_exception_asm, %function
+ ppc_program_exception_asm:
++	exit_site
+ 	bl	ppc_program_exception_c
+ 	b	.Ljump
+ 
+ 	.global ppc_no_fpu_exception_asm
+ 	.type   ppc_no_fpu_exception_asm, %function
+ ppc_no_fpu_exception_asm:
++	exit_site
+ 	bl	ppc_no_fpu_exception_c
+ .Ljump:
+ 	cmp	r0, #0
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index e6b472c..6b22d1c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -67,6 +67,12 @@ CpuConfig gCpuConfig;
+ uint64 gCpuOps = 0;
+ bool gCpuTraceOn = false;
+ 
++/* jit/0116: block entry/exit page offsets for the instruction count
++ * (see ppc_jitc_retire_block) */
++extern "C" { uint32 gJitcExitOfs; }
++static bool gJitcInBlock = false;
++static uint32 gJitcEntryOfs;
++
+ /*
+  *	Exception-state updates (were upstream's lock-free asm helpers in
+  *	jitc_tools.S, never written for ARMv7). MacG3 Phase 1b: cpu_lock()
+@@ -113,6 +119,7 @@ void ppc_cpu_run()
+ 	cpu_platform_run_begin();
+ 	PPC_CPU_TRACE("entering JIT at PC=0x%08x\n", gCPU->pc);
+ 	jitcLockstepInvalidate();
++	gJitcInBlock = false;
+ 	ppc_start_jitc_asm(gCPU->pc, &gCPU, sizeof *gCPU);
+ 	PPC_CPU_TRACE("JIT returned\n");
+ 	cpu_platform_run_end();
+@@ -292,12 +299,66 @@ extern "C" void ppc_cpu_poll_timer()
+  *	(ISI raised by ppc_effective_to_physical) and jitcNewPC().
+  *	Not yet: icount mode does not advance ptb/pdec (J2).
+  */
++/*
++ * jit/0116: retired-instruction count. Translated code runs linearly from
++ * its entry to the dispatch stub that leaves it (all branches leave
++ * through the dispatcher), and every stub call is followed by the page
++ * offset of the guest instruction that leaves (jitc_mmu.S stores it in
++ * gJitcExitOfs). So a block retires (exit - entry) / 4 + 1 instructions,
++ * the leaving one included -- as the generic loop counts an instruction
++ * that branches or takes an exception. The page-end exit is tagged with
++ * offset 0xffc: the whole rest of the page ran.
++ *
++ * In timebase=icount the same count advances ptb and pdec, as the
++ * generic loop does per instruction; DEC fires at the end of the block
++ * in which it passes zero (up to one block late).
++ */
++
++static uint32 ppc_jitc_retire_block()
++{
++	if (!gJitcInBlock) return 0;
++	gJitcInBlock = false;
++	uint32 x = gJitcExitOfs;
++	if (x > 0xffc || x < gJitcEntryOfs || (x & 3)) {
++		ppc_fatal("[JITC] bad exit site %08x for block entry %03x (pc %08x)\n",
++			x, gJitcEntryOfs, gCPU->current_code_base + gJitcEntryOfs);
++	}
++	uint32 n = ((x - gJitcEntryOfs) >> 2) + 1;
++	uint64 before = gCpuOps;
++	gCpuOps += n;
++	/* the generic loop's progress line every 2^20 instructions */
++	if ((before ^ gCpuOps) >> 20) cpu_platform_poll((uint32)(gCpuOps & ~0xfffffULL));
++	if (!gTimebaseHost) {
++		PPC_CPU_State &c = *gCPU;
++		c.ptb += n;
++		if (c.pdec < n) {
++			/* passed 0 inside the block: reload as the generic loop does */
++			c.pdec = 0xffffffffULL * TB_TO_PTB_FACTOR - (n - 1 - c.pdec);
++			ppc_cpu_atomic_raise_dec_exception(c);
++		} else {
++			c.pdec -= n;
++		}
++	}
++	return n;
++}
++
++/* host-call exit (0x00333304) from inside a block at pc: count the
++ * instructions before it (the generic loop does not count the exit op) */
++void ppc_jitc_retire_partial(uint32 pc)
++{
++	if (!gJitcInBlock) return;
++	gJitcInBlock = false;
++	gCpuOps += ((pc & 0xfff) - gJitcEntryOfs) >> 2;
++}
++
+ extern "C" NativeAddress ppc_new_pc_c(uint32 ea)
+ {
+ 	PPC_CPU_State &c = *gCPU;
+ 	ea &= ~3u;
+-	/* jit/0115: check the block that just ended, before any interrupt */
+-	jitcLockstepBlockEnd(ea);
++	/* jit/0115/0116: count, then check the block that just ended,
++	 * before any interrupt */
++	uint32 retired = ppc_jitc_retire_block();
++	jitcLockstepBlockEnd(ea, retired);
+ 	ppc_cpu_poll_timer();
+ 	if (c.exception_pending) {
+ 		if (c.stop_exception) {
+@@ -337,6 +398,8 @@ extern "C" NativeAddress ppc_new_pc_c(uint32 ea)
+ 			}
+ 			c.current_code_base = ea & 0xfffff000;
+ 			NativeAddress code = jitcNewPC(*c.jitc, pa);
++			gJitcEntryOfs = ea & 0xfff;
++			gJitcInBlock = true;
+ 			jitcLockstepBlockBegin(code);
+ 			return code;
+ 		}
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.h b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+index 2f4dddf..55b700f 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+@@ -255,6 +255,7 @@ void   ppc_tb_write_hi(uint32 v);
+ uint32 ppc_dec_read();
+ void   ppc_dec_write(uint32 v);
+ extern "C" void ppc_cpu_poll_timer();
++void ppc_jitc_retire_partial(uint32 pc);	/* jit/0116 */
+ 
+ /* 750 implementation SPRs in hid[] and reset values, as in the generic core */
+ #define SPR750_HID0	0	/* spr 1008 */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 01bc38a..cf2993f 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -315,6 +315,7 @@ static int ppc_opc_special(PPC_CPU_State &aCPU)
+     }
+     if (aCPU.current_opc == 0x00333304) {
+         // exit: r3 = exit code (MacG3: the platform reports MIPS)
++        ppc_jitc_retire_partial(aCPU.pc);
+         cpu_platform_exit(aCPU.gpr[3]);
+     }
+     ppc_opc_invalid(aCPU);
