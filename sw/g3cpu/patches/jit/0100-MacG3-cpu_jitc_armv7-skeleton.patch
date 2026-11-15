@@ -79,10 +79,10 @@ Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
  create mode 100644 src/cpu/cpu_jitc_armv7/ppc_vec.h
 
 diff --git a/configure.ac b/configure.ac
-index aef5387..b93ca0b 100644
+index 660e9d5..a271991 100644
 --- a/configure.ac
 +++ b/configure.ac
-@@ -173,6 +173,9 @@ jitc_x86*)
+@@ -189,6 +189,9 @@ jitc_x86*)
  jitc_aarch64*)
  	CPU_DIR="cpu_jitc_aarch64"
  ;;
@@ -92,7 +92,7 @@ index aef5387..b93ca0b 100644
  generic*)
  	CPU_DIR="cpu_generic"
  ;;
-@@ -226,6 +229,7 @@ AM_CONDITIONAL(USE_CPU_GENERIC, test x$CPU_DIR = xcpu_generic)
+@@ -242,6 +245,7 @@ AM_CONDITIONAL(USE_CPU_GENERIC, test x$CPU_DIR = xcpu_generic)
  AM_CONDITIONAL(USE_CPU_JITC_X86, test x$CPU_DIR = xcpu_jitc_x86)
  AM_CONDITIONAL(USE_CPU_JITC_X86_64, test x$CPU_DIR = xcpu_jitc_x86_64)
  AM_CONDITIONAL(USE_CPU_JITC_AARCH64, test x$CPU_DIR = xcpu_jitc_aarch64)
@@ -100,14 +100,14 @@ index aef5387..b93ca0b 100644
  
  dnl Checks for programs.
  AC_PROG_RANLIB
-@@ -570,6 +574,7 @@ src/cpu/cpu_generic/Makefile
+@@ -590,6 +594,7 @@ src/cpu/cpu_generic/Makefile
  src/cpu/cpu_jitc_x86/Makefile
  src/cpu/cpu_jitc_x86_64/Makefile
  src/cpu/cpu_jitc_aarch64/Makefile
 +src/cpu/cpu_jitc_armv7/Makefile
  src/debug/Makefile
  src/io/Makefile
- src/io/3c90x/Makefile
+ src/io/bus/Makefile
 diff --git a/src/cpu/Makefile.am b/src/cpu/Makefile.am
 index ed9fe82..bccbfcf 100644
 --- a/src/cpu/Makefile.am

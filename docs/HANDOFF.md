@@ -64,15 +64,21 @@ Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0020` (v
 | 5a Rage Pro model | model + 15/15 unit checks; integration missing; **not merged** | Branch `claude/affectionate-williamson-4a8c09`: `sim/ragepro/` (PCI config `0x1002:0x4749` rev `0x5C`, register file, PLL, DAC, CRTC, FIFO/GUI_STAT, 2D engine, framebuffer dump) |
 | 3, 4, 5 RTL, 6–8; JIT J2–J5 | not started | |
 
-Git: `main` holds everything except the Rage Pro model (`claude/affectionate-williamson-4a8c09`, unmerged).
-Merged and safe to delete: `claude/work-review-status-report-aa3881`, `claude/nervous-swirles-865adc`,
-`claude/merge-phase1b-869587`, `claude/eloquent-hugle-f01a90` (JIT compile), `claude/sleepy-hugle-ce5d83` and
-`claude/sad-curie-c83453` (Phase 2), plus the older ones listed in the status review §3.5. The repo has a
-local branch named `origin`: write `refs/remotes/origin/main` in git commands.
+Git: `main` holds everything except the Rage Pro model (`claude/affectionate-williamson-4a8c09`, unmerged, keep).
+Housekeeping 2026-11-15 deleted the merged local branches and their (clean) worktrees: `determined-nash`,
+`eloquent-hugle`, `jit-lockstep`, `merge-phase1b`, `nervous-swirles`, `phase1b-baremetal`, `sad-curie`,
+`sleepy-hugle`, `work-review-status-report` (the last was a rebased copy of 78e8c73, content identical).
+Still present locally, each with a worktree holding only an uncommitted `.agents/progress.md` (copies kept in
+the side-session notes folder `worktree-leftovers/`), all merged: `adoring-galileo`, `confident-tereshkova`,
+`goofy-archimedes`, `goofy-blackwell`, `gracious-brattain`, `inspiring-bhabha`, `laughing-stonebraker`,
+`musing-roentgen`. `claude/practical-lehmann-428f5f` (279dbd0) is an identical copy of `jit/0103` on main
+(`git cherry` shows `-`), superseded by `jit/0115–0117`; delete on the user's OK. Remote `claude/*` branches are
+deleted from the user's terminal (`git push origin --delete …`). Write `refs/remotes/origin/main` in git
+commands (a local branch named `origin` existed earlier).
 
 ### Things to know about the JIT patches
 
-- `jit/0100–0109` apply on top of `phase1b/0012–0017` (checked 2026-11-14; GNU patch reports offsets in phase0/0004, jit/0106, jit/0107 and fuzz 1 in jit/0100 — macOS BSD patch reports none; refresh those patches), and the full
+- `jit/0100–0109` apply on top of `phase1b/0012–0017` (refreshed 2026-11-15: phase0/0004, jit/0100, 0106, 0107, 0114 regenerated, offsets/context only; the whole series phase0 → jit now applies with GNU patch with zero offset/fuzz and yields the identical tree), and the full
   series still builds and passes 11/11 with `--enable-cpu=generic`.
 - `jit/0110` (2026-11-14) ported `cpu_jitc_armv7/` to the 1b `cpu_platform.h` hooks (`CpuConfig`, `cpu_log`,
   `cpu_lock`, `cpu_platform_*`, timebase via `bus_platform_gt_*`, bus via `bus_read/bus_write`) and added three JIT
@@ -177,8 +183,8 @@ The user wants **each phase run as its own session**, each in its own worktree c
 
 ### 6.0 Housekeeping
 
-- Delete the merged branches listed in §3 "Git" (check each with `git branch --contains`, TEST_PLAN H-1).
-- Refresh the patches GNU patch applies with offsets/fuzz (phase0/0004, jit/0100, 0106, 0107).
+Done 2026-11-15 (branch `claude/housekeeping-5d1a`): merged branches/worktrees deleted (rest in §3 "Git"
+awaits the user), patches refreshed (zero offset/fuzz), `.gitignore` covers `sw/ROM/` and `.codegraph/`.
 
 ### 6.1 Track C — J1 exit
 

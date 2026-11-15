@@ -49,7 +49,7 @@
  
  /*
   *  slw rA, rS, rB  (shift left word)
-@@ -565,10 +575,31 @@
+@@ -616,10 +626,31 @@
  }
  
  /* mulli rD, rA, SIMM */
@@ -83,7 +83,7 @@
  
  
  /* rlwimix rA, rS, SH, MB, ME — Rotate Left Word Immediate then Mask Insert */
-@@ -768,7 +799,18 @@
+@@ -865,7 +896,18 @@
  /* mulhwx rD, rA, rB — Multiply High Word (signed)
   * rD = (sint64(rA) * sint64(rB)) >> 32
   */
@@ -103,7 +103,7 @@
  
  /* srawx rA, rS, rB — Shift Right Algebraic Word (sets XER[CA])
   * SH = rB & 63. rA = ASR(rS, SH). CA = (rS < 0) && (shifted-out bits != 0).
-@@ -780,12 +822,34 @@
+@@ -895,12 +937,34 @@
  /* divwux rD, rA, rB — Divide Word Unsigned
   * AArch64 UDIV returns 0 on division by zero (no trap), matching PPC behavior.
   */

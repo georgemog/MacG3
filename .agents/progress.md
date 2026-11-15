@@ -267,3 +267,25 @@ J1 still open: BE8 bare-metal JIT (J1-S2); JIT 2.91 MIPS < interpreter until J2.
 ## 2026-11-15 — lock-step branch on main
 
 User approved: fast-forwarded `main` to 13d0488 (`claude/jit-lockstep-05f4d4`) and pushed (a5841d2..13d0488).
+
+## 2026-11-15 — Housekeeping (HANDOFF §6.0), branch `claude/housekeeping-5d1a`
+
+- Deleted local branches + clean worktrees, each checked `git merge-base --is-ancestor <br> main` (H-1):
+  determined-nash, eloquent-hugle, jit-lockstep, merge-phase1b, nervous-swirles, phase1b-baremetal (worktree
+  had the pearpc submodule initialised, pristine 2e27a1f; removed with --force), sad-curie, sleepy-hugle.
+  work-review-status-report-aa3881 (3e7a9aa) was not an ancestor but a rebased copy of 78e8c73 (new file
+  identical, every progress line on main) — deleted.
+- Left for the user: 8 merged branches whose worktrees hold only an uncommitted `.agents/progress.md`
+  (old session logs not on main; copies in the side-session notes folder `worktree-leftovers/`):
+  adoring-galileo, confident-tereshkova, goofy-archimedes, goofy-blackwell, gracious-brattain,
+  inspiring-bhabha (+ untracked jit/0102, identical to main's), laughing-stonebraker, musing-roentgen.
+  practical-lehmann-428f5f (279dbd0): unmerged but patch-identical to jit/0103 on main (`git cherry` `-`),
+  superseded by 0115–0117; awaiting OK. affectionate-williamson (Rage Pro) kept; its worktree has build outputs.
+- Patch refresh: GNU patch 2.7.6 on the build box flagged phase0/0004, jit/0100 (fuzz 1 in configure.ac
+  AC_CONFIG_FILES context), 0106, 0107, and also jit/0114 (offset 5). Regenerated from the applied tree
+  (preamble/trailer/file order/header style kept; 0107 needs `--diff-algorithm=histogram` to keep its hunk
+  layout). Ordered +/- lines identical; whole series now applies with zero offset/fuzz; final tree hash equal
+  to the old series' (631fb7f). Note: macOS has only BSD patch, which hides offsets — check on the box.
+- `.gitignore`: `sw/ROM/`, `.codegraph/`.
+- Build box `check_series.sh last` on the refreshed series (`~/Development/MacG3-hk`): native generic 11/11,
+  armhf generic + jitc_armv7 link, 151 `cpu_jitc_armv7` warnings (unchanged). Not pushed, not merged.

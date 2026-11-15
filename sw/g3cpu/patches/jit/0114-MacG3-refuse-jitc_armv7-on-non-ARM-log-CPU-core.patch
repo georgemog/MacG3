@@ -63,10 +63,10 @@ index a271991..592f78d 100644
  AC_DEFINE_UNQUOTED(SYSTEM_ARCH_SPECIFIC_FEATURES_DIR, "system/arch/$ARCH_DIR/sysfeatures.h", [Location of system/arch/$ARCH_DIR/sysfeatures.h])
  AC_DEFINE_UNQUOTED(SYSTEM_ARCH_SPECIFIC_ENDIAN_DIR, "system/arch/$ARCH_DIR/sysendian.h", [Location of system/arch/$ARCH_DIR/sysendian.h])
 diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
-index a1663d2..198b634 100644
+index c2a9ec0..bd87faf 100644
 --- a/src/cpu/cpu_generic/ppc_cpu.cc
 +++ b/src/cpu/cpu_generic/ppc_cpu.cc
-@@ -388,6 +388,8 @@ bool ppc_cpu_init()
+@@ -393,6 +393,8 @@ bool ppc_cpu_init()
  {
      memset(&gCPU, 0, sizeof gCPU);
      if (!cpu_platform_load_config(gCpuConfig)) return false;

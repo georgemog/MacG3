@@ -12,7 +12,7 @@
 # Tested: 11/11 PASS (generic/interpreter CPU)
 --- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
 +++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
-@@ -1644,21 +1644,109 @@
+@@ -1708,21 +1708,109 @@
   *
   *  op_type: 0=AND, 1=ANDC, 2=OR, 3=ORC, 4=XOR, 5=NAND, 6=NOR, 7=EQV
   */
