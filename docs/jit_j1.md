@@ -222,7 +222,7 @@ the instruction counts are equal.
 | + W17 → r2 | 7/9 (jd_3, jd_6: lock-step clean but REGS differ from generic) |
 | + mcrxr bit 3 (found by prefix bisection: a smaller `--ops` gives a prefix of the same body) | jd 6/6 |
 | standard set, 0117 without the SH = 0 fix | 34/36: the targeted `jd_srawi`, `jd_mcrxr` failed (bug 2) |
-| **standard set, 0117** | run in progress (the two targeted ELFs pass, §6.4) |
+| **standard set, 0117** | **36/36** (30 random, 2 targeted, 4 with divw/divwu; ≈ 4.2 M instructions) |
 | `jd_srawi`, `jd_mcrxr` on the old 0113 JIT (`j1/ppc-jit`) | REGS differ (14 and 12 values): the regressions catch the bugs |
 
 ### 6.6 Lock-step results (J1-S3)
@@ -230,7 +230,7 @@ the instruction counts are equal.
 | Run | Blocks checked | Skipped | Instructions replayed | Mismatches |
 |---|---|---|---|---|
 | 11 ELFs | 4251 (all) | 0 | 11,630 | 0 |
-| standard differential set (36 ELFs) | run in progress | | | |
+| standard differential set (36 ELFs) | 298,677 (all) | 0 | 4,192,834 | 0 |
 | test_bench (full run, 0117) | run in progress (~0.1 MIPS under lock-step: ~3 h) | | | |
 
 J1-S3 asks for ≥ 10⁹ instructions clean over test_bench + the 11 ELFs: pending the full test_bench run above.
