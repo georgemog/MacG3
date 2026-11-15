@@ -242,4 +242,6 @@ Findings:
 
 Checks: `check_series.sh last` with 0115–0117: native generic 11/11, armhf generic + jitc_armv7 link, 151
 warnings (unchanged). Board (NeXT core): JIT 11/11 with counts equal to generic; lock-step 11/11 (4251 blocks,
-0 skipped, 0 mismatches); `jd_srawi`/`jd_mcrxr` pass and fail on the old 0113 JIT. Not pushed, not merged.
+0 skipped, 0 mismatches); `jd_srawi`/`jd_mcrxr` pass and fail on the old 0113 JIT; differential set 36/36.
+**J1-S3 met:** lock-step over the whole test_bench, 1,036,179,152 instructions, 380,547,075 blocks, 0 mismatches,
+0 skipped (139 min at 0.12 MIPS). Not pushed, not merged.

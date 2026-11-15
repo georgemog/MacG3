@@ -14,7 +14,7 @@ counts retired instructions and advances TB/DEC in icount mode, and `test_bench`
 the exact count 1,036,179,152 at 2.92 MIPS** (interpreter 6.9). It was never live-locked: the JIT is 2.4×
 slower than the interpreter and the 400 s kill came ~45 s before the end. Lock-step plus new J1-D
 differential ELFs found four emitter/interpreter bugs (`srawi.` CR0 twice, `mcrxr` twice), none on
-`test_bench`'s path; all fixed in `jit/0117`, with regression ELFs.
+`test_bench`'s path; all fixed in `jit/0117`, with regression ELFs. **J1-S3 met:** lock-step clean over all of test_bench (1.04 × 10⁹ instructions, 380 M blocks) + the 11 ELFs.
 
 ## 1. Build support (J1-B1 … B4)
 
@@ -231,9 +231,9 @@ the instruction counts are equal.
 |---|---|---|---|---|
 | 11 ELFs | 4251 (all) | 0 | 11,630 | 0 |
 | standard differential set (36 ELFs) | 298,677 (all) | 0 | 4,192,834 | 0 |
-| test_bench (full run, 0117) | run in progress (~0.1 MIPS under lock-step: ~3 h) | | | |
+| test_bench (full run, 0117; `BENCHMARK PASSED`, 8361 s = 0.12 MIPS) | 380,547,075 (all) | 0 | 1,036,179,152 | **0** |
 
-J1-S3 asks for ≥ 10⁹ instructions clean over test_bench + the 11 ELFs: pending the full test_bench run above.
+J1-S3 asks for ≥ 10⁹ instructions clean over test_bench + the 11 ELFs: **met** — 1,036,191,782 instructions (test_bench 1,036,179,152 + 11 ELFs 11,630 + the exit blocks), 0 mismatches, 0 skipped blocks; plus 4.19 M in the differential set.
 
 ### 6.7 Next
 
