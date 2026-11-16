@@ -68,12 +68,12 @@ Git: `main` holds everything except the Rage Pro model (`claude/affectionate-wil
 Housekeeping 2026-11-15 deleted the merged local branches and their (clean) worktrees: `determined-nash`,
 `eloquent-hugle`, `jit-lockstep`, `merge-phase1b`, `nervous-swirles`, `phase1b-baremetal`, `sad-curie`,
 `sleepy-hugle`, `work-review-status-report` (the last was a rebased copy of 78e8c73, content identical).
-Still present locally, each with a worktree holding only an uncommitted `.agents/progress.md` (copies kept in
-the side-session notes folder `worktree-leftovers/`), all merged: `adoring-galileo`, `confident-tereshkova`,
+On the user's OK (2026-11-16) also deleted, with their worktrees (only uncommitted `.agents/progress.md`; copies
+in the side-session notes folder `worktree-leftovers/`): `adoring-galileo`, `confident-tereshkova`,
 `goofy-archimedes`, `goofy-blackwell`, `gracious-brattain`, `inspiring-bhabha`, `laughing-stonebraker`,
-`musing-roentgen`. `claude/practical-lehmann-428f5f` (279dbd0) is an identical copy of `jit/0103` on main
-(`git cherry` shows `-`), superseded by `jit/0115–0117`; delete on the user's OK. Remote `claude/*` branches are
-deleted from the user's terminal (`git push origin --delete …`). Write `refs/remotes/origin/main` in git
+`musing-roentgen`, and `practical-lehmann` (279dbd0, identical copy of `jit/0103`, superseded by
+`jit/0115–0117`). Local branches left: `main`, the Rage Pro model, this housekeeping branch. Remote `claude/*`
+branches are deleted from the user's terminal (`git push origin --delete …`). Write `refs/remotes/origin/main` in git
 commands (a local branch named `origin` existed earlier).
 
 ### Things to know about the JIT patches
@@ -183,8 +183,8 @@ The user wants **each phase run as its own session**, each in its own worktree c
 
 ### 6.0 Housekeeping
 
-Done 2026-11-15 (branch `claude/housekeeping-5d1a`): merged branches/worktrees deleted (rest in §3 "Git"
-awaits the user), patches refreshed (zero offset/fuzz), `.gitignore` covers `sw/ROM/` and `.codegraph/`.
+Done 2026-11-15 (branch `claude/housekeeping-5d1a`): merged branches/worktrees deleted (all of them, §3 "Git"),
+patches refreshed (zero offset/fuzz), `.gitignore` covers `sw/ROM/` and `.codegraph/`.
 
 ### 6.1 Track C — J1 exit
 

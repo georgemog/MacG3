@@ -289,3 +289,6 @@ User approved: fast-forwarded `main` to 13d0488 (`claude/jit-lockstep-05f4d4`) a
 - `.gitignore`: `sw/ROM/`, `.codegraph/`.
 - Build box `check_series.sh last` on the refreshed series (`~/Development/MacG3-hk`): native generic 11/11,
   armhf generic + jitc_armv7 link, 151 `cpu_jitc_armv7` warnings (unchanged). Not pushed, not merged.
+- 2026-11-16, user OK: deleted the eight leftover worktrees + branches (adoring-galileo, confident-tereshkova,
+  goofy-archimedes, goofy-blackwell, gracious-brattain, inspiring-bhabha, laughing-stonebraker, musing-roentgen)
+  and practical-lehmann-428f5f. Their progress.md copies are in the notes folder `worktree-leftovers/`.
