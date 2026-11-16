@@ -48,8 +48,28 @@
  *     OUT_PB0, SET_POWER_UPTIME, MONO_STABLE_RESET -> ack; others ->
  *     error packet [2, 2, type, cmd]. RESTART_SYSTEM / POWER_DOWN:
  *     no response (sim keeps running).
- *   - ADB: no devices in Phase 2; every command -> [0, 0x82 (timeout),
- *     cmd]. No autopoll or one-second packets.
+ *   - ADB: keyboard (address 2, handler 2 = extended keyboard) and
+ *     one-button mouse (address 3, handler 1, 100 cpi standard
+ *     protocol). Response [0, 0x80, cmd, data...], no answer to a Talk
+ *     -> [0, 0x82, cmd]. SendReset resets both, Flush is accepted.
+ *     Keyboard: Talk R0 = two key events (bit 7 = released; 0xFF when
+ *     only one is queued; right Shift/Option/Control reported as the
+ *     left ones), 16-event queue, SRQ set by the first queued event and
+ *     cleared when the queue empties (R3 reads 0x4x 02 after reset as in
+ *     DingusPPC); Talk/Listen R2 = modifier state and
+ *     LEDs; R3 = address/handler (Listen R3 handler 1/2 switch it, 0 =
+ *     new address + SRQ enable, 0xFE = new address). Mouse: Talk R0 =
+ *     [~button | dY, 1 | dX], 7-bit two's complement, clamped (the rest
+ *     carries over); only when moved or the button changed. Talk R3
+ *     random address bits as the real devices (collision detection).
+ *     Autopoll (START_STOP_AUTOPOLL): every poll_rate ms, when idle, the
+ *     mouse then the keyboard is polled; data -> unsolicited packet
+ *     [0, 0xC0, Talk R0 cmd, data] with TREQ + SR interrupt (preempts
+ *     one-second packets). Behaviour from DingusPPC's AdbBus/AdbKeyboard/
+ *     AdbMouse/ViaCuda (reference only, nothing copied).
+ *     Input: adb_kbd_code/stb (bit 7 = key up, ADB key codes),
+ *     adb_mouse_dx/dy (signed, +dy = down) + adb_mouse_btn on
+ *     adb_mouse_stb; fed by the HPS on the board, by sim_top in the sim.
  *   - PRAM: 256 bytes, Cuda memory 0x100-0x1FF. RTC: seconds since
  *     1904, advanced by the VIA clock (783360 ticks per second).
  *   - I2C (Cuda-attached on Gossamer): SPD EEPROMs of the RAM DIMMs at
@@ -85,7 +105,15 @@ module cuda_via #(
     input  wire [8:0]  bd_addr,
     input  wire        bd_we,
     input  wire [7:0]  bd_wdata,
-    output wire [7:0]  bd_rdata
+    output wire [7:0]  bd_rdata,
+
+    /* ADB input events */
+    input  wire [7:0]  adb_kbd_code,     /* bit 7 = released, 6:0 ADB key code */
+    input  wire        adb_kbd_stb,
+    input  wire [7:0]  adb_mouse_dx,     /* signed counts, + = right */
+    input  wire [7:0]  adb_mouse_dy,     /* signed counts, + = down */
+    input  wire        adb_mouse_btn,    /* 1 = pressed */
+    input  wire        adb_mouse_stb
 );
 
 /* ------------------------------------------------------------------ */
@@ -148,6 +176,21 @@ reg [7:0]  poll_rate, one_sec_mode;
 reg        sec_tick;                  /* RTC second elapsed, one-second packet due */
 reg        sec_full;                  /* next one-second packet carries the time */
 reg [15:0] dev_bitmap;
+
+/* ADB devices */
+reg [7:0]  kq [0:15];                 /* keyboard event queue */
+reg [3:0]  kq_wr, kq_rd;
+reg [4:0]  kq_n;
+reg [3:0]  kbd_addr, ms_addr;
+reg [7:0]  kbd_handler, ms_handler;
+reg        kbd_srq, ms_srq;
+reg [2:0]  kbd_led;
+reg [15:0] kbd_mods;                  /* R2 bits of held modifier keys */
+reg signed [15:0] ms_dx, ms_dy;
+reg        ms_btn, ms_changed;
+reg [15:0] poll_timer;                /* VIA clocks to the next autopoll */
+reg        poll_due;
+reg        adb_ans;
 
 /* I2C */
 reg [6:0]  i2c_dev;                   /* current device (7-bit) */
@@ -306,6 +349,133 @@ task i2c_write_bytes(input [5:0] first);
     end
 endtask
 
+/* ------------------------------------------------------------------ */
+/* ADB devices                                                          */
+/* ------------------------------------------------------------------ */
+function [15:0] kmod(input [6:0] k);          /* Talk R2 bit of a modifier key */
+    case (k)
+        7'h33:        kmod = 16'h4000;        /* Delete */
+        7'h39:        kmod = 16'h2000;        /* Caps Lock */
+        7'h7F:        kmod = 16'h1000;        /* Power */
+        7'h36, 7'h7D: kmod = 16'h0800;        /* Control */
+        7'h38, 7'h7B: kmod = 16'h0400;        /* Shift */
+        7'h3A, 7'h7C: kmod = 16'h0200;        /* Option */
+        7'h37:        kmod = 16'h0100;        /* Command */
+        7'h47:        kmod = 16'h0080;        /* keypad Clear */
+        7'h6B:        kmod = 16'h0040;        /* F14 / Scroll Lock */
+        default:      kmod = 16'h0000;
+    endcase
+endfunction
+
+function [7:0] kcode(input [7:0] e);           /* right modifiers as left ones */
+    case (e[6:0])
+        7'h7B:   kcode = {e[7], 7'h38};
+        7'h7C:   kcode = {e[7], 7'h3A};
+        7'h7D:   kcode = {e[7], 7'h36};
+        default: kcode = e;
+    endcase
+endfunction
+
+function signed [15:0] clamp7(input signed [15:0] v);
+    clamp7 = (v < -16'sd64) ? -16'sd64 : (v > 16'sd63) ? 16'sd63 : v;
+endfunction
+
+task kbd_reset;
+    begin
+        kbd_addr = 4'd2; kbd_handler = 8'd2; kbd_srq = 1'b0; kbd_led = 3'd7;
+        kq_wr = 4'd0; kq_rd = 4'd0; kq_n = 5'd0; kbd_mods = 16'h0;
+    end
+endtask
+
+task ms_reset;
+    begin
+        ms_addr = 4'd3; ms_handler = 8'd1; ms_srq = 1'b1;
+        ms_dx = 16'sd0; ms_dy = 16'sd0; ms_btn = 1'b0; ms_changed = 1'b0;
+    end
+endtask
+
+/* Talk to the keyboard (dev 0) or mouse (dev 1): appends the data, adb_ans = answered */
+task adb_talk(input dev, input [1:0] r);
+    reg signed [15:0] cx, cy;
+    reg [15:0] r2;
+    begin
+        adb_ans = 1'b0;
+        if (r == 2'd3) begin
+            adb_ans = 1'b1;
+            append({1'b0, 1'b1, dev ? ms_srq : kbd_srq, 1'b0, rtc_div[3:0]});
+            append(dev ? ms_handler : kbd_handler);
+        end else if (dev) begin
+            if (r == 2'd0 && (ms_dx != 16'sd0 || ms_dy != 16'sd0 || ms_changed)) begin
+                adb_ans = 1'b1;
+                cx = clamp7(ms_dx);
+                cy = clamp7(ms_dy);
+                append({~ms_btn, cy[6:0]});
+                append({1'b1, cx[6:0]});
+                ms_dx = ms_dx - cx;
+                ms_dy = ms_dy - cy;
+                ms_changed = 1'b0;
+            end
+        end else begin
+            if (r == 2'd0 && kq_n != 5'd0) begin
+                adb_ans = 1'b1;
+                append(kcode(kq[kq_rd]));
+                kq_rd = kq_rd + 4'd1;
+                kq_n  = kq_n - 5'd1;
+                if (kq_n != 5'd0) begin
+                    append(kcode(kq[kq_rd]));
+                    kq_rd = kq_rd + 4'd1;
+                    kq_n  = kq_n - 5'd1;
+                end else
+                    append(8'hFF);
+                if (kq_n == 5'd0) kbd_srq = 1'b0;
+            end else if (r == 2'd2) begin
+                adb_ans = 1'b1;
+                r2 = (16'hFFF8 | {13'h0, kbd_led}) & ~kbd_mods;
+                append(r2[15:8]);
+                append(r2[7:0]);
+            end
+        end
+    end
+endtask
+
+/* Listen R3 (new address / handler), data in in_buf[2..3] */
+task adb_listen3(input dev);
+    begin
+        case (in_buf[3])
+            8'h00: if (dev) begin ms_addr = in_buf[2][3:0]; ms_srq = in_buf[2][5]; end
+                   else begin kbd_addr = in_buf[2][3:0]; kbd_srq = in_buf[2][5]; end
+            8'hFE: if (dev) ms_addr = in_buf[2][3:0]; else kbd_addr = in_buf[2][3:0];
+            8'h01, 8'h02: if (dev) ms_handler = in_buf[3]; else kbd_handler = in_buf[3];
+            default: ;                    /* keyboard 3, mouse 4 (extended): not supported */
+        endcase
+    end
+endtask
+
+task adb_command;
+    reg [7:0] c;
+    reg [3:0] a;
+    begin
+        c = in_buf[1];
+        a = c[7:4];
+        resp_header(PKT_ADB, 8'h80);
+        if (c[3:0] == 4'h0) begin             /* SendReset */
+            kbd_reset;
+            ms_reset;
+        end else if (c[3:2] == 2'b10) begin   /* Listen */
+            if (in_count >= 6'd4) begin
+                if (a == ms_addr && c[1:0] == 2'd3) adb_listen3(1'b1);
+                else if (a == kbd_addr && c[1:0] == 2'd3) adb_listen3(1'b0);
+                else if (a == kbd_addr && c[1:0] == 2'd2) kbd_led = in_buf[3][2:0];
+            end
+        end else if (c[3:2] == 2'b11) begin   /* Talk */
+            if (a == ms_addr) adb_talk(1'b1, c[1:0]);
+            else if (a == kbd_addr) adb_talk(1'b0, c[1:0]);
+            else adb_ans = 1'b0;
+            if (!adb_ans) out_buf[1] = 8'h82;
+        end                                   /* Flush, others: ok */
+    end
+endtask
+
 task process_packet;
     integer k;
     reg [15:0] a16;
@@ -315,8 +485,7 @@ task process_packet;
             out_buf[1] = 8'd0; /* keep lint quiet about partial init */
             resp_error(8'd3);
         end else if (in_buf[0] == PKT_ADB) begin
-            /* no ADB devices: timeout status */
-            resp_header(PKT_ADB, 8'h82);
+            adb_command;
         end else if (in_buf[0] == PKT_PSEUDO) begin
             case (in_buf[1])
                 8'h00: begin autopoll = 1'b0; one_sec_mode = 8'd0; resp_header(PKT_PSEUDO, 8'd0); end
@@ -468,6 +637,10 @@ always @(posedge clk or negedge rst_n) begin
         autopoll = 1'b0; file_server = 1'b0; power_msgs = 1'b0;
         poll_rate = 8'd11; one_sec_mode = 8'd0; dev_bitmap = 16'h0000;
         sec_tick = 1'b0; sec_full = 1'b1;
+        kbd_reset;
+        ms_reset;
+        for (i = 0; i < 16; i = i + 1) kq[i] = 8'h00;
+        poll_timer = 16'd0; poll_due = 1'b0; adb_ans = 1'b0;
         i2c_dev = 7'h00; i2c_pos = 8'd0;
         for (i = 0; i < 8; i = i + 1) begin athens[i] = 8'h00; tda[i] = 8'h00; end
         athens[1] = 8'd2; athens[2] = 8'd2; athens[6] = 8'h62;
@@ -506,6 +679,13 @@ always @(posedge clk or negedge rst_n) begin
             end else
                 rtc_div = rtc_div + 20'd1;
 
+            /* autopoll interval (poll_rate ms of 783 VIA clocks) */
+            if (poll_timer == 16'd0) begin
+                poll_timer = {8'h0, (poll_rate == 8'd0) ? 8'd1 : poll_rate} * 16'd783;
+                poll_due   = 1'b1;
+            end else
+                poll_timer = poll_timer - 16'd1;
+
             /* Cuda timers */
             if (sr_timer != 8'd0) begin
                 if (sr_timer == 8'd1) ifr[2] <= 1'b1;
@@ -530,12 +710,62 @@ always @(posedge clk or negedge rst_n) begin
                 pram[bd_addr[7:0]] = bd_wdata;
         end
 
+        /* ---------------- ADB input events ---------------- */
+        if (adb_kbd_stb) begin
+            if (kq_n != 5'd16) begin
+                if (kq_n == 5'd0) kbd_srq = 1'b1;   /* service request with the first event */
+                kq[kq_wr] = adb_kbd_code;
+                kq_wr = kq_wr + 4'd1;
+                kq_n  = kq_n + 5'd1;
+            end
+            if (adb_kbd_code[7]) kbd_mods = kbd_mods & ~kmod(adb_kbd_code[6:0]);
+            else                 kbd_mods = kbd_mods |  kmod(adb_kbd_code[6:0]);
+        end
+        if (adb_mouse_stb) begin
+            ms_dx = ms_dx + {{8{adb_mouse_dx[7]}}, adb_mouse_dx};
+            ms_dy = ms_dy + {{8{adb_mouse_dy[7]}}, adb_mouse_dy};
+            if (adb_mouse_btn != ms_btn) ms_changed = 1'b1;
+            ms_btn = adb_mouse_btn;
+        end
+
         /* ---------------- packet processing ---------------- */
         if (process_pending) begin
             process_pending = 1'b0;
             process_packet;
             in_count = 6'd0;
             if (out_count != 5'd0) treq_timer <= D_TREQ;
+        end
+
+        /* ---------------- ADB autopoll (unsolicited) ----------------
+         * When idle like the one-second packets, and before them: mouse,
+         * then keyboard; a device with data answers Talk R0 in a
+         * [0, 0xC0, cmd, data] packet. */
+        if (poll_due && cuda_live && old_tip && treq_n && treq_timer == 8'd0 &&
+            sr_timer == 8'd0 && out_count == 5'd0 && in_count == 6'd0 && !process_pending) begin
+            poll_due = 1'b0;
+            if (autopoll) begin
+                out_buf[0] = PKT_ADB;
+                out_buf[1] = 8'hC0;
+                out_count  = 5'd3;
+                out_pos    = 5'd0;
+                open_ended = 1'b0;
+                tail       = TAIL_ZERO;
+                adb_ans    = 1'b0;
+                if (ms_srq) begin
+                    out_buf[2] = {ms_addr, 4'hC};
+                    adb_talk(1'b1, 2'd0);
+                end
+                if (!adb_ans && kbd_srq) begin
+                    out_count  = 5'd3;
+                    out_buf[2] = {kbd_addr, 4'hC};
+                    adb_talk(1'b0, 2'd0);
+                end
+                if (adb_ans) begin
+                    treq_n   <= 1'b0;
+                    sr_timer <= D_ASYNC_SR;
+                end else
+                    out_count = 5'd0;
+            end
         end
 
         /* ---------------- one-second packets (unsolicited) ----------------

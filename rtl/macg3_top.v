@@ -64,6 +64,14 @@ module macg3_top (
     input  wire [7:0]  bd_wdata,
     output wire [7:0]  bd_rdata,
 
+    /* ADB input events (Cuda keyboard/mouse; see cuda_via.v: code bit 7 = key up, +dy = down) */
+    input  wire [7:0]  adb_kbd_code,
+    input  wire        adb_kbd_stb,
+    input  wire [7:0]  adb_mouse_dx,
+    input  wire [7:0]  adb_mouse_dy,
+    input  wire        adb_mouse_btn,
+    input  wire        adb_mouse_stb,
+
     /* DBDMA memory master: word accesses to guest RAM/ROM (PPC
        significance, dma_be[3] = byte at dma_addr+0). dma_req is held until
        a one-clock dma_ack; reads return data with the ack. Served by
@@ -177,6 +185,12 @@ heathrow_top u_heathrow (
     .bd_we        (bd_we),
     .bd_wdata     (bd_wdata),
     .bd_rdata     (bd_rdata),
+    .adb_kbd_code (adb_kbd_code),
+    .adb_kbd_stb  (adb_kbd_stb),
+    .adb_mouse_dx (adb_mouse_dx),
+    .adb_mouse_dy (adb_mouse_dy),
+    .adb_mouse_btn(adb_mouse_btn),
+    .adb_mouse_stb(adb_mouse_stb),
     .dma_addr     (dma_addr),
     .dma_req      (dma_req),
     .dma_we       (dma_we),

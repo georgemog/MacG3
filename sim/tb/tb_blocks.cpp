@@ -14,7 +14,8 @@
  * status, TDA7433 on I2C, DBDMA engine (register model, OUTPUT to the
  * AWACS at the sample rate with descriptor write-back and the PIC DMA
  * interrupt, NOP branch, STORE/LOAD_QUAD, wait, invalid command -> DEAD,
- * input channel without a device).
+ * input channel without a device), ADB keyboard + mouse (Talk/Listen
+ * R0/R2/R3, address and handler changes, SendReset, clamping, autopoll).
  */
 #include "sim_top.h"
 #include <cstdio>
@@ -423,6 +424,54 @@ int main()
           "unknown pseudo -> error %s", hex(r).c_str());
     CHECK(cuda_send_recv({0x00, 0x2C}, r) && r.size() == 3 && r[0] == 0 && r[1] == 0x82,
           "ADB talk -> timeout %s", hex(r).c_str());
+    /* ---- ADB keyboard (2) and mouse (3) behind Cuda ---- */
+    {
+        auto adb = [&](std::vector<uint8_t> p) { return cuda_send_recv(p, r) && r.size() >= 3; };
+        auto is = [&](std::vector<uint8_t> v) { return r == v; };
+        CHECK(adb({0x00, 0x2F}) && r.size() == 5 && r[1] == 0x80 && (r[3] & 0x70) == 0x40 && r[4] == 2,
+              "kbd Talk R3 -> %s", hex(r).c_str());
+        CHECK(adb({0x00, 0x3F}) && r.size() == 5 && r[1] == 0x80 && r[4] == 1, "mouse Talk R3 -> %s", hex(r).c_str());
+        CHECK(adb({0x00, 0x4C}) && is({0x00, 0x82, 0x4C}), "Talk R0 addr 4 -> timeout %s", hex(r).c_str());
+        sim_top_adb_key(0x00);                              /* 'a' down */
+        CHECK(adb({0x00, 0x2C}) && is({0x00, 0x80, 0x2C, 0x00, 0xFF}), "kbd Talk R0 one key -> %s", hex(r).c_str());
+        sim_top_adb_key(0x01); sim_top_adb_key(0x81);
+        CHECK(adb({0x00, 0x2C}) && is({0x00, 0x80, 0x2C, 0x01, 0x81}), "kbd Talk R0 two keys -> %s", hex(r).c_str());
+        sim_top_adb_key(0x7B);                              /* right shift -> shift, R2 bit 10 */
+        CHECK(adb({0x00, 0x2E}) && is({0x00, 0x80, 0x2E, 0xFB, 0xFF}), "kbd Talk R2 shift held -> %s", hex(r).c_str());
+        CHECK(adb({0x00, 0x2C}) && is({0x00, 0x80, 0x2C, 0x38, 0xFF}), "right shift reported as 38 -> %s", hex(r).c_str());
+        sim_top_adb_key(0xFB);
+        CHECK(adb({0x00, 0x2C}) && is({0x00, 0x80, 0x2C, 0xB8, 0xFF}), "shift up -> %s", hex(r).c_str());
+        CHECK(adb({0x00, 0x2A, 0x00, 0x05}) && adb({0x00, 0x2E}) && is({0x00, 0x80, 0x2E, 0xFF, 0xFD}),
+              "kbd Listen R2 LEDs -> %s", hex(r).c_str());
+        CHECK(adb({0x00, 0x2B, 0x62, 0x01}) && adb({0x00, 0x2F}) && r.size() == 5 && r[4] == 1,
+              "kbd Listen R3 handler 1 -> %s", hex(r).c_str());
+        adb({0x00, 0x2B, 0x62, 0x02});
+        CHECK(adb({0x00, 0x3B, 0x2A, 0x00}) && adb({0x00, 0xAF}) && r.size() == 5 && r[1] == 0x80,
+              "mouse moved to address 10 -> %s", hex(r).c_str());
+        CHECK(adb({0x00, 0x3F}) && r[1] == 0x82, "nothing left at address 3");
+        CHECK(adb({0x00, 0x00}) && adb({0x00, 0x3F}) && r[1] == 0x80, "SendReset: mouse back at 3");
+        CHECK(adb({0x00, 0x3C}) && is({0x00, 0x82, 0x3C}), "mouse Talk R0 without motion -> timeout");
+        sim_top_adb_mouse(5, -3, 0);
+        CHECK(adb({0x00, 0x3C}) && is({0x00, 0x80, 0x3C, 0xFD, 0x85}), "mouse dX 5 dY -3 -> %s", hex(r).c_str());
+        sim_top_adb_mouse(100, 0, 1);
+        CHECK(adb({0x00, 0x3C}) && is({0x00, 0x80, 0x3C, 0x00, 0xBF}), "mouse clamp 63 + button -> %s", hex(r).c_str());
+        CHECK(adb({0x00, 0x3C}) && is({0x00, 0x80, 0x3C, 0x00, 0xA5}), "mouse remainder 37 -> %s", hex(r).c_str());
+        sim_top_adb_mouse(0, 0, 0);
+        CHECK(adb({0x00, 0x3C}) && is({0x00, 0x80, 0x3C, 0x80, 0x80}), "button release reported -> %s", hex(r).c_str());
+
+        /* autopoll: key, then mouse motion, arrive as [0, C0, Talk R0, data] */
+        CHECK(cuda_send_recv({0x01, 0x01, 0x01}, r) && r.size() >= 3 && r[1] == 0, "START_AUTOPOLL");
+        auto wait_treq = [&]() { for (int k = 0; k < 200; ++k) { if (!(rd(VREG(vB), 1) & TREQ)) return true; clocks(10000); } return false; };
+        CHECK(wait_treq() == false, "autopoll: nothing to report");
+        sim_top_adb_key(0x02);
+        CHECK(wait_treq() && cuda_read_async(r) && is({0x00, 0xC0, 0x2C, 0x02, 0xFF}), "autopoll key -> %s", hex(r).c_str());
+        sim_top_adb_mouse(1, 1, 0);
+        CHECK(wait_treq() && cuda_read_async(r) && is({0x00, 0xC0, 0x3C, 0x81, 0x81}), "autopoll mouse -> %s", hex(r).c_str());
+        CHECK(cuda_send_recv({0x01, 0x01, 0x00}, r) && r.size() >= 3, "STOP_AUTOPOLL");
+        sim_top_adb_key(0x82);
+        CHECK(wait_treq() == false, "no autopoll packet when stopped");
+        CHECK(adb({0x00, 0x2C}) && is({0x00, 0x80, 0x2C, 0x82, 0xFF}), "queued key still there for Talk");
+    }
     /* SPD byte 2..5 of DIMM 1 (I2C 0x57 -> 0xAE/0xAF) */
     CHECK(cuda_read_n({0x01, 0x25, 0xAE, 0x02, 0xAF}, 4, r) && r.size() == 7 &&
           r[3] == 0x04 && r[4] == 12 && r[5] == 10 && r[6] == 1, "SPD -> %s", hex(r).c_str());

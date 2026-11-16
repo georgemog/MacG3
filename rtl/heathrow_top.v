@@ -58,6 +58,14 @@ module heathrow_top (
     input  wire [7:0]  bd_wdata,
     output wire [7:0]  bd_rdata,
 
+    /* ADB input events (Cuda keyboard/mouse) */
+    input  wire [7:0]  adb_kbd_code,
+    input  wire        adb_kbd_stb,
+    input  wire [7:0]  adb_mouse_dx,
+    input  wire [7:0]  adb_mouse_dy,
+    input  wire        adb_mouse_btn,
+    input  wire        adb_mouse_stb,
+
     /* DBDMA memory master (guest physical, see dbdma.v) */
     output wire [31:0] dma_addr,
     output wire        dma_req,
@@ -243,7 +251,13 @@ cuda_via u_via (
     .bd_addr (bd_addr),
     .bd_we   (bd_we),
     .bd_wdata(bd_wdata),
-    .bd_rdata(bd_rdata)
+    .bd_rdata(bd_rdata),
+    .adb_kbd_code (adb_kbd_code),
+    .adb_kbd_stb  (adb_kbd_stb),
+    .adb_mouse_dx (adb_mouse_dx),
+    .adb_mouse_dy (adb_mouse_dy),
+    .adb_mouse_btn(adb_mouse_btn),
+    .adb_mouse_stb(adb_mouse_stb)
 );
 
 /* MESH SCSI (empty bus) */

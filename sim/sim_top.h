@@ -61,6 +61,12 @@ int sim_top_pram_save(const char *path);
 uint64_t sim_top_audio_frames(void);
 uint32_t sim_top_audio_last(void);
 
+/* ADB input. code: ADB key code, bit 7 set = key released. Mouse: relative
+   counts (+dx right, +dy down, clamped to -128..127 per call) and the
+   button state. */
+void sim_top_adb_key(uint8_t code);
+void sim_top_adb_mouse(int dx, int dy, int button);
+
 /* Non-zero once the sim should end cleanly (SIGINT/SIGTERM, or the
    console script finished with MACG3_SIM_CONSOLE_EXIT set). The backend
    then saves NVRAM/PRAM and exits. */

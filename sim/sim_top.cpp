@@ -218,6 +218,29 @@ static void bus_idle(void)
     top->cpu_size = 2; /* word */
     top->bd_we    = 0;
     top->escc_rx_valid = 0;
+    top->adb_kbd_stb   = 0;
+    top->adb_mouse_stb = 0;
+}
+
+/* ADB input: one event per call, delivered on the next clock */
+void sim_top_adb_key(uint8_t code)
+{
+    if (!top) return;
+    top->adb_kbd_code = code;
+    top->adb_kbd_stb  = 1;
+    tick();
+    top->adb_kbd_stb  = 0;
+}
+
+void sim_top_adb_mouse(int dx, int dy, int button)
+{
+    if (!top) return;
+    top->adb_mouse_dx  = (uint8_t)(dx < -128 ? -128 : dx > 127 ? 127 : dx);
+    top->adb_mouse_dy  = (uint8_t)(dy < -128 ? -128 : dy > 127 ? 127 : dy);
+    top->adb_mouse_btn = button ? 1 : 0;
+    top->adb_mouse_stb = 1;
+    tick();
+    top->adb_mouse_stb = 0;
 }
 
 uint64_t sim_top_audio_frames(void) { return audio_frames; }
