@@ -14,6 +14,13 @@
  *
  * ESCC console: when escc_tx_valid is asserted, write the character to
  * stderr so it appears in the sim terminal.
+ *
+ * DBDMA memory master: served on every clock from guest RAM / boot ROM
+ * (PearPC's gMemory / gBusRom, the same memory the CPU uses); ROM writes
+ * and accesses outside both are dropped (reads return all-ones).
+ *
+ * Sound: MACG3_SIM_WAV=<file> records the AWACS output frames as a
+ * 16-bit stereo WAV (rate from the AWACS sound control register).
  */
 
 #include "sim_top.h"
@@ -115,6 +122,80 @@ static void tr_note(const char *what, uint32_t v)
 static uint64_t    sim_time = 0;
 static uint32_t    irq_state = 0;
 
+/* ------------------------------------------------------------------ */
+/* Guest memory for the DBDMA master (PearPC globals, C++ linkage)       */
+/* ------------------------------------------------------------------ */
+extern unsigned char *gMemory;
+extern unsigned int   gMemorySize;
+extern unsigned char *gBusRom;
+extern unsigned int   gBusRomPA;
+extern unsigned int   gBusRomSize;
+
+static uint8_t *dma_ptr(uint32_t pa, bool write)
+{
+    if (gMemory && pa < gMemorySize && gMemorySize - pa >= 4) return gMemory + pa;
+    if (!write && gBusRom && pa - gBusRomPA < gBusRomSize && gBusRomSize - (pa - gBusRomPA) >= 4)
+        return gBusRom + (pa - gBusRomPA);
+    return nullptr;
+}
+
+/* one access per request: ack for one clock, then idle a clock */
+static void dma_serve(void)
+{
+    if (top->dma_ack) { top->dma_ack = 0; return; }
+    if (!top->dma_req) return;
+    uint32_t pa = top->dma_addr & ~3u;
+    if (top->dma_we) {
+        uint8_t *p = dma_ptr(pa, true);
+        if (p) {
+            uint32_t v = top->dma_wdata;
+            for (int i = 0; i < 4; ++i)
+                if (top->dma_be & (8 >> i)) p[i] = (uint8_t)(v >> (24 - 8 * i));
+        }
+    } else {
+        uint8_t *p = dma_ptr(pa, false);
+        top->dma_rdata = p ? ((uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3])
+                           : 0xFFFFFFFFu;
+    }
+    top->dma_ack = 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Sound capture                                                        */
+/* ------------------------------------------------------------------ */
+static FILE    *wav_f = nullptr;
+static uint32_t wav_frames = 0, wav_rate = 0;
+static uint64_t audio_frames = 0;
+static uint32_t audio_last = 0;
+static const uint32_t awacs_rates[8] = { 44100, 29400, 22050, 17640, 14700, 11025, 8820, 7350 };
+
+static void put32(uint8_t *b, uint32_t v) { b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24; }
+static void wav_header(void)
+{
+    uint8_t h[44] = { 'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ',
+                      16,0,0,0, 1,0, 2,0, 0,0,0,0, 0,0,0,0, 4,0, 16,0, 'd','a','t','a', 0,0,0,0 };
+    put32(h + 4, 36 + wav_frames * 4);
+    put32(h + 24, wav_rate);
+    put32(h + 28, wav_rate * 4);
+    put32(h + 40, wav_frames * 4);
+    fseek(wav_f, 0, SEEK_SET);
+    fwrite(h, 1, sizeof h, wav_f);
+    fseek(wav_f, 0, SEEK_END);
+}
+
+static void audio_sample(void)
+{
+    if (!top->audio_stb) return;
+    ++audio_frames;
+    audio_last = (uint32_t)top->audio_l << 16 | top->audio_r;
+    if (!wav_f) return;
+    if (!wav_rate) { wav_rate = awacs_rates[top->audio_rate & 7]; wav_header(); }
+    uint8_t s[4] = { (uint8_t)top->audio_l, (uint8_t)(top->audio_l >> 8),
+                     (uint8_t)top->audio_r, (uint8_t)(top->audio_r >> 8) };
+    fwrite(s, 1, 4, wav_f);
+    ++wav_frames;
+}
+
 /* Tick the clock once */
 static void tick(void)
 {
@@ -123,6 +204,8 @@ static void tick(void)
     top->clk = 1;
     top->eval();
     ++sim_time;
+    dma_serve();
+    audio_sample();
 }
 
 /* Release bus signals to idle */
@@ -136,6 +219,9 @@ static void bus_idle(void)
     top->bd_we    = 0;
     top->escc_rx_valid = 0;
 }
+
+uint64_t sim_top_audio_frames(void) { return audio_frames; }
+uint32_t sim_top_audio_last(void) { return audio_last; }
 
 int sim_top_init(void)
 {
@@ -162,12 +248,21 @@ int sim_top_init(void)
         const char *pl = getenv("MACG3_SIM_PCLOG");
         pc_log = pl ? atoi(pl) : 0;
     }
+    const char *wf = getenv("MACG3_SIM_WAV");
+    if (wf && *wf) wav_f = fopen(wf, "w+b");
     return 0;
 }
 
 void sim_top_done(void)
 {
     if (tr_f) { tr_flush(); fclose(tr_f); tr_f = nullptr; }
+    if (wav_f) {
+        if (!wav_rate) wav_rate = 22050;
+        wav_header();
+        fclose(wav_f);
+        wav_f = nullptr;
+        fprintf(stderr, "[sim] sound: %u frames at %u Hz\n", wav_frames, wav_rate);
+    }
     if (top) {
         top->final();
         delete top;

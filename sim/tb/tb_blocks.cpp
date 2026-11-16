@@ -11,7 +11,10 @@
  * device), NVRAM byte R/W, ESCC TX/RX polling, PRAM/RTC backdoor, PIC
  * Mac OS mode (IntMode clear-all, levels, both-edge events), MESH empty bus
  * (ID, reset, arbitrate, selection timeout, PIC source 12), AWACS Screamer
- * status, TDA7433 on I2C, DBDMA channel control/status.
+ * status, TDA7433 on I2C, DBDMA engine (register model, OUTPUT to the
+ * AWACS at the sample rate with descriptor write-back and the PIC DMA
+ * interrupt, NOP branch, STORE/LOAD_QUAD, wait, invalid command -> DEAD,
+ * input channel without a device).
  */
 #include "sim_top.h"
 #include <cstdio>
@@ -21,6 +24,23 @@
 
 uint32_t ppc_cpu_get_pc(int) { return 0; }        /* sim_top trace hooks */
 uint32_t ppc_cpu_get_gpr(int, int) { return 0; }
+
+/* guest memory the DBDMA master sees (PearPC globals in the real sim) */
+static unsigned char tb_ram[0x10000];
+unsigned char *gMemory = tb_ram;
+unsigned int   gMemorySize = sizeof tb_ram;
+unsigned char *gBusRom = nullptr;
+unsigned int   gBusRomPA = 0xFFC00000u;
+unsigned int   gBusRomSize = 0;
+
+static void le16(uint32_t a, uint16_t v) { tb_ram[a] = v; tb_ram[a + 1] = v >> 8; }
+static void le32(uint32_t a, uint32_t v) { le16(a, v); le16(a + 2, v >> 16); }
+static uint16_t gle16(uint32_t a) { return tb_ram[a] | tb_ram[a + 1] << 8; }
+static uint32_t gle32(uint32_t a) { return gle16(a) | (uint32_t)gle16(a + 2) << 16; }
+static void desc(uint32_t a, uint16_t cmd, uint16_t req, uint32_t addr, uint32_t dep)
+{
+    le16(a, req); le16(a + 2, cmd); le32(a + 4, addr); le32(a + 8, dep); le32(a + 12, 0);
+}
 
 static int fails = 0, checks = 0;
 #define CHECK(cond, ...) do { ++checks; if (!(cond)) { ++fails; \
@@ -271,13 +291,92 @@ int main()
     CHECK(rd(0xF3014020, 4) == 0x00314000, "AWACS status (Screamer) %08x", rd(0xF3014020, 4));
     wr(0xF3014010, 0x08220000, 4);
     CHECK(rd(0xF3014010, 4) == 0x08220000, "AWACS codec ctrl reads back");
-    wr(0xF300880C, 0x2000E0FF, 4);                    /* audio out CommandPtrLo */
-    CHECK(rd(0xF300880C, 4) == 0x2000E0FF, "DBDMA ch8 CommandPtrLo");
-    wr(0xF3008800, 0x008000F0, 4);                    /* mask f000, set RUN */
-    CHECK(rd(0xF3008804, 4) == 0x00800000, "DBDMA ch8 status RUN %08x", rd(0xF3008804, 4));
-    CHECK(rd(0xF3008704, 4) == 0, "DBDMA ch7 status untouched");
-    wr(0xF3008800, 0x000000F0, 4);                    /* clear RUN */
-    CHECK(rd(0xF3008804, 4) == 0, "DBDMA ch8 status cleared");
+    /* ---- DBDMA engine ---- */
+    {
+        const uint32_t D8 = 0xF3008800, D0 = 0xF3008000, D9 = 0xF3008900;
+        /* register model: CommandPtr, selects masked to 00FF00FF, control reads 0 */
+        wr(D8 + 0x0C, bswap(0x00001000), 4);
+        CHECK(rd(D8 + 0x0C, 4) == bswap(0x00001000), "DBDMA ch8 CommandPtrLo");
+        wr(D8 + 0x10, bswap(0x12345678), 4);
+        CHECK(rd(D8 + 0x10, 4) == bswap(0x00340078), "DBDMA InterruptSelect mask %08x", rd(D8 + 0x10, 4));
+        wr(D8 + 0x10, 0, 4);
+        CHECK(rd(0xF3008704, 4) == 0, "DBDMA ch7 status untouched");
+
+        /* audio out: 4 + 2 frames, interrupt on the last, then STOP */
+        wr(0xF3014000, 0x11020000, 4);                 /* 22050 Hz, as POST */
+        for (int k = 0; k < 6; ++k) {
+            uint32_t a = 0x2000 + 4 * k;
+            tb_ram[a] = 0x10; tb_ram[a + 1] = k; tb_ram[a + 2] = 0x20; tb_ram[a + 3] = k;
+        }
+        desc(0x1000, 0x0000, 16, 0x2000, 0);           /* OUTPUT_MORE */
+        desc(0x1010, 0x1030, 8, 0x2010, 0);            /* OUTPUT_LAST, i=always */
+        desc(0x1020, 0x7000, 0, 0, 0);                 /* STOP */
+        uint64_t f0 = sim_top_audio_frames();
+        wr(D8, 0x008000F0, 4);                         /* mask f000, RUN */
+        CHECK(rd(D8 + 4, 4) == 0x00840000, "DBDMA ch8 RUN|ACTIVE %08x", rd(D8 + 4, 4));
+        CHECK(rd(D8, 4) == 0, "DBDMA control reads 0");
+        clocks(3 * 3030);
+        CHECK(rd(D8 + 4, 4) == 0x00840000, "DBDMA still ACTIVE while playing");
+        CHECK(sim_top_audio_frames() - f0 >= 2 && sim_top_audio_frames() - f0 <= 4,
+              "AWACS paced at the sample rate (%llu frames)", (unsigned long long)(sim_top_audio_frames() - f0));
+        clocks(5 * 3030);
+        CHECK(rd(D8 + 4, 4) == 0x00800000, "DBDMA ch8 idle after STOP %08x", rd(D8 + 4, 4));
+        CHECK(sim_top_audio_frames() - f0 == 6, "6 frames played (%llu)", (unsigned long long)(sim_top_audio_frames() - f0));
+        CHECK(sim_top_audio_last() == 0x10052005, "last frame %08x", sim_top_audio_last());
+        CHECK(rd(D8 + 0x0C, 4) == bswap(0x1020), "CommandPtr stays on STOP %08x", bswap(rd(D8 + 0x0C, 4)));
+        CHECK(gle16(0x100C) == 0 && gle16(0x100E) == 0x8400, "desc 0 resCount/xferStatus %04x/%04x",
+              gle16(0x100C), gle16(0x100E));
+        CHECK(gle16(0x101E) == 0x8400 && gle16(0x102E) == 0, "desc 1 written back, STOP not");
+        CHECK(bswap(rd(0xF300002C, 4)) & (1u << 8), "PIC level 8 (audio out DMA) set");
+        wr(0xF3000028, bswap(1u << 8), 4);
+        CHECK(!(bswap(rd(0xF300002C, 4)) & (1u << 8)), "PIC level 8 cleared by IntClear1");
+
+        /* WAKE refetches the (rewritten) STOP descriptor: NOP, branch always -> STOP at 0x1100 */
+        desc(0x1020, 0x600C, 0, 0, 0x1100);
+        le16(0x102C, 0xBEEF);
+        desc(0x1100, 0x7000, 0, 0, 0);
+        wr(D8, 0x00100010, 4);                         /* mask/val WAKE */
+        clocks(200);
+        CHECK(rd(D8 + 0x0C, 4) == bswap(0x1100), "NOP branch -> 0x1100 (%08x)", bswap(rd(D8 + 0x0C, 4)));
+        CHECK(gle16(0x102E) == 0x8500 && gle16(0x102C) == 0xBEEF, "NOP xferStatus BT %04x, resCount kept %04x",
+              gle16(0x102E), gle16(0x102C));
+        CHECK(rd(D8 + 4, 4) == 0x00800000, "idle on STOP again %08x", rd(D8 + 4, 4));
+        wr(D8, 0x000000F0, 4);                         /* RUN off */
+        CHECK(rd(D8 + 4, 4) == 0, "DBDMA ch8 status cleared");
+
+        /* channel 0: STORE_QUAD, LOAD_QUAD, wait on S0, invalid command */
+        desc(0x1200, 0x4600, 4, 0x3000, 0x11223344);   /* STORE_QUAD 4 bytes */
+        desc(0x1210, 0x5600, 2, 0x3002, 0);            /* LOAD_QUAD 2 bytes from 0x3002 */
+        desc(0x1220, 0x6001, 0, 0, 0);                 /* NOP, wait while (S & 1) == 1 */
+        desc(0x1230, 0xF000, 0, 0, 0);                 /* invalid */
+        wr(D0 + 0x18, bswap(0x00010001), 4);           /* WaitSelect: mask 01, value 01 */
+        wr(D0 + 0x0C, bswap(0x1200), 4);
+        wr(D0, 0x01800180, 4);                         /* RUN, S0 = 1 */
+        clocks(200);
+        CHECK(gle32(0x3000) == 0x11223344, "STORE_QUAD -> %08x", gle32(0x3000));
+        CHECK(gle32(0x1218) == 0x1122, "LOAD_QUAD -> cmdDep %08x", gle32(0x1218));
+        CHECK(gle16(0x120C) == 4 && gle16(0x120E) == 0x8401, "STORE_QUAD resCount/xferStatus %04x/%04x",
+              gle16(0x120C), gle16(0x120E));
+        CHECK(rd(D0 + 0x0C, 4) == bswap(0x1220) && rd(D0 + 4, 4) == 0x01840000,
+              "waiting on NOP while S0 (%08x %08x)", bswap(rd(D0 + 0x0C, 4)), rd(D0 + 4, 4));
+        wr(D0, 0x00000100, 4);                         /* S0 = 0 */
+        clocks(200);
+        CHECK(rd(D0 + 4, 4) == 0x00880000, "invalid command -> DEAD %08x", rd(D0 + 4, 4));
+        CHECK(rd(D0 + 0x0C, 4) == bswap(0x1230), "stopped at the invalid descriptor");
+        wr(D0, 0x000000F0, 4);
+        CHECK(rd(D0 + 4, 4) == 0, "RUN off clears DEAD");
+
+        /* channel 9 (audio in, no device): INPUT_LAST stays ACTIVE, RUN off aborts with the interrupt */
+        desc(0x1300, 0x3030, 64, 0x4000, 0);
+        wr(D9 + 0x0C, bswap(0x1300), 4);
+        wr(D9, 0x008000F0, 4);
+        clocks(500);
+        CHECK(rd(D9 + 4, 4) == 0x00840000 && rd(D9 + 0x0C, 4) == bswap(0x1300), "input without device stays ACTIVE");
+        wr(D9, 0x000000F0, 4);
+        CHECK(rd(D9 + 4, 4) == 0, "ch9 RUN off");
+        CHECK(bswap(rd(0xF300002C, 4)) & (1u << 9), "abort raised DMA interrupt 9");
+        wr(0xF3000028, bswap(1u << 9), 4);
+    }
 
     /* ---- Cuda ---- */
     std::vector<uint8_t> r;

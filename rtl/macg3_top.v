@@ -62,7 +62,25 @@ module macg3_top (
     input  wire [8:0]  bd_addr,
     input  wire        bd_we,
     input  wire [7:0]  bd_wdata,
-    output wire [7:0]  bd_rdata
+    output wire [7:0]  bd_rdata,
+
+    /* DBDMA memory master: word accesses to guest RAM/ROM (PPC
+       significance, dma_be[3] = byte at dma_addr+0). dma_req is held until
+       a one-clock dma_ack; reads return data with the ack. Served by
+       sim_top.cpp in the sim, by F2H -> ACP on the board. */
+    output wire [31:0] dma_addr,
+    output wire        dma_req,
+    output wire        dma_we,
+    output wire [31:0] dma_wdata,
+    output wire [3:0]  dma_be,
+    input  wire [31:0] dma_rdata,
+    input  wire        dma_ack,
+
+    /* sound out: one stereo frame per audio_stb; audio_rate = AWACS rate id */
+    output wire [15:0] audio_l,
+    output wire [15:0] audio_r,
+    output wire        audio_stb,
+    output wire [2:0]  audio_rate
 );
 
 /* ------------------------------------------------------------------ */
@@ -158,7 +176,18 @@ heathrow_top u_heathrow (
     .bd_addr      (bd_addr),
     .bd_we        (bd_we),
     .bd_wdata     (bd_wdata),
-    .bd_rdata     (bd_rdata)
+    .bd_rdata     (bd_rdata),
+    .dma_addr     (dma_addr),
+    .dma_req      (dma_req),
+    .dma_we       (dma_we),
+    .dma_wdata    (dma_wdata),
+    .dma_be       (dma_be),
+    .dma_rdata    (dma_rdata),
+    .dma_ack      (dma_ack),
+    .audio_l      (audio_l),
+    .audio_r      (audio_r),
+    .audio_stb    (audio_stb),
+    .audio_rate   (audio_rate)
 );
 
 /* ------------------------------------------------------------------ */

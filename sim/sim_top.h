@@ -56,6 +56,11 @@ int sim_top_nvram_save(const char *path);
 int sim_top_pram_load(const char *path);
 int sim_top_pram_save(const char *path);
 
+/* Sound out: frames the AWACS has played so far, and the last frame
+   (left << 16 | right). */
+uint64_t sim_top_audio_frames(void);
+uint32_t sim_top_audio_last(void);
+
 /* Non-zero once the sim should end cleanly (SIGINT/SIGTERM, or the
    console script finished with MACG3_SIM_CONSOLE_EXIT set). The backend
    then saves NVRAM/PRAM and exits. */

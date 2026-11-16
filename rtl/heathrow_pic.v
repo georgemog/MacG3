@@ -26,6 +26,12 @@
  *
  * Source numbers used on the Beige (group 1): 12 MESH, 13/14 ATA,
  * 15 ESCC A, 16 ESCC B, 17 AWACS, 18 VIA/Cuda, 19 SWIM3.
+ *
+ * DMA sources: dma1_set[10:0] / dma2_set[1:0] are one-clock pulses from
+ * DBDMA (group 1: 0 MESH, 1 floppy, 2/3 IDE 0/1, 4..7 ESCC A tx/rx, B tx/rx,
+ * 8/9 audio out/in; group 2: 0/1 Ethernet tx/rx). Each sets a latched
+ * level that is ORed into the source lines and stays until IntClear
+ * writes that bit (not the Mac OS clear-all), as DingusPPC clear_dma_int.
  */
 module heathrow_pic (
     input  wire        clk,
@@ -40,6 +46,8 @@ module heathrow_pic (
 
     input  wire [31:0] src1,
     input  wire [31:0] src2,
+    input  wire [10:0] dma1_set,
+    input  wire [1:0]  dma2_set,
 
     output wire        irq_out
 );
@@ -50,11 +58,17 @@ endfunction
 
 reg [31:0] mask1, mask2, events1, events2;
 reg [31:0] lvl1_q, lvl2_q;               /* source levels, previous clock */
+reg [10:0] dma1_lvl;
+reg [1:0]  dma2_lvl;
 wire [31:0] wv = bswap(wdata);
 wire        int_mode = mask1[31];
+wire [31:0] lines1 = src1 | {21'h0, dma1_lvl};
+wire [31:0] lines2 = src2 | {30'h0, dma2_lvl};
+wire        clr1 = we && addr[7:2] == 6'h0A && !(int_mode && wv[31]);
+wire        clr2 = we && addr[7:2] == 6'h06;
 /* new events this clock: rising edges, plus falling edges in Mac OS mode */
-wire [31:0] new1 = (src1 & ~lvl1_q) | ({32{int_mode}} & ~src1 & lvl1_q);
-wire [31:0] new2 = (src2 & ~lvl2_q) | ({32{int_mode}} & ~src2 & lvl2_q);
+wire [31:0] new1 = (lines1 & ~lvl1_q) | ({32{int_mode}} & ~lines1 & lvl1_q);
+wire [31:0] new2 = (lines2 & ~lvl2_q) | ({32{int_mode}} & ~lines2 & lvl2_q);
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -64,11 +78,15 @@ always @(posedge clk or negedge rst_n) begin
         events2 <= 32'h0;
         lvl1_q  <= 32'h0;
         lvl2_q  <= 32'h0;
+        dma1_lvl <= 11'h0;
+        dma2_lvl <= 2'h0;
         rdata   <= 32'h0;
         ack     <= 1'b0;
     end else begin
-        lvl1_q  <= src1;
-        lvl2_q  <= src2;
+        lvl1_q  <= lines1;
+        lvl2_q  <= lines2;
+        dma1_lvl <= (dma1_lvl & ~(clr1 ? wv[10:0] : 11'h0)) | dma1_set;
+        dma2_lvl <= (dma2_lvl & ~(clr2 ? wv[1:0] : 2'h0)) | dma2_set;
         events1 <= events1 | new1;
         events2 <= events2 | new2;
         ack <= 1'b0;
@@ -84,7 +102,7 @@ always @(posedge clk or negedge rst_n) begin
                     if (re) rdata <= 32'h0;
                     if (we) events2 <= (events2 & ~{1'b0, wv[30:0]}) | new2;
                 end
-                6'h07: if (re) rdata <= bswap(src2);                     /* 0x1C */
+                6'h07: if (re) rdata <= bswap(lines2);                     /* 0x1C */
                 6'h08: if (re) rdata <= bswap(events1 & mask1);          /* 0x20 */
                 6'h09: begin                                             /* 0x24 */
                     if (re) rdata <= bswap(mask1);
@@ -103,7 +121,7 @@ always @(posedge clk or negedge rst_n) begin
                             events1 <= (events1 & ~{1'b0, wv[30:0]}) | new1;
                     end
                 end
-                6'h0B: if (re) rdata <= bswap(src1);                     /* 0x2C */
+                6'h0B: if (re) rdata <= bswap(lines1);                     /* 0x2C */
                 default: if (re) rdata <= 32'h0;
             endcase
         end

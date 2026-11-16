@@ -338,6 +338,8 @@ Left: 8 merged branches still with worktrees, `practical-lehmann` (superseded) a
   ADB devices, legacy SCC +0x12000 (ref RR0 44), Cuda sync byte details. Box check_series for 0021 still queued
   behind Quartus compiles of another project.
 
+2026-11-16 (DBDMA engine): `rtl/dbdma.v` rewritten as a real engine: 16 channels, one round-robin sequencer, one atomic step per visit (fetch+decode / one aligned word / completion; dropped and redone if the CPU writes that channel's control or CommandPtr mid-step). OUTPUT/INPUT (unaligned buffers), STORE/LOAD_QUAD, NOP, STOP, i/b/w conditions, xferStatus/resCount write-back, WAKE/PAUSE/FLUSH, DEAD on bad commands; semantics from DingusPPC DMAChannel (reference only). New `dma_*` memory master on `macg3_top`; sim_top serves it every clock from PearPC `gMemory`/`gBusRom` (extern globals; tb_blocks defines a 64 KB test RAM) — board will use F2H→ACP. PIC: DMA interrupt latches (group 1 bits 0-9, group 2 0/1, cleared by IntClear, as DingusPPC clear_dma_int). AWACS: ch 8 sink paced by sound-control rate (bus bits 18:16), `audio_l/r/stb/rate` out; `MACG3_SIM_WAV`. Bench 96/96. Full ROM run: POST plays the whole ROM chime (51928 frames @ 22050 Hz, ACTIVE then 00800000), OF ok, bye, boot search; diff to OF ok 5981/6000. Chime costs ~100 s wall in the sim (21.9 M status polls with icount timebase). ROM path note: `sw/ROM/79D68D63 - Power Mac G3 desktop.ROM` (name has spaces).
+
 ## 2026-11-18 — Coordinator status review
 
 `claude/p2-5-boot` now 6 ahead of main (to 4405136): P2-5, P2-7 guest, P2-3 diff (5981/6000), DBDMA engine,

@@ -9,7 +9,7 @@
  *   +0x00000..+0x000FF  system registers
  *     +0x010..+0x02F  PIC (heathrow_pic)
  *     +0x034  ID, +0x038 Feature Control, +0x03C Aux Control
- *   +0x08000..+0x0FFFF  DBDMA (channels x 0x100)
+ *   +0x08000..+0x08FFF  DBDMA (16 channels x 0x100; engine, memory master)
  *   +0x10000..+0x10FFF  MESH SCSI (stub)
  *   +0x11000..+0x11FFF  BMac Ethernet (not modelled: ack, reads 0)
  *   +0x12000..+0x12FFF  ESCC legacy addressing (not modelled: ack, reads 0)
@@ -56,7 +56,22 @@ module heathrow_top (
     input  wire [8:0]  bd_addr,
     input  wire        bd_we,
     input  wire [7:0]  bd_wdata,
-    output wire [7:0]  bd_rdata
+    output wire [7:0]  bd_rdata,
+
+    /* DBDMA memory master (guest physical, see dbdma.v) */
+    output wire [31:0] dma_addr,
+    output wire        dma_req,
+    output wire        dma_we,
+    output wire [31:0] dma_wdata,
+    output wire [3:0]  dma_be,
+    input  wire [31:0] dma_rdata,
+    input  wire        dma_ack,
+
+    /* sound out (AWACS) */
+    output wire [15:0] audio_l,
+    output wire [15:0] audio_r,
+    output wire        audio_stb,
+    output wire [2:0]  audio_rate
 );
 
 /* Offset within heathrow window */
@@ -64,7 +79,7 @@ wire [23:0] h_off = addr[23:0];
 
 /* Sub-block chip-selects */
 wire cs_pic   = (h_off[23:8] == 16'h0000);        /* +0x00000..+0x000FF */
-wire cs_dbdma = (h_off[23:13] == 11'h004);         /* +0x08000..+0x09FFF */
+wire cs_dbdma = (h_off[23:13] == 11'h004);         /* +0x08000..+0x09FFF (channels in +0x8xxx) */
 wire cs_escc  = (h_off[23:12] == 12'h013);         /* +0x13000..+0x13FFF */
 wire cs_awacs = (h_off[23:12] == 12'h014);         /* +0x14000..+0x14FFF */
 wire cs_swim3 = (h_off[23:12] == 12'h015);         /* +0x15000..+0x15FFF */
@@ -99,6 +114,7 @@ wire        pic_ack;
 wire        irq_pic;
 wire        via_irq;
 wire        mesh_irq;
+wire [15:0] dma_irq;              /* DBDMA interrupt pulses, by channel */
 
 heathrow_pic u_pic (
     .clk    (clk),
@@ -111,22 +127,42 @@ heathrow_pic u_pic (
     .ack    (pic_ack),
     .src1   ({13'h0, via_irq, 5'h0, mesh_irq, 12'h0}),   /* 18 = VIA/Cuda, 12 = MESH */
     .src2   (32'h0),
+    .dma1_set({1'b0, dma_irq[9:4], dma_irq[12:11], dma_irq[1:0]}),  /* 9..4 audio/ESCC, 3/2 IDE, 1 floppy, 0 MESH */
+    .dma2_set(dma_irq[3:2]),                                   /* Ethernet rx/tx */
     .irq_out(irq_pic)
 );
 
-/* DBDMA sub-block */
+/* DBDMA sub-block. Device streams: only audio out (channel 8) has a
+   device so far; the other channels stay ACTIVE on a data descriptor. */
 wire [31:0] dbdma_rdata;
 wire        dbdma_ack;
+wire [15:0] dma_dev_stb;
+wire [31:0] dma_dev_wdata;
+wire [2:0]  dma_dev_nbytes;
+wire        awacs_dma_ready;
 
 dbdma u_dbdma (
-    .clk    (clk),
-    .rst_n  (rst_n),
-    .addr   (h_off[23:0]),
-    .wdata  (wdata),
-    .rdata  (dbdma_rdata),
-    .we     (we && cs_dbdma),
-    .re     (re && cs_dbdma),
-    .ack    (dbdma_ack)
+    .clk       (clk),
+    .rst_n     (rst_n),
+    .addr      (h_off[23:0]),
+    .wdata     (wdata),
+    .rdata     (dbdma_rdata),
+    .we        (we && cs_dbdma),
+    .re        (re && cs_dbdma),
+    .ack       (dbdma_ack),
+    .m_addr    (dma_addr),
+    .m_req     (dma_req),
+    .m_we      (dma_we),
+    .m_wdata   (dma_wdata),
+    .m_be      (dma_be),
+    .m_rdata   (dma_rdata),
+    .m_ack     (dma_ack),
+    .dev_ready ({7'h0, awacs_dma_ready, 8'h0}),
+    .dev_stb   (dma_dev_stb),
+    .dev_wdata (dma_dev_wdata),
+    .dev_nbytes(dma_dev_nbytes),
+    .dev_rdata ({16{32'h0}}),
+    .irq       (dma_irq)
 );
 
 /* ESCC sub-block */
@@ -164,7 +200,15 @@ awacs u_awacs (
     .rdata  (awacs_rdata),
     .we     (we && cs_awacs),
     .re     (re && cs_awacs),
-    .ack    (awacs_ack)
+    .ack    (awacs_ack),
+    .dma_ready (awacs_dma_ready),
+    .dma_stb   (dma_dev_stb[8]),
+    .dma_data  (dma_dev_wdata),
+    .dma_nbytes(dma_dev_nbytes),
+    .audio_l   (audio_l),
+    .audio_r   (audio_r),
+    .audio_stb (audio_stb),
+    .audio_rate(audio_rate)
 );
 
 /* SWIM3 stub */
