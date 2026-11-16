@@ -327,6 +327,9 @@ Left: 8 merged branches still with worktrees, `practical-lehmann` (superseded) a
   (265 writes, NuMc) and keeps it across restarts (570 reads / 2 writes). No GET_REAL_TIME seen yet.
 - Bench 57/57 (PIC Mac OS mode + MESH checks added). Clean build_x86 from the committed patches reproduces.
 - DingusPPC not built (not needed). Not pushed, not merged.
+- 2026-11-16, user OK: built DingusPPC d0fb7118 locally (scratchpad; brew cmake 4.5, Ninja, Release). pmg3dt
+  boots the Beige ROM into the 68k emulator in ~39 s (auto-boot, default NVRAM). No built-in MMIO trace:
+  the P2-3 diff needs a local logging change in DingusPPC. Not committed anywhere.
 
 ## 2026-11-18 — Coordinator status review
 
