@@ -330,6 +330,13 @@ Left: 8 merged branches still with worktrees, `practical-lehmann` (superseded) a
 - 2026-11-16, user OK: built DingusPPC d0fb7118 locally (scratchpad; brew cmake 4.5, Ninja, Release). pmg3dt
   boots the Beige ROM into the 68k emulator in ~39 s (auto-boot, default NVRAM). No built-in MMIO trace:
   the P2-3 diff needs a local logging change in DingusPPC. Not committed anywhere.
+- P2-3 diff (user OK, 2026-11-16): local DPPC_MMIO_TRACE logging in DingusPPC ppcmmu.cpp (diff in notes folder),
+  sim/tools/trace_diff.py. POST->OF: 5053 -> 5980 of 6000 folded accesses identical after fixes: AWACS Screamer
+  status 00314000 (POST skipped codec/TDA7433/chime-DMA init with 0), TDA7433 @I2C 0x45, DBDMA 0x100 stride + LE
+  control/status, Heathrow ID sub-word lanes (size port), Cuda one-second packets (guest RTC now: 01 00 03 rtc).
+  Bench 71/71. After bye both do the same MESH/ATA search. Left: DBDMA engine (ref ACTIVE ~78k polls = chime),
+  ADB devices, legacy SCC +0x12000 (ref RR0 44), Cuda sync byte details. Box check_series for 0021 still queued
+  behind Quartus compiles of another project.
 
 ## 2026-11-18 — Coordinator status review
 

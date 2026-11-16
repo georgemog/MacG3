@@ -42,7 +42,8 @@
  *   - Pseudo commands: WARM_START, START_STOP_AUTOPOLL, READ_MCU_MEM,
  *     GET_REAL_TIME, READ_PRAM, WRITE_MCU_MEM, SET_REAL_TIME,
  *     WRITE_PRAM, FILE_SERVER_FLAG, SET/GET_AUTOPOLL_RATE,
- *     SET/GET_DEVICE_BITMAP, ONE_SECOND_MODE, SET_POWER_MESSAGES,
+ *     SET/GET_DEVICE_BITMAP, ONE_SECOND_MODE (sends one-second packets),
+ *     SET_POWER_MESSAGES,
  *     READ_WRITE_I2C, TOGGLE_WAKEUP, TIMER_TICKLE, COMB_FMT_I2C,
  *     OUT_PB0, SET_POWER_UPTIME, MONO_STABLE_RESET -> ack; others ->
  *     error packet [2, 2, type, cmd]. RESTART_SYSTEM / POWER_DOWN:
@@ -54,7 +55,9 @@
  *   - I2C (Cuda-attached on Gossamer): SPD EEPROMs of the RAM DIMMs at
  *     0x57/0x56/0x55 (DIMM1 = DIMM1_MB, others empty), Athens clock
  *     generator at 0x28 (register file), personality-card ID EEPROM at
- *     0x53 (Whisper card). Absent devices -> error packet [2, 5, ...].
+ *     0x53 (Whisper card), TDA7433 audio processor at 0x45 (sub-address +
+ *     7 registers; POST programs it once the Screamer is seen). Absent
+ *     devices -> error packet [2, 5, ...].
  *
  * Backdoor port (bd_*): HPS / sim access to PRAM (0x000-0x0FF) and the
  * RTC (0x100-0x103, big-endian) for save/restore of the battery-backed
@@ -96,7 +99,8 @@ localparam [7:0] D_IN_SR   = 8'd56;   /* 71 us */
 localparam [7:0] D_OUT_SR  = 8'd69;   /* 88 us */
 localparam [7:0] D_TREQ    = 8'd10;   /* 13 us */
 
-localparam [7:0] PKT_ADB = 8'd0, PKT_PSEUDO = 8'd1, PKT_ERROR = 8'd2;
+localparam [7:0] PKT_ADB = 8'd0, PKT_PSEUDO = 8'd1, PKT_ERROR = 8'd2, PKT_TICK = 8'd3;
+localparam [7:0] D_ASYNC_SR = 8'd23;  /* 30 us: SR int announcing an unsolicited packet */
 
 localparam [1:0] TAIL_ZERO = 2'd0, TAIL_PRAM = 2'd1, TAIL_I2C = 2'd2;
 
@@ -141,19 +145,22 @@ reg [19:0] rtc_div;
 
 reg        autopoll, file_server, power_msgs;
 reg [7:0]  poll_rate, one_sec_mode;
+reg        sec_tick;                  /* RTC second elapsed, one-second packet due */
+reg        sec_full;                  /* next one-second packet carries the time */
 reg [15:0] dev_bitmap;
 
 /* I2C */
 reg [6:0]  i2c_dev;                   /* current device (7-bit) */
 reg [7:0]  i2c_pos;                   /* current sub-address / pointer */
 reg [7:0]  athens [0:7];
+reg [7:0]  tda [0:7];                 /* TDA7433 audio processor @0x45 */
 
 /* ------------------------------------------------------------------ */
 /* I2C device model: presence and read data                             */
 /* ------------------------------------------------------------------ */
 function i2c_present(input [6:0] dev);
     i2c_present = (dev == 7'h57 && DIMM1_MB != 0) ||
-                  (dev == 7'h28) || (dev == 7'h53);
+                  (dev == 7'h28) || (dev == 7'h53) || (dev == 7'h45);
 endfunction
 
 /* JEDEC PC100 SDRAM SPD for one single-row DIMM of DIMM1_MB. */
@@ -233,6 +240,7 @@ function [7:0] i2c_read(input [6:0] dev, input [7:0] pos);
         7'h57:   i2c_read = spd_byte(pos);
         7'h53:   i2c_read = perch_byte(pos);
         7'h28:   i2c_read = athens[pos[2:0]];
+        7'h45:   i2c_read = (pos[3:0] <= 4'd6) ? tda[pos[2:0]] : 8'hFF;
         default: i2c_read = 8'hFF;
     endcase
 endfunction
@@ -287,6 +295,12 @@ task i2c_write_bytes(input [5:0] first);
         for (k = 0; k < 32; k = k + 1)
             if (k >= first && k < in_count) begin
                 if (i2c_dev == 7'h28) athens[i2c_pos[2:0]] = in_buf[k];
+                if (i2c_dev == 7'h45) begin
+                    /* first byte = sub-address (bit 4 = auto-increment) */
+                    if (k == first) i2c_pos = {4'h0, in_buf[k][3:0]};
+                    else if (i2c_pos[3:0] <= 4'd6) tda[i2c_pos[2:0]] = in_buf[k];
+                    if (k == first) i2c_pos = i2c_pos - 8'd1;
+                end
                 i2c_pos = i2c_pos + 8'd1;
             end
     end
@@ -354,7 +368,7 @@ task process_packet;
                 8'h16: begin resp_header(PKT_PSEUDO, 8'd0); append(poll_rate); end
                 8'h19: begin dev_bitmap = a16; resp_header(PKT_PSEUDO, 8'd0); end
                 8'h1A: begin resp_header(PKT_PSEUDO, 8'd0); append(dev_bitmap[15:8]); append(dev_bitmap[7:0]); end
-                8'h1B: begin one_sec_mode = in_buf[2]; resp_header(PKT_PSEUDO, 8'd0); end
+                8'h1B: begin one_sec_mode = in_buf[2]; sec_full = 1'b1; sec_tick = 1'b0; resp_header(PKT_PSEUDO, 8'd0); end
                 8'h21: begin power_msgs = (in_buf[2] != 8'd0); resp_header(PKT_PSEUDO, 8'd0); end
                 8'h22: begin /* READ_WRITE_I2C: [1,22,addr,data...] */
                     if (!i2c_present(in_buf[2][7:1])) resp_error(8'd5);
@@ -453,8 +467,9 @@ always @(posedge clk or negedge rst_n) begin
         rtc_div = 20'd0;
         autopoll = 1'b0; file_server = 1'b0; power_msgs = 1'b0;
         poll_rate = 8'd11; one_sec_mode = 8'd0; dev_bitmap = 16'h0000;
+        sec_tick = 1'b0; sec_full = 1'b1;
         i2c_dev = 7'h00; i2c_pos = 8'd0;
-        for (i = 0; i < 8; i = i + 1) athens[i] = 8'h00;
+        for (i = 0; i < 8; i = i + 1) begin athens[i] = 8'h00; tda[i] = 8'h00; end
         athens[1] = 8'd2; athens[2] = 8'd2; athens[6] = 8'h62;
         for (i = 0; i < 16; i = i + 1) out_buf[i] = 8'h00;
         for (i = 0; i < 32; i = i + 1) in_buf[i] = 8'h00;
@@ -484,6 +499,10 @@ always @(posedge clk or negedge rst_n) begin
             if (rtc_div == 20'd783359) begin
                 rtc_div = 20'd0;
                 rtc     = rtc + 32'd1;
+                if (one_sec_mode != 8'd0) begin
+                    if (sec_tick) sec_full = 1'b1;    /* previous one missed */
+                    sec_tick = 1'b1;
+                end
             end else
                 rtc_div = rtc_div + 20'd1;
 
@@ -517,6 +536,35 @@ always @(posedge clk or negedge rst_n) begin
             process_packet;
             in_count = 6'd0;
             if (out_count != 5'd0) treq_timer <= D_TREQ;
+        end
+
+        /* ---------------- one-second packets (unsolicited) ----------------
+         * Cuda ERS, as summarised by DingusPPC's ViaCuda::autopoll_handler:
+         * only when idle (TIP negated, no response pending). Mode 1, the first
+         * packet after ONE_SECOND_MODE, a missed tick or every 4th second:
+         * [1, 0, 3, rtc]; mode 2: [1, 0, 3]; mode 3: [3] (tick). TREQ is
+         * asserted and an SR interrupt draws the host's attention. */
+        if (sec_tick && cuda_live && old_tip && treq_n && treq_timer == 8'd0 &&
+            sr_timer == 8'd0 && out_count == 5'd0 && in_count == 6'd0 && !process_pending) begin
+            sec_tick   = 1'b0;
+            out_pos    = 5'd0;
+            open_ended = 1'b0;
+            tail       = TAIL_ZERO;
+            if (sec_full || rtc[1:0] == 2'd0 || one_sec_mode == 8'd1) begin
+                out_buf[0] = PKT_PSEUDO; out_buf[1] = 8'd0; out_buf[2] = 8'h03;
+                out_buf[3] = rtc[31:24]; out_buf[4] = rtc[23:16];
+                out_buf[5] = rtc[15:8];  out_buf[6] = rtc[7:0];
+                out_count  = 5'd7;
+            end else if (one_sec_mode == 8'd2) begin
+                out_buf[0] = PKT_PSEUDO; out_buf[1] = 8'd0; out_buf[2] = 8'h03;
+                out_count  = 5'd3;
+            end else begin
+                out_buf[0] = PKT_TICK;
+                out_count  = 5'd1;
+            end
+            sec_full = 1'b0;
+            treq_n   <= 1'b0;
+            sr_timer <= D_ASYNC_SR;
         end
 
         /* ---------------- bus access ---------------- */
@@ -597,7 +645,12 @@ always @(posedge clk or negedge rst_n) begin
                 if (new_ack) begin
                     treq_n <= 1'b1;
                     if (in_count != 6'd0) process_pending = 1'b1;
-                    else in_count = 6'd0;
+                    else begin
+                        /* end of a Cuda -> host transaction: response done */
+                        out_count  = 5'd0;
+                        out_pos    = 5'd0;
+                        open_ended = 1'b0;
+                    end
                 end else begin
                     /* attention / sync */
                     treq_n     <= 1'b0;

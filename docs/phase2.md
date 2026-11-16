@@ -12,10 +12,10 @@ end to end against the real Beige G3 ROM (`79D68D63`) for the first time.
 | M2-2 (R-11, `pearpc_legacy`, full series) | **11/11** native on the build box, armhf testelf compiles; bare-metal firmware (LE + BE8) builds |
 | M2-3 `cd sim && make` | Verilator 5.050 (macOS): `libVmacg3_top.a`, `libsimtop.a`, no warnings with the project flags |
 | M2-4 `build_x86.sh` | builds `ppc` with the live `verilator` backend from a pristine tree on macOS (arm64) |
-| P2-1 block bench | `cd sim && make tb`: **57/57** checks (42 before 2026-11-16) |
+| P2-1 block bench | `cd sim && make tb`: **71/71** checks (42 before 2026-11-16) |
 | Real ROM end to end | POST → Cuda/I2C/SPD → memory config → Open Firmware 2.0f1 → `ok` on ESCC; `printenv` shows `auto-boot? false` |
 | Real ROM after `bye` (2026-11-16) | NanoKernel → 68k emulator → Toolbox → SCSI bus scan on MESH (IDs 6..0, selection timeouts), ATA probes on both channels, repeated (no boot disk); xPRAM read/initialised in NVRAM |
-| Gates | P2-4 **pass**, P2-5 **pass** (§6), P2-6 **pass**, P2-7 **pass** (PRAM: guest xPRAM in NVRAM; RTC at RTL/sim level only, §5) |
+| Gates | P2-3 **done** (§8), P2-4 **pass**, P2-5 **pass** (§6), P2-6 **pass**, P2-7 **pass** (guest: xPRAM in NVRAM, RTC via Cuda one-second packets) |
 
 ## 1. Reproduce
 
@@ -23,7 +23,7 @@ Prerequisites: Verilator 5.x (`brew install verilator`), autotools, the ROM (use
 PearPC `2e27a1f` (in a worktree the submodule is empty: `git -C <main>/sw/g3cpu/pearpc archive 2e27a1f | tar -x -C <dir>`).
 
 ```sh
-cd sim && make && make tb                    # Verilated model + sim_top lib; P2-1 bench (57 checks)
+cd sim && make && make tb                    # Verilated model + sim_top lib; P2-1 bench (71 checks)
 PEARPC=<pristine pearpc> sw/g3cpu/build_x86.sh <build dir>
                                              # applies phase0, phase1, phase1b, phase2; configures
                                              # --enable-cpu=generic --enable-ui=none --enable-macg3=rom
@@ -53,7 +53,8 @@ MACG3_SIM_CONSOLE_IN='printenv\n' MACG3_SIM_CONSOLE_EXIT=1 \
 | `MACG3_SIM_CONSOLE_EXIT=1` | stop cleanly when the script is done and the prompt is back |
 | SIGINT / SIGTERM | stop cleanly: NVRAM and PRAM/RTC images are saved |
 
-`sim/tools/trace_cuda.py` decodes Cuda packets from a trace; `sim/tools/romdis.py` disassembles ROM code (capstone).
+`sim/tools/trace_cuda.py` decodes Cuda packets from a trace; `sim/tools/romdis.py` disassembles ROM code (capstone);
+`sim/tools/trace_diff.py` compares two MMIO traces (ours vs DingusPPC, P2-3, §8).
 `sw/g3cpu/tools/nvram_gen.py` builds/edits/lists the Old World OF NVRAM block (`--list` to inspect a saved image).
 
 ## 2. Architecture
@@ -92,6 +93,7 @@ ROM and RAM never go through the model. DMA masters are not connected yet (no DB
 | ESCC | no register pointer, no RX | WR0 pointer (+"point high"), RR0/RR1, one-byte RX buffer fed by the sim (console input) |
 | 0021 (2026-11-16) | After `bye` the 68k emulator's first `addo.` (`7f400415` at `fff660ec`) took an illegal-instruction program exception: PearPC had no OE=1 XO-form ops (stubs, not in the decode table) → 68k bus error with A7 = 0, endless recursion (§6) | addo/addco/addeo/addmeo/addzeo, subfo/subfco/subfeo/subfmeo/subfzeo, nego, mullwo, divwo, divwuo: XER[OV], SO, CR0 after XER |
 | Heathrow PIC (2026-11-16) | NanoKernel acks with `0x80000000` to IntClear1/2 and dispatches on IntLevels & IntMask (`fff168d4`); our PIC ignored bit 31 and re-latched events while a line was high → CPU interrupt never dropped (2.5 M PIC accesses, Toolbox stalled) | events latch on transitions (rising; both edges in Mac OS mode, IntMode = mask1[31]); IntClear1 bit 31 in Mac OS mode clears all events; levels = raw lines (DingusPPC MacIoBase as reference) |
+| P2-3 diff fixes (2026-11-16) | AWACS status read 0 (ref `00314000`) → POST skipped codec init, the TDA7433 I2C writes (`22 8a …`) and the chime DMA start; DBDMA channels decoded at a 0x200 stride with plain registers; 1-byte read of Heathrow ID `+0x35` returned the whole word; Cuda never sent one-second packets | `awacs.v`: Screamer status `00314000`, codec ctrl reads back, busy bit 24; `cuda_via.v`: TDA7433 at I2C 0x45, one-second packets (modes 1/2/3, first/missed/every 4th second carries the time), response state cleared when the host ends a read; `dbdma.v`: 32 channels × 0x100, LE control with mask, status RUN/PAUSE/WAKE/S (ACTIVE never: no engine); `heathrow_top.v`: `size` port, ID sub-word lanes |
 | MESH (2026-11-16) | SCSI Manager resets MESH, arbitrates and polls the interrupt register; the stub read 0 forever → `extb` (SCSI bus) init waited for ever at 68k `ffc1dc24` | `rtl/mesh.v` replaces `mesh_stub.v`: empty bus — MESH ID 4, ResetMesh/Arbitrate/BusFree/(Dis)Reselect → CMD_DONE, Select → selection timeout after 4096 clocks, phase commands → phase mismatch, W1C interrupt, IRQ to PIC source 12 |
 | NVRAM image | `nvram_gen.py` wrote a NewWorld CHRP "common" partition at offset 0; Old World OF reads a 0x1275 block at 0x1800 | generator rewritten for the Old World block (flags, ints, string heap, checksum); `nvram_ab_false.bin` = defaults + `auto-boot? false`, `input-device`/`output-device` `ttya` |
 
@@ -115,13 +117,13 @@ Wall time from start to the `ok` prompt plus `printenv` on this Mac (Apple Silic
 
 | Gate | Status | Evidence |
 |---|---|---|
-| P2-1 block benches | **pass** | `make tb`: 57 checks, 0 failed (PIC Mac OS mode: IntMode mirror, clear-all, levels, both-edge events; MESH: ID, reset, arbitrate, selection timeout, IRQ 12, interrupt/exception clear; Grackle IDs/BAR/MBER/sub-word, machine + Heathrow ID, NVRAM, ESCC RR0/RR1/pointer, VIA T1/T2/IFR/IER, VIA → PIC → irq_out and clear, Cuda sync, SET/GET_REAL_TIME, RTC +1 s after 66.8 M bus clocks, WRITE/READ_PRAM, bad command → `02 02`, ADB → `00 82`, SPD, absent DIMM → `02 05`, PRAM image save) |
+| P2-1 block benches | **pass** | `make tb`: 71 checks, 0 failed (AWACS Screamer status + codec ctrl read-back, TDA7433 I2C write/read, DBDMA ch 8 CommandPtr/RUN/clear, Heathrow ID sub-word reads, Cuda one-second mode 3 full + tick packets and off; PIC Mac OS mode: IntMode mirror, clear-all, levels, both-edge events; MESH: ID, reset, arbitrate, selection timeout, IRQ 12, interrupt/exception clear; Grackle IDs/BAR/MBER/sub-word, machine + Heathrow ID, NVRAM, ESCC RR0/RR1/pointer, VIA T1/T2/IFR/IER, VIA → PIC → irq_out and clear, Cuda sync, SET/GET_REAL_TIME, RTC +1 s after 66.8 M bus clocks, WRITE/READ_PRAM, bad command → `02 02`, ADB → `00 82`, SPD, absent DIMM → `02 05`, PRAM image save) |
 | P2-2 first MMIO vs Phase 1 | done by inspection | same Grackle/Heathrow/VIA sequence as the Phase 1 `null` trace up to the first Cuda poll; from there real values replace the all-ones reads |
-| P2-3 trace diff vs DingusPPC | **not done; DingusPPC built 2026-11-16** | user OK to build: `dingusdev/dingusppc` `d0fb7118` (Alpha 1.04c), cmake 4.5 + Ninja, Release, macOS bundle, in the session scratchpad (not in the repo). `dingusppc -m pmg3dt -b <rom> -r --deterministic --log-to-stderr` identifies ROM `79D68D63`, models 256 MB SPD at 0x57, I2C 0x28/0x53/0x45, ATA HD + ATAPI CD (no images), Rage Pro at 640×480×8; with its default NVRAM it auto-boots past OF into the 68k emulator (`PC=0x6806…`, executes `mullwo.`) in ~39 s wall. No MMIO trace switch in its CLI: a per-access trace for the diff needs a small local logging change in its `MacIoTwo`/`MemCtrlBase` read/write paths |
+| P2-3 trace diff vs DingusPPC | **done** (2026-11-16) | §8: POST → OF `ok`: 5980 of the first 6000 folded MMIO accesses identical after the fixes found by the diff (5053 before); after `bye` both run the same boot-device search (MESH scan + ATA probes); remaining differences listed in §8 |
 | P2-4 POST passes | **pass** | the ROM runs POST, sizes RAM over Cuda/SPD, programs Grackle banks and hands over to Open Firmware, which prints its banner; no error path taken (no AWACS/DBDMA chime activity at all; the Beige plays its chime later, from Mac OS) |
 | P2-5 boot-device search | **pass** (2026-11-16) | after `bye`: SCSI Manager scans the MESH bus (dest ID 6 → 0: Arbitrate, Select, selection timeout, `W1 f3010030 00000002 pc=ffece9d4`), the ATA driver probes both channels (`W1 f3020060 a0`, status reads `f3020160/0040/0050/0020` at `ffee2114…`, same on `f3021xxx`), SWIM3 touched; the search repeats (no boot disk): 6300 selections and 6309 ATA accesses per channel in 200 s wall. See §6 |
 | P2-6 OF `ok` on ESCC, `printenv` | **pass** | console below |
-| P2-7 PRAM/RTC | **pass** (PRAM by guest software, RTC at RTL/sim level) | Guest: Old World Mac OS keeps xPRAM in the NVRAM chip at 0x1300 (`f3073000`), not in Cuda. First boot with a blank xPRAM: the Toolbox reads it (68k at `680890a0`), finds no `NuMc`, writes the defaults (265 writes, `… cc 0a cc 0a … 00 02 63 00`, `4e 75 4d 63` at xPRAM 0x0C); next boot with the saved NVRAM: 570 reads, 2 writes (kept). The Toolbox also talks to Cuda (READ/WRITE_MCU_MEM, I2C, ADB bus scan, SET_DEVICE_LIST, autopoll) but has sent no GET_REAL_TIME / READ_PRAM by the time it loops in the boot search. Earlier RTL/sim evidence: bench: PRAM write/read and RTC set/get/advance through the Cuda protocol; full runs: RTC image `BA000000` → `BA000013` after a 19 s guest run, loaded into the next run and saved as `BA0000AA` (+151 s guest); PRAM/RTC and NVRAM survive restarts via `bus_pram_file`/`bus_nvram_file`. Not exercised by guest software: OF 2.0f1 issues no PRAM/RTC commands and the Toolbox (which would) does not get that far (§6) |
+| P2-7 PRAM/RTC | **pass** (guest software) | PRAM: Old World Mac OS keeps xPRAM in the NVRAM chip at 0x1300 (`f3073000`), not in Cuda. First boot with a blank xPRAM: the Toolbox reads it (68k at `680890a0`), finds no `NuMc`, writes the defaults (265 writes, `… cc 0a cc 0a … 00 02 63 00`, `4e 75 4d 63` at xPRAM 0x0C); next boot with the saved NVRAM: 570 reads, 2 writes (kept). RTC: the Toolbox enables Cuda one-second mode 3 (`1b 03`) and now receives `01 00 03 <rtc>` then tick packets `03` (31 in a 150 s run, e.g. `01 00 03 ba 00 00 02`); the P2-3 diff (§8) found the model never sent them. It sends no GET_REAL_TIME / READ_PRAM. Earlier RTL/sim evidence:
 | P2-8 R-11 `pearpc_legacy` | **pass** | 11/11 (= M2-2) |
 
 P2-6 console (ESCC channel A, escape sequences removed; from the final run of this session):
@@ -191,7 +193,49 @@ our model answers `02 03` (error, packet too short) and the Toolbox carries on. 
 
 ## 7. What's left before Phase 3
 
-- RTC read by guest software (Toolbox GET_REAL_TIME) not seen yet; a boot disk (SCSI target or ATA drive model) to go past the search.
-- P2-3 trace diff once a DingusPPC reference trace exists.
+- A boot disk (SCSI target or ATA drive model) to go past the search; DBDMA engine (chime, then disk DMA); ADB
+  keyboard/mouse; legacy SCC cell (§8).
 - DBDMA masters into guest RAM (not needed by POST/OF so far), AWACS DMA for the chime.
 - Rage Pro (`RAGEPRO_PRESENT`) once the Phase 5a model is integrated; OF currently sees no display.
+
+## 8. P2-3: MMIO trace diff against DingusPPC (2026-11-16)
+
+Reference: DingusPPC `d0fb7118` (Alpha 1.04c), built locally with the user's OK (scratchpad, not in the repo), with a
+local logging change in `cpu/ppc/ppcmmu.cpp` (`DPPC_MMIO_TRACE=<file>`: one line per MMIO read/write in our trace
+format, physical address = region start + offset; the diff is kept in the session notes folder as
+`dingusppc-mmio-trace.diff`). Run as
+`dingusppc -m pmg3dt -b <rom> -r --deterministic --rambank1_size=128 --pci_GPU= --serial_backend=stdio` with our
+`nvram_ab_false.bin` wrapped in its NVRAM file header (`DINGUSPPCNVRAM\0` + LE size 8192); `bye` piped on stdin.
+Compared with `sim/tools/trace_diff.py ours ref --poll-fold [--ignore f3013]` (consecutive repeats and poll cycles
+of period ≤ 4 folded, pc not compared).
+
+| Window | Result |
+|---|---|
+| reset → OF `ok` | first 6000 folded accesses: 5053 identical with the P2-5 model, **5980** after the fixes below |
+| after `bye` | same flow on both: NanoKernel PIC setup, Cuda traffic, xPRAM, SCSI bus scan on MESH (selections with timeouts, ref 2968 in ~120 s), ATA probes on both channels; 1786 of the first 4000 folded accesses line up, the rest is the same interrupt-driven Cuda/PIC sequence shifted in time and ADB traffic (below) |
+
+Found and fixed (model gaps):
+
+- AWACS status: ref `00314000` (Screamer rev 3, Crystal, valid data), ours 0. POST (`fff042e0`) only initialises
+  sound when it sees the codec: codec control writes, then I2C writes to the TDA7433 at 0x45 (`22 8a 00 19`, …),
+  then audio-out DBDMA starts on a ROM command list (`W4 f300880c 2000e0ff`, `W4 f3008800 008000f0`).
+- TDA7433 audio processor on I2C 0x45 (absent before: the writes would have failed with `02 05`).
+- DBDMA: channel stride 0x100 (was 0x200), little-endian control with write mask, status = RUN/PAUSE/WAKE/S.
+- Heathrow ID register sub-word reads (`R1 f3000035` must return `70`, returned `f0701070`).
+- Cuda one-second packets: ref sends `01 00 03 <rtc>` after the Toolbox's `1b 03`; ours sent nothing (guest RTC).
+
+Remaining differences (understood, not fixed):
+
+- Audio-out DBDMA: ref reports ACTIVE (`00840000`) for ~78 k status polls while POST plays the startup chime from
+  the ROM command list; ours has no DBDMA engine, so the channel is RUN but never ACTIVE and POST moves on at once.
+  Needs the DBDMA master + AWACS output (already on the list, §7).
+- ADB: ref has a keyboard (2) and mouse (3), ours none (`00 80 …` vs `00 82` timeouts; ref also autopolls and sends
+  `2b/3b/fb` Listen/Talk traffic).
+- Legacy SCC cell `+0x12000`: ref RR0 reads `44`, ours 0 (cell not modelled; the Toolbox reads it at `fff11a10`
+  and `68084080`).
+- Cuda handshake detail: during the POST sync, ORB/SR values differ (ours TREQ negated `38`, ref `00`/`30`; SR
+  leftovers `02`/`40` vs `41`/`00`); the first Toolbox transaction after `bye` gets `02 03` from ours, nothing visible
+  from ref. Both complete the handshake.
+- Athens read `22 51`: ref `41` (marked as a guessed ID in DingusPPC's source), ours `00`.
+- NVRAM bytes `0x1252/0x1253` written by POST (`fff06b34`): RTC-derived (ref deterministic date 2001, ours `BA000000`).
+- Whisper ID EEPROM read: ref streams more bytes (`… 02 00 … ff …`) after the ones ours returns.

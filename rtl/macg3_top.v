@@ -144,6 +144,7 @@ heathrow_top u_heathrow (
     .addr         (cpu_addr),
     .wdata        (cpu_wdata),
     .rdata        (heathrow_rdata),
+    .size         (cpu_size),
     .we           (req_we && cs_heathrow),
     .re           (req_re && cs_heathrow),
     .ack          (heathrow_ack),

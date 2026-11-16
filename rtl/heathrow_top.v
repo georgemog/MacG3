@@ -38,6 +38,7 @@ module heathrow_top (
     output reg  [31:0] rdata,
     input  wire        we,
     input  wire        re,
+    input  wire [1:0]  size,      /* 0=byte, 1=halfword, 2=word (ID register lanes) */
     output reg         ack,
     output reg         err,
 
@@ -85,6 +86,12 @@ wire cs_sys = cs_id || cs_fcr || cs_aux;
 /* ID: cpu_id 0xF0 (CPUID0-3 pulled up), media bay 0x70, monitor 0x10,
    flat panel 0x70; LE register 0x701070F0 -> PPC-order bytes F0 70 10 70 */
 localparam [31:0] HEATHROW_ID_BE = 32'hF0701070;
+/* sub-word reads of the ID register, right-justified like other byte cells
+   (POST/OF read the byte at +0x35) */
+wire [31:0] id_rdata =
+    (size == 2'd0) ? {24'h0, HEATHROW_ID_BE[31 - 8 * h_off[1:0] -: 8]} :
+    (size == 2'd1) ? {16'h0, h_off[1] ? HEATHROW_ID_BE[15:0] : HEATHROW_ID_BE[31:16]} :
+                     HEATHROW_ID_BE;
 
 /* PIC sub-block */
 wire [31:0] pic_rdata;
@@ -243,7 +250,7 @@ always @(posedge clk or negedge rst_n) begin
 
         if (cs_sys && (we || re)) begin
             ack <= 1'b1;
-            if (re) rdata <= cs_id ? HEATHROW_ID_BE : cs_fcr ? fcr : aux_ctrl;
+            if (re) rdata <= cs_id ? id_rdata : cs_fcr ? fcr : aux_ctrl;
             if (we && cs_fcr) fcr      <= wdata;
             if (we && cs_aux) aux_ctrl <= wdata;
         end else if (!cs_known && (we || re)) begin

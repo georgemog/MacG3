@@ -10,7 +10,8 @@
  * (sync, pseudo commands, PRAM, RTC set/get/advance, I2C SPD and absent
  * device), NVRAM byte R/W, ESCC TX/RX polling, PRAM/RTC backdoor, PIC
  * Mac OS mode (IntMode clear-all, levels, both-edge events), MESH empty bus
- * (ID, reset, arbitrate, selection timeout, PIC source 12).
+ * (ID, reset, arbitrate, selection timeout, PIC source 12), AWACS Screamer
+ * status, TDA7433 on I2C, DBDMA channel control/status.
  */
 #include "sim_top.h"
 #include <cstdio>
@@ -87,6 +88,26 @@ static bool cuda_send_recv(const std::vector<uint8_t> &pkt, std::vector<uint8_t>
     return true;
 }
 
+/* read an unsolicited Cuda packet (TREQ asserted by Cuda) */
+static bool cuda_read_async(std::vector<uint8_t> &resp)
+{
+    resp.clear();
+    if (rd(VREG(vB), 1) & TREQ) return false;
+    wr(VREG(vACR), rd(VREG(vACR), 1) & ~0x10, 1);
+    rd(VREG(vSR), 1);
+    wr(VREG(vB), rd(VREG(vB), 1) & ~TIP, 1);
+    for (int i = 0; i < 64; ++i) {
+        if (!wait_sr()) return false;
+        resp.push_back((uint8_t)rd(VREG(vSR), 1));
+        if (rd(VREG(vB), 1) & TREQ) break;
+        wr(VREG(vB), rd(VREG(vB), 1) ^ BACK, 1);
+    }
+    wr(VREG(vB), rd(VREG(vB), 1) | TIP | BACK, 1);
+    wait_sr();
+    rd(VREG(vSR), 1);
+    return true;
+}
+
 /* open-ended read: take n data bytes after the 3-byte header */
 static bool cuda_read_n(const std::vector<uint8_t> &pkt, int n, std::vector<uint8_t> &resp)
 {
@@ -153,6 +174,8 @@ int main()
     /* ---- machine ID, Heathrow ID ---- */
     CHECK(rd(0xFF000004, 2) == 0xBF3D, "machine id %04x", rd(0xFF000004, 2));
     CHECK(rd(0xF3000034, 4) == 0xF0701070, "Heathrow ID %08x", rd(0xF3000034, 4));
+    CHECK(rd(0xF3000035, 1) == 0x70 && rd(0xF3000036, 1) == 0x10 && rd(0xF3000036, 2) == 0x1070,
+          "Heathrow ID sub-word reads");
 
     /* ---- NVRAM ---- */
     wr(0xF3060000 + 0x1234 * 16, 0xA5, 1);
@@ -244,6 +267,18 @@ int main()
         wr(0xF3000024, 0, 4);
     }
 
+    /* ---- AWACS (Screamer) status, DBDMA channel registers ---- */
+    CHECK(rd(0xF3014020, 4) == 0x00314000, "AWACS status (Screamer) %08x", rd(0xF3014020, 4));
+    wr(0xF3014010, 0x08220000, 4);
+    CHECK(rd(0xF3014010, 4) == 0x08220000, "AWACS codec ctrl reads back");
+    wr(0xF300880C, 0x2000E0FF, 4);                    /* audio out CommandPtrLo */
+    CHECK(rd(0xF300880C, 4) == 0x2000E0FF, "DBDMA ch8 CommandPtrLo");
+    wr(0xF3008800, 0x008000F0, 4);                    /* mask f000, set RUN */
+    CHECK(rd(0xF3008804, 4) == 0x00800000, "DBDMA ch8 status RUN %08x", rd(0xF3008804, 4));
+    CHECK(rd(0xF3008704, 4) == 0, "DBDMA ch7 status untouched");
+    wr(0xF3008800, 0x000000F0, 4);                    /* clear RUN */
+    CHECK(rd(0xF3008804, 4) == 0, "DBDMA ch8 status cleared");
+
     /* ---- Cuda ---- */
     std::vector<uint8_t> r;
     /* sync like the ROM: TIP negated, byte ack low then high */
@@ -264,6 +299,22 @@ int main()
     CHECK(cuda_send_recv({0x01, 0x03}, r) && r.size() == 7, "GET_REAL_TIME 2");
     uint32_t t1 = (r[3] << 24) | (r[4] << 16) | (r[5] << 8) | r[6];
     CHECK(t1 == t0 + 1, "RTC advanced 1 s: %08x -> %08x", t0, t1);
+    /* one-second mode 3: first packet carries the time, the next is a tick */
+    CHECK(cuda_send_recv({0x01, 0x1B, 0x03}, r) && r.size() >= 3 && r[0] == 1 && r[2] == 0x1B,
+          "ONE_SECOND_MODE 3 -> %s", hex(r).c_str());
+    clocks(66820000 + 1000000);
+    CHECK(cuda_read_async(r) && r.size() == 7 && r[0] == 1 && r[2] == 0x03,
+          "one-second packet (full) -> %s", hex(r).c_str());
+    {
+        uint32_t tt = (r.size() == 7) ? (uint32_t)(r[3] << 24 | r[4] << 16 | r[5] << 8 | r[6]) : 0;
+        clocks(66820000 + 1000000);
+        bool want_full = ((tt + 1) & 3) == 0;
+        CHECK(cuda_read_async(r) && (want_full ? r.size() == 7 : (r.size() == 1 && r[0] == 0x03)),
+              "one-second packet (tick) -> %s", hex(r).c_str());
+    }
+    CHECK(cuda_send_recv({0x01, 0x1B, 0x00}, r) && r.size() >= 3, "ONE_SECOND_MODE off");
+    clocks(66820000 + 1000000);
+    CHECK(rd(VREG(vB), 1) & TREQ, "no one-second packet when off");
 
     CHECK(cuda_send_recv({0x01, 0x0C, 0x00, 0x10, 0x5A, 0xC3}, r) && r.size() == 3 && r[2] == 0x0C,
           "WRITE_PRAM -> %s", hex(r).c_str());
@@ -276,6 +327,11 @@ int main()
     /* SPD byte 2..5 of DIMM 1 (I2C 0x57 -> 0xAE/0xAF) */
     CHECK(cuda_read_n({0x01, 0x25, 0xAE, 0x02, 0xAF}, 4, r) && r.size() == 7 &&
           r[3] == 0x04 && r[4] == 12 && r[5] == 10 && r[6] == 1, "SPD -> %s", hex(r).c_str());
+    /* TDA7433 audio processor (I2C 0x45 -> 0x8A/0x8B): sub-address 1, write, read back */
+    CHECK(cuda_send_recv({0x01, 0x22, 0x8A, 0x01, 0x6F}, r) && r.size() >= 3 && r[0] == 1 && r[1] == 0,
+          "TDA7433 write -> %s", hex(r).c_str());
+    CHECK(cuda_read_n({0x01, 0x25, 0x8A, 0x01, 0x8B}, 1, r) && r.size() >= 4 && r[3] == 0x6F,
+          "TDA7433 read back -> %s", hex(r).c_str());
     CHECK(cuda_send_recv({0x01, 0x25, 0xAC, 0x02, 0xAD}, r) && r.size() == 4 && r[0] == 2 && r[1] == 5,
           "absent DIMM -> I2C error %s", hex(r).c_str());
 
