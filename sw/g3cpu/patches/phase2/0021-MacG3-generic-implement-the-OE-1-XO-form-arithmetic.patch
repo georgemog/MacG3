@@ -1,0 +1,335 @@
+From 0000000000000000000000000000000000000021 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 16 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0021] MacG3: generic: implement the OE=1 XO-form arithmetic
+
+Upstream PearPC has stubs for addo/addco/addeo/addmeo/addzeo, subfo/
+subfco/subfeo/subfmeo/subfzeo, nego, divwo, divwuo (no mullwo) that
+stop with "... unimplemented", and never enters them in the opcode-31
+decode table, so every OE=1 form took a program exception (illegal
+instruction). The Beige G3 ROM's 68k emulator uses addo. to compute
+the 68k V flag: after "bye" the first emulated 68k instruction faulted,
+the emulator turned that into a 68k bus error with A7 = 0 and recursed
+forever (phase2.md section 6).
+
+Each OE form now runs the existing non-OE semantics (result, XER[CA]),
+then sets XER[OV] from the signed overflow of the operation and
+XER[SO] |= OV, and with Rc=1 recomputes CR0 so CR0[SO] is the new SO.
+Inputs are read first because rD may alias rA/rB. divwo/divwuo do not
+divide on overflow (rD = 0 or -1 by the dividend's sign / 0; the PEM
+leaves it undefined). mullwo added. Table entries at XO + 512.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_generic/ppc_alu.cc | 129 +++++++++++++++++++++------------
+ src/cpu/cpu_generic/ppc_alu.h  |  16 ++++
+ src/cpu/cpu_generic/ppc_dec.cc |  16 ++++
+ 3 files changed, 114 insertions(+), 47 deletions(-)
+
+diff --git a/src/cpu/cpu_generic/ppc_alu.cc b/src/cpu/cpu_generic/ppc_alu.cc
+index d7b38ff..e158a19 100644
+--- a/src/cpu/cpu_generic/ppc_alu.cc
++++ b/src/cpu/cpu_generic/ppc_alu.cc
+@@ -35,6 +35,47 @@
+         gCPU                                                                                                           \
+     }
+ 
++/*
++ * MacG3: OE=1 (overflow-enable) forms of the XO-form arithmetic. Upstream
++ * left them as stubs and never put them in the decode table, so they
++ * took a program exception (illegal instruction). The Mac OS ROM's 68k
++ * emulator uses e.g. addo. to get the 68k V flag, so the first emulated
++ * 68k instruction after "bye" faulted.
++ *
++ * XER[OV] = signed overflow of this instruction, XER[SO] |= OV. With
++ * Rc=1, CR0 is computed after XER is updated (CR0[SO] = new SO). The
++ * result and XER[CA] come from the non-OE semantics; inputs are read
++ * first since rD may alias rA/rB.
++ */
++static inline void ppc_xo_set_ov(bool ov)
++{
++    if (ov) {
++        gCPU.xer |= XER_SO | XER_OV;
++    } else {
++        gCPU.xer &= ~XER_OV;
++    }
++}
++
++/* signed overflow of x + y (+ carry-in): operands same sign, result differs */
++static inline bool ppc_add_ov(uint32 x, uint32 y, uint32 r)
++{
++    return ((~(x ^ y)) & (x ^ r)) >> 31;
++}
++
++static inline void ppc_xo_finish(int rD, bool ov)
++{
++    ppc_xo_set_ov(ov);
++    if (gCPU.current_opc & PPC_OPC_Rc) ppc_update_cr0(gCPU.gpr[rD]);
++}
++
++#define XO_OPS                                                                                                         \
++    int rD, rA, rB;                                                                                                    \
++    PPC_OPC_TEMPL_XO(gCPU.current_opc, rD, rA, rB);                                                                    \
++    uint32 a = gCPU.gpr[rA];                                                                                           \
++    uint32 b = gCPU.gpr[rB];                                                                                           \
++    (void)b;                                                                                                           \
++    SEM
++
+ // ---- Add instructions ----
+ 
+ void ppc_opc_addx()
+@@ -45,10 +86,9 @@ void ppc_opc_addx()
+ 
+ void ppc_opc_addox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_addx(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("addox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(a, b, gCPU.gpr[rD]));
+ }
+ 
+ void ppc_opc_addcx()
+@@ -59,10 +99,9 @@ void ppc_opc_addcx()
+ 
+ void ppc_opc_addcox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_addcx(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("addcox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(a, b, gCPU.gpr[rD]));
+ }
+ 
+ void ppc_opc_addex()
+@@ -73,10 +112,9 @@ void ppc_opc_addex()
+ 
+ void ppc_opc_addeox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_addex(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("addeox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(a, b, gCPU.gpr[rD]));
+ }
+ 
+ void ppc_opc_addi()
+@@ -111,10 +149,9 @@ void ppc_opc_addmex()
+ 
+ void ppc_opc_addmeox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_addmex(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("addmeox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(a, 0xffffffff, gCPU.gpr[rD]));
+ }
+ 
+ void ppc_opc_addzex()
+@@ -125,10 +162,9 @@ void ppc_opc_addzex()
+ 
+ void ppc_opc_addzeox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_addzex(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("addzeox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(a, 0, gCPU.gpr[rD]));
+ }
+ 
+ // ---- Logic instructions ----
+@@ -259,13 +295,12 @@ void ppc_opc_divwox()
+ {
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(gCPU.current_opc, rD, rA, rB);
+-    if (!gCPU.gpr[rB]) {
+-        PPC_ALU_ERR("division by zero\n");
+-    }
+-    SEM;
+-    ppc_sem_divwx(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("divwox unimplemented\n");
++    sint32 a = (sint32)gCPU.gpr[rA];
++    sint32 b = (sint32)gCPU.gpr[rB];
++    bool ov = (b == 0) || (a == (sint32)0x80000000 && b == -1);
++    /* rD is undefined on overflow (PEM); 750: 0 or -1 by the dividend's sign */
++    gCPU.gpr[rD] = ov ? (a < 0 ? 0xffffffff : 0) : (uint32)(a / b);
++    ppc_xo_finish(rD, ov);
+ }
+ 
+ void ppc_opc_divwux()
+@@ -284,13 +319,11 @@ void ppc_opc_divwuox()
+ {
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(gCPU.current_opc, rD, rA, rB);
+-    if (!gCPU.gpr[rB]) {
+-        //		PPC_ALU_ERR("division by zero\n");
+-    }
+-    SEM;
+-    ppc_sem_divwux(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("divwuox unimplemented\n");
++    uint32 a = gCPU.gpr[rA];
++    uint32 b = gCPU.gpr[rB];
++    /* rD is undefined on overflow (PEM) */
++    gCPU.gpr[rD] = b ? a / b : 0;
++    ppc_xo_finish(rD, b == 0);
+ }
+ 
+ // ---- Equivalent ----
+@@ -341,6 +374,14 @@ void ppc_opc_mullwx()
+     ppc_sem_mullwx(s, gCPU.current_opc);
+ }
+ 
++void ppc_opc_mullwox()
++{
++    XO_OPS;
++    sint64 p = (sint64)(sint32)a * (sint64)(sint32)b;
++    ppc_sem_mullwx(s, gCPU.current_opc);
++    ppc_xo_finish(rD, p != (sint64)(sint32)p);
++}
++
+ // ---- NAND ----
+ 
+ void ppc_opc_nandx()
+@@ -359,10 +400,9 @@ void ppc_opc_negx()
+ 
+ void ppc_opc_negox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_negx(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("negox unimplemented\n");
++    ppc_xo_finish(rD, a == 0x80000000);
+ }
+ 
+ // ---- NOR ----
+@@ -455,10 +495,9 @@ void ppc_opc_subfx()
+ 
+ void ppc_opc_subfox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_subfx(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("subfox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(~a, b, gCPU.gpr[rD]));
+ }
+ 
+ void ppc_opc_subfcx()
+@@ -469,10 +508,9 @@ void ppc_opc_subfcx()
+ 
+ void ppc_opc_subfcox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_subfcx(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("subfcox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(~a, b, gCPU.gpr[rD]));
+ }
+ 
+ void ppc_opc_subfex()
+@@ -483,10 +521,9 @@ void ppc_opc_subfex()
+ 
+ void ppc_opc_subfeox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_subfex(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("subfeox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(~a, b, gCPU.gpr[rD]));
+ }
+ 
+ void ppc_opc_subfic()
+@@ -503,10 +540,9 @@ void ppc_opc_subfmex()
+ 
+ void ppc_opc_subfmeox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_subfmex(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("subfmeox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(~a, 0xffffffff, gCPU.gpr[rD]));
+ }
+ 
+ void ppc_opc_subfzex()
+@@ -517,10 +553,9 @@ void ppc_opc_subfzex()
+ 
+ void ppc_opc_subfzeox()
+ {
+-    SEM;
++    XO_OPS;
+     ppc_sem_subfzex(s, gCPU.current_opc);
+-    // update XER flags
+-    PPC_ALU_ERR("subfzeox unimplemented\n");
++    ppc_xo_finish(rD, ppc_add_ov(~a, 0, gCPU.gpr[rD]));
+ }
+ 
+ // ---- XOR instructions ----
+diff --git a/src/cpu/cpu_generic/ppc_alu.h b/src/cpu/cpu_generic/ppc_alu.h
+index aef4f2b..b2ca2a1 100644
+--- a/src/cpu/cpu_generic/ppc_alu.h
++++ b/src/cpu/cpu_generic/ppc_alu.h
+@@ -65,6 +65,22 @@ void ppc_opc_mulhwux();
+ void ppc_opc_mulli();
+ void ppc_opc_mullwx();
+ 
++/* MacG3: OE=1 forms (decode table index = XO + 512) */
++void ppc_opc_addox();
++void ppc_opc_addcox();
++void ppc_opc_addeox();
++void ppc_opc_addmeox();
++void ppc_opc_addzeox();
++void ppc_opc_subfox();
++void ppc_opc_subfcox();
++void ppc_opc_subfeox();
++void ppc_opc_subfmeox();
++void ppc_opc_subfzeox();
++void ppc_opc_negox();
++void ppc_opc_mullwox();
++void ppc_opc_divwox();
++void ppc_opc_divwuox();
++
+ void ppc_opc_nandx();
+ 
+ void ppc_opc_negx();
+diff --git a/src/cpu/cpu_generic/ppc_dec.cc b/src/cpu/cpu_generic/ppc_dec.cc
+index 93232af..79fe279 100644
+--- a/src/cpu/cpu_generic/ppc_dec.cc
++++ b/src/cpu/cpu_generic/ppc_dec.cc
+@@ -284,6 +284,22 @@ static void ppc_opc_init_group2()
+ 	ppc_opc_table_group2[983] = ppc_opc_stfiwx;
+ 	ppc_opc_table_group2[1014] = ppc_opc_dcbz;
+ 
++	/* MacG3: OE=1 forms of the XO-form arithmetic (XO + 512) */
++	ppc_opc_table_group2[520] = ppc_opc_subfcox;
++	ppc_opc_table_group2[522] = ppc_opc_addcox;
++	ppc_opc_table_group2[552] = ppc_opc_subfox;
++	ppc_opc_table_group2[616] = ppc_opc_negox;
++	ppc_opc_table_group2[648] = ppc_opc_subfeox;
++	ppc_opc_table_group2[650] = ppc_opc_addeox;
++	ppc_opc_table_group2[712] = ppc_opc_subfzeox;
++	ppc_opc_table_group2[714] = ppc_opc_addzeox;
++	ppc_opc_table_group2[744] = ppc_opc_subfmeox;
++	ppc_opc_table_group2[746] = ppc_opc_addmeox;
++	ppc_opc_table_group2[747] = ppc_opc_mullwox;
++	ppc_opc_table_group2[778] = ppc_opc_addox;
++	ppc_opc_table_group2[971] = ppc_opc_divwuox;
++	ppc_opc_table_group2[1003] = ppc_opc_divwox;
++
+ 	if ((ppc_cpu_get_pvr(0) & 0xffff0000) == 0x000c0000) {
+ 		/* Added for Altivec support */
+ 		ppc_opc_table_group2[6] = ppc_opc_lvsl;
+-- 
+2.54.0 (Apple Git-157)
+

@@ -38,7 +38,7 @@ RTL_SRCS := \
     $(RTL_DIR)/awacs.v \
     $(RTL_DIR)/swim3_stub.v \
     $(RTL_DIR)/cuda_via.v \
-    $(RTL_DIR)/mesh_stub.v \
+    $(RTL_DIR)/mesh.v \
     $(RTL_DIR)/nvram.v \
     $(RTL_DIR)/ragepro_stub.v
 

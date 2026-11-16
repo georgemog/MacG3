@@ -8,7 +8,9 @@
  * access), Gossamer machine ID, Heathrow ID / PIC (mask, events, clear,
  * VIA source 18 -> irq_out), VIA T1/T2 and IFR/IER, Cuda handshake
  * (sync, pseudo commands, PRAM, RTC set/get/advance, I2C SPD and absent
- * device), NVRAM byte R/W, ESCC TX/RX polling, PRAM/RTC backdoor.
+ * device), NVRAM byte R/W, ESCC TX/RX polling, PRAM/RTC backdoor, PIC
+ * Mac OS mode (IntMode clear-all, levels, both-edge events), MESH empty bus
+ * (ID, reset, arbitrate, selection timeout, PIC source 12).
  */
 #include "sim_top.h"
 #include <cstdio>
@@ -193,7 +195,54 @@ int main()
     rd(VREG(vT1CL), 1);
     wr(0xF3000028, bswap(1u << 18), 4);             /* clear */
     CHECK(sim_top_poll_irq(4) == 0, "irq_out drops after T1 ack + PIC clear");
+
+    /* PIC in Mac OS mode (IntMode = mask1[31]), as the NanoKernel uses it:
+     * ack with bit 31 to IntClear1 (clears all events), dispatch on levels;
+     * events latch on both edges */
+    wr(0xF3000024, bswap(0x80000000u | (1u << 18)), 4);
+    CHECK(bswap(rd(0xF3000014, 4)) == 0x80000000u, "IntMode mirrored into mask2");
+    wr(VREG(vT1CL), 10, 1);
+    wr(VREG(vT1CH), 0, 1);
+    CHECK(sim_top_poll_irq(85 * 20) == 1, "IntMode: T1 -> irq_out");
+    CHECK(bswap(rd(0xF300002C, 4)) & (1u << 18), "IntMode: levels1 bit 18 while VIA line high");
+    wr(0xF3000028, bswap(0x80000000u), 4);           /* clear all */
+    CHECK(sim_top_poll_irq(4) == 0, "IntMode: clear bit 31 drops irq_out, line still high");
+    rd(VREG(vT1CL), 1);                              /* VIA ack: line falls */
+    CHECK(sim_top_poll_irq(4) == 1, "IntMode: falling edge latches an event");
+    CHECK(!(bswap(rd(0xF300002C, 4)) & (1u << 18)), "IntMode: levels1 bit 18 low after ack");
+    wr(0xF3000028, bswap(0x80000000u), 4);
+    CHECK(sim_top_poll_irq(4) == 0, "IntMode: clear all again");
+    wr(0xF3000024, 0, 4);
     wr(VREG(vIER), 0x40, 1);
+
+    /* ---- MESH (empty bus), PIC source 12 ---- */
+    {
+        const uint32_t M = 0xF3010000;
+        CHECK(rd(M + 0xE0, 1) == 4, "MESH ID %02x", rd(M + 0xE0, 1));
+        wr(0xF3000024, bswap(1u << 12), 4);
+        wr(M + 0x90, 0x07, 1);                       /* int mask */
+        wr(M + 0x30, 0x0E, 1);                       /* ResetMesh */
+        CHECK(rd(M + 0xA0, 1) == 0x01, "MESH ResetMesh -> CMD_DONE");
+        wr(M + 0x90, 0x07, 1);                       /* reset cleared the mask */
+        CHECK(sim_top_poll_irq(4) == 1, "MESH -> PIC 12 -> irq_out");
+        wr(M + 0xA0, 0x07, 1);
+        wr(0xF3000028, bswap(1u << 12), 4);
+        CHECK(sim_top_poll_irq(4) == 0, "MESH interrupt clear");
+        wr(M + 0x30, 0x01, 1);                       /* Arbitrate */
+        CHECK(rd(M + 0xA0, 1) == 0x01, "MESH Arbitrate won");
+        wr(M + 0xA0, 0x07, 1);
+        wr(M + 0xC0, 0x03, 1);                       /* dest ID 3 */
+        wr(M + 0x30, 0x02, 1);                       /* Select */
+        CHECK(rd(M + 0xA0, 1) == 0x00, "MESH Select pending");
+        clocks(5000);
+        CHECK(rd(M + 0xA0, 1) == 0x03 && rd(M + 0x70, 1) == 0x01,
+              "MESH Select: selection timeout (int %02x exc %02x)", rd(M + 0xA0, 1), rd(M + 0x70, 1));
+        wr(M + 0xA0, 0x07, 1);
+        CHECK(rd(M + 0xA0, 1) == 0 && rd(M + 0x70, 1) == 0, "MESH exception cleared");
+        wr(0xF3000028, bswap(1u << 12), 4);
+        wr(M + 0x90, 0x00, 1);
+        wr(0xF3000024, 0, 4);
+    }
 
     /* ---- Cuda ---- */
     std::vector<uint8_t> r;

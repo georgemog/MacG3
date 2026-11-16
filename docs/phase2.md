@@ -8,13 +8,14 @@ end to end against the real Beige G3 ROM (`79D68D63`) for the first time.
 
 | Item | Result |
 |---|---|
-| Patch series | phase0 → phase1 → phase1b (0012–0017) → **phase2 (0018–0020)** → jit (0100–0110) applies on pristine PearPC `2e27a1f` with GNU patch, no rejects; phase2 patches apply with no fuzz/offset (pre-existing: phase0/0004 offset 4, jit/0100 offsets + fuzz 1 in `configure.ac`, jit/0106/0107 offsets) |
+| Patch series | phase0 → phase1 → phase1b (0012–0017) → **phase2 (0018–0021)** → jit (0100–0110) applies on pristine PearPC `2e27a1f` with GNU patch, no rejects; phase2 patches apply with no fuzz/offset (pre-existing: phase0/0004 offset 4, jit/0100 offsets + fuzz 1 in `configure.ac`, jit/0106/0107 offsets) |
 | M2-2 (R-11, `pearpc_legacy`, full series) | **11/11** native on the build box, armhf testelf compiles; bare-metal firmware (LE + BE8) builds |
 | M2-3 `cd sim && make` | Verilator 5.050 (macOS): `libVmacg3_top.a`, `libsimtop.a`, no warnings with the project flags |
 | M2-4 `build_x86.sh` | builds `ppc` with the live `verilator` backend from a pristine tree on macOS (arm64) |
-| P2-1 block bench | `cd sim && make tb`: **42/42** checks |
+| P2-1 block bench | `cd sim && make tb`: **57/57** checks (42 before 2026-11-16) |
 | Real ROM end to end | POST → Cuda/I2C/SPD → memory config → Open Firmware 2.0f1 → `ok` on ESCC; `printenv` shows `auto-boot? false` |
-| Gates | P2-4 **pass**, P2-5 **not reached** (diagnosis §6), P2-6 **pass**, P2-7 **pass at RTL/sim level**, not yet exercised by guest software |
+| Real ROM after `bye` (2026-11-16) | NanoKernel → 68k emulator → Toolbox → SCSI bus scan on MESH (IDs 6..0, selection timeouts), ATA probes on both channels, repeated (no boot disk); xPRAM read/initialised in NVRAM |
+| Gates | P2-4 **pass**, P2-5 **pass** (§6), P2-6 **pass**, P2-7 **pass** (PRAM: guest xPRAM in NVRAM; RTC at RTL/sim level only, §5) |
 
 ## 1. Reproduce
 
@@ -22,7 +23,7 @@ Prerequisites: Verilator 5.x (`brew install verilator`), autotools, the ROM (use
 PearPC `2e27a1f` (in a worktree the submodule is empty: `git -C <main>/sw/g3cpu/pearpc archive 2e27a1f | tar -x -C <dir>`).
 
 ```sh
-cd sim && make && make tb                    # Verilated model + sim_top lib; P2-1 bench (42 checks)
+cd sim && make && make tb                    # Verilated model + sim_top lib; P2-1 bench (57 checks)
 PEARPC=<pristine pearpc> sw/g3cpu/build_x86.sh <build dir>
                                              # applies phase0, phase1, phase1b, phase2; configures
                                              # --enable-cpu=generic --enable-ui=none --enable-macg3=rom
@@ -68,7 +69,7 @@ sim/sim_top.cpp  → Vmacg3_top (rtl/macg3_top.v)
   ├─ machine ID       0xFF000004 (16 bit) = 0xBF3D
   └─ heathrow_top     512 KB at BAR0
         ├─ +0x10–0x2C PIC (LE regs), +0x34 ID, +0x38 FCR, +0x3C aux
-        ├─ +0x08000 dbdma   +0x10000 mesh_stub   +0x13000 escc   +0x14000 awacs   +0x15000 swim3_stub
+        ├─ +0x08000 dbdma   +0x10000 mesh (empty bus, IRQ 12)   +0x13000 escc   +0x14000 awacs   +0x15000 swim3_stub
         ├─ +0x16000 cuda_via (VIA + Cuda MCU model, PRAM/RTC backdoor port)
         ├─ +0x60000 nvram (8 KB, one byte per 16)
         └─ other cells (BMac +0x11000, ESCC legacy +0x12000, ATA +0x20000/+0x21000): ack, read 0
@@ -89,6 +90,9 @@ ROM and RAM never go through the model. DMA masters are not connected yet (no DB
 | Heathrow | PIC group 2 at 0x30 (it is at 0x10), +0x34 treated as mask2 (it is the ID register), big-endian bit order; MESH at +0x18000 (it is +0x10000); unmodelled cells (BMac SROM bit-bang at +0x11190) master-aborted with 32-clock timeouts each | PIC rewritten (LE registers, IntMode bit 31 mirrored), ID 0xF0701070 (cpu_id F0, MB 70, mon 10, FP 70), decode fixed, unmodelled cells ack with 0 |
 | Cuda/VIA | TIP treated as active high, TREQ never released after BYTEACK returned high → ROM sync routine at `fff052dc` timed out 4× (15000-read polls); "startup exchange" hack on IER write; timers ran at bus clock; no I2C (ROM sizes RAM via SPD over Cuda) | rewritten from the protocol: TIP/BYTEACK/TREQ per Linux `via-cuda.c`, SR interrupts after 48/56/69 VIA clocks, TREQ 10 VIA clocks after a packet, pseudo commands, open-ended PRAM/I2C reads, error packets, ADB timeouts, VIA T1/T2 at 783 kHz, RTC, I2C devices: SPD (DIMM1 128 MB at 0x57, slots 0x56/0x55 empty), Athens clock chip 0x28, Whisper ID EEPROM 0x53; backdoor port for PRAM/RTC save/restore |
 | ESCC | no register pointer, no RX | WR0 pointer (+"point high"), RR0/RR1, one-byte RX buffer fed by the sim (console input) |
+| 0021 (2026-11-16) | After `bye` the 68k emulator's first `addo.` (`7f400415` at `fff660ec`) took an illegal-instruction program exception: PearPC had no OE=1 XO-form ops (stubs, not in the decode table) → 68k bus error with A7 = 0, endless recursion (§6) | addo/addco/addeo/addmeo/addzeo, subfo/subfco/subfeo/subfmeo/subfzeo, nego, mullwo, divwo, divwuo: XER[OV], SO, CR0 after XER |
+| Heathrow PIC (2026-11-16) | NanoKernel acks with `0x80000000` to IntClear1/2 and dispatches on IntLevels & IntMask (`fff168d4`); our PIC ignored bit 31 and re-latched events while a line was high → CPU interrupt never dropped (2.5 M PIC accesses, Toolbox stalled) | events latch on transitions (rising; both edges in Mac OS mode, IntMode = mask1[31]); IntClear1 bit 31 in Mac OS mode clears all events; levels = raw lines (DingusPPC MacIoBase as reference) |
+| MESH (2026-11-16) | SCSI Manager resets MESH, arbitrates and polls the interrupt register; the stub read 0 forever → `extb` (SCSI bus) init waited for ever at 68k `ffc1dc24` | `rtl/mesh.v` replaces `mesh_stub.v`: empty bus — MESH ID 4, ResetMesh/Arbitrate/BusFree/(Dis)Reselect → CMD_DONE, Select → selection timeout after 4096 clocks, phase commands → phase mismatch, W1C interrupt, IRQ to PIC source 12 |
 | NVRAM image | `nvram_gen.py` wrote a NewWorld CHRP "common" partition at offset 0; Old World OF reads a 0x1275 block at 0x1800 | generator rewritten for the Old World block (flags, ints, string heap, checksum); `nvram_ab_false.bin` = defaults + `auto-boot? false`, `input-device`/`output-device` `ttya` |
 
 ## 4. Boot flow seen with the real ROM
@@ -111,13 +115,13 @@ Wall time from start to the `ok` prompt plus `printenv` on this Mac (Apple Silic
 
 | Gate | Status | Evidence |
 |---|---|---|
-| P2-1 block benches | **pass** | `make tb`: 42 checks, 0 failed (Grackle IDs/BAR/MBER/sub-word, machine + Heathrow ID, NVRAM, ESCC RR0/RR1/pointer, VIA T1/T2/IFR/IER, VIA → PIC → irq_out and clear, Cuda sync, SET/GET_REAL_TIME, RTC +1 s after 66.8 M bus clocks, WRITE/READ_PRAM, bad command → `02 02`, ADB → `00 82`, SPD, absent DIMM → `02 05`, PRAM image save) |
+| P2-1 block benches | **pass** | `make tb`: 57 checks, 0 failed (PIC Mac OS mode: IntMode mirror, clear-all, levels, both-edge events; MESH: ID, reset, arbitrate, selection timeout, IRQ 12, interrupt/exception clear; Grackle IDs/BAR/MBER/sub-word, machine + Heathrow ID, NVRAM, ESCC RR0/RR1/pointer, VIA T1/T2/IFR/IER, VIA → PIC → irq_out and clear, Cuda sync, SET/GET_REAL_TIME, RTC +1 s after 66.8 M bus clocks, WRITE/READ_PRAM, bad command → `02 02`, ADB → `00 82`, SPD, absent DIMM → `02 05`, PRAM image save) |
 | P2-2 first MMIO vs Phase 1 | done by inspection | same Grackle/Heathrow/VIA sequence as the Phase 1 `null` trace up to the first Cuda poll; from there real values replace the all-ones reads |
 | P2-3 trace diff vs DingusPPC | **not done** | cloning DingusPPC worked, building it was refused by the session's permission policy (it would run downloaded code); its sources were read as a behavioural reference only (Cuda protocol facts, Gossamer IDs, OF NVRAM layout), nothing copied |
 | P2-4 POST passes | **pass** | the ROM runs POST, sizes RAM over Cuda/SPD, programs Grackle banks and hands over to Open Firmware, which prints its banner; no error path taken (no AWACS/DBDMA chime activity at all; the Beige plays its chime later, from Mac OS) |
-| P2-5 boot-device search | **not reached** | see §6 |
+| P2-5 boot-device search | **pass** (2026-11-16) | after `bye`: SCSI Manager scans the MESH bus (dest ID 6 → 0: Arbitrate, Select, selection timeout, `W1 f3010030 00000002 pc=ffece9d4`), the ATA driver probes both channels (`W1 f3020060 a0`, status reads `f3020160/0040/0050/0020` at `ffee2114…`, same on `f3021xxx`), SWIM3 touched; the search repeats (no boot disk): 6300 selections and 6309 ATA accesses per channel in 200 s wall. See §6 |
 | P2-6 OF `ok` on ESCC, `printenv` | **pass** | console below |
-| P2-7 PRAM/RTC | **pass at RTL/sim level** | bench: PRAM write/read and RTC set/get/advance through the Cuda protocol; full runs: RTC image `BA000000` → `BA000013` after a 19 s guest run, loaded into the next run and saved as `BA0000AA` (+151 s guest); PRAM/RTC and NVRAM survive restarts via `bus_pram_file`/`bus_nvram_file`. Not exercised by guest software: OF 2.0f1 issues no PRAM/RTC commands and the Toolbox (which would) does not get that far (§6) |
+| P2-7 PRAM/RTC | **pass** (PRAM by guest software, RTC at RTL/sim level) | Guest: Old World Mac OS keeps xPRAM in the NVRAM chip at 0x1300 (`f3073000`), not in Cuda. First boot with a blank xPRAM: the Toolbox reads it (68k at `680890a0`), finds no `NuMc`, writes the defaults (265 writes, `… cc 0a cc 0a … 00 02 63 00`, `4e 75 4d 63` at xPRAM 0x0C); next boot with the saved NVRAM: 570 reads, 2 writes (kept). The Toolbox also talks to Cuda (READ/WRITE_MCU_MEM, I2C, ADB bus scan, SET_DEVICE_LIST, autopoll) but has sent no GET_REAL_TIME / READ_PRAM by the time it loops in the boot search. Earlier RTL/sim evidence: bench: PRAM write/read and RTC set/get/advance through the Cuda protocol; full runs: RTC image `BA000000` → `BA000013` after a 19 s guest run, loaded into the next run and saved as `BA0000AA` (+151 s guest); PRAM/RTC and NVRAM survive restarts via `bus_pram_file`/`bus_nvram_file`. Not exercised by guest software: OF 2.0f1 issues no PRAM/RTC commands and the Toolbox (which would) does not get that far (§6) |
 | P2-8 R-11 `pearpc_legacy` | **pass** | 11/11 (= M2-2) |
 
 P2-6 console (ESCC channel A, escape sequences removed; from the final run of this session):
@@ -167,39 +171,27 @@ boot-command        boot                boot
 
 `dev /memory .properties` in the same setup: `reg 00000000 08000000`, `available 00000000 00400000 00500000 07B00000`.
 
-## 6. P2-5 diagnosis (where the run stops)
+## 6. P2-5 diagnosis (resolved 2026-11-16)
 
-With `auto-boot? true` OF 2.0f1 still stops at the `ok` prompt (with `input-/output-device ttya`); typing `bye`
-continues into Mac OS. What happens then (run with `MACG3_SIM_PCLOG=2` and a scratch-build exception logger that
-prints the first non-DEC exceptions; neither changes behaviour):
+Before: after `bye` the 68k emulator took a DSI at EA 0, then the Toolbox recursed with A7 = 0 and no MESH/ATA
+access. Found with a scratch-build exception logger + per-instruction trace after the first DSI (not committed):
 
-| Step | Evidence |
+| Step | Finding |
 |---|---|
-| OF hands over to the ROM's Mac OS start code | `## PC fff04a48 r1=00001040`, `## PC fff100d4` |
-| PIC set up by the nanokernel (IntMode) | `W4 f3000028 80`, `R4 f3000024 80`, `W4 f3000018 80`, `R4 f3000014 80` |
-| Emulator / nanokernel entered | `## PC 6806db08 r1=68ffffac`, `## PC fff11094 r1=07f7e000` |
-| First program exception (trap, normal emulator entry) | `[EXC] type=0700 pc=6806e740 flags=00020000` |
-| **DSI at EA 0**, no translation (DSISR 0x40000000) | `[EXC] type=0300 pc=6806e830 a=00000000`, then `[EXC] type=0300 pc=fff11aa8 a=00000000 msr=00001050` (`fff11aa8` = `lwz r21,-4(r19)` in the 68k emulator's operand fetch) |
-| 68k code at the ROM start runs with A7 = 0 | 68k entry `FFC0002A → FFC00074` (`move.w #$2700,sr; sub.l d0,d0; …`); bus-error frame pushed below 0: `w2 ffffffa4 2700` (SR), `w4 ffffffa6 ffc0007a` (PC), `w2 ffffffaa b008` (format B, vector 2 = bus error) |
-| Endless recursion | illegal-instruction exceptions alternating `pc=68060c18` / `pc=6806e740` with r1 dropping 0x5C per round; 1.23 M unacknowledged writes from `0xFFFFFFFC` down past `0xFFC00000`; no MESH/ATA/SWIM3 access ever |
+| RAM layout | not the cause. SDR1 `07f80007` (512 KB HTAB at `07f80000`), NanoKernel KDP at `07f7e000`, page list at `07f5e000`: 0x7F5E identity pages (`…021`), segment 0 PMDT covers all RAM below the KDP. Only 3 PTEs valid at the first DSI: the NanoKernel fills the HTAB lazily |
+| DSI at EA 0 | normal: the 68k emulator loads the 68k reset vectors (`00000000 ffc0002a`, written by the start code) from logical 0; the NanoKernel's DSI path (`fff11080`, `fff11c0c`) emulates the load with DR on, takes the nested DSI, inserts the PTE (`fff12118…`), retries, returns. A7 = 0 is the 68k reset SSP, also normal |
+| real fault | the next emulated 68k instruction runs `addo. r26,r0,r0` (`7f400415`, `fff660ec`): illegal instruction in PearPC → 68k bus error → recursion. Fixed by **0021** |
+| then | Toolbox runs, enables VIA in the PIC in Mac OS mode; the NanoKernel acks with bit 31 to IntClear and reads IntLevels, our PIC kept the event latched → interrupt livelock. Fixed in **heathrow_pic.v** |
+| then | SCSI Manager waits for MESH command-complete interrupts that the stub never gave. Fixed with **rtl/mesh.v** (empty bus) |
+| now | boot-device search on MESH and ATA, repeating without a disk (§5) |
 
-No CPU-core warnings in this phase after 0020. So the Toolbox starts but logical page 0 (68k low memory) is not
-mapped when the 68k emulator first touches it, which turns into a bus error with an uninitialised stack. The device
-models are not involved after the handover (only the PIC is touched). The page table is built by the nanokernel from
-the machine description the ROM's start code passes it (RAM bank list, ConfigInfo); OF's `/memory` node itself is
-right (128 MB), so the suspect is that description.
+Seen but harmless: the Toolbox's first Cuda transaction after `bye` is an empty resync (TIP low/high, no bytes);
+our model answers `02 03` (error, packet too short) and the Toolbox carries on. ATA status registers read 0
+(no drive modelled; the ATA cells only ack).
 
-Next steps, in order:
-
-- Run DingusPPC's Gossamer machine on the same ROM (separate program; building it needs the user's OK in this
-  setup) and compare the PC/MMIO flow of the first ~40 k instructions after `bye`.
-- Dump guest RAM at the first DSI (`MACG3_SIM_RAMDUMP=<file>` on a clean stop) and read the nanokernel's system
-  info / bank table (SDR1 and the PTEG for EA 0) to see which RAM range it thinks it has.
-- Check how the start code sizes RAM: our RAM never aliases (a real bank above its size wraps), and reads above
-  128 MB return all ones without a machine check — a sizing probe could disagree with what POST/OF saw.
 ## 7. What's left before Phase 3
 
-- P2-5 (above) and guest-level P2-7 (Toolbox reading PRAM/RTC).
+- RTC read by guest software (Toolbox GET_REAL_TIME) not seen yet; a boot disk (SCSI target or ATA drive model) to go past the search.
 - P2-3 trace diff once a DingusPPC reference trace exists.
 - DBDMA masters into guest RAM (not needed by POST/OF so far), AWACS DMA for the chime.
 - Rage Pro (`RAGEPRO_PRESENT`) once the Phase 5a model is integrated; OF currently sees no display.

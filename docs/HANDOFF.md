@@ -59,8 +59,8 @@ Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0020` (v
 | 1 Bus seam | done 2026-11-11 | `BusBackend` (`pearpc_legacy`, `null`, `verilator`/`mister` stubs); 11/11 test ELFs; real Beige ROM runs from `0xFFF00100` through Grackle/Heathrow/Cuda set-up on `null`; IRQ polled every 64 instr; TB = global timer / 12 |
 | 1b Bare-metal core #1 | **done 2026-11-12, merged 2026-11-14** | `test_bench` on core #1 **7.54 MIPS LE, 7.79 MIPS BE8** (Linux 6.83); 11/11 ELFs LE and BE8; ROM's first 1000 MMIO accesses identical to Linux; soak 25/25 (~1 h); 200/200 start/stop; product boot (`MacG3.txt`, `maxcpus=1`) verified. Not done: JTAG (T0.5), full 8 h soak |
 | Track C J0 | done | `docs/jit_j0.md`: fresh A32 emitter at the JITC method layer, PearPC translator/translation-cache structure kept |
-| Track C J1 | **JIT builds, links, 11/11 ELFs and test_bench (exact count, 2.92 MIPS) under the JIT; lock-step clean over all of test_bench, 1.04 × 10⁹ instructions (J1-S3 met, 2026-11-15); J1 exit not met (J1-S2)** | `jit/0100–0117`, results in `docs/jit_j1.md` §6. test_bench was never live-locked (JIT 2.4× slower than the interpreter). Lock-step + J1-D differential ELFs found and fixed `srawi.` CR0 (×2) and `mcrxr` (×2). JIT counts instructions, TB/DEC advance in icount. Open: no BE8/bare-metal JIT build (J1-S2), JIT slower than the interpreter (J2), no ROM-window execution, OE=1 ops unimplemented in both cores |
-| 2 Co-sim + chipset RTL | **merged 2026-11-14; P2-1/4/6/7/8 pass, P2-5 blocked, P2-3 not done** | ROM → POST → OF `ok` on ESCC with `auto-boot? false` in Verilator sim; 42/42 block bench checks; PRAM/RTC persist via `bus_pram_file`/`bus_nvram_file`. After `bye`: DSI at EA 0 in the 68k emulator (`docs/phase2.md` §6). DingusPPC trace diff not done (building it was refused by the session's permissions) |
+| Track C J1 | **JIT builds, links, 11/11 ELFs and test_bench (exact count, 2.92 MIPS) under the JIT; lock-step clean over all of test_bench, 1.04 × 10⁹ instructions (J1-S3 met, 2026-11-15); J1 exit not met (J1-S2)** | `jit/0100–0117`, results in `docs/jit_j1.md` §6. test_bench was never live-locked (JIT 2.4× slower than the interpreter). Lock-step + J1-D differential ELFs found and fixed `srawi.` CR0 (×2) and `mcrxr` (×2). JIT counts instructions, TB/DEC advance in icount. Open: no BE8/bare-metal JIT build (J1-S2), JIT slower than the interpreter (J2), no ROM-window execution, OE=1 ops unimplemented in the JIT (generic interpreter has them since `phase2/0021`) |
+| 2 Co-sim + chipset RTL | **merged 2026-11-14; P2-1/4/5/6/7/8 pass (P2-5 on branch `claude/p2-5-boot`, 2026-11-16, not merged), P2-3 not done** | ROM → POST → OF `ok` on ESCC → `bye` → NanoKernel → 68k Toolbox → boot-device search (MESH bus scan + ATA probes, repeating without a disk) in Verilator sim; guest xPRAM in NVRAM; 57/57 block bench checks. Fixes: `phase2/0021` (OE=1 arithmetic, e.g. `addo.` in the 68k emulator), PIC Mac OS mode (IntClear bit 31, transition events), `rtl/mesh.v` empty bus (`docs/phase2.md` §6). DingusPPC trace diff not done (building it was refused by the session's permissions) |
 | 5a Rage Pro model | model + 15/15 unit checks; integration missing; **not merged** | Branch `claude/affectionate-williamson-4a8c09`: `sim/ragepro/` (PCI config `0x1002:0x4749` rev `0x5C`, register file, PLL, DAC, CRTC, FIFO/GUI_STAT, 2D engine, framebuffer dump) |
 | 3, 4, 5 RTL, 6–8; JIT J2–J5 | not started | |
 
@@ -198,12 +198,10 @@ patches refreshed (zero offset/fuzz), `.gitignore` covers `sw/ROM/` and `.codegr
 
 ### 6.2 Phase 2 — boot-device search (P2-5)
 
-> Continue MacG3 Phase 2 from `docs/phase2.md` §6: in Verilator sim the Beige ROM reaches OF `ok`, but after `bye`
-> the Mac OS start code takes a DSI at EA 0 in the 68k emulator (`fff11aa8`, `lwz r21,-4(r19)`). Find which
-> device/RTL value (or missing CPU feature) leads there, fix it, and reach the Toolbox boot-device search
-> (MESH/ATA probes in the trace, P2-5) and guest PRAM/RTC use (P2-7). An MMIO trace diff against DingusPPC's
-> Gossamer machine (P2-3) needs the user's OK to build DingusPPC locally. ROM at `sw/ROM/` in the main checkout,
-> never committed. Then Phase 3 (hardware bring-up).
+Done 2026-11-16 on `claude/p2-5-boot` (not merged; `docs/phase2.md` §5–§6): after `bye` the Toolbox scans the MESH
+bus and probes ATA, repeating without a boot disk; guest xPRAM lives in NVRAM. Left for Phase 2: the guest RTC read
+(Toolbox GET_REAL_TIME not seen before the search loop), P2-3 (DingusPPC trace diff, needs the user's OK to
+build it), and a boot disk model to go past the search. Then Phase 3 (hardware bring-up).
 
 ### 6.3 Phase 5a model — finish
 

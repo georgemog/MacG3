@@ -91,6 +91,7 @@ wire [31:0] pic_rdata;
 wire        pic_ack;
 wire        irq_pic;
 wire        via_irq;
+wire        mesh_irq;
 
 heathrow_pic u_pic (
     .clk    (clk),
@@ -101,7 +102,7 @@ heathrow_pic u_pic (
     .we     (we && cs_pic && !cs_sys),
     .re     (re && cs_pic && !cs_sys),
     .ack    (pic_ack),
-    .src1   ({13'h0, via_irq, 18'h0}),   /* 18 = VIA/Cuda */
+    .src1   ({13'h0, via_irq, 5'h0, mesh_irq, 12'h0}),   /* 18 = VIA/Cuda, 12 = MESH */
     .src2   (32'h0),
     .irq_out(irq_pic)
 );
@@ -194,11 +195,11 @@ cuda_via u_via (
     .bd_rdata(bd_rdata)
 );
 
-/* MESH stub */
+/* MESH SCSI (empty bus) */
 wire [31:0] mesh_rdata;
 wire        mesh_ack;
 
-mesh_stub u_mesh (
+mesh u_mesh (
     .clk    (clk),
     .rst_n  (rst_n),
     .addr   (h_off[23:0]),
@@ -206,7 +207,8 @@ mesh_stub u_mesh (
     .rdata  (mesh_rdata),
     .we     (we && cs_mesh),
     .re     (re && cs_mesh),
-    .ack    (mesh_ack)
+    .ack    (mesh_ack),
+    .irq    (mesh_irq)
 );
 
 /* NVRAM sub-block */

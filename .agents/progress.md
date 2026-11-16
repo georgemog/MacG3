@@ -308,6 +308,26 @@ Heathrow PIC Mac OS mode, MESH stub. The DSI at EA 0 was the nanokernel's normal
 check_series for 0021 still queued on the build box; not merged — asked user to merge after it passes.
 Left: 8 merged branches still with worktrees, `practical-lehmann` (superseded) awaiting user OK.
 
+# P2-5 session (claude/p2-5-boot, cut from origin/main 66bbac7), 2026-11-16
+
+- Step 1 (RAM dump at first DSI, scratch-build exception logger + instruction trace, not committed): RAM layout
+  is fine. SDR1 07f80007, KDP 07f7e000, page list 07f5e000 = 0x7F5E identity pages; NanoKernel fills the HTAB
+  lazily, so the DSI at EA 0 (68k reset vectors 00000000/ffc0002a) and the nested DSI inside the NK's
+  load emulation (fff11aa8) are normal. Steps 2 (RAM sizing/Grackle/SPD) therefore not needed.
+- Step 3 hit: next 68k instruction executes `addo. r26,r0,r0` (7f400415 at fff660ec) -> PearPC illegal
+  instruction (OE=1 XO forms were stubs, not in the decode table). New patch phase2/0021: all OE=1 forms
+  (XER OV/SO, CR0 after XER; divwo/divwuo no host divide on overflow; mullwo added). OV formulas
+  cross-checked against signed arithmetic (200k random + edge cases, 0 mismatches).
+- Then interrupt livelock: NK acks with 0x80000000 to IntClear1/2 and dispatches on IntLevels & mask.
+  heathrow_pic.v now latches events on transitions (both edges in Mac OS mode), IntClear1 bit 31 in Mac OS mode
+  clears all events, levels = raw lines (DingusPPC MacIoBase/MacIoTwo read via gh api as behaviour reference).
+- Then SCSI Manager waited for MESH command-complete. rtl/mesh.v (empty bus) replaces mesh_stub.v, IRQ 12.
+- Result: P2-5 pass (MESH bus scan IDs 6..0 with selection timeouts + ATA probes on both channels, repeating
+  with no boot disk). P2-7 guest: xPRAM lives in NVRAM 0x1300 on Old World; Toolbox reads, initialises
+  (265 writes, NuMc) and keeps it across restarts (570 reads / 2 writes). No GET_REAL_TIME seen yet.
+- Bench 57/57 (PIC Mac OS mode + MESH checks added). Clean build_x86 from the committed patches reproduces.
+- DingusPPC not built (not needed). Not pushed, not merged.
+
 ## 2026-11-18 — Coordinator status review
 
 `claude/p2-5-boot` now 6 ahead of main (to 4405136): P2-5, P2-7 guest, P2-3 diff (5981/6000), DBDMA engine,
