@@ -12,7 +12,7 @@ end to end against the real Beige G3 ROM (`79D68D63`) for the first time.
 | M2-2 (R-11, `pearpc_legacy`, full series) | **11/11** native on the build box, armhf testelf compiles; bare-metal firmware (LE + BE8) builds |
 | M2-3 `cd sim && make` | Verilator 5.050 (macOS): `libVmacg3_top.a`, `libsimtop.a`, no warnings with the project flags |
 | M2-4 `build_x86.sh` | builds `ppc` with the live `verilator` backend from a pristine tree on macOS (arm64) |
-| P2-1 block bench | `cd sim && make tb`: **121/121** checks (42 before 2026-11-16, 71 before the DBDMA engine, 96 before ADB) |
+| P2-1 block bench | `cd sim && make tb`: **158/158** checks (42 before 2026-11-16, 71 before the DBDMA engine, 96 before ADB, 121 before the legacy SCC cell) |
 | Real ROM end to end | POST → Cuda/I2C/SPD → memory config → startup chime (DBDMA → AWACS, 51928 frames) → Open Firmware 2.0f1 → `ok` on ESCC; `printenv` shows `auto-boot? false` |
 | Real ROM after `bye` (2026-11-16) | NanoKernel → 68k emulator → Toolbox → SCSI bus scan on MESH (IDs 6..0, selection timeouts), ATA probes on both channels, repeated (no boot disk); xPRAM read/initialised in NVRAM |
 | Gates | P2-3 **done** (§8), P2-4 **pass**, P2-5 **pass** (§6), P2-6 **pass**, P2-7 **pass** (guest: xPRAM in NVRAM, RTC via Cuda one-second packets) |
@@ -23,7 +23,7 @@ Prerequisites: Verilator 5.x (`brew install verilator`), autotools, the ROM (use
 PearPC `2e27a1f` (in a worktree the submodule is empty: `git -C <main>/sw/g3cpu/pearpc archive 2e27a1f | tar -x -C <dir>`).
 
 ```sh
-cd sim && make && make tb                    # Verilated model + sim_top lib; P2-1 bench (121 checks)
+cd sim && make && make tb                    # Verilated model + sim_top lib; P2-1 bench (158 checks)
 PEARPC=<pristine pearpc> sw/g3cpu/build_x86.sh <build dir>
                                              # applies phase0, phase1, phase1b, phase2; configures
                                              # --enable-cpu=generic --enable-ui=none --enable-macg3=rom
@@ -71,10 +71,10 @@ sim/sim_top.cpp  → Vmacg3_top (rtl/macg3_top.v)
   └─ heathrow_top     512 KB at BAR0
         ├─ +0x10–0x2C PIC (LE regs), +0x34 ID, +0x38 FCR, +0x3C aux
         ├─ +0x08000 dbdma (16 channels, engine → memory master)   +0x10000 mesh (empty bus, IRQ 12)
-        ├─ +0x13000 escc   +0x14000 awacs (DBDMA ch 8 sink, paced at the sample rate)   +0x15000 swim3_stub
+        ├─ +0x12000/+0x13000 escc (legacy + MacRISC)   +0x14000 awacs (DBDMA ch 8 sink, paced at the sample rate)   +0x15000 swim3_stub
         ├─ +0x16000 cuda_via (VIA + Cuda MCU model, PRAM/RTC backdoor port, ADB keyboard 2 + mouse 3, autopoll)
         ├─ +0x60000 nvram (8 KB, one byte per 16)
-        └─ other cells (BMac +0x11000, ESCC legacy +0x12000, ATA +0x20000/+0x21000): ack, read 0
+        └─ other cells (BMac +0x11000, ATA +0x20000/+0x21000): ack, read 0
 ```
 
 ROM and RAM never go through the model for the CPU. The DBDMA engine reaches them through the `dma_*` master port
@@ -95,7 +95,7 @@ DMA interrupts are one-clock pulses latched in the PIC (group 1 bits 0–9, grou
 | Grackle | Heathrow modelled at dev 1 with device ID 0x0017 (Paddington); OF probes dev 0x10 → all ones; memory-controller regs 0x80–0xA0 not stored (MBER read back `ffffffff`); only exact CONFIG_ADDR/DATA addresses and 32-bit accesses decoded | 256-byte MPC106 register file with read-only IDs, Heathrow at dev 0x10 ID 0x0010 with 512 KB BAR sizing, Rage Pro behind a parameter (off), sub-word CONFIG_DATA access |
 | Heathrow | PIC group 2 at 0x30 (it is at 0x10), +0x34 treated as mask2 (it is the ID register), big-endian bit order; MESH at +0x18000 (it is +0x10000); unmodelled cells (BMac SROM bit-bang at +0x11190) master-aborted with 32-clock timeouts each | PIC rewritten (LE registers, IntMode bit 31 mirrored), ID 0xF0701070 (cpu_id F0, MB 70, mon 10, FP 70), decode fixed, unmodelled cells ack with 0 |
 | Cuda/VIA | TIP treated as active high, TREQ never released after BYTEACK returned high → ROM sync routine at `fff052dc` timed out 4× (15000-read polls); "startup exchange" hack on IER write; timers ran at bus clock; no I2C (ROM sizes RAM via SPD over Cuda) | rewritten from the protocol: TIP/BYTEACK/TREQ per Linux `via-cuda.c`, SR interrupts after 48/56/69 VIA clocks, TREQ 10 VIA clocks after a packet, pseudo commands, open-ended PRAM/I2C reads, error packets, ADB timeouts, VIA T1/T2 at 783 kHz, RTC, I2C devices: SPD (DIMM1 128 MB at 0x57, slots 0x56/0x55 empty), Athens clock chip 0x28, Whisper ID EEPROM 0x53; backdoor port for PRAM/RTC save/restore |
-| ESCC | no register pointer, no RX | WR0 pointer (+"point high"), RR0/RR1, one-byte RX buffer fed by the sim (console input) |
+| ESCC | no register pointer, no RX; legacy +0x12000 window unmodelled | one Z85C30 cell behind both windows: legacy (+0x12000: B/A control +0/+2, B/A data +4/+6, enhanced +8/+A; +0x60 up falls through) and MacRISC (+0x13000, register = offset bits 7:4, LocalTalk regs +0x80..+0xB0); shared register pointer (+"point high"), WR2/WR9 shared, WR9 channel/hardware resets, RR0 `44` idle, RR1 `07`, RR2 (ch B status-modified vector), RR3, RR8, RR12/13/15 and the Z85C30 read aliases; Rx/Tx interrupts per WR1 + MIE on PIC sources 15 (A) / 16 (B); one-byte RX buffer fed by the sim (console input) |
 | 0021 (2026-11-16) | After `bye` the 68k emulator's first `addo.` (`7f400415` at `fff660ec`) took an illegal-instruction program exception: PearPC had no OE=1 XO-form ops (stubs, not in the decode table) → 68k bus error with A7 = 0, endless recursion (§6) | addo/addco/addeo/addmeo/addzeo, subfo/subfco/subfeo/subfmeo/subfzeo, nego, mullwo, divwo, divwuo: XER[OV], SO, CR0 after XER |
 | Heathrow PIC (2026-11-16) | NanoKernel acks with `0x80000000` to IntClear1/2 and dispatches on IntLevels & IntMask (`fff168d4`); our PIC ignored bit 31 and re-latched events while a line was high → CPU interrupt never dropped (2.5 M PIC accesses, Toolbox stalled) | events latch on transitions (rising; both edges in Mac OS mode, IntMode = mask1[31]); IntClear1 bit 31 in Mac OS mode clears all events; levels = raw lines (DingusPPC MacIoBase as reference) |
 | P2-3 diff fixes (2026-11-16) | AWACS status read 0 (ref `00314000`) → POST skipped codec init, the TDA7433 I2C writes (`22 8a …`) and the chime DMA start; DBDMA channels decoded at a 0x200 stride with plain registers; 1-byte read of Heathrow ID `+0x35` returned the whole word; Cuda never sent one-second packets | `awacs.v`: Screamer status `00314000`, codec ctrl reads back, busy bit 24; `cuda_via.v`: TDA7433 at I2C 0x45, one-second packets (modes 1/2/3, first/missed/every 4th second carries the time), response state cleared when the host ends a read; `dbdma.v`: 32 channels × 0x100, LE control with mask, status RUN/PAUSE/WAKE/S (ACTIVE never: no engine); `heathrow_top.v`: `size` port, ID sub-word lanes |
@@ -124,7 +124,7 @@ Wall time from start to the `ok` prompt plus `printenv` on this Mac (Apple Silic
 
 | Gate | Status | Evidence |
 |---|---|---|
-| P2-1 block benches | **pass** | `make tb`: 121 checks, 0 failed (ADB: keyboard/mouse Talk R3, absent address timeout, key events one and two per Talk, right Shift as 38, R2 modifiers and LEDs, Listen R3 handler and address moves, SendReset, mouse deltas, clamp + carry-over, button, autopoll key and mouse packets, none when stopped; DBDMA engine: register model, OUTPUT_MORE/LAST to the AWACS paced at 22050 Hz with write-back and the PIC level-8 interrupt + IntClear, WAKE refetch, NOP branch with BT in xferStatus, STORE/LOAD_QUAD, wait on S0, invalid command → DEAD, input channel without a device stays ACTIVE and aborts with an interrupt; AWACS Screamer status + codec ctrl read-back, TDA7433 I2C write/read, DBDMA ch 8 CommandPtr/RUN/clear, Heathrow ID sub-word reads, Cuda one-second mode 3 full + tick packets and off; PIC Mac OS mode: IntMode mirror, clear-all, levels, both-edge events; MESH: ID, reset, arbitrate, selection timeout, IRQ 12, interrupt/exception clear; Grackle IDs/BAR/MBER/sub-word, machine + Heathrow ID, NVRAM, ESCC RR0/RR1/pointer, VIA T1/T2/IFR/IER, VIA → PIC → irq_out and clear, Cuda sync, SET/GET_REAL_TIME, RTC +1 s after 66.8 M bus clocks, WRITE/READ_PRAM, bad command → `02 02`, ADB → `00 82`, SPD, absent DIMM → `02 05`, PRAM image save) |
+| P2-1 block benches | **pass** | `make tb`: 158 checks, 0 failed (SCC: legacy decode of both channels, odd-byte alias, legacy↔MacRISC shared registers and pointer, RR9/RR11/RR5 aliases, point high, legacy hole and +0x80 fall-through, enhanced and LocalTalk registers, Tx IP via legacy data port → RR3/RR2 vector → PIC 15 → irq_out, reset Tx IP, Rx IP with status low/high vectors, RR8 receive, ch B Tx IP on PIC 16, WR9 hardware reset; ADB: keyboard/mouse Talk R3, absent address timeout, key events one and two per Talk, right Shift as 38, R2 modifiers and LEDs, Listen R3 handler and address moves, SendReset, mouse deltas, clamp + carry-over, button, autopoll key and mouse packets, none when stopped; DBDMA engine: register model, OUTPUT_MORE/LAST to the AWACS paced at 22050 Hz with write-back and the PIC level-8 interrupt + IntClear, WAKE refetch, NOP branch with BT in xferStatus, STORE/LOAD_QUAD, wait on S0, invalid command → DEAD, input channel without a device stays ACTIVE and aborts with an interrupt; AWACS Screamer status + codec ctrl read-back, TDA7433 I2C write/read, DBDMA ch 8 CommandPtr/RUN/clear, Heathrow ID sub-word reads, Cuda one-second mode 3 full + tick packets and off; PIC Mac OS mode: IntMode mirror, clear-all, levels, both-edge events; MESH: ID, reset, arbitrate, selection timeout, IRQ 12, interrupt/exception clear; Grackle IDs/BAR/MBER/sub-word, machine + Heathrow ID, NVRAM, ESCC RR0/RR1/pointer, VIA T1/T2/IFR/IER, VIA → PIC → irq_out and clear, Cuda sync, SET/GET_REAL_TIME, RTC +1 s after 66.8 M bus clocks, WRITE/READ_PRAM, bad command → `02 02`, ADB → `00 82`, SPD, absent DIMM → `02 05`, PRAM image save) |
 | P2-2 first MMIO vs Phase 1 | done by inspection | same Grackle/Heathrow/VIA sequence as the Phase 1 `null` trace up to the first Cuda poll; from there real values replace the all-ones reads |
 | P2-3 trace diff vs DingusPPC | **done** (2026-11-16) | §8: POST → OF `ok`: 5980 of the first 6000 folded MMIO accesses identical after the fixes found by the diff (5053 before); after `bye` both run the same boot-device search (MESH scan + ATA probes); remaining differences listed in §8 |
 | P2-4 POST passes | **pass** | the ROM runs POST, sizes RAM over Cuda/SPD, programs Grackle banks, plays the startup chime through audio-out DBDMA (51928 frames at 22050 Hz from the ROM command list, since the DBDMA engine) and hands over to Open Firmware, which prints its banner; no error path taken |
@@ -201,7 +201,7 @@ our model answers `02 03` (error, packet too short) and the Toolbox carries on. 
 ## 7. What's left before Phase 3
 
 - A boot disk (SCSI target or ATA drive model) to go past the search, with its DBDMA device stream (the engine is
-  done; only audio out has a device); legacy SCC cell (§8); host keyboard/mouse into the ADB ports (HPS on the
+  done; only audio out has a device); host keyboard/mouse into the ADB ports (HPS on the
   board; the sim has only the `sim_top_adb_*` calls, no live input).
 - Sound to the MiSTer audio output (Phase 3; `audio_l/r/stb` are on `macg3_top`).
 - Rage Pro (`RAGEPRO_PRESENT`) once the Phase 5a model is integrated; OF currently sees no display.
@@ -236,6 +236,11 @@ Found and fixed (model gaps):
   SendReset, Talk R3 to addresses 0..F, then its Listen R3 `0f fe` / `02 fe` address-resolution loop on both
   devices) are identical to the ref apart from the random address bits in Talk R3 (`42`/`4f` vs `40`). Neither run
   has input, so no autopoll packets on either side.
+- Legacy SCC cell `+0x12000` (fixed 2026-11-17): ref RR0 reads `44`, ours read 0 (window not modelled). After
+  `bye` the Toolbox reads channel B RR0 at `fff11a10`, hardware-resets the SCC (`09 c0`) and polls RR0 at `68084080`:
+  with 0 that loop left after 2 reads, with `44` it now runs to its timeout as on the ref (ours 5029 reads, ref 2714;
+  the count is timing). `escc.v` is now one Z85C30 cell behind both windows; the console RR0 also reads `44` like
+  the ref (was `2c`). OF-window diff unchanged at 5981/6000; ATA probes after `bye` unchanged.
 - Audio-out DBDMA (fixed with the DBDMA engine, same day): ref reports ACTIVE (`00840000`) while POST plays the
   startup chime from the ROM command list (`ffe00020`: six OUTPUT_MORE of 0x8000 bytes and one OUTPUT_LAST of 0x2b60
   from `ffe000a0`, then STOP; 207712 bytes = 51928 frames, 2.35 s at 22050 Hz); ours had no engine, so POST moved
@@ -246,8 +251,6 @@ Found and fixed (model gaps):
 
 Remaining differences (understood, not fixed):
 
-- Legacy SCC cell `+0x12000`: ref RR0 reads `44`, ours 0 (cell not modelled; the Toolbox reads it at `fff11a10`
-  and `68084080`).
 - Cuda handshake detail: during the POST sync, ORB/SR values differ (ours TREQ negated `38`, ref `00`/`30`; SR
   leftovers `02`/`40` vs `41`/`00`); the first Toolbox transaction after `bye` gets `02 03` from ours, nothing visible
   from ref. Both complete the handshake.

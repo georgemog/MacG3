@@ -12,8 +12,8 @@
  *   +0x08000..+0x08FFF  DBDMA (16 channels x 0x100; engine, memory master)
  *   +0x10000..+0x10FFF  MESH SCSI (stub)
  *   +0x11000..+0x11FFF  BMac Ethernet (not modelled: ack, reads 0)
- *   +0x12000..+0x12FFF  ESCC legacy addressing (not modelled: ack, reads 0)
- *   +0x13000..+0x13FFF  ESCC Z85C30, MacRISC addressing
+ *   +0x12000..+0x12FFF  ESCC Z85C30, legacy (compatible) addressing
+ *   +0x13000..+0x13FFF  ESCC Z85C30, MacRISC addressing (same cell, escc.v)
  *   +0x14000..+0x14FFF  AWACS sound codec interface
  *   +0x15000..+0x15FFF  SWIM3 floppy (stub)
  *   +0x16000..+0x17FFF  Cuda / 6522 VIA
@@ -88,7 +88,7 @@ wire [23:0] h_off = addr[23:0];
 /* Sub-block chip-selects */
 wire cs_pic   = (h_off[23:8] == 16'h0000);        /* +0x00000..+0x000FF */
 wire cs_dbdma = (h_off[23:13] == 11'h004);         /* +0x08000..+0x09FFF (channels in +0x8xxx) */
-wire cs_escc  = (h_off[23:12] == 12'h013);         /* +0x13000..+0x13FFF */
+wire cs_escc  = (h_off[23:13] == 11'h009);         /* +0x12000..+0x13FFF (legacy + MacRISC) */
 wire cs_awacs = (h_off[23:12] == 12'h014);         /* +0x14000..+0x14FFF */
 wire cs_swim3 = (h_off[23:12] == 12'h015);         /* +0x15000..+0x15FFF */
 wire cs_via   = (h_off[23:13] == 11'h00B);          /* +0x16000..+0x17FFF (VIA regs span 8 KB) */
@@ -122,6 +122,7 @@ wire        pic_ack;
 wire        irq_pic;
 wire        via_irq;
 wire        mesh_irq;
+wire        escc_irq_a, escc_irq_b;
 wire [15:0] dma_irq;              /* DBDMA interrupt pulses, by channel */
 
 heathrow_pic u_pic (
@@ -133,7 +134,8 @@ heathrow_pic u_pic (
     .we     (we && cs_pic && !cs_sys),
     .re     (re && cs_pic && !cs_sys),
     .ack    (pic_ack),
-    .src1   ({13'h0, via_irq, 5'h0, mesh_irq, 12'h0}),   /* 18 = VIA/Cuda, 12 = MESH */
+    .src1   ({13'h0, via_irq, 1'b0, escc_irq_b, escc_irq_a, 2'h0, mesh_irq, 12'h0}),
+                                     /* 18 = VIA/Cuda, 16/15 = SCC B/A, 12 = MESH */
     .src2   (32'h0),
     .dma1_set({1'b0, dma_irq[9:4], dma_irq[12:11], dma_irq[1:0]}),  /* 9..4 audio/ESCC, 3/2 IDE, 1 floppy, 0 MESH */
     .dma2_set(dma_irq[3:2]),                                   /* Ethernet rx/tx */
@@ -193,7 +195,9 @@ escc u_escc (
     .tx_ready (1'b1),
     .rx_char  (escc_rx_char),
     .rx_valid (escc_rx_valid),
-    .rx_ready (escc_rx_ready)
+    .rx_ready (escc_rx_ready),
+    .irq_a    (escc_irq_a),
+    .irq_b    (escc_irq_b)
 );
 
 /* AWACS sub-block */

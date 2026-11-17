@@ -43,6 +43,10 @@ uint32_t sim_top_poll_irq(uint32_t clocks);
    is written to stderr (the sim console). */
 void sim_top_escc_drain(void);
 
+/* Load one byte into the ESCC channel A receive buffer (bench hook).
+   Returns 0 if the buffer was full. */
+int sim_top_escc_rx(uint8_t c);
+
 /* Load a saved NVRAM image (8192 bytes) into the model.
    Returns 0 on success, -1 if the file is not found/wrong size. */
 int sim_top_nvram_load(const char *path);

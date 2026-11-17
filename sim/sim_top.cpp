@@ -319,6 +319,18 @@ static void console_feed(void)
     con_gap = CONSOLE_GAP;
 }
 
+/* Load one byte into the ESCC channel A receive buffer (test hook).
+   Returns 0 if the buffer was full. */
+int sim_top_escc_rx(uint8_t c)
+{
+    if (!top->escc_rx_ready) return 0;
+    top->escc_rx_char  = c;
+    top->escc_rx_valid = 1;
+    tick();
+    top->escc_rx_valid = 0;
+    return 1;
+}
+
 /* Drain ESCC TX: check tx_valid, write to stderr */
 void sim_top_escc_drain(void)
 {

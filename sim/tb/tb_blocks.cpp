@@ -8,7 +8,7 @@
  * access), Gossamer machine ID, Heathrow ID / PIC (mask, events, clear,
  * VIA source 18 -> irq_out), VIA T1/T2 and IFR/IER, Cuda handshake
  * (sync, pseudo commands, PRAM, RTC set/get/advance, I2C SPD and absent
- * device), NVRAM byte R/W, ESCC TX/RX polling, PRAM/RTC backdoor, PIC
+ * device), NVRAM byte R/W, ESCC TX/RX polling and legacy/MacRISC decode, PRAM/RTC backdoor, PIC
  * Mac OS mode (IntMode clear-all, levels, both-edge events), MESH empty bus
  * (ID, reset, arbitrate, selection timeout, PIC source 12), AWACS Screamer
  * status, TDA7433 on I2C, DBDMA engine (register model, OUTPUT to the
@@ -206,9 +206,102 @@ int main()
     CHECK(rd(0xF3013020, 1) & 0x04, "ESCC RR0 TxEmpty");
     CHECK(!(rd(0xF3013020, 1) & 0x01), "ESCC RR0 no Rx");
     wr(0xF3013020, 0x01, 1);                       /* point to RR1 */
-    CHECK(rd(0xF3013020, 1) == 0x01, "ESCC RR1 all sent");
-    CHECK(rd(0xF3013020, 1) & 0x04, "ESCC pointer back to RR0");
+    CHECK(rd(0xF3013020, 1) == 0x07, "ESCC RR1 all sent, residue 011");
+    CHECK(rd(0xF3013020, 1) == 0x44, "ESCC pointer back to RR0, idle 44");
     wr(0xF3013030, 'X', 1);                         /* goes to stderr */
+
+    /* ---- ESCC legacy addressing (+0x12000) and the shared cell ---- */
+    {
+        const uint32_t LB = 0xF3012000, LA = 0xF3012002, LBD = 0xF3012004, LAD = 0xF3012006;
+        const uint32_t MB = 0xF3013000, MA = 0xF3013020;
+        CHECK(rd(LA, 1) == 0x44, "SCC legacy ch A RR0");
+        CHECK(rd(LB, 1) == 0x44, "SCC legacy ch B RR0 (Toolbox poll value)");
+        CHECK(rd(0xF3012003, 1) == 0x44, "SCC legacy odd byte = same register");
+        /* WR12 written through legacy ch A, read back through MacRISC */
+        wr(LA, 0x0C, 1); wr(LA, 0x5A, 1);
+        wr(MA, 0x0C, 1);
+        CHECK(rd(MA, 1) == 0x5A, "SCC WR12 legacy -> RR12 MacRISC");
+        wr(MB, 0x0C, 1);
+        CHECK(rd(MB, 1) == 0x00, "SCC ch B WR12 separate");
+        /* shared pointer: WR0 on ch B, then ch A control uses it */
+        wr(LB, 0x0C, 1);
+        CHECK(rd(LA, 1) == 0x5A, "SCC register pointer shared by both channels");
+        wr(MA, 0x0D, 1); wr(MA, 0x33, 1);              /* WR13 */
+        wr(MA, 0x09, 1);
+        CHECK(rd(MA, 1) == 0x33, "SCC RR9 = RR13");
+        wr(MA, 0x0F, 1);                               /* point high + 7 = 15 */
+        CHECK(rd(MA, 1) == 0xF8, "SCC point high -> RR15 = WR15 reset F8");
+        wr(MA, 0x0B, 1);
+        CHECK(rd(MA, 1) == 0xF8, "SCC RR11 = RR15");
+        wr(MA, 0x05, 1);
+        CHECK(rd(MA, 1) == 0x07, "SCC RR5 = RR1");
+        /* holes, fall-through and extra registers */
+        wr(0xF3012010, 0x0C, 1);
+        CHECK(rd(LA, 1) == 0x44, "SCC legacy +0x10 write has no effect");
+        CHECK(rd(0xF3012010, 1) == 0, "SCC legacy hole reads 0");
+        wr(0xF3012080, 0x77, 1);
+        CHECK(rd(0xF3013080, 1) == 0x77, "SCC legacy +0x80 falls through to LocalTalk rec count");
+        wr(0xF301200A, 0x13, 1);
+        CHECK(rd(0xF3013050, 1) == 0x10, "SCC ch A enhanced reg: legacy +A = MacRISC +50, bit 4 kept");
+        wr(0xF3013090, 1, 1);
+        CHECK(rd(0xF30130B0, 1) == 2, "SCC LocalTalk start A sets detect bit 1");
+        wr(0xF3013090, 0, 1);
+
+        /* Tx interrupt through legacy addressing, PIC source 15 */
+        wr(0xF3000024, bswap(1u << 15), 4);            /* mask1: SCC A */
+        wr(LA, 0x02, 1); wr(LA, 0x00, 1);              /* WR2 vector 00 */
+        wr(LA, 0x01, 1); wr(LA, 0x02, 1);              /* WR1: Tx int enable */
+        wr(LA, 0x09, 1); wr(LA, 0x08, 1);              /* WR9: MIE */
+        CHECK(sim_top_poll_irq(4) == 0, "SCC no Tx IP before a byte is sent");
+        wr(LAD, 'Y', 1);                               /* legacy ch A data -> console */
+        wr(LA, 0x03, 1);
+        CHECK(rd(LA, 1) == 0x10, "SCC RR3 Tx IP A");
+        wr(LB, 0x02, 1);
+        CHECK(rd(LB, 1) == 0x08, "SCC RR2 ch B: vector with A Tx code 100");
+        CHECK(sim_top_poll_irq(4) == 1, "SCC A Tx IP -> PIC -> irq_out");
+        CHECK(bswap(rd(0xF300002C, 4)) & (1u << 15), "PIC levels1 bit 15 (SCC A)");
+        wr(LA, 0x28, 1);                               /* WR0: reset Tx IP */
+        wr(LA, 0x03, 1);
+        CHECK(rd(LA, 1) == 0x00, "SCC reset Tx IP clears RR3");
+        wr(0xF3000028, bswap(1u << 15), 4);
+        CHECK(sim_top_poll_irq(4) == 0, "SCC irq drops after reset Tx IP");
+        wr(LB, 0x03, 1);
+        CHECK(rd(LB, 1) == 0x00, "SCC RR3 via ch B reads 0");
+
+        /* Rx interrupt and receive via legacy data port */
+        wr(LA, 0x01, 1); wr(LA, 0x10, 1);              /* WR1: Rx int on all chars */
+        CHECK(sim_top_escc_rx('k') == 1, "SCC rx byte accepted");
+        CHECK(rd(LA, 1) == 0x45, "SCC RR0 Rx available");
+        wr(LA, 0x03, 1);
+        CHECK(rd(LA, 1) == 0x20, "SCC RR3 Rx IP A");
+        wr(LB, 0x02, 1);
+        CHECK(rd(LB, 1) == 0x0C, "SCC RR2 ch B: A Rx code 110, status low");
+        wr(LA, 0x09, 1); wr(LA, 0x18, 1);              /* WR9: MIE + status high */
+        wr(LB, 0x02, 1);
+        CHECK(rd(LB, 1) == 0x30, "SCC RR2 ch B: A Rx code, status high");
+        CHECK(sim_top_poll_irq(4) == 1, "SCC A Rx IP -> irq_out");
+        CHECK(sim_top_escc_rx('z') == 0, "SCC rx buffer full");
+        CHECK(rd(LAD, 1) == 'k', "SCC legacy ch A data read");
+        CHECK(rd(LA, 1) == 0x44, "SCC Rx available clears after read");
+        wr(0xF3000028, bswap(1u << 15), 4);
+        CHECK(sim_top_poll_irq(4) == 0, "SCC irq drops after data read");
+        /* RR8 through the control port */
+        sim_top_escc_rx('q');
+        wr(MA, 0x08, 1);
+        CHECK(rd(MA, 1) == 'q', "SCC RR8 via control = receive data");
+
+        /* ch B Tx IP on source 16, then the Toolbox's hardware reset (legacy ch B) */
+        wr(0xF3000024, bswap(1u << 16), 4);
+        wr(LB, 0x01, 1); wr(LB, 0x02, 1);
+        wr(LBD, 0x55, 1);                              /* ch B transmit: discarded */
+        CHECK(sim_top_poll_irq(4) == 1, "SCC B Tx IP -> PIC source 16 -> irq_out");
+        wr(LB, 0x09, 1); wr(LB, 0xC0, 1);              /* WR9 force hardware reset */
+        wr(0xF3000028, bswap(1u << 16), 4);
+        CHECK(sim_top_poll_irq(4) == 0, "SCC hardware reset clears IPs and MIE");
+        wr(LA, 0x01, 1); wr(LA, 0x00, 1);
+        wr(0xF3000024, 0, 4);
+        CHECK(rd(LB, 1) == 0x44, "SCC RR0 after hardware reset");
+    }
 
     /* ---- VIA timers, IFR/IER, PIC ---- */
     wr(VREG(vDIRB), 0x30, 1);
