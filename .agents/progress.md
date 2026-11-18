@@ -351,6 +351,7 @@ ADB, legacy SCC; bench 158/158. Found: its build-box check_series for 0021 never
 (`while pgrep -f "quartus_sh --flow"`) matches its own command line, looping ~46 h with no Quartus running; no
 check_series.log. Lesson: use `pgrep -x quartus_sh` or a pid file, never `pgrep -f` with the pattern in your own
 argv. Merge of p2-5-boot blocked only on that check. PLAN.md translation-offload decision still uncommitted on main.
+2026-11-18 (box check 0021): the waiter (PID 28780) never ran: `pgrep -f "quartus_sh --flow"` matched its own bash -c command line, so it looped ~46 h. Killed it on the parent session's request (user said run now), checked no quartus_sh/fit running (`pgrep -x`), confirmed box g3cpu = branch tip by rsync -c dry run, ran check_series.sh last: native generic 11/11, armhf generic + jitc_armv7 link, 151 warnings. Lesson: wait on `pgrep -x quartus_sh`, never `pgrep -f` with the pattern in your own argv.
 
 ## 2026-11-19 — Coordinator: p2-5-boot verified, next-step list
 

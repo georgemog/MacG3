@@ -8,7 +8,7 @@ end to end against the real Beige G3 ROM (`79D68D63`) for the first time.
 
 | Item | Result |
 |---|---|
-| Patch series | phase0 → phase1 → phase1b (0012–0017) → **phase2 (0018–0021)** → jit (0100–0110) applies on pristine PearPC `2e27a1f` with GNU patch, no rejects; phase2 patches apply with no fuzz/offset (pre-existing: phase0/0004 offset 4, jit/0100 offsets + fuzz 1 in `configure.ac`, jit/0106/0107 offsets) |
+| Patch series | phase0 → phase1 → phase1b (0012–0017) → **phase2 (0018–0021)** → jit (0100–0110) applies on pristine PearPC `2e27a1f` with GNU patch, no rejects; phase2 patches apply with no fuzz/offset; with 0021, box `check_series.sh last` (2026-11-18, tree = 4405136): native generic 11/11, armhf generic + jitc_armv7 link, 151 jit warnings (pre-existing: phase0/0004 offset 4, jit/0100 offsets + fuzz 1 in `configure.ac`, jit/0106/0107 offsets) |
 | M2-2 (R-11, `pearpc_legacy`, full series) | **11/11** native on the build box, armhf testelf compiles; bare-metal firmware (LE + BE8) builds |
 | M2-3 `cd sim && make` | Verilator 5.050 (macOS): `libVmacg3_top.a`, `libsimtop.a`, no warnings with the project flags |
 | M2-4 `build_x86.sh` | builds `ppc` with the live `verilator` backend from a pristine tree on macOS (arm64) |
