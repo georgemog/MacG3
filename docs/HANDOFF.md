@@ -60,7 +60,7 @@ Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0020` (v
 | 1b Bare-metal core #1 | **done 2026-11-12, merged 2026-11-14** | `test_bench` on core #1 **7.54 MIPS LE, 7.79 MIPS BE8** (Linux 6.83); 11/11 ELFs LE and BE8; ROM's first 1000 MMIO accesses identical to Linux; soak 25/25 (~1 h); 200/200 start/stop; product boot (`MacG3.txt`, `maxcpus=1`) verified. Not done: JTAG (T0.5), full 8 h soak |
 | Track C J0 | done | `docs/jit_j0.md`: fresh A32 emitter at the JITC method layer, PearPC translator/translation-cache structure kept |
 | Track C J1 | **JIT builds, links, 11/11 ELFs and test_bench (exact count, 2.92 MIPS) under the JIT; lock-step clean over all of test_bench, 1.04 × 10⁹ instructions (J1-S3 met, 2026-11-15); J1 exit not met (J1-S2)** | `jit/0100–0117`, results in `docs/jit_j1.md` §6. test_bench was never live-locked (JIT 2.4× slower than the interpreter). Lock-step + J1-D differential ELFs found and fixed `srawi.` CR0 (×2) and `mcrxr` (×2). JIT counts instructions, TB/DEC advance in icount. Open: no BE8/bare-metal JIT build (J1-S2), JIT slower than the interpreter (J2), no ROM-window execution, OE=1 ops unimplemented in the JIT (generic interpreter has them since `phase2/0021`) |
-| 2 Co-sim + chipset RTL | **merged 2026-11-14; P2-1/3/4/5/6/7/8 done (P2-3/P2-5 on branch `claude/p2-5-boot`, 2026-11-16, not merged)** | ROM → POST → OF `ok` on ESCC → `bye` → NanoKernel → 68k Toolbox → boot-device search (MESH bus scan + ATA probes, repeating without a disk) in Verilator sim; guest xPRAM in NVRAM, guest RTC via Cuda one-second packets; 158/158 block bench checks; MMIO trace diff vs a locally built DingusPPC: 5981/6000 accesses identical to OF `ok`; DBDMA engine plays the POST startup chime (DBDMA → AWACS, WAV capture in the sim); ADB keyboard + mouse behind Cuda (autopoll), same ADB traffic as the ref. Legacy SCC window (+0x12000) shares one Z85C30 cell with the MacRISC window, with Rx/Tx interrupts on PIC 15/16. Fixes: `phase2/0021` (OE=1 arithmetic, e.g. `addo.` in the 68k emulator), PIC Mac OS mode (IntClear bit 31, transition events), `rtl/mesh.v` empty bus (`docs/phase2.md` §6); from the diff: AWACS Screamer status, TDA7433, DBDMA registers, Cuda one-second packets (§8) |
+| 2 Co-sim + chipset RTL | **merged 2026-11-14; P2-1/3/4/5/6/7/8 done (P2-3/P2-5/P2-7 guest from `claude/p2-5-boot`, merged 2026-11-19)** | ROM → POST → OF `ok` on ESCC → `bye` → NanoKernel → 68k Toolbox → boot-device search (MESH bus scan + ATA probes, repeating without a disk) in Verilator sim; guest xPRAM in NVRAM, guest RTC via Cuda one-second packets; 158/158 block bench checks; MMIO trace diff vs a locally built DingusPPC: 5981/6000 accesses identical to OF `ok`; DBDMA engine plays the POST startup chime (DBDMA → AWACS, WAV capture in the sim); ADB keyboard + mouse behind Cuda (autopoll), same ADB traffic as the ref. Legacy SCC window (+0x12000) shares one Z85C30 cell with the MacRISC window, with Rx/Tx interrupts on PIC 15/16. Fixes: `phase2/0021` (OE=1 arithmetic, e.g. `addo.` in the 68k emulator), PIC Mac OS mode (IntClear bit 31, transition events), `rtl/mesh.v` empty bus (`docs/phase2.md` §6); from the diff: AWACS Screamer status, TDA7433, DBDMA registers, Cuda one-second packets (§8) |
 | 5a Rage Pro model | model + 15/15 unit checks; integration missing; **not merged** | Branch `claude/affectionate-williamson-4a8c09`: `sim/ragepro/` (PCI config `0x1002:0x4749` rev `0x5C`, register file, PLL, DAC, CRTC, FIFO/GUI_STAT, 2D engine, framebuffer dump) |
 | 3, 4, 5 RTL, 6–8; JIT J2–J5 | not started | |
 
@@ -72,7 +72,8 @@ On the user's OK (2026-11-16) also deleted, with their worktrees (only uncommitt
 in the side-session notes folder `worktree-leftovers/`): `adoring-galileo`, `confident-tereshkova`,
 `goofy-archimedes`, `goofy-blackwell`, `gracious-brattain`, `inspiring-bhabha`, `laughing-stonebraker`,
 `musing-roentgen`, and `practical-lehmann` (279dbd0, identical copy of `jit/0103`, superseded by
-`jit/0115–0117`). Local branches left: `main`, the Rage Pro model, this housekeeping branch. Remote `claude/*`
+`jit/0115–0117`). Merged to `main` and deleted with their worktrees on 2026-11-19: `claude/housekeeping-5d1a`
+and `claude/p2-5-boot` (Phase 2, rebased onto `main`). Local branches left: `main` and the Rage Pro model. Remote `claude/*`
 branches are deleted from the user's terminal (`git push origin --delete …`). Write `refs/remotes/origin/main` in git
 commands (a local branch named `origin` existed earlier).
 
@@ -198,10 +199,11 @@ patches refreshed (zero offset/fuzz), `.gitignore` covers `sw/ROM/` and `.codegr
 
 ### 6.2 Phase 2 — boot-device search (P2-5)
 
-Done 2026-11-16 on `claude/p2-5-boot` (not merged; `docs/phase2.md` §5–§8): after `bye` the Toolbox scans the MESH
+Done 2026-11-16/17 on `claude/p2-5-boot`, merged to `main` 2026-11-19 (`docs/phase2.md` §5–§8): after `bye` the Toolbox scans the MESH
 bus and probes ATA, repeating without a boot disk; guest xPRAM lives in NVRAM, the guest gets RTC one-second packets
-from Cuda; P2-3 diff against DingusPPC done (built locally with the user's OK). Left before Phase 3 (§7 there): a
-boot disk model (with its DBDMA device stream), ADB devices, legacy SCC cell. Then Phase 3 (hardware bring-up).
+from Cuda; P2-3 diff against DingusPPC done (built locally with the user's OK). DBDMA engine, ADB keyboard/mouse
+and the legacy SCC window are done too. Left before Phase 3 (§7 there): a boot disk model (with its DBDMA device
+stream) and live host ADB input. Then Phase 3 (hardware bring-up).
 
 ### 6.3 Phase 5a model — finish
 
@@ -228,8 +230,9 @@ boot disk model (with its DBDMA device stream), ADB devices, legacy SCC cell. Th
 ## 8. Known environment issues
 
 - The desktop app's PreToolUse hook has timed out intermittently, blocking some tool calls. Retry or restart the app.
-- No working GitHub credentials in the app (keychain `-25308`, invalid `gh` token, SSH key not on GitHub): push from
-  the user's terminal. DNS via the router has been flaky; Tailscale DNS worked.
+- App sessions can push to GitHub (since 2026-11-16, when the housekeeping session pushed 66bbac7); still only with
+  the user's OK. The repo has had a local branch named `origin`, so push with
+  `git push origin refs/heads/main:refs/heads/main`. DNS via the router has been flaky; Tailscale DNS worked.
 - The build box has no `arm-none-eabi` toolchain; the firmware uses Arm GNU 10.2 `arm-none-linux-gnueabihf`
   freestanding, with its own AEABI runtime (`platform/baremetal/rt/`).
 - The pearpc submodule is not initialised in worktrees; copy it from the main checkout
