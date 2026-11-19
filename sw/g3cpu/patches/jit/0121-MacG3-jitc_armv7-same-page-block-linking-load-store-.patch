@@ -1,0 +1,514 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 19:34:57 +0000
+Subject: [PATCH 121/121] MacG3: jitc_armv7: same-page block linking,
+ load/store fallbacks stay in the block
+
+J2 step 1 (docs/jit_j2.md). The JIT ran test_bench at 2.9 MIPS because
+every load/store ended the block and every branch went through the C
+dispatcher (timer poll, BAT/page-table walk, page lookup).
+
+- ppc_opc_gen_interpret_loadstore() continues in the block unless the op
+  changed npc (DSI etc.), like ppc_opc_gen_interpret(). Stale code after
+  a store into the running page (jit/0120 drops the page) is allowed by
+  PPC until icbi + isync; both now leave through the dispatcher
+  (GEN_INTERPRET_BRANCH; icbi was a fall-through block end).
+- JITC::asmJumpRel(): b/bc to another instruction of the same page.
+  Counts the segment into gCPU->jit_linked_ops (r8 = page offset the
+  running segment entered at; set by the dispatcher and by every link),
+  goes back to the dispatcher when jit_link_limit is reached (4096, or
+  the instructions left before DEC in icount mode), else takes a
+  patchable B. The first time, the slow path (PPC_STUB_LINK ->
+  ppc_link_c) dispatches and patches the B to the target's native code
+  if that is in a live fragment of the same client page (not under
+  lock-step, which wants a dispatcher call per block).
+- Instruction counts stay exact: the dispatcher adds jit_linked_ops to
+  the segment count from the exit site; the exit host call counts from
+  gJitcEntryOfs, which ppc_opc_gen_special stores from r8.
+
+test_bench: Linux JIT 2.91 -> 11.19 MIPS; core #1 6.48 -> 23.85 MIPS LE,
+6.71 -> 25.88 MIPS BE8; exact count 1,036,179,152 everywhere. 11/11 ELFs
+generic, JIT, lock-step; 37/37 differential; run-tests 11/11 LE and BE8.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 59 +++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.h     |  5 ++
+ src/cpu/cpu_jitc_armv7/jitc_asm.h |  1 +
+ src/cpu/cpu_jitc_armv7/jitc_mmu.S | 18 +++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 58 +++++++++++-----------
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 80 +++++++++++++++++++++++++++----
+ src/cpu/cpu_jitc_armv7/ppc_cpu.h  |  8 +++-
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  9 +++-
+ 8 files changed, 194 insertions(+), 44 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 5593b5f..d2c3b97 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -345,6 +345,7 @@ extern "C" NativeAddress jitcNewPC(JITC &jitc, uint32 entry)
+ 	uint32 baseaddr = entry & 0xfffff000;
+ 	ClientPage *cp = jitcGetOrCreateClientPage(jitc, baseaddr);
+ 	jitcTouchClientPage(jitc, cp);
++	jitc.lastClientPage = cp;
+ 
+ 	NativeAddress result;
+ 	if (!cp->tcf_current) {
+@@ -689,6 +690,52 @@ void JITC::asmCALL_cpu(int idx)
+ 	emitData32(pc);
+ }
+ 
++/*
++ * jit/0121: direct branch to another instruction of the same page.
++ *
++ *   movw r0, #(pc + 4)       ; segment length = (pc + 4 - r8) / 4
++ *   sub  r0, r0, r8          ; r8 = page offset the segment entered at
++ *   ldr  r1, [r11, #jit_linked_ops]
++ *   add  r1, r1, r0, lsr #2
++ *   str  r1, [r11, #jit_linked_ops]
++ *   ldr  r2, [r11, #jit_link_limit]
++ *   cmp  r1, r2
++ *   movw r8, #target         ; the target starts a new segment
++ *   bhs  slow                ; limit reached: back to the dispatcher
++ *   b    slow                ; patch slot: ppc_link_c points it at the
++ * slow:                      ; target's native code once it exists
++ *   movw r0, #target
++ *   ldr  ip, [r11, #stubs[PPC_STUB_LINK]]
++ *   blx  ip
++ *   .word 16                 ; bytes from this word back to the slot
++ *
++ * Linked code never passes the dispatcher, so the count lives in
++ * jit_linked_ops and the dispatcher folds it in; the limit keeps IRQ/DEC
++ * polling at least every jit_link_limit instructions.
++ */
++void JITC::asmJumpRel(uint32 target)
++{
++	emitAssure(asmJumpRel_size);
++	NativeAddress start = currentPage->tcp;
++	emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)(pc + 4)));
++	emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r8, ARM_SHIFT_LSL, 0));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, jit_linked_ops)));
++	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r1, REG_r0, ARM_SHIFT_LSR, 2));
++	emit32(arm_str_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, jit_linked_ops)));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r11, offsetof(PPC_CPU_State, jit_link_limit)));
++	emit32(arm_cmp_reg(ARM_CC_AL, REG_r1, REG_r2, ARM_SHIFT_LSL, 0));
++	emit32(arm_movw(ARM_CC_AL, REG_r8, (uint16)target));
++	emit32(arm_b(ARM_CC_CS, 2));              /* bhs slow */
++	emit32(arm_b(ARM_CC_AL, 1));              /* patch slot -> slow */
++	emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)target));
++	uint32 ofs = offsetof(PPC_CPU_State, stubs) + PPC_STUB_LINK * sizeof(NativeAddress);
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r11, (int)ofs));
++	emit32(arm_blx_reg(ARM_CC_AL, REG_r12));
++	emitData32(16);
++	if (currentPage->tcp - start != asmJumpRel_size)
++		ppc_fatal("[JITC] asmJumpRel size %d\n", (int)(currentPage->tcp - start));
++}
++
+ void JITC::asmB(NativeAddress to)
+ {
+ 	sint32 ow = (sint32)((to - currentPage->tcp) / 4);
+@@ -1140,8 +1187,12 @@ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+ 
+ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+ {
+-	ppc_opc_gen_interpret_prologue(jitc);
+-	jitc.asmCALL((NativeAddress)func);
+-	/* npc = pc + 4, or the DSI vector set by ppc_exception() */
+-	ppc_opc_gen_dispatch_npc(jitc);
++	/* jit/0121: continue in the block unless the op changed npc (DSI,
++	 * alignment, ...): same check as ppc_opc_gen_interpret(). A store
++	 * that hits translated code in this page (jit/0120) drops the page;
++	 * the stale code may run on until the next dispatch, which PPC
++	 * allows (new code is only guaranteed after icbi + isync, and both
++	 * leave through the dispatcher) and freed fragments are reused only
++	 * by the dispatcher. */
++	ppc_opc_gen_interpret(jitc, func);
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index b7d5877..55e0511 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -150,6 +150,7 @@ struct JITC {
+ 	NativeRegType *MRUreg;
+ 
+ 	ClientPage *LRUpage;
++	ClientPage *lastClientPage;	/* jit/0121: page of the last jitcNewPC */
+ 	ClientPage *MRUpage;
+ 
+ 	TranslationCacheFragment *freeFragmentsList;
+@@ -255,6 +256,10 @@ public:
+ 	 * dispatcher knows where the block left (instruction count). */
+ 	void asmCALL_cpu(int stubIndex);
+ 	static constexpr uint asmCALL_cpu_size = 12;
++	/* jit/0121: linkable branch to page offset target_ofs of the current
++	 * page (count, limit check, patchable B, slow path); fixed size */
++	void asmJumpRel(uint32 target_ofs);
++	static constexpr uint asmJumpRel_size = 14 * 4;
+ 
+ 	void asmAssertHERE(NativeAddress expected, const char * /*label*/)
+ 	{
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_asm.h b/src/cpu/cpu_jitc_armv7/jitc_asm.h
+index 54dbf24..aa2e416 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_asm.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_asm.h
+@@ -47,6 +47,7 @@ extern "C" void ppc_dsi_exception_asm();
+ extern "C" void ppc_dsi_exception_special_asm();
+ extern "C" void ppc_program_exception_asm();
+ extern "C" void ppc_no_fpu_exception_asm();
++extern "C" void ppc_link_asm();          /* jit/0121 */
+ extern "C" void ppc_no_vec_exception_asm();
+ extern "C" void ppc_sc_exception_asm();
+ extern "C" void ppc_sc_raise_asm();
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index 1cfc5aa..8fbcfb1 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -57,6 +57,7 @@
+ 	.type   ppc_start_jitc_asm, %function
+ ppc_start_jitc_asm:
+ 	push	{r4-r11, lr}		@ save callee-saved + lr (9 regs = 36 bytes)
++					@ (r8: segment entry offset, jit/0121)
+ 	sub	sp, sp, #4		@ align sp to 8 bytes (40 bytes total)
+ 
+ 	mov	r4, r0			@ save newpc in callee-saved r4
+@@ -109,6 +110,8 @@ jitc_exit_asm:
+ 	ldr	r2, [lr]
+ 	ldr	r3, =gJitcExitOfs
+ 	str	r2, [r3]
++	ldr	r3, =gJitcEntryOfs	@ jit/0121: r8 = page offset where the
++	str	r8, [r3]		@ running segment was entered
+ 	.endm
+ 
+ 	.global ppc_new_pc_asm
+@@ -141,8 +144,23 @@ ppc_no_fpu_exception_asm:
+ .Ljump:
+ 	cmp	r0, #0
+ 	beq	jitc_exit_asm
++	ldr	r8, =gJitcEntryOfs	@ jit/0121: segment entry for the counts
++	ldr	r8, [r8]
+ 	bx	r0
+ 
++/*
++ * jit/0121: slow path of a linkable same-page branch (JITC::asmJumpRel).
++ * r0 = target page offset; the segment is already counted in
++ * jit_linked_ops; lr points at a data word holding the distance in bytes
++ * back to the branch slot that ppc_link_c may patch.
++ */
++	.global ppc_link_asm
++	.type   ppc_link_asm, %function
++ppc_link_asm:
++	mov	r1, lr
++	bl	ppc_link_c
++	b	.Ljump
++
+ /*
+  * Heartbeat entry for future block-linked code (J2): poll the DEC deadline and
+  * the bus IRQ word, preserving r0 (the PC argument). The dispatcher above
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index add0656..d7ccbbb 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -305,6 +305,8 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+     if (aa) {
+         jitc.asmMOV(W0, (uint32)li);
+         jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++    } else if (jitc.pc + li < 4096) {
++        jitc.asmJumpRel(jitc.pc + li);      /* jit/0121: same page, linkable */
+     } else {
+         jitc.asmMOV(W0, (uint32)(jitc.pc + li));
+         jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
+@@ -312,6 +314,26 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+     return flowEndBlockUnreachable;
+ }
+ 
++/* jit/0121: size and emission of a bc target dispatch */
++static uint gen_bc_target_size(JITC &jitc, bool aa, uint32 BD)
++{
++    if (!aa && jitc.pc + BD < 4096) return JITC::asmJumpRel_size;
++    return a64_movw_size(aa ? BD : (uint32)(jitc.pc + BD)) + JITC::asmCALL_cpu_size;
++}
++
++static void gen_bc_target(JITC &jitc, bool aa, uint32 BD)
++{
++    if (aa) {
++        jitc.asmMOV(W0, (uint32)BD);
++        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++    } else if (jitc.pc + BD < 4096) {
++        jitc.asmJumpRel(jitc.pc + BD);
++    } else {
++        jitc.asmMOV(W0, (uint32)(jitc.pc + BD));
++        jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
++    }
++}
++
+ /*
+  *  Helper: emit dispatch for npc with same-page optimization.
+  *  Loads npc from CPU state. If npc is on the current page
+@@ -368,21 +390,13 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+ 
+     /* Case C: unconditional */
+     if (ctr_ok_always && cond_ok_always) {
+-        if (aa) {
+-            jitc.asmMOV(W0, (uint32)BD);
+-            jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
+-        } else {
+-            jitc.asmMOV(W0, (uint32)(jitc.pc + BD));
+-            jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
+-        }
++        gen_bc_target(jitc, aa, BD);
+         return flowEndBlockUnreachable;
+     }
+ 
+     /* Case B: CTR-only (bdnz / bdz) */
+     if (!ctr_ok_always && cond_ok_always) {
+-        uint dispatch_size = aa
+-            ? a64_movw_size((uint32)BD) + JITC::asmCALL_cpu_size
+-            : a64_movw_size((uint32)(jitc.pc + BD)) + JITC::asmCALL_cpu_size;
++        uint dispatch_size = gen_bc_target_size(jitc, aa, BD);
+         jitc.emitAssure(16 + dispatch_size);
+ 
+         jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, ctr));
+@@ -395,21 +409,13 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+         /* bdz (BO&2=1): branch if Z=1; skip if Z=0 */
+         jitc.asmBccForward((BO & 2) ? CC_NE : CC_EQ, skip);
+ 
+-        if (aa) {
+-            jitc.asmMOV(W0, (uint32)BD);
+-            jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
+-        } else {
+-            jitc.asmMOV(W0, (uint32)(jitc.pc + BD));
+-            jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
+-        }
++        gen_bc_target(jitc, aa, BD);
+         return flowContinue;
+     }
+ 
+     /* Case A: CR-only */
+     {
+-        uint dispatch_size = aa
+-            ? a64_movw_size((uint32)BD) + JITC::asmCALL_cpu_size
+-            : a64_movw_size((uint32)(jitc.pc + BD)) + JITC::asmCALL_cpu_size;
++        uint dispatch_size = gen_bc_target_size(jitc, aa, BD);
+         jitc.emitAssure(12 + dispatch_size);
+ 
+         jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
+@@ -421,13 +427,7 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+         /* Branch if SET (BO&8): skip if CLEAR (Z=1) */
+         jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, skip);
+ 
+-        if (aa) {
+-            jitc.asmMOV(W0, (uint32)BD);
+-            jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
+-        } else {
+-            jitc.asmMOV(W0, (uint32)(jitc.pc + BD));
+-            jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
+-        }
++        gen_bc_target(jitc, aa, BD);
+         return flowContinue;
+     }
+ }
+@@ -3676,7 +3676,9 @@ int ppc_opc_sync(PPC_CPU_State &aCPU)
+ 
+ GEN_INTERPRET(sync)
+ 
+-GEN_INTERPRET(isync)
++/* jit/0121: isync leaves through the dispatcher, so code that modified
++ * itself (icbi + isync) runs the new translation */
++GEN_INTERPRET_BRANCH(isync)
+ 
+ GEN_INTERPRET(eieio)
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 6b22d1c..10e5af9 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -69,9 +69,8 @@ bool gCpuTraceOn = false;
+ 
+ /* jit/0116: block entry/exit page offsets for the instruction count
+  * (see ppc_jitc_retire_block) */
+-extern "C" { uint32 gJitcExitOfs; }
++extern "C" { uint32 gJitcExitOfs; uint32 gJitcEntryOfs; }   /* jit/0121: asm uses both */
+ static bool gJitcInBlock = false;
+-static uint32 gJitcEntryOfs;
+ 
+ /*
+  *	Exception-state updates (were upstream's lock-free asm helpers in
+@@ -314,16 +313,33 @@ extern "C" void ppc_cpu_poll_timer()
+  * in which it passes zero (up to one block late).
+  */
+ 
+-static uint32 ppc_jitc_retire_block()
++/* jit/0121: link limit = instructions linked code may run before it
++ * comes back to the dispatcher (IRQ word, DEC, stop doorbell, progress) */
++#define JITC_LINK_QUANTUM 4096
++
++static void ppc_jitc_set_link_limit()
++{
++	PPC_CPU_State &c = *gCPU;
++	uint32 lim = JITC_LINK_QUANTUM;
++	if (!gTimebaseHost && c.pdec < lim) lim = c.pdec ? (uint32)c.pdec : 1;
++	c.jit_link_limit = lim;
++	c.jit_linked_ops = 0;
++}
++
++static uint32 ppc_jitc_retire_block(bool segment = true)
+ {
+ 	if (!gJitcInBlock) return 0;
+ 	gJitcInBlock = false;
+-	uint32 x = gJitcExitOfs;
+-	if (x > 0xffc || x < gJitcEntryOfs || (x & 3)) {
+-		ppc_fatal("[JITC] bad exit site %08x for block entry %03x (pc %08x)\n",
+-			x, gJitcEntryOfs, gCPU->current_code_base + gJitcEntryOfs);
++	uint32 n = gCPU->jit_linked_ops;
++	gCPU->jit_linked_ops = 0;
++	if (segment) {
++		uint32 x = gJitcExitOfs;
++		if (x > 0xffc || x < gJitcEntryOfs || (x & 3)) {
++			ppc_fatal("[JITC] bad exit site %08x for block entry %03x (pc %08x)\n",
++				x, gJitcEntryOfs, gCPU->current_code_base + gJitcEntryOfs);
++		}
++		n += ((x - gJitcEntryOfs) >> 2) + 1;
+ 	}
+-	uint32 n = ((x - gJitcEntryOfs) >> 2) + 1;
+ 	uint64 before = gCpuOps;
+ 	gCpuOps += n;
+ 	/* the generic loop's progress line every 2^20 instructions */
+@@ -348,16 +364,58 @@ void ppc_jitc_retire_partial(uint32 pc)
+ {
+ 	if (!gJitcInBlock) return;
+ 	gJitcInBlock = false;
+-	gCpuOps += ((pc & 0xfff) - gJitcEntryOfs) >> 2;
++	/* jit/0121: plus the linked instructions; gJitcEntryOfs is the
++	 * running segment's start (ppc_opc_gen_special stores r8 there) */
++	gCpuOps += gCPU->jit_linked_ops + (((pc & 0xfff) - gJitcEntryOfs) >> 2);
++	gCPU->jit_linked_ops = 0;
+ }
+ 
++static NativeAddress ppc_new_pc_common(uint32 ea, bool segment);
++
+ extern "C" NativeAddress ppc_new_pc_c(uint32 ea)
++{
++	return ppc_new_pc_common(ea, true);
++}
++
++/*
++ * jit/0121: slow path of JITC::asmJumpRel(): ofs = target page offset,
++ * site = the data word after the stub call, holding the distance back to
++ * the patchable branch slot. The segment is already in jit_linked_ops.
++ * If the dispatcher goes to exactly that target (no interrupt taken, no
++ * stop) its native code is in the same client page as the site, so the
++ * slot becomes a direct B. Never patched under lock-step, which wants a
++ * dispatcher call per block.
++ */
++extern "C" NativeAddress ppc_link_c(uint32 ofs, uint32 *site)
++{
++	PPC_CPU_State &c = *gCPU;
++	uint32 ea = c.current_code_base + ofs;
++	uint32 base = c.current_code_base;
++	NativeAddress code = ppc_new_pc_common(ea, false);
++#ifndef MACG3_JIT_LOCKSTEP
++	ClientPage *cp = c.jitc->lastClientPage;
++	bool live = false;
++	/* the site must still be in a live fragment of the target's page
++	 * (a store may have dropped the page, translating may have evicted
++	 * it and reused its fragments) */
++	for (TranslationCacheFragment *f = cp ? cp->tcf_current : NULL; f; f = f->prev)
++		if ((byte *)site >= f->base && (byte *)site < f->base + FRAGMENT_SIZE) { live = true; break; }
++	if (code && live && c.pc == ea && c.current_code_base == base) {
++		uint32 *slot = (uint32 *)((byte *)site - *site);
++		*slot = arm_b(ARM_CC_AL, (sint32)(((byte *)code - (byte *)slot) / 4));
++		platform_sync_icache(slot, 4);
++	}
++#endif
++	return code;
++}
++
++static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ {
+ 	PPC_CPU_State &c = *gCPU;
+ 	ea &= ~3u;
+ 	/* jit/0115/0116: count, then check the block that just ended,
+ 	 * before any interrupt */
+-	uint32 retired = ppc_jitc_retire_block();
++	uint32 retired = ppc_jitc_retire_block(segment);
+ 	jitcLockstepBlockEnd(ea, retired);
+ 	ppc_cpu_poll_timer();
+ 	if (c.exception_pending) {
+@@ -400,6 +458,7 @@ extern "C" NativeAddress ppc_new_pc_c(uint32 ea)
+ 			NativeAddress code = jitcNewPC(*c.jitc, pa);
+ 			gJitcEntryOfs = ea & 0xfff;
+ 			gJitcInBlock = true;
++			ppc_jitc_set_link_limit();
+ 			jitcLockstepBlockBegin(code);
+ 			return code;
+ 		}
+@@ -481,6 +540,7 @@ bool ppc_cpu_init()
+ 	gCPU->stubs[PPC_STUB_NEW_PC_REL] = (NativeAddress)ppc_new_pc_rel_asm;
+ 	gCPU->stubs[PPC_STUB_PROGRAM_EXC] = (NativeAddress)ppc_program_exception_asm;
+ 	gCPU->stubs[PPC_STUB_NO_FPU_EXC] = (NativeAddress)ppc_no_fpu_exception_asm;
++	gCPU->stubs[PPC_STUB_LINK] = (NativeAddress)ppc_link_asm;
+ 
+ 	ppc_dec_init();
+ 	jitcLockstepInit();
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.h b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+index 0a03ce3..a1fd114 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+@@ -124,6 +124,11 @@ struct PPC_CPU_State {
+     uint32 x87cw;
+     uint32 pc_ofs;
+     uint32 current_code_base;
++    /* jit/0121: instructions retired through linked branches since the
++     * last dispatcher call, and the limit at which a linked branch goes
++     * back to the dispatcher (poll IRQ/DEC, stop, progress) */
++    uint32 jit_linked_ops;
++    uint32 jit_link_limit;
+ 
+     uint32 tlb_code_eff[TLB_ENTRIES];
+     uint32 tlb_data_read_eff[TLB_ENTRIES];
+@@ -149,7 +154,7 @@ struct PPC_CPU_State {
+ 
+     // Function pointers for asm stubs, indexed by PPC_STUB_*.
+     // Stored here so JIT code can load them via [X20, #offset].
+-    byte *stubs[18];
++    byte *stubs[20];
+ };
+ /* jit/0119: not PACKED any more. GCC 10 (the bare-metal firmware's
+  * toolchain) refuses to bind a packed uint64 fpr[] element to a uint64&
+@@ -178,6 +183,7 @@ enum {
+     PPC_STUB_READ_DWORD,
+     PPC_STUB_WRITE_DWORD,
+     PPC_STUB_DCBZ,
++    PPC_STUB_LINK,          /* jit/0121: linkable same-page branch */
+     PPC_STUB_COUNT
+ };
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 7f5c301..d8481dc 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -209,7 +209,9 @@ GEN_INTERPRET(eciwx)
+ GEN_INTERPRET(ecowx)
+ /* isync, eieio — no-op in emulator, native gen_ below */
+ /* tlbie, tlbia, tlbsync have native gen_ in ppc_alu.cc */
+-GEN_INTERPRET_ENDBLOCK(icbi)
++/* jit/0121: icbi leaves through the dispatcher (was a fall-through block
++ * end, which linked code would never leave) */
++GEN_INTERPRET_BRANCH(icbi)
+ /* dcbz — native codegen in ppc_mmu.cc (single TLB lookup + STP×2) */
+ 
+ /* AltiVec load/store */
+@@ -322,8 +324,13 @@ static int ppc_opc_special(PPC_CPU_State &aCPU)
+ 	return 0;
+ }
+ 
++extern "C" uint32 gJitcEntryOfs;
+ static JITCFlow ppc_opc_gen_special(JITC &jitc)
+ {
++    /* jit/0121: the exit host call counts from the running segment's
++     * entry, which is in r8 (linked code) */
++    jitc.asmMOV(REG_r0, (uint32)(uintptr_t)&gJitcEntryOfs);
++    jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r8, REG_r0, 0));
+     // Handle custom opcodes and PROM OSI calls via interpreter
+     ppc_opc_gen_interpret(jitc, ppc_opc_special);
+     // Exit opcode (0x00333304) calls cpu_platform_exit() and never returns.

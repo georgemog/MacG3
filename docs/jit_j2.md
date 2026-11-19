@@ -1,0 +1,75 @@
+# Track C J2 — ARMv7 JIT speed (started 2026-11-19)
+
+J2 gate (PLAN.md Track C): **≥ 25 MIPS on `test_bench.elf`**. Start: the J1 JIT ran it at 2.91 MIPS as a Linux
+process and 6.48 / 6.71 MIPS (LE / BE8) bare-metal on core #1, below the interpreter (6.9 Linux, 7.54 / 7.79
+bare-metal), because every load/store ended the block and every branch went through the C dispatcher (timer poll,
+full BAT/page-table walk, page lookup). Patches `jit/0120–`; J1 results in `docs/jit_j1.md` §7.
+
+## Results
+
+`test_bench.elf`, exact count 1,036,179,152 in every run, `BENCHMARK PASSED`. Linux: NeXT core, CPU0,
+`taskset -c 0`, `timebase=icount`. Bare-metal: core #1, `g3core run … --image test_bench.g3gi`.
+
+| Step | Patch | Linux JIT | core #1 LE | core #1 BE8 |
+|---|---|---|---|---|
+| J1 exit | `jit/0119` | 2.91 | 6.48 | 6.71 |
+| SMC invalidation (correctness, no speed change expected) | `jit/0120` | — | — | — |
+| same-page linking, loads/stores stay in the block | `jit/0121` | **11.19** | **23.85** | **25.88** |
+
+Gate: **met on BE8 bare-metal** (the product configuration), LE 0.6 % short of it. The bare-metal JIT is
+2.1–2.3× faster than the Linux process for the same code (no `cacheflush` syscall per translation, no page
+faults, `/dev/g3mem` vs carve-out RAM).
+
+Checks after each patch: 11 ELFs generic / JIT / lock-step (Linux), 37/37 differential ELFs, `g3core run-tests`
+11/11 LE and BE8, `check_series.sh last` on the build box (native 11/11, J1-U 242/242, armhf generic + JIT link,
+147 warnings). Lock-step on `test_bench` with 0121 (20-minute slice on the shared board): 2.0 × 10⁸ instructions,
+46.5 M blocks checked, 0 mismatches.
+
+## jit/0120 — self-modifying code
+
+The J1 JIT never invalidated translations. Translations are keyed by physical page; `gJitcCodePage[]` (one byte
+per guest RAM page) is set while a page has translated code, and every guest RAM write
+(`ppc_write_physical_*`, `ppc_dma_write`) that hits such a page drops the page's translations
+(`jitcInvalidatePA`). All stores are interpreter load/store fallbacks today; freed fragments are reused only when
+the dispatcher translates, so a store into the running page is safe. The inline soft-TLB stores (next step) must
+take the slow path for these pages (`TLB_CODE`, `docs/jit_abi.md` §3).
+
+## jit/0121 — linking, loads/stores in the block
+
+- Load/store fallbacks continue in the block when the op did not change npc (no DSI/alignment exception), like
+  every other fallback. After a store into the running page the stale translation may run on until the next
+  dispatch; PPC only guarantees new code after `icbi` + `isync`, and both now leave through the dispatcher.
+- `JITC::asmJumpRel()`: a direct `b`/`bc` to another instruction of the same page (14 words, fixed size so `bc`'s
+  skip stays static). It counts the segment just run, `(pc + 4 − r8) / 4`, into `gCPU->jit_linked_ops`, where the
+  pinned **r8** holds the page offset the running segment entered at (set by the dispatcher and by each link),
+  compares with `jit_link_limit` and, below the limit, takes a patchable `B`. The first time the `B` points at the
+  slow path: `PPC_STUB_LINK` → `ppc_link_c()` dispatches and patches the `B` to the target's native code when the
+  dispatcher went to exactly that target and the site is still in a live fragment of the target's client page.
+  Not patched under lock-step.
+- Counting stays exact: the dispatcher adds `jit_linked_ops` to the exit-site count of the last segment
+  (`gJitcEntryOfs` is now stored from r8 by every exit stub); the exit host call counts from `gJitcEntryOfs`,
+  which `ppc_opc_gen_special` stores from r8. `jit_link_limit` = 4096 instructions (IRQ word, DEC, stop doorbell,
+  progress line at least that often), or the instructions left before DEC passes 0 in `timebase=icount`.
+- Links stay within one physical page, which keeps them valid for the life of the page's translations (destroying
+  the page frees the patched code with it). An EA→PA remap of the running code page is not seen until the next
+  dispatch (≤ 4096 instructions).
+
+## Pitfalls found
+
+- Build box: `rsync -a` from the Mac keeps the Mac's mtimes, so incremental `make` in a box tree skipped edited
+  sources (an "SMC" binary without the SMC code). The box script now syncs with `rsync -rlD --checksum` (changed
+  files get a fresh mtime). `check_series.sh` always builds from scratch.
+- The firmware Makefile had no header dependencies; objects built before a `PPC_CPU_State` change were reused
+  (now `-MMD`).
+
+## Next
+
+1. Inline soft-TLB fast paths for loads/stores (`docs/jit_abi.md` §3; r10 is reserved): today each access is
+   an interpreter call with a full `ppc_effective_to_physical` walk. Stores to `gJitcCodePage` pages and to MMIO
+   take the helper. Under lock-step, stores always take the helper (the validator logs RAM writes there).
+2. Inline indirect-branch hash for `blr`/`bctr` and cross-page direct branches (EA | MSR[IR] → native, sets
+   `current_code_base`), flushed on any client-page destroy and on MMU changes.
+3. Batched `__clear_cache`: flush only the bytes written by a translation (today every fragment of the page, per
+   new entry point; one `cacheflush` syscall each on Linux).
+4. Register caching (the allocator is still stubs: every op loads and stores its GPRs through `[r11]`).
+5. Full lock-step run of `test_bench` with the J2 patches (2+ h on the shared board).
