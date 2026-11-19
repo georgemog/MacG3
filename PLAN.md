@@ -303,6 +303,25 @@ Design:
 - **Fallback:** any untranslated opcode emits a call to the interpreter's handler for that instruction, so the JIT
   can grow incrementally while always running full workloads.
 
+**Translation offload options (evaluated 2026-11-16; baseline stays the soft-TLB above):**
+- **Rejected — FPGA as TLB/page-table walker.** Every lookup would be a strongly-ordered H2F read (est. 150–300 ns ≈
+  120–250 A9 cycles, CPU stalled) against a ~7–9 cycle inline soft-TLB hit. A miss-only walker also loses: guest
+  PTEs live in A9-cached DDR (F2SDRAM not coherent; ACP or flushes on every PTE write needed), R/C-bit updates have
+  the same problem, the ARM waits anyway, and a warm software walk is ~50–200 cycles on rare misses.
+- **Option A (J5) — A9 MMU "fastmem" (Dolphin-style), bare-metal only.** Core #1 owns its page tables: map guest EA
+  pages directly into a host VA window with ARM 4 KB descriptors, so loads/stores become plain `LDR`/`STR` (+`REV` on
+  LE) with no inline probe. Miss → data abort → handler walks BAT/hashed page table, installs the descriptor,
+  retries. Translated-code pages mapped read-only give SMC detection via permission faults (replaces the per-store
+  "has code" check). MMIO/guarded pages left unmapped → fault to the bus slow path. Costs: guest uses all 4 GB of EA,
+  so only a partial window fits (soft-TLB fallback outside it, or LPAE); abort ≈ few hundred cycles, so miss-heavy
+  pages hurt; `mtsr`/`mtsdr1`/`tlbie`/BAT writes need ARM TLB maintenance (use ASIDs per MSR context). Not usable in
+  the Linux-process build. Measure against the J2 soft-TLB before committing.
+- **Option B (with DBDMA, Phase 3/4) — FPGA DMA dirty-page tracking.** Emulated devices (DBDMA → disk, ethernet,
+  audio) write guest RAM from the fabric (ACP), invisible to the JIT's store-path SMC check. The FPGA keeps a
+  per-4 KB-page written bitmap (plus a "has code" mask the JIT sets) and raises an IRQ when DMA lands on a code page;
+  the JIT invalidates only those translations. CPU stores still never pass through the fabric, so CPU-side SMC
+  detection stays on the ARM.
+
 Test bench: `pearpc_legacy` backend running headless on the DE10-Nano as a Linux process (serial console, no UI),
 plus `qemu-arm` on the Quartus/Linux box for fast CI of correctness (not performance). Lock-step mode (adapted
 `jitc_debug.cc`) compares JIT state with the interpreter after every block. Performance gates (J2, J5) are measured
@@ -314,7 +333,7 @@ in the product configuration (bare-metal core #1) once Phase 1b exits; Linux-pro
 | **J2** (3 wks) | Load/store fast path + soft-TLB, string/multiple ops, `lwarx/stwcx.`, SMC invalidation, direct block linking + inline indirect-branch hash (no C dispatcher round trip), batched `__clear_cache` | Linux PPC (PearPC legacy) boots to shell over serial on DE10-Nano; **≥ 25 MIPS** on `test_bench.elf` |
 | **J3** (3 wks) | VFP FPU translation, lazy FPSCR, precise-FMA option; CR/XER flag fusion | FP test suite (e.g. TestFloat-style vectors, PearPC `test/`) matches interpreter |
 | **J4** (3 wks) | Supervisor/MMU completeness, precise exceptions, DEC/IRQ timing, MMIO helper path through `BusBackend` | Mac OS X 10.2 / Darwin boot in `pearpc_legacy`; 24 h lock-step soak without divergence |
-| **J5** (ongoing) | Register caching, hot-path tuning with `perf` (Linux build), Thumb-2 evaluation, MMIO shadow-page integration, PL310 L2 way lock for the translation cache (bare-metal; BigMig reports ≈18%) | **≥ 60 guest MIPS** on `test_bench.elf` (≈9× interpreter), stretch 100 MIPS (set by Phase 0) |
+| **J5** (ongoing) | Register caching, hot-path tuning with `perf` (Linux build), Thumb-2 evaluation, MMIO shadow-page integration, PL310 L2 way lock for the translation cache (bare-metal; BigMig reports ≈18%), evaluate A9-MMU fastmem (Option A above) | **≥ 60 guest MIPS** on `test_bench.elf` (≈9× interpreter), stretch 100 MIPS (set by Phase 0) |
 
 Integration: Phase 3 hardware bring-up may start on the interpreter; JIT (J4 level) switched in for Phase 4 so
 Mac OS boots on real hardware at usable speed. Interpreter remains selectable from the OSD for debugging.

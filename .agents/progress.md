@@ -292,3 +292,34 @@ User approved: fast-forwarded `main` to 13d0488 (`claude/jit-lockstep-05f4d4`) a
 - 2026-11-16, user OK: deleted the eight leftover worktrees + branches (adoring-galileo, confident-tereshkova,
   goofy-archimedes, goofy-blackwell, gracious-brattain, inspiring-bhabha, laughing-stonebraker, musing-roentgen)
   and practical-lehmann-428f5f. Their progress.md copies are in the notes folder `worktree-leftovers/`.
+
+2026-11-16: Decision: FPGA page-table walker / TLB offload rejected (H2F round trip ≫ soft-TLB hit; F2SDRAM
+not coherent with guest PTEs). Recorded in PLAN.md Track C "Translation offload options": Option A A9-MMU fastmem
+(J5 evaluation, bare-metal only), Option B FPGA DMA dirty-page bitmap + code-page IRQ (with DBDMA, Phase 3/4).
+
+## 2026-11-16 — Coordinator: housekeeping on main, P2-5 session reported
+
+Status review → user ran next steps as separate sessions. Housekeeping (`claude/housekeeping-5d1a`, a693721):
+series applies with zero fuzz, `sw/ROM/` + `.codegraph/` ignored, 9 merged branches/worktrees removed; local
+`main` fast-forwarded to it on the user's word; the housekeeping session then pushed `origin/main` (66bbac7),
+so app sessions can push now (HANDOFF §8 still says otherwise). P2-5 session (`claude/p2-5-boot`, 404dacd):
+Toolbox reaches MESH/ATA boot-device search + xPRAM use in sim. Causes: missing OE=1 XO ops (phase2/0021),
+Heathrow PIC Mac OS mode, MESH stub. The DSI at EA 0 was the nanokernel's normal lazy HTAB fill, not the bug.
+check_series for 0021 still queued on the build box; not merged — asked user to merge after it passes.
+Left: 8 merged branches still with worktrees, `practical-lehmann` (superseded) awaiting user OK.
+
+## 2026-11-18 — Coordinator status review
+
+`claude/p2-5-boot` now 6 ahead of main (to 4405136): P2-5, P2-7 guest, P2-3 diff (5981/6000), DBDMA engine,
+ADB, legacy SCC; bench 158/158. Found: its build-box check_series for 0021 never ran — waiter PID 28780
+(`while pgrep -f "quartus_sh --flow"`) matches its own command line, looping ~46 h with no Quartus running; no
+check_series.log. Lesson: use `pgrep -x quartus_sh` or a pid file, never `pgrep -f` with the pattern in your own
+argv. Merge of p2-5-boot blocked only on that check. PLAN.md translation-offload decision still uncommitted on main.
+
+## 2026-11-19 — Coordinator: p2-5-boot verified, next-step list
+
+Stuck waiter killed by the P2-5 session; box check_series for phase2/0021 passed on the branch tip (08b3e0a:
+native 11/11, armhf + jitc_armv7 link, 151 warnings). `claude/p2-5-boot` ff-able onto main, not merged yet.
+Proposed order: (1) commit PLAN.md/log, land p2-5-boot, fix HANDOFF §8 push note; (2) boot-disk model + live
+ADB input; then independent sessions for (3) Phase 3 bring-up, (4) JIT J1-S2/J1-U + OE=1 ops, then J2,
+(5) Rage Pro integration; (6) 1b leftovers.
