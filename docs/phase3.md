@@ -98,3 +98,20 @@ loaded with `load_core` (no `MacG3.txt` effect) or from the OSD (with `maxcpus=1
 | 2 | Synthesis OK (22.5 k registers, 474 kbit block RAM, 34 DSP), **fit failed: 5241 LABs needed, 4191 available**. By entity (LUTs): `cuda_via` **38 521**, `grackle` **10 557**, `dbdma` 3 172, `ascal` 2 929, `audio_out` 1 526, OSDs 1 758, seam/ACP/H2F/UART ≈ 1 100, rest small. The sim RTL does whole Cuda commands in one clock: `WRITE_PRAM`/`WRITE_MCU_MEM` copied up to 28 bytes into the 256-byte PRAM in a loop (28 write ports), the I2C write likewise; Grackle wrote up to 4 config bytes at computed 8-bit offsets (4 write ports with full decode). |
 | fix | `cuda_via.v`: PRAM and I2C writes go through a one-byte-per-clock write engine (done within 32 clocks, long before the reply leaves); `grackle.v`: the lane loops iterate over the four byte lanes of the dword (constant low address bits). Sim bench 158/158 after both; real ROM in the Verilator sim still reaches OF `ok` + `printenv`. Synthesis: chipset 54 125 → 11 344 LUTs (`cuda_via` 4 704, `grackle` 1 590, `dbdma` 3 170). |
 | 3 | **M3-1 met** (2026-11-19 18:40): full compile successful, 0 errors. **16 070 / 41 910 ALMs (38 %)**, 22 976 registers, 71 / 553 M10K (8 % of bits), 34 DSP, 3 / 6 PLLs. Worst slack (slow 1100 mV 85 °C): setup `clk_sys` **+1.108 ns** at 66.67 MHz, HDMI PLL +0.692, `h2f_user0_clk` +3.318, `clk_vid` +27.98; hold ≥ +0.246 ns on all clocks. `output_files/MacG3.rbf` 2.73 MB. |
+
+### M3-2 / M3-3 / M3-4: first light (2026-11-19, `sw/g3cpu/tests/p3_smoke.sh`)
+
+Board: core loaded with `load_core` (previous core `MacPPC7300` restored afterwards), `maxcpus=1` boot, BE8 ROM
+firmware on core #1 (`g3core run g3cpu_fw_rom_be8.bin --flavour rom --rom beige.rom --bus mister --ram-size
+0x8000000 --nvram nvram_ab_false.bin --timebase host --bus-trace 1500 --wait --timeout 90`).
+
+| Check | Result |
+|---|---|
+| LW seam from Linux (`devmem`) | ID `4d473353`, version `00030001`, CYCLES counting, SCRATCH write/read back: the LW-H2F bridge works without touching the L3 remap register |
+| H2F MMIO from core #1 | 2 582 381 accesses in 90 s, **0 timeouts** |
+| MMIO trace vs Verilator | the 1 494 traced accesses (access 7 on; the first 6 lost to a log-ring overrun) are **identical** to the Verilator run's (address, size, data, PC), Grackle set-up → Cuda sync |
+| DBDMA over ACP | 103 880 DMA accesses, AWACS **51 928 frames** = the sim's startup-chime frame count; 7 DMA accesses outside RAM/ROM (open: which channel) |
+| IRQ mirror | 90 054 ACP writes (≈ 1 ms refresh + edges); interrupts reached the guest (OF runs on them) |
+| Console | `/dev/ttyS1` 115200: `Open Firmware, 2.0f1` banner, `ok`, `0 >` prompt |
+| Speed | 478 M instructions in 90 s = **5.31 MIPS** (interpreter, MMIO over H2F; 7.8 MIPS without I/O) |
+| Chime on the MiSTer audio out | frames reached `AUDIO_L/R`; not yet confirmed by ear (user) |
