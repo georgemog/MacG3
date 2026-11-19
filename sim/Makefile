@@ -39,8 +39,7 @@ RTL_SRCS := \
     $(RTL_DIR)/swim3_stub.v \
     $(RTL_DIR)/cuda_via.v \
     $(RTL_DIR)/mesh.v \
-    $(RTL_DIR)/nvram.v \
-    $(RTL_DIR)/ragepro_stub.v
+    $(RTL_DIR)/nvram.v
 
 # C++ sources compiled into the Verilated executable
 # (sim_top.cpp plus a minimal main that exercises the model)
@@ -63,11 +62,17 @@ $(VOBJ_DIR)/libVmacg3_top.a: $(VOBJ_DIR)/Vmacg3_top.h
 
 # sim_top.cpp (the C API bus_verilator.cc calls) as its own archive
 VERILATOR_ROOT ?= $(shell $(VERILATOR) --getenv VERILATOR_ROOT)
-$(VOBJ_DIR)/sim_top.o: sim_top.cpp sim_top.h $(VOBJ_DIR)/libVmacg3_top.a
+$(VOBJ_DIR)/sim_top.o: sim_top.cpp sim_top.h ragepro/ragepro_bus.h $(VOBJ_DIR)/libVmacg3_top.a
 	$(CXX) -std=c++14 -O2 -Wall -I. -I$(VOBJ_DIR) -isystem $(VERILATOR_ROOT)/include \
 		-isystem $(VERILATOR_ROOT)/include/vltstd -c -o $@ sim_top.cpp
 
-$(VOBJ_DIR)/libsimtop.a: $(VOBJ_DIR)/sim_top.o
+# ATI Rage Pro C++ model (the PCI target behind macg3_top's pci_* port)
+RAGEPRO_SRCS := ragepro/ragepro.cc ragepro/ragepro_2d.cc ragepro/ragepro_fb.cc ragepro/ragepro_bus.cc
+RAGEPRO_OBJS := $(patsubst ragepro/%.cc,$(VOBJ_DIR)/rp_%.o,$(RAGEPRO_SRCS))
+$(VOBJ_DIR)/rp_%.o: ragepro/%.cc ragepro/ragepro.h ragepro/ragepro_bus.h $(VOBJ_DIR)/Vmacg3_top.h
+	$(CXX) -std=c++14 -O2 -Wall -c -o $@ $<
+
+$(VOBJ_DIR)/libsimtop.a: $(VOBJ_DIR)/sim_top.o $(RAGEPRO_OBJS)
 	rm -f $@ && ar rcs $@ $^
 
 # P2-1 block checks on the Verilated top (no g3cpu needed)

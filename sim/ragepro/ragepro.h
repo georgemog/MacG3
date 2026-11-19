@@ -5,16 +5,24 @@
  * C++ model of the ATI 3D Rage Pro (mach64 GT family) as found on the
  * Beige Power Mac G3 (Gossamer) motherboard.
  *
- * PCI identity: vendor 0x1002 (ATI), device 0x4749 (GI = Rage Pro BGA PCI33),
- * ASIC revision 0x5C (UMC R3B/D/P-A4).  Chip ID chosen from known Gossamer
- * hardware; first ROM-trace run should verify via ATY,mach64_3DUPro FCode.
+ * PCI identity: vendor 0x1002 (ATI), device 0x4750 (GP = 3D Rage Pro PCI),
+ * ASIC revision 0x5C (UMC R3B/D/P-A4), subsystem 0x1002:0x6987. Same identity
+ * as the Rage Pro in DingusPPC's Gossamer machine (the P5a trace reference).
  *
- * Memory map (Mach64 GT linear aperture, BAR0 = 16 MB):
- *   [0x000000, 0x7FFBFF]  little-endian framebuffer (LE aperture)
- *   [0x7FFC00, 0x7FFFFF]  LE register window (1 KB alias to reg[0..0x3FC])
- *   [0x800000, 0xFFFBFF]  big-endian framebuffer (BE aperture)
- *   [0xFFFC00, 0xFFFFFF]  BE register window (same 1 KB, PPC native byte order)
- * BAR2 = 4 KB register block (full 2 KB register space + padding).
+ * Everything on the PCI side is byte addressed, little-endian lanes:
+ * register byte k of a dword is PCI byte address (base + k); the CPU-side
+ * byte order is the bridge's business (see bus_read/bus_write).
+ *
+ * BAR0, 16 MB memory (linear aperture):
+ *   [0x000000, 0x7FF7FF]  framebuffer, little-endian aperture
+ *   [0x7FF800, 0x7FFBFF]  register block 1 (MM offsets 0x400-0x7FF)
+ *   [0x7FFC00, 0x7FFFFF]  register block 0 (MM offsets 0x000-0x3FF)
+ *   [0x800000, 0xFFFFFF]  framebuffer, big-endian aperture (same bytes:
+ *                         no swapping is modelled; the Mac drivers draw
+ *                         through it at 8 bpp)
+ * BAR1, 256 bytes I/O: register bytes 0x00-0xFF (block 0 start).
+ * BAR2, 4 KB memory: wraps at 2 KB; [0x400, 0x7FF] block 0, [0, 0x3FF] block 1.
+ * No expansion ROM (onboard chip: the Beige ROM carries the driver).
  *
  * 3D engine (Phase 5b, post-v1): absent/idle — returns 0 on reads.
  *
@@ -30,17 +38,20 @@
 
 /* ---- PCI identity ---- */
 #define RAGEPRO_PCI_VENDOR      0x1002u         /* ATI Technologies */
-#define RAGEPRO_PCI_DEVICE      0x4749u         /* 3D Rage Pro, BGA, PCI33 */
+#define RAGEPRO_PCI_DEVICE      0x4750u         /* GP: 3D Rage Pro, PCI */
+#define RAGEPRO_PCI_SUBSYS      0x69871002u     /* subsystem id : vendor */
 #define RAGEPRO_PCI_REVISION    0x5Cu           /* UMC R3B/D/P-A4 */
 #define RAGEPRO_PCI_CLASS       0x030000u       /* VGA-compatible controller */
-/* PCI device slot on Gossamer bus 0 — verify from ROM device tree */
-#define RAGEPRO_PCI_DEV         17u
+/* PCI device number on Gossamer bus 0 (CONFIG_ADDR 0x80009000) */
+#define RAGEPRO_PCI_DEV         0x12u
 
 /* ---- Memory sizes ---- */
-#define RAGEPRO_VRAM_SIZE       (6u * 1024u * 1024u)
+#define RAGEPRO_VRAM_SIZE       (2u * 1024u * 1024u)    /* Beige stock; 4/6 MB with the DIMM */
+#define RAGEPRO_VRAM_MAX        (6u * 1024u * 1024u)
 #define RAGEPRO_BAR0_SIZE       (16u * 1024u * 1024u)   /* LE+BE aperture */
 #define RAGEPRO_BAR0_HALF       (8u  * 1024u * 1024u)   /* each aperture half */
-#define RAGEPRO_BAR0_REG_OFF    0x7FFC00u               /* reg window in each half */
+#define RAGEPRO_BAR0_REG_OFF    0x7FF800u               /* register blocks 1, 0 */
+#define RAGEPRO_BAR0_BLK0_OFF   0x7FFC00u
 #define RAGEPRO_BAR1_SIZE       256u                     /* I/O, 256 bytes */
 #define RAGEPRO_BAR2_SIZE       (4u * 1024u)            /* register MMIO */
 
@@ -62,6 +73,9 @@
 #define R_CRTC_GEN_CNTL         0x001C
 /* Scratch / clock */
 #define R_DSP_CONFIG            0x0020
+#define R_DSP_ON_OFF            0x0024
+#define R_OVR_CLR               0x0040
+#define R_GP_IO                 0x0078  /* monitor sense lines on bits 8/12/13 */
 #define R_SCRATCH_REG0          0x0080
 #define R_SCRATCH_REG1          0x0084
 #define R_SCRATCH_REG2          0x0088
@@ -70,6 +84,7 @@
 /* Config */
 #define R_BUS_CNTL              0x00A0
 #define R_MEM_CNTL              0x00B0
+#define R_EXT_MEM_CNTL          0x00AC
 /* DAC */
 #define R_DAC_REGS              0x00C0  /* 4 bytes: W_INDEX, DATA, MASK, R_INDEX */
 #define R_DAC_W_INDEX           0x00C0
@@ -169,7 +184,7 @@
 #define RAGEPRO_CNFG_STAT0      0x00000005u     /* SGRAM, PCI bus */
 
 /* ---- MEM_CNTL: 6 MB memory size ---- */
-#define RAGEPRO_MEM_CNTL_INIT   0x00000004u     /* MEM_SIZE_6M = 4 */
+#define RAGEPRO_MEM_CNTL_INIT   0x00000000u     /* the ROM programs MEM_SIZE */
 
 /* ---- DP_SRC source selectors (bits[10:8] = frgd, bits[2:0] = bkgd) ---- */
 #define DP_SRC_BKGD_CLR         0u
@@ -181,8 +196,9 @@
 #define DP_BKGD_SRC(v)          ((v) & 0x7u)
 
 /* ---- FIFO_STAT / GUI_STAT ---- */
-#define RAGEPRO_FIFO_FREE_128   0x0000FFFFu
-#define RAGEPRO_GUI_IDLE        0x00000000u
+#define RAGEPRO_FIFO_EMPTY      0x00000000u     /* FIFO_STAT: one bit per used slot */
+#define RAGEPRO_FIFO_ENTRIES    128u            /* GUI_STAT[22:16] = free entries */
+#define RAGEPRO_GUI_IDLE        (RAGEPRO_FIFO_ENTRIES << 16)
 
 #define PCI_CFG_SIZE            256u
 
@@ -195,9 +211,29 @@ public:
     /* One-time init. If vram_buf is NULL, allocate internally. */
     bool init(uint8_t *vram_buf = nullptr, uint32_t vram_sz = RAGEPRO_VRAM_SIZE);
 
-    /* ---- PCI config space ---- */
+    /* ---- PCI config space (little-endian value of `size` bytes at reg) ---- */
     uint32_t pci_read(uint8_t reg, int size) const;
     void     pci_write(uint8_t reg, uint32_t data, int size);
+
+    /* ---- PCI bus target ----
+     * One access of `size` (1/2/4) bytes at PCI address `addr` in memory
+     * or I/O space. The value is in CPU (big-endian) significance: the byte
+     * at addr+0 is the most significant, which is how a big-endian host
+     * bridge such as Grackle presents PCI byte lanes. Returns false if no
+     * BAR claims the address (master abort). */
+    bool bus_read(bool io, uint32_t addr, int size, uint32_t &val);
+    bool bus_write(bool io, uint32_t addr, uint32_t val, int size);
+
+    /* Time base for CRTC line counter / VBLANK, in nanoseconds. */
+    void set_time_ns(uint64_t ns) { m_time_ns = ns; }
+
+    /* Apple monitor sense: standard 3-bit code and 6-bit extended code
+     * (default 6 / 0x2B: Apple 13" RGB / Hi-Res 12-14", 640x480). */
+    void set_monitor(uint8_t std_code, uint8_t ext_code) { m_sense_std = std_code; m_sense_ext = ext_code; }
+
+    /* Register access with byte enables (bit k = byte k), LE dword. */
+    uint32_t reg_read_be(uint32_t off, uint32_t be);
+    void     reg_write_be(uint32_t off, uint32_t val, uint32_t be);
 
     /* ---- MMIO access ---- */
     /* offset = byte offset from the base of BAR0 (LE aperture if !be) or BAR2.
@@ -206,7 +242,8 @@ public:
     uint32_t mmio_read(uint32_t offset, int size, bool be = true);
     void     mmio_write(uint32_t offset, uint32_t data, int size, bool be = true);
 
-    /* Direct register access by byte offset (host byte order) */
+    /* Direct register access by byte offset (host byte order). An
+     * unaligned offset is a one-byte access to that byte. */
     uint32_t reg_read(uint32_t off) const;
     void     reg_write(uint32_t off, uint32_t val);
 
@@ -217,6 +254,7 @@ public:
     /* Framebuffer dump */
     bool dump_ppm(const char *path) const;
     bool dump_raw(const char *path) const;
+    bool crtc_enabled() const;
 
     /* Current display parameters (decoded from CRTC registers) */
     uint32_t disp_width()  const;
@@ -233,12 +271,21 @@ private:
     uint32_t m_reg[RAGEPRO_REG_DWORDS];
 
     uint8_t  m_pll[64];
-    uint8_t  m_pll_addr;
 
     uint8_t  m_dac_rgb[256][3];
     uint8_t  m_dac_w_idx;
     uint8_t  m_dac_r_idx;
-    uint8_t  m_dac_component;
+    uint8_t  m_dac_w_comp;
+    uint8_t  m_dac_r_comp;
+    uint8_t  m_dac_mask;
+
+    uint8_t  m_sense_std, m_sense_ext;
+    uint64_t m_time_ns;
+
+    uint32_t gpio_pins() const;
+    uint32_t crtc_vline() const;
+    bool     in_vblank() const;
+    uint32_t pci_bar_base(int n) const;
 
     uint8_t  *m_vram;
     uint32_t  m_vram_sz;

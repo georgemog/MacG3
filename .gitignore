@@ -9,3 +9,7 @@ sw/g3cpu/build-x86/
 sw/ROM/
 # CodeGraph local index
 .codegraph/
+# sim/ragepro standalone build
+sim/ragepro/*.o
+sim/ragepro/test_ragepro
+sim/ragepro/*.ppm

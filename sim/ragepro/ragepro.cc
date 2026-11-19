@@ -39,10 +39,6 @@
 #define PCI_MIN_GNT         0x3E
 #define PCI_MAX_LAT         0x3F
 
-/* BAR size masks written by firmware size-probing (-1 → size mask) */
-#define BAR0_SIZE_MASK      (~(RAGEPRO_BAR0_SIZE - 1u) | 0x8u)  /* MEM, 16 MB, non-prefetchable */
-#define BAR1_SIZE_MASK      (~(RAGEPRO_BAR1_SIZE - 1u) | 0x1u)  /* I/O */
-#define BAR2_SIZE_MASK      (~(RAGEPRO_BAR2_SIZE - 1u) | 0x8u)  /* MEM, 4 KB */
 
 static uint16_t le16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -52,8 +48,8 @@ static void set_le32(uint8_t *p, uint32_t v) { p[0]=v; p[1]=v>>8; p[2]=v>>16; p[
 
 
 RagePro::RagePro()
-    : m_pll_addr(0),
-      m_dac_w_idx(0), m_dac_r_idx(0), m_dac_component(0),
+    : m_dac_w_idx(0), m_dac_r_idx(0), m_dac_w_comp(0), m_dac_r_comp(0),
+      m_dac_mask(0xFF), m_sense_std(6), m_sense_ext(0x2B), m_time_ns(0),
       m_vram(nullptr), m_vram_sz(0), m_vram_owned(false)
 {
     memset(m_pci_cfg, 0, sizeof m_pci_cfg);
@@ -75,9 +71,10 @@ bool RagePro::init(uint8_t *vram_buf, uint32_t vram_sz)
         m_vram_sz    = vram_sz;
         m_vram_owned = false;
     } else {
-        m_vram = (uint8_t *)calloc(1, RAGEPRO_VRAM_SIZE);
+        if (!vram_sz || vram_sz > RAGEPRO_VRAM_MAX) vram_sz = RAGEPRO_VRAM_SIZE;
+        m_vram = (uint8_t *)calloc(1, vram_sz);
         if (!m_vram) return false;
-        m_vram_sz    = RAGEPRO_VRAM_SIZE;
+        m_vram_sz    = vram_sz;
         m_vram_owned = true;
     }
     pci_init();
@@ -89,88 +86,65 @@ bool RagePro::init(uint8_t *vram_buf, uint32_t vram_sz)
  * PCI config space
  * ====================================================================== */
 
+/* BAR geometry: size and the read-only low flag bits */
+static const uint32_t bar_size[3] = { RAGEPRO_BAR0_SIZE, RAGEPRO_BAR1_SIZE, RAGEPRO_BAR2_SIZE };
+static const uint32_t bar_flag[3] = { 0x0u, 0x1u, 0x0u };   /* mem, I/O, mem (non-prefetchable) */
+
 void RagePro::pci_init()
 {
     uint8_t *c = m_pci_cfg;
     set_le16(c + PCI_VENDOR_ID, RAGEPRO_PCI_VENDOR);
     set_le16(c + PCI_DEVICE_ID, RAGEPRO_PCI_DEVICE);
     set_le16(c + PCI_COMMAND,   0x0000);
-    set_le16(c + PCI_STATUS,    0x0200);     /* DEVSEL medium */
+    set_le16(c + PCI_STATUS,    0x0000);
     c[PCI_REVISION_ID] = RAGEPRO_PCI_REVISION;
     c[PCI_CLASS_CODE + 0] = 0x00;           /* prog-if */
     c[PCI_CLASS_CODE + 1] = 0x00;           /* sub-class: VGA */
     c[PCI_CLASS_CODE + 2] = 0x03;           /* class: display */
     c[PCI_HEADER_TYPE] = 0x00;
-    /* BAR0: MEM, 16 MB, non-prefetchable */
-    set_le32(c + PCI_BAR0, 0x00000008u);
-    /* BAR1: I/O */
-    set_le32(c + PCI_BAR1, 0x00000001u);
-    /* BAR2: MEM, 4 KB */
-    set_le32(c + PCI_BAR2, 0x00000008u);
+    for (int i = 0; i < 3; ++i) set_le32(c + PCI_BAR0 + 4 * i, bar_flag[i]);
+    set_le32(c + PCI_SUBSYS_VENDOR, RAGEPRO_PCI_SUBSYS);
     c[PCI_IRQ_PIN] = 0x01;                  /* INTA */
     c[PCI_MIN_GNT] = 0x08;
-    c[PCI_MAX_LAT] = 0x40;
+    c[PCI_MAX_LAT] = 0x00;
 }
 
 uint32_t RagePro::pci_read(uint8_t reg, int size) const
 {
     uint32_t r = 0;
-    switch (size) {
-    case 1: r = m_pci_cfg[reg]; break;
-    case 2: r = le16(m_pci_cfg + reg); break;
-    case 4: r = le32(m_pci_cfg + reg); break;
-    }
+    for (int i = 0; i < size; ++i)
+        r |= (uint32_t)m_pci_cfg[(uint8_t)(reg + i)] << (8 * i);
     return r;
 }
 
 void RagePro::pci_write(uint8_t reg, uint32_t data, int size)
 {
-    /* Only the writable fields: Command, BARs, IRQ line, latency */
-    switch (reg) {
-    case PCI_COMMAND:
-        if (size == 2 || size == 4)
-            set_le16(m_pci_cfg + PCI_COMMAND, (uint16_t)data & 0x0147u);
-        break;
-    case PCI_LATENCY_TIMER:
-        if (size == 1) m_pci_cfg[PCI_LATENCY_TIMER] = (uint8_t)data;
-        break;
-    case PCI_BAR0:
-        if (data == 0xFFFFFFFFu)
-            set_le32(m_pci_cfg + PCI_BAR0, BAR0_SIZE_MASK);
-        else
-            set_le32(m_pci_cfg + PCI_BAR0, (data & ~(RAGEPRO_BAR0_SIZE - 1u)) | 0x8u);
-        break;
-    case PCI_BAR1:
-        if (data == 0xFFFFFFFFu)
-            set_le32(m_pci_cfg + PCI_BAR1, BAR1_SIZE_MASK);
-        else
-            set_le32(m_pci_cfg + PCI_BAR1, (data & ~(RAGEPRO_BAR1_SIZE - 1u)) | 0x1u);
-        break;
-    case PCI_BAR2:
-        if (data == 0xFFFFFFFFu)
-            set_le32(m_pci_cfg + PCI_BAR2, BAR2_SIZE_MASK);
-        else
-            set_le32(m_pci_cfg + PCI_BAR2, (data & ~(RAGEPRO_BAR2_SIZE - 1u)) | 0x8u);
-        break;
-    case PCI_IRQ_LINE:
-        if (size == 1) m_pci_cfg[PCI_IRQ_LINE] = (uint8_t)data;
-        break;
-    default: break;
+    for (int i = 0; i < size; ++i) {
+        uint8_t o = (uint8_t)(reg + i), b = (uint8_t)(data >> (8 * i));
+        if (o == PCI_COMMAND)            m_pci_cfg[o] = b & 0x47;   /* I/O, mem, master, parity */
+        else if (o == PCI_COMMAND + 1)   m_pci_cfg[o] = b & 0x01;   /* SERR */
+        else if (o == PCI_STATUS + 1)    m_pci_cfg[o] &= ~(b & 0xF9); /* W1C error bits */
+        else if (o == PCI_CACHE_LINE_SIZE || o == PCI_LATENCY_TIMER || o == PCI_IRQ_LINE)
+            m_pci_cfg[o] = b;
+        else if (o >= PCI_BAR0 && o < PCI_BAR3) {
+            int n = (o - PCI_BAR0) >> 2, k = (o - PCI_BAR0) & 3;
+            uint32_t mask = ~(bar_size[n] - 1u);            /* address bits that stick */
+            uint8_t  m = (uint8_t)(mask >> (8 * k));
+            uint8_t  f = (uint8_t)(bar_flag[n] >> (8 * k));
+            m_pci_cfg[o] = (b & m) | f;
+        }
+        else if (o >= 0x40)              m_pci_cfg[o] = b;          /* device specific */
+        /* everything else read-only; expansion ROM BAR reads 0 (none) */
     }
 }
 
-uint32_t RagePro::bar0_base() const
+uint32_t RagePro::pci_bar_base(int n) const
 {
-    return le32(m_pci_cfg + PCI_BAR0) & ~(RAGEPRO_BAR0_SIZE - 1u);
+    return le32(m_pci_cfg + PCI_BAR0 + 4 * n) & ~(bar_size[n] - 1u);
 }
-uint32_t RagePro::bar1_base() const
-{
-    return le32(m_pci_cfg + PCI_BAR1) & ~(RAGEPRO_BAR1_SIZE - 1u) & ~1u;
-}
-uint32_t RagePro::bar2_base() const
-{
-    return le32(m_pci_cfg + PCI_BAR2) & ~(RAGEPRO_BAR2_SIZE - 1u);
-}
+uint32_t RagePro::bar0_base() const { return pci_bar_base(0); }
+uint32_t RagePro::bar1_base() const { return pci_bar_base(1); }
+uint32_t RagePro::bar2_base() const { return pci_bar_base(2); }
 
 /* ======================================================================
  * Register file initialisation
@@ -183,20 +157,13 @@ void RagePro::reg_init()
     m_reg[R_CNFG_CHIP_ID  >> 2] = RAGEPRO_CHIP_ID;
     m_reg[R_CNFG_STAT0    >> 2] = RAGEPRO_CNFG_STAT0;
     m_reg[R_MEM_CNTL      >> 2] = RAGEPRO_MEM_CNTL_INIT;
-    /* FIFO: 128 entries free, engine idle */
-    m_reg[R_FIFO_STAT     >> 2] = RAGEPRO_FIFO_FREE_128;
-    m_reg[R_GUI_STAT      >> 2] = RAGEPRO_GUI_IDLE;
-    /* BUS_CNTL: sane default */
-    m_reg[R_BUS_CNTL      >> 2] = 0x7F0000F7u;
-    /* GEN_TEST_CNTL: GUI engine enabled */
-    m_reg[R_GEN_TEST_CNTL >> 2] = 0x00000100u;
+    m_reg[R_CRTC_GEN_CNTL >> 2] = 0x00000040u;     /* CRTC_DISPLAY_DIS: blanked at reset */
     /* Scissors: disabled (0 → full screen) */
     m_reg[R_SC_LEFT        >> 2] = 0;
     m_reg[R_SC_RIGHT       >> 2] = 4095;
     m_reg[R_SC_TOP         >> 2] = 0;
     m_reg[R_SC_BOTTOM      >> 2] = 16383;
-    /* DAC mask all-bits */
-    m_reg[R_DAC_REGS >> 2] = 0x00FF0000u;  /* byte 2 = DAC_MASK = 0xFF */
+    m_dac_mask = 0xFF;
 }
 
 void RagePro::engine_init()
@@ -207,186 +174,247 @@ void RagePro::engine_init()
 }
 
 /* ======================================================================
- * MMIO dispatch
+ * PCI bus target
  * ====================================================================== */
 
-/*
- * Decode a byte offset within BAR0 (or BAR2) into a register offset
- * and a framebuffer offset.  Returns true for a register access.
- *
- * For BAR0:
- *   [0x000000, 0x7FFBFF] → LE framebuffer at fb_off = offset
- *   [0x7FFC00, 0x7FFFFF] → LE register window, reg_off = offset - 0x7FFC00
- *   [0x800000, 0xFFFBFF] → BE framebuffer at fb_off = offset - 0x800000
- *   [0xFFFC00, 0xFFFFFF] → BE register window, reg_off = offset - 0xFFFC00
- *
- * For BAR2 the entire space is registers, reg_off = offset.
- */
-static bool decode_offset(uint32_t offset, bool bar2,
-                          uint32_t &reg_off, uint32_t &fb_off, bool &be_fb)
+/* Which register (MM offset) or VRAM byte a PCI address hits */
+enum Hit { HIT_NONE, HIT_REG, HIT_VRAM };
+
+static Hit decode(const RagePro &rp, const uint8_t *cfg, bool io, uint32_t a, uint32_t &off,
+                  uint32_t vram_sz)
 {
-    if (bar2) {
-        reg_off = offset & (RAGEPRO_REG_SIZE - 1u);
-        fb_off  = 0;
-        be_fb   = false;
+    uint16_t cmd = le16(cfg + PCI_COMMAND);
+    if (io) {
+        uint32_t b1 = rp.bar1_base();
+        if (!(cmd & 1) || !b1 || a - b1 >= RAGEPRO_BAR1_SIZE) return HIT_NONE;
+        off = a - b1;
+        return HIT_REG;
+    }
+    if (!(cmd & 2)) return HIT_NONE;
+    uint32_t b0 = rp.bar0_base(), b2 = rp.bar2_base();
+    if (b0 && a - b0 < RAGEPRO_BAR0_SIZE) {
+        uint32_t o = a - b0;
+        if (o >= RAGEPRO_BAR0_HALF) {                         /* BE aperture: VRAM only */
+            o -= RAGEPRO_BAR0_HALF;
+            if (o >= vram_sz) return HIT_NONE;
+            off = o;
+            return HIT_VRAM;
+        }
+        if (o >= RAGEPRO_BAR0_BLK0_OFF) { off = o & 0x3FF;           return HIT_REG; }
+        if (o >= RAGEPRO_BAR0_REG_OFF)  { off = (o & 0x3FF) + 0x400; return HIT_REG; }
+        if (o >= vram_sz) return HIT_NONE;
+        off = o;
+        return HIT_VRAM;
+    }
+    if (b2 && a - b2 < RAGEPRO_BAR2_SIZE) {
+        uint32_t o = (a - b2) & 0x7FF;
+        off = (o >= 0x400) ? (o & 0x3FF) : (o & 0x3FF) + 0x400;
+        return HIT_REG;
+    }
+    return HIT_NONE;
+}
+
+bool RagePro::bus_read(bool io, uint32_t addr, int size, uint32_t &val)
+{
+    uint32_t off;
+    Hit h = decode(*this, m_pci_cfg, io, addr, off, m_vram_sz);
+    if (h == HIT_NONE) return false;
+    val = 0;
+    if (h == HIT_VRAM) {
+        for (int i = 0; i < size; ++i)
+            val = (val << 8) | (off + i < m_vram_sz ? m_vram[off + i] : 0xFF);
         return true;
     }
-    if (offset >= RAGEPRO_BAR0_HALF + RAGEPRO_BAR0_REG_OFF) {
-        /* BE register window */
-        reg_off = offset - (RAGEPRO_BAR0_HALF + RAGEPRO_BAR0_REG_OFF);
-        fb_off  = 0;
-        be_fb   = false;
-        return reg_off < 0x400u;
-    }
-    if (offset >= RAGEPRO_BAR0_REG_OFF && offset < RAGEPRO_BAR0_HALF) {
-        /* LE register window */
-        reg_off = offset - RAGEPRO_BAR0_REG_OFF;
-        fb_off  = 0;
-        be_fb   = false;
-        return reg_off < 0x400u;
-    }
-    /* Framebuffer */
-    reg_off = 0;
-    if (offset >= RAGEPRO_BAR0_HALF) {
-        fb_off = offset - RAGEPRO_BAR0_HALF;
-        be_fb  = true;
-    } else {
-        fb_off = offset;
-        be_fb  = false;
-    }
-    return false;
+    /* registers: lanes of one dword (an access never crosses a dword here) */
+    uint32_t be = ((1u << size) - 1u) << (off & 3);
+    uint32_t d  = reg_read_be(off & ~3u, be & 0xF);
+    for (int i = 0; i < size; ++i)
+        val = (val << 8) | ((d >> (8 * ((off + i) & 3))) & 0xFF);
+    return true;
 }
 
-uint32_t RagePro::mmio_read(uint32_t offset, int size, bool be)
+bool RagePro::bus_write(bool io, uint32_t addr, uint32_t val, int size)
 {
-    uint32_t reg_off, fb_off; bool be_fb;
-    if (decode_offset(offset, be, reg_off, fb_off, be_fb)) {
-        return reg_read(reg_off);
+    uint32_t off;
+    Hit h = decode(*this, m_pci_cfg, io, addr, off, m_vram_sz);
+    if (h == HIT_NONE) return false;
+    if (h == HIT_VRAM) {
+        for (int i = 0; i < size; ++i)
+            if (off + i < m_vram_sz) m_vram[off + i] = (uint8_t)(val >> (8 * (size - 1 - i)));
+        return true;
     }
-    /* Framebuffer read */
-    if (!m_vram || fb_off + (uint32_t)size > m_vram_sz) return 0xFFFFFFFFu;
-    uint32_t v = 0;
-    for (int i = 0; i < size; i++)
-        v |= (uint32_t)m_vram[fb_off + i] << (i * 8);
+    uint32_t d = 0, be = 0;
+    for (int i = 0; i < size; ++i) {
+        unsigned lane = (off + i) & 3;
+        d  |= ((val >> (8 * (size - 1 - i))) & 0xFF) << (8 * lane);
+        be |= 1u << lane;
+    }
+    reg_write_be(off & ~3u, d, be);
+    return true;
+}
+
+/* ======================================================================
+ * CRTC timing (line counter, VBLANK) from the time base
+ * ====================================================================== */
+
+static uint32_t v_total(const uint32_t *r)  { return (r[R_CRTC_V_TOTAL_DISP >> 2] & 0x7FF) + 1; }
+static uint32_t v_disp(const uint32_t *r)   { return ((r[R_CRTC_V_TOTAL_DISP >> 2] >> 16) & 0x7FF) + 1; }
+
+uint32_t RagePro::crtc_vline() const
+{
+    uint32_t vt = v_total(m_reg);
+    if (vt < 2) vt = 525;
+    /* ~67 Hz frame; exact pixel clock does not matter to the drivers */
+    uint64_t line_ns = 1000000000ull / 67u / vt;
+    return (uint32_t)((m_time_ns / line_ns) % vt);
+}
+
+bool RagePro::in_vblank() const
+{
+    return crtc_vline() >= v_disp(m_reg);
+}
+
+bool RagePro::crtc_enabled() const
+{
+    return (m_reg[R_CRTC_GEN_CNTL >> 2] & CRTC_EN) != 0;
+}
+
+/* ======================================================================
+ * Apple monitor sense on GP_IO
+ *   lines 0/1/2 = GP_IO bits 8/12/13 (data), 24/28/29 (output enable).
+ *   Undriven lines are pulled up; the monitor straps lines low (standard
+ *   code) and, when exactly one line is driven low, connects the other two
+ *   per its extended code: line 2 low -> ext[5:4] on lines 1,0; line 1 low
+ *   -> ext[3:2] on lines 2,0; line 0 low -> ext[1:0] on lines 2,1.
+ * ====================================================================== */
+
+uint32_t RagePro::gpio_pins() const
+{
+    static const int dbit[3] = { 8, 12, 13 };
+    uint32_t r = m_reg[R_GP_IO >> 2];
+    uint8_t oe = 0, ov = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (r & (1u << (dbit[i] + 16))) oe |= 1u << i;
+        if (r & (1u << dbit[i]))        ov |= 1u << i;
+    }
+    uint8_t low = oe & ~ov & 7;
+    uint8_t mon;
+    switch (low) {
+    case 4:  mon = 4 | ((m_sense_ext >> 4) & 3); break;                          /* 2 low */
+    case 2:  mon = 2 | (((m_sense_ext >> 3) & 1) << 2) | ((m_sense_ext >> 2) & 1); break;
+    case 1:  mon = 1 | ((m_sense_ext & 3) << 1); break;
+    default: mon = m_sense_std & 7; break;
+    }
+    uint8_t lines = (uint8_t)((mon & ~oe) | (ov & oe)) & 7;
+    uint32_t v = r & ~((1u << 8) | (1u << 12) | (1u << 13));
+    for (int i = 0; i < 3; ++i)
+        if (lines & (1u << i)) v |= 1u << dbit[i];
     return v;
-}
-
-void RagePro::mmio_write(uint32_t offset, uint32_t data, int size, bool be)
-{
-    uint32_t reg_off, fb_off; bool be_fb;
-    if (decode_offset(offset, be, reg_off, fb_off, be_fb)) {
-        /* Byte/half-word write: merge into existing register value */
-        if (size == 4) {
-            reg_write(reg_off, data);
-        } else {
-            uint32_t cur = reg_read(reg_off & ~3u);
-            int shift = (reg_off & 3u) * 8;
-            uint32_t mask = (size == 1) ? 0xFFu << shift : 0xFFFFu << shift;
-            cur = (cur & ~mask) | ((data & (mask >> shift)) << shift);
-            reg_write(reg_off & ~3u, cur);
-        }
-        return;
-    }
-    /* Framebuffer write */
-    if (!m_vram || fb_off + (uint32_t)size > m_vram_sz) return;
-    for (int i = 0; i < size; i++)
-        m_vram[fb_off + i] = (uint8_t)(data >> (i * 8));
 }
 
 /* ======================================================================
  * Register read/write
  * ====================================================================== */
 
-uint32_t RagePro::reg_read(uint32_t off) const
+uint32_t RagePro::reg_read_be(uint32_t off, uint32_t be)
 {
-    off &= ~3u;  /* dword-align */
+    off &= ~3u;
     if ((off >> 2) >= RAGEPRO_REG_DWORDS) return 0;
+    uint32_t v = m_reg[off >> 2];
 
     switch (off) {
-    case R_CNFG_CHIP_ID:
-        return RAGEPRO_CHIP_ID;
-    case R_CNFG_STAT0:
-        return RAGEPRO_CNFG_STAT0;
-    case R_FIFO_STAT:
-        return RAGEPRO_FIFO_FREE_128;
-    case R_GUI_STAT:
-        return RAGEPRO_GUI_IDLE;
+    case R_CRTC_VLINE_CRNT:
+        v = (v & 0x7FF) | (crtc_vline() << 16);
+        break;
     case R_CRTC_INT_CNTL:
-        /* Report VBLANK asserted (bit 0) so the driver doesn't spin forever */
-        return m_reg[R_CRTC_INT_CNTL >> 2] | 0x00000001u;
-    case R_DAC_REGS: {
-        /* 4-byte read of DAC_W_INDEX / DAC_DATA / DAC_MASK / DAC_R_INDEX */
-        uint8_t r_data = m_dac_rgb[m_dac_r_idx][m_dac_component];
-        return ((uint32_t)m_dac_r_idx    << 24) |
-               ((uint32_t)m_dac_rgb[0][0] /* mask */ << 16) |  /* simplified mask byte */
-               ((uint32_t)r_data          <<  8) |
-               ((uint32_t)m_dac_w_idx);
-    }
+        v = (v & ~1u) | (in_vblank() ? 1u : 0u);
+        break;
+    case R_CLOCK_CNTL:
+        v = (v & 0xFF00FFFFu) | ((uint32_t)m_pll[(v >> 10) & 0x3F] << 16);
+        break;
+    case R_GP_IO:
+        v = gpio_pins();
+        break;
+    case R_DAC_REGS:
+        v = (uint32_t)m_dac_w_idx | ((uint32_t)m_dac_mask << 16) | ((uint32_t)m_dac_r_idx << 24);
+        if (be & 2) {
+            v |= (uint32_t)m_dac_rgb[m_dac_r_idx][m_dac_r_comp] << 8;
+            if (++m_dac_r_comp == 3) { m_dac_r_comp = 0; ++m_dac_r_idx; }
+        }
+        break;
+    case R_FIFO_STAT:
+        v = RAGEPRO_FIFO_EMPTY;
+        break;
+    case R_GUI_STAT:
+        v = RAGEPRO_GUI_IDLE;
+        break;
     default:
-        return m_reg[off >> 2];
+        break;
     }
+    return v;
+}
+
+uint32_t RagePro::reg_read(uint32_t off) const
+{
+    /* side-effect free view (tests, dumps) */
+    return const_cast<RagePro *>(this)->reg_read_be(off, 0xD);   /* lane 1 (DAC data) not popped */
 }
 
 void RagePro::reg_write(uint32_t off, uint32_t val)
 {
+    if (off & 3) reg_write_be(off & ~3u, (val & 0xFF) << (8 * (off & 3)), 1u << (off & 3));
+    else         reg_write_be(off, val, 0xF);
+}
+
+void RagePro::reg_write_be(uint32_t off, uint32_t val, uint32_t be)
+{
     off &= ~3u;
     if ((off >> 2) >= RAGEPRO_REG_DWORDS) return;
+    uint32_t mask = 0;
+    for (int i = 0; i < 4; ++i) if (be & (1u << i)) mask |= 0xFFu << (8 * i);
+    uint32_t old = m_reg[off >> 2];
+    uint32_t nv  = (old & ~mask) | (val & mask);
 
-    m_reg[off >> 2] = val;
-    on_reg_write(off, val);
+    switch (off) {
+    case R_CNFG_CHIP_ID:
+    case R_CNFG_STAT0:
+    case R_FIFO_STAT:
+    case R_GUI_STAT:
+        return;                                     /* read-only */
+    case R_CRTC_INT_CNTL: {
+        const uint32_t ack = 0x00000514u;           /* VBLANK/VLINE/SNAPSHOT/I2C int: write 1 to clear */
+        nv = (nv & ~ack) | (old & ack & ~(val & mask));
+        break;
+    }
+    case R_CLOCK_CNTL:
+        nv &= ~0x40u;                               /* CLOCK_STROBE is write-only */
+        if ((be & 4) && (nv & 0x200))               /* PLL_WR_EN + data byte written */
+            m_pll[(nv >> 10) & 0x3F] = (uint8_t)(nv >> 16);
+        break;
+    case R_DAC_REGS:
+        if (be & 1) { m_dac_w_idx = (uint8_t)nv; m_dac_w_comp = 0; }
+        if (be & 2) {
+            m_dac_rgb[m_dac_w_idx][m_dac_w_comp] = (uint8_t)(nv >> 8);
+            if (++m_dac_w_comp == 3) { m_dac_w_comp = 0; ++m_dac_w_idx; }
+        }
+        if (be & 4) m_dac_mask = (uint8_t)(nv >> 16);
+        if (be & 8) { m_dac_r_idx = (uint8_t)(nv >> 24); m_dac_r_comp = 0; }
+        break;
+    default:
+        break;
+    }
+    m_reg[off >> 2] = nv;
+    if (be == 0xF) on_reg_write(off, nv);
+    else if (off >= R_HOST_DATA0 && off <= R_HOST_DATAF) on_reg_write(off, nv);
 }
 
 /* ======================================================================
- * Register write side effects
+ * Register write side effects (2D engine)
  * ====================================================================== */
 
 void RagePro::on_reg_write(uint32_t off, uint32_t val)
 {
     switch (off) {
-
-    /* ---- DAC palette ---- */
-    case R_DAC_W_INDEX & ~3u:  /* 0x00C0 */
-        /* byte 0 = W_INDEX, byte 1 = DATA, byte 2 = MASK, byte 3 = R_INDEX */
-        /* Writing to W_INDEX (byte 0) resets component counter */
-        m_dac_w_idx = (uint8_t)(val & 0xFF);
-        m_dac_component = 0;
-        /* Writing to R_INDEX (byte 3) resets for read */
-        m_dac_r_idx = (uint8_t)(val >> 24);
-        /* Writing to DATA (byte 1) advances the palette */
-        {
-            uint8_t data_byte = (uint8_t)((val >> 8) & 0xFF);
-            if (data_byte) {
-                m_dac_rgb[m_dac_w_idx][m_dac_component++] = data_byte;
-                if (m_dac_component >= 3) {
-                    m_dac_component = 0;
-                    m_dac_w_idx = (m_dac_w_idx + 1u) & 0xFF;
-                }
-            }
-        }
-        break;
-
-    /* Writing to DAC_DATA byte alone (byte offset 0xC1) is handled by
-     * the sub-register merge logic in mmio_write; the dword at 0xC0 is
-     * then passed here.  Accept any update: */
-    case R_DAC_CNTL:
-        break;
-
-    /* ---- PLL indirect ---- */
-    /* CLOCK_CNTL dword at 0x90.  ATI driver writes:
-     *   byte 1 (0x91) = PLL address (bit 1 = PLL_WR_EN must be set)
-     *   byte 2 (0x92) = PLL data
-     */
-    case R_CLOCK_CNTL: {
-        uint8_t addr_byte = (uint8_t)((val >> 8) & 0xFF);
-        uint8_t data_byte = (uint8_t)((val >> 16) & 0xFF);
-        if (addr_byte & 0x02) {  /* PLL_WR_EN */
-            m_pll_addr = (addr_byte >> 2) & 0x3F;
-            m_pll[m_pll_addr] = data_byte;
-        }
-        break;
-    }
-
-    /* ---- 2D engine triggers ---- */
     case R_DST_HEIGHT_WIDTH: {
         /* packed: bits[31:16] = dst_height, bits[15:0] = dst_width */
         uint32_t h = (val >> 16) & 0xFFFFu;
@@ -418,12 +446,9 @@ void RagePro::on_reg_write(uint32_t off, uint32_t val)
     case R_DP_SET_GUI_ENGINE2:
         engine_trigger(m_reg[R_DST_WIDTH >> 2], m_reg[R_DST_HEIGHT >> 2]);
         break;
-
-    /* ---- Host data ---- */
     default:
-        if (off >= R_HOST_DATA0 && off <= R_HOST_DATAF) {
+        if (off >= R_HOST_DATA0 && off <= R_HOST_DATAF)
             engine_do_hostdata_word(val);
-        }
         break;
     }
 }

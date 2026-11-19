@@ -41,9 +41,11 @@ bool RagePro::dump_ppm(const char *path) const
 
     uint32_t bytes_pp = (bpp + 7u) / 8u;
     uint32_t dst_op   = m_reg[R_CRTC_OFF_PITCH >> 2];
-    uint32_t pitch    = ((dst_op >> 22) & 0x3FFu) * 64u;
-    uint32_t offset   = (dst_op & 0x3FFFFFu) * 8u;
+    uint32_t pitch    = ((dst_op >> 22) & 0x3FFu) * 8u;     /* pixels, units of 8 */
+    uint32_t offset   = (dst_op & 0xFFFFFu) * 8u;           /* bytes, units of 8 */
     if (pitch == 0) pitch = w;
+    /* DAC_CNTL bit 8: 8-bit DAC; otherwise 6-bit palette entries */
+    unsigned dac_shift = (m_reg[R_DAC_CNTL >> 2] & 0x100u) ? 0u : 2u;
 
     for (uint32_t y = 0; y < h; y++) {
         for (uint32_t x = 0; x < w; x++) {
@@ -58,11 +60,13 @@ bool RagePro::dump_ppm(const char *path) const
                     pix |= (uint32_t)m_vram[off + i] << (i * 8u);
 
                 switch (bpp) {
-                case 8:
-                    r = m_dac_rgb[pix & 0xFFu][0];
-                    g = m_dac_rgb[pix & 0xFFu][1];
-                    b = m_dac_rgb[pix & 0xFFu][2];
+                case 8: {
+                    uint8_t i = (uint8_t)(pix & m_dac_mask);
+                    r = (uint8_t)(m_dac_rgb[i][0] << dac_shift);
+                    g = (uint8_t)(m_dac_rgb[i][1] << dac_shift);
+                    b = (uint8_t)(m_dac_rgb[i][2] << dac_shift);
                     break;
+                }
                 case 15:
                     r = (uint8_t)(((pix >> 10) & 0x1Fu) << 3);
                     g = (uint8_t)(((pix >>  5) & 0x1Fu) << 3);

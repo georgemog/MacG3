@@ -38,6 +38,8 @@ static void check(const char *name, uint32_t got, uint32_t want)
  * BAR1 = 0x0001 (I/O, base 0x1000 — not used in test)
  * BAR2 = 0x82000000 (register MMIO)
  */
+static uint32_t RagePro_bswap(uint32_t x) { return (x >> 24) | ((x >> 8) & 0xFF00u) | ((x << 8) & 0xFF0000u) | (x << 24); }
+
 static void setup_bars(RagePro &rp)
 {
     rp.pci_write(0x10, 0x81000000u, 4);  /* BAR0 */
@@ -72,7 +74,7 @@ static void driver_init(RagePro &rp)
     rp.reg_write(R_CRTC_H_TOTAL_DISP, (127u << 16) | 167u);
     rp.reg_write(R_CRTC_V_TOTAL_DISP, (767u << 16) | 805u);
     /* Offset/pitch: pitch=16 (16×64=1024 pixels), offset=0 */
-    rp.reg_write(R_CRTC_OFF_PITCH, (16u << 22) | 0u);
+    rp.reg_write(R_CRTC_OFF_PITCH, (128u << 22) | 0u);
     /* CRTC_GEN_CNTL: 8bpp, enable */
     rp.reg_write(R_CRTC_GEN_CNTL, CRTC_PIX_WIDTH_8BPP | CRTC_EN);
 
@@ -83,8 +85,8 @@ static void driver_init(RagePro &rp)
     rp.reg_write(R_SC_BOTTOM, 767u);
 
     /* DST/SRC pitch/offset (same as CRTC) */
-    rp.reg_write(R_DST_OFF_PITCH, (16u << 22) | 0u);
-    rp.reg_write(R_SRC_OFF_PITCH, (16u << 22) | 0u);
+    rp.reg_write(R_DST_OFF_PITCH, (128u << 22) | 0u);
+    rp.reg_write(R_SRC_OFF_PITCH, (128u << 22) | 0u);
 
     /* DP: 8bpp, copy mix, solid fill source */
     rp.reg_write(R_DP_PIX_WIDTH,  0x00000002u);  /* 8bpp dst+src */
@@ -154,7 +156,8 @@ int main(void)
     /* ---- PCI config checks ---- */
     printf("PCI config space:\n");
     uint32_t vid_did = rp.pci_read(0x00, 4);
-    check("VendorID:DeviceID", vid_did, 0x47491002u);
+    check("VendorID:DeviceID", vid_did, 0x47501002u);
+    check("Subsystem", rp.pci_read(0x2C, 4), RAGEPRO_PCI_SUBSYS);
     check("RevisionID (byte)", rp.pci_read(0x08, 1), RAGEPRO_PCI_REVISION);
     check("ClassCode", (rp.pci_read(0x08, 4) >> 8) & 0xFFFFFFu, 0x030000u);
     check("HeaderType", rp.pci_read(0x0E, 1), 0x00u);
@@ -162,8 +165,12 @@ int main(void)
     /* BAR size probing */
     rp.pci_write(0x10, 0xFFFFFFFFu, 4);
     uint32_t bar0_sz = rp.pci_read(0x10, 4);
-    /* BAR0 is prefetchable memory (bit 3 set) + 32-bit type (bits 2:1 = 00) */
-    check("BAR0 size mask", bar0_sz, (~(RAGEPRO_BAR0_SIZE - 1u)) | 0x8u);
+    /* BAR0: 32-bit non-prefetchable memory */
+    check("BAR0 size mask", bar0_sz, ~(RAGEPRO_BAR0_SIZE - 1u));
+    rp.pci_write(0x14, 0xFFFFFFFFu, 4);
+    check("BAR1 size mask (I/O)", rp.pci_read(0x14, 4), 0xFFFFFF01u);
+    rp.pci_write(0x30, 0xFFFFF800u, 4);
+    check("no expansion ROM", rp.pci_read(0x30, 4), 0u);
     rp.pci_write(0x10, 0x81000000u, 4);  /* restore */
 
     setup_bars(rp);
@@ -173,7 +180,7 @@ int main(void)
     check("CNFG_CHIP_ID", rp.reg_read(R_CNFG_CHIP_ID), RAGEPRO_CHIP_ID);
     check("CNFG_STAT0",   rp.reg_read(R_CNFG_STAT0),   RAGEPRO_CNFG_STAT0);
     check("MEM_CNTL",     rp.reg_read(R_MEM_CNTL),     RAGEPRO_MEM_CNTL_INIT);
-    check("FIFO_STAT",    rp.reg_read(R_FIFO_STAT),     RAGEPRO_FIFO_FREE_128);
+    check("FIFO_STAT",    rp.reg_read(R_FIFO_STAT),     RAGEPRO_FIFO_EMPTY);
     check("GUI_STAT",     rp.reg_read(R_GUI_STAT),      RAGEPRO_GUI_IDLE);
 
     /* ---- Driver init + display mode ---- */
@@ -201,6 +208,53 @@ int main(void)
         printf("  Wrote ragepro_fb.ppm (%u×%u)\n", rp.disp_width(), rp.disp_height());
     else
         printf("  WARN  could not write ragepro_fb.ppm\n");
+
+    /* ---- PCI bus target (CPU significance, as through Grackle) ---- */
+    printf("\nBus target:\n");
+    uint32_t v = 0;
+    rp.bus_read(true, 0x1000 + R_CNFG_CHIP_ID, 4, v);
+    check("I/O BAR1 CNFG_CHIP_ID (byte-swapped)", v, RagePro_bswap(RAGEPRO_CHIP_ID));
+    rp.bus_read(false, 0x81000000u + RAGEPRO_BAR0_BLK0_OFF + R_CNFG_CHIP_ID + 1, 1, v);
+    check("BAR0 block 0 CNFG_CHIP_ID byte 1", v, (RAGEPRO_CHIP_ID >> 8) & 0xFF);
+    rp.bus_read(false, 0x82000000u + 0x400 + R_CNFG_CHIP_ID, 2, v);
+    check("BAR2 block 0 CNFG_CHIP_ID half 0", v, 0x5047u);
+    rp.bus_write(false, 0x81800000u + 0x10, 0x11223344u, 4);
+    check("BE aperture = same VRAM bytes", rp.vram()[0x10] << 24 | rp.vram()[0x13], 0x11000044u);
+    rp.bus_read(false, 0x81000000u + 0x10, 4, v);
+    check("LE aperture reads them back", v, 0x11223344u);
+    /* DAC by byte lanes: W index 5, R,G,B, then read back through R index */
+    rp.bus_write(true, 0x1000 + R_DAC_W_INDEX, 5, 1);
+    rp.bus_write(true, 0x1000 + R_DAC_DATA, 0x3F, 1);
+    rp.bus_write(true, 0x1000 + R_DAC_DATA, 0x20, 1);
+    rp.bus_write(true, 0x1000 + R_DAC_DATA, 0x01, 1);
+    rp.bus_write(true, 0x1000 + R_DAC_R_INDEX, 5, 1);
+    uint32_t c0, c1, c2;
+    rp.bus_read(true, 0x1000 + R_DAC_DATA, 1, c0);
+    rp.bus_read(true, 0x1000 + R_DAC_DATA, 1, c1);
+    rp.bus_read(true, 0x1000 + R_DAC_DATA, 1, c2);
+    check("DAC entry 5 read back", c0 << 16 | c1 << 8 | c2, 0x3F2001u);
+    /* PLL: address 7 with PLL_WR_EN, data 0xA5; read back with WR_EN clear */
+    rp.bus_write(true, 0x1000 + R_CLOCK_CNTL + 1, (7 << 2) | 2, 1);
+    rp.bus_write(true, 0x1000 + R_CLOCK_CNTL + 2, 0xA5, 1);
+    rp.bus_write(true, 0x1000 + R_CLOCK_CNTL + 1, (7 << 2), 1);
+    rp.bus_read(true, 0x1000 + R_CLOCK_CNTL + 2, 1, v);
+    check("PLL reg 7", v, 0xA5u);
+    /* Monitor sense (13" RGB: std 6, ext 0x2B) */
+    rp.bus_read(true, 0x1000 + R_GP_IO + 1, 1, v);
+    check("sense: std code 6", v, 0x30u);
+    rp.bus_write(true, 0x1000 + R_GP_IO + 3, 0x20, 1);   /* drive line 2 */
+    rp.bus_write(true, 0x1000 + R_GP_IO + 1, 0x00, 1);   /* low */
+    rp.bus_read(true, 0x1000 + R_GP_IO + 1, 1, v);
+    check("sense: line 2 low -> lines 1,0 = ext[5:4] = 10", v, 0x10u);
+    rp.bus_write(true, 0x1000 + R_GP_IO + 3, 0x01, 1);   /* drive line 0 low */
+    rp.bus_read(true, 0x1000 + R_GP_IO + 1, 1, v);
+    check("sense: line 0 low -> lines 2,1 = ext[1:0] = 11", v, 0x30u);
+    rp.bus_write(true, 0x1000 + R_GP_IO + 3, 0x00, 1);
+    /* Command register gates the decode */
+    rp.pci_write(0x04, 0x0000u, 2);
+    check("I/O decode off -> master abort", rp.bus_read(true, 0x1000, 4, v) ? 1u : 0u, 0u);
+    check("mem decode off -> master abort", rp.bus_read(false, 0x81000000u, 4, v) ? 1u : 0u, 0u);
+    rp.pci_write(0x04, 0x0007u, 2);
 
     /* ---- Summary ---- */
     printf("\n===================================\n");

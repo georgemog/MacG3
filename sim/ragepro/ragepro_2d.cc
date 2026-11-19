@@ -125,15 +125,15 @@ void RagePro::engine_trigger(uint32_t w, uint32_t h)
     e.sc_top    = m_reg[R_SC_TOP    >> 2] & 0xFFFFu;
     e.sc_bottom = m_reg[R_SC_BOTTOM >> 2] & 0xFFFFu;
 
-    /* DST_OFF_PITCH bits[31:22] = pitch (in units of 64 pixels),
-     * bits[21:0] = offset (in units of 8 bytes) */
+    /* DST_OFF_PITCH bits[31:22] = pitch (in units of 8 pixels),
+     * bits[19:0] = offset (in units of 8 bytes) */
     uint32_t dst_op = m_reg[R_DST_OFF_PITCH >> 2];
-    e.dst_pitch  = ((dst_op >> 22) & 0x3FFu) * 64u;
-    e.dst_offset = (dst_op & 0x3FFFFFu) * 8u;
+    e.dst_pitch  = ((dst_op >> 22) & 0x3FFu) * 8u;
+    e.dst_offset = (dst_op & 0xFFFFFu) * 8u;
 
     uint32_t src_op = m_reg[R_SRC_OFF_PITCH >> 2];
-    e.src_pitch  = ((src_op >> 22) & 0x3FFu) * 64u;
-    e.src_offset = (src_op & 0x3FFFFFu) * 8u;
+    e.src_pitch  = ((src_op >> 22) & 0x3FFu) * 8u;
+    e.src_offset = (src_op & 0xFFFFFu) * 8u;
 
     /* Fallback: if pitch == 0, use the display pitch from CRTC */
     if (e.dst_pitch == 0) {

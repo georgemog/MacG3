@@ -7,7 +7,9 @@
  * Address decoder:
  *   0xFEC00000           Grackle CONFIG_ADDR
  *   0xFEE00000           Grackle CONFIG_DATA
- *   heathrow_bar +0..+FFFFFF  Heathrow MacIO (BAR default 0xF3000000)
+ *   heathrow_bar +0..+7FFFF  Heathrow MacIO (BAR default 0xF3000000)
+ *   0x80000000-0xFDFFFFFF  PCI memory space  } with RAGEPRO_PRESENT: out on
+ *   0xFE000000-0xFEBFFFFF  PCI I/O space     } the pci_* target port
  *   any other            master abort: rdata=0xFFFFFFFF, no exception
  *
  * ROM and guest RAM are NOT decoded here: the CPU core accesses them
@@ -35,10 +37,22 @@
  *   irq_out             combined IRQ from all blocks
  *   escc_tx_char[7:0]   ESCC channel A TX byte (console)
  *   escc_tx_valid       one-cycle strobe when escc_tx_char is valid
+ *   pci_*               external PCI target (the onboard Rage Pro: the
+ *                       C++ model sim/ragepro in the sim, its RTL later).
+ *                       pci_req is held until a one-clock pci_ack;
+ *                       pci_devsel with the ack says a target claimed the
+ *                       cycle (else master abort: reads all ones, cpu_err).
+ *                       pci_cfg: config cycle to dev 0x12, pci_addr[7:0] =
+ *                       register byte offset, data as Grackle CONFIG_DATA.
+ *                       Otherwise pci_addr = PCI memory address (pci_io=0)
+ *                       or I/O port (pci_io=1, CPU address - 0xFE000000);
+ *                       data in PPC significance (byte at pci_addr = MSB).
  */
 `include "macg3_bus.vh"
 
-module macg3_top (
+module macg3_top #(
+    parameter RAGEPRO_PRESENT = 1
+) (
     input  wire        clk,
     input  wire        rst_n,
 
@@ -88,7 +102,19 @@ module macg3_top (
     output wire [15:0] audio_l,
     output wire [15:0] audio_r,
     output wire        audio_stb,
-    output wire [2:0]  audio_rate
+    output wire [2:0]  audio_rate,
+
+    /* external PCI target (see header) */
+    output wire        pci_req,
+    output wire        pci_cfg,
+    output wire        pci_io,
+    output wire        pci_we,
+    output wire [31:0] pci_addr,
+    output wire [31:0] pci_wdata,
+    output wire [1:0]  pci_size,
+    input  wire [31:0] pci_rdata,
+    input  wire        pci_ack,
+    input  wire        pci_devsel
 );
 
 /* ------------------------------------------------------------------ */
@@ -136,7 +162,12 @@ wire [31:0] grackle_rdata;
 wire        grackle_ack;
 wire        grackle_err;
 
-grackle u_grackle (
+wire        gx_req, gx_we;
+wire [7:0]  gx_off;
+wire [1:0]  gx_size;
+wire [31:0] gx_wdata;
+
+grackle #(.RAGEPRO_PRESENT(RAGEPRO_PRESENT)) u_grackle (
     .clk          (clk),
     .rst_n        (rst_n),
     .addr         (cpu_addr),
@@ -148,7 +179,15 @@ grackle u_grackle (
     .ack          (grackle_ack),
     .err          (grackle_err),
     .heathrow_bar (grackle_heathrow_bar),
-    .rom_space    ()
+    .rom_space    (),
+    .ext_cfg_req  (gx_req),
+    .ext_cfg_we   (gx_we),
+    .ext_cfg_off  (gx_off),
+    .ext_cfg_size (gx_size),
+    .ext_cfg_wdata(gx_wdata),
+    .ext_cfg_rdata(pci_rdata),
+    .ext_cfg_ack  (pci_ack && gx_req),
+    .ext_cfg_devsel(pci_devsel)
 );
 
 /* ------------------------------------------------------------------ */
@@ -205,6 +244,54 @@ heathrow_top u_heathrow (
 );
 
 /* ------------------------------------------------------------------ */
+/* PCI memory / I/O space -> external PCI target                        */
+/* ------------------------------------------------------------------ */
+wire cs_pcimem = (RAGEPRO_PRESENT != 0) && (cpu_addr[31] == 1'b1) &&
+                 (cpu_addr < 32'hFE000000) && !cs_heathrow;
+wire cs_pciio  = (RAGEPRO_PRESENT != 0) && (cpu_addr >= 32'hFE000000) &&
+                 (cpu_addr < 32'hFEC00000);
+
+reg         px_req, px_io, px_we;
+reg  [31:0] px_addr, px_wdata;
+reg  [1:0]  px_size;
+reg         px_ack, px_err;
+reg  [31:0] px_rdata;
+
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        px_req <= 1'b0; px_io <= 1'b0; px_we <= 1'b0;
+        px_addr <= 32'h0; px_wdata <= 32'h0; px_size <= 2'd0;
+        px_ack <= 1'b0; px_err <= 1'b0; px_rdata <= 32'h0;
+    end else begin
+        px_ack <= 1'b0;
+        px_err <= 1'b0;
+        if (px_req && pci_ack) begin
+            px_req   <= 1'b0;
+            px_ack   <= 1'b1;
+            px_err   <= !pci_devsel;
+            px_rdata <= pci_devsel ? pci_rdata : 32'hFFFFFFFF;
+        end
+        if ((req_re || req_we) && (cs_pcimem || cs_pciio)) begin
+            px_req   <= 1'b1;
+            px_io    <= cs_pciio;
+            px_we    <= req_we;
+            px_addr  <= cs_pciio ? (cpu_addr - 32'hFE000000) : cpu_addr;
+            px_wdata <= cpu_wdata;
+            px_size  <= cpu_size;
+        end
+    end
+end
+
+/* one CPU access at a time: config and memory requests never overlap */
+assign pci_req   = gx_req | px_req;
+assign pci_cfg   = gx_req;
+assign pci_io    = !gx_req && px_io;
+assign pci_we    = gx_req ? gx_we : px_we;
+assign pci_addr  = gx_req ? {16'h0, 5'h12, 3'd0, gx_off} : px_addr;
+assign pci_wdata = gx_req ? gx_wdata : px_wdata;
+assign pci_size  = gx_req ? gx_size : px_size;
+
+/* ------------------------------------------------------------------ */
 /* IRQ output                                                           */
 /* ------------------------------------------------------------------ */
 assign irq_out = heathrow_irq;
@@ -233,6 +320,10 @@ always @(posedge clk or negedge rst_n) begin
             cpu_ack   <= 1'b1;
             cpu_rdata <= heathrow_rdata;
             cpu_err   <= heathrow_err;
+        end else if (px_ack) begin
+            cpu_ack   <= 1'b1;
+            cpu_rdata <= px_rdata;
+            cpu_err   <= px_err;
         end
         /* No early master-abort: sub-block acks take 2-3 registered cycles.
            sim_top.cpp MAX_WAIT_CLOCKS timeout handles truly unmapped addresses. */

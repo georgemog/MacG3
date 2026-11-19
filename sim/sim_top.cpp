@@ -21,9 +21,17 @@
  *
  * Sound: MACG3_SIM_WAV=<file> records the AWACS output frames as a
  * 16-bit stereo WAV (rate from the AWACS sound control register).
+ *
+ * PCI target: macg3_top's pci_* port (config cycles to dev 0x12, PCI
+ * memory and I/O space) is served on every clock by the ATI Rage Pro
+ * model (sim/ragepro, ragepro_bus.h; MACG3_RAGEPRO=0 removes the card).
+ * MACG3_SIM_FBDUMP=<prefix> writes the displayed image as a PPM at every
+ * console prompt (<prefix>-promptN.ppm), on SIGUSR1 (<prefix>-usrN.ppm) and at a clean stop
+ * (<prefix>-exit.ppm).
  */
 
 #include "sim_top.h"
+#include "ragepro/ragepro_bus.h"
 #include "Vmacg3_top.h"       /* Verilator-generated class */
 #include "verilated.h"
 
@@ -47,6 +55,18 @@ static Vmacg3_top *top = nullptr;
 static const char *con_in = nullptr;   /* console input, see console_feed() */
 static volatile sig_atomic_t stop_req = 0;
 static void on_signal(int) { stop_req = 1; }
+static volatile sig_atomic_t fb_req = 0;
+static void on_usr1(int) { fb_req = 1; }
+static const char *fb_prefix = nullptr;
+static int fb_prompts = 0, fb_usr = 0;
+static void fb_dump(const char *what, int n)
+{
+    if (!fb_prefix || !ragepro_bus_present()) return;
+    char path[512];
+    if (n >= 0) snprintf(path, sizeof path, "%s-%s%d.ppm", fb_prefix, what, n);
+    else        snprintf(path, sizeof path, "%s-%s.ppm", fb_prefix, what);
+    if (ragepro_dump_ppm(path) == 0) fprintf(stderr, "\n[sim] framebuffer -> %s\n", path);
+}
 
 /* ------------------------------------------------------------------ */
 /* Compressed MMIO trace (debug aid, off by default)                    */
@@ -161,6 +181,32 @@ static void dma_serve(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* External PCI target: the Rage Pro model                              */
+/* ------------------------------------------------------------------ */
+static void pci_serve(void)
+{
+    if (top->pci_ack) { top->pci_ack = 0; return; }
+    if (!top->pci_req) return;
+    static const int nb[4] = { 1, 2, 4, 4 };
+    int n = nb[top->pci_size & 3];
+    uint32_t d = 0xFFFFFFFFu;
+    int sel;
+    /* bus clock 66.82 MHz nominal: ~15 ns per clock */
+    ragepro_set_time_ns(sim_time * 15u);
+    if (top->pci_cfg) {
+        uint8_t off = (uint8_t)top->pci_addr;
+        sel = top->pci_we ? ragepro_cfg_write(off, top->pci_wdata, n)
+                          : ragepro_cfg_read(off, n, &d);
+    } else {
+        sel = top->pci_we ? ragepro_bus_write(top->pci_io, top->pci_addr, top->pci_wdata, n)
+                          : ragepro_bus_read(top->pci_io, top->pci_addr, n, &d);
+    }
+    top->pci_rdata  = d;
+    top->pci_devsel = sel ? 1 : 0;
+    top->pci_ack    = 1;
+}
+
+/* ------------------------------------------------------------------ */
 /* Sound capture                                                        */
 /* ------------------------------------------------------------------ */
 static FILE    *wav_f = nullptr;
@@ -205,6 +251,7 @@ static void tick(void)
     top->eval();
     ++sim_time;
     dma_serve();
+    pci_serve();
     audio_sample();
 }
 
@@ -250,6 +297,10 @@ int sim_top_init(void)
 {
     Verilated::commandArgs(0, (const char**)nullptr);
     top = new Vmacg3_top;
+    ragepro_bus_init();
+    fb_prefix = getenv("MACG3_SIM_FBDUMP");
+    if (fb_prefix && !*fb_prefix) fb_prefix = nullptr;
+    signal(SIGUSR1, on_usr1);
 
     /* Reset sequence */
     top->rst_n = 0;
@@ -286,6 +337,8 @@ void sim_top_done(void)
         wav_f = nullptr;
         fprintf(stderr, "[sim] sound: %u frames at %u Hz\n", wav_frames, wav_rate);
     }
+    fb_dump("exit", -1);
+    ragepro_bus_done();
     if (top) {
         top->final();
         delete top;
@@ -339,6 +392,8 @@ void sim_top_escc_drain(void)
         fputc(c, stderr);
         fflush(stderr);
         if (tx_prev == '>' && c == ' ') {
+            ++fb_prompts;
+            fb_dump("prompt", fb_prompts);
             /* console script done and the prompt is back: stop cleanly */
             if (con_armed && con_in && !*con_in && getenv("MACG3_SIM_CONSOLE_EXIT"))
                 stop_req = 1;
@@ -376,7 +431,7 @@ int sim_top_read(uint32_t pa, uint64_t *data, int size)
         sim_top_escc_drain();
         if (top->cpu_ack) {
             *data = top->cpu_rdata;
-            tr_access('R', size, pa, (uint32_t)*data);
+            tr_access(top->cpu_err ? 'r' : 'R', size, pa, (uint32_t)*data);
             bus_idle();
             tick();  /* one idle clock */
             return BUS_OK;
@@ -406,7 +461,7 @@ int sim_top_write(uint32_t pa, uint64_t data, int size)
     for (int i = 0; i < MAX_WAIT_CLOCKS; ++i) {
         tick();
         sim_top_escc_drain();
-        if (top->cpu_ack) { acked = true; break; }
+        if (top->cpu_ack) { acked = !top->cpu_err; break; }
     }
     tr_access(acked ? 'W' : 'w', size, pa, (uint32_t)data);
     bus_idle();
@@ -424,6 +479,7 @@ uint32_t sim_top_poll_irq(uint32_t clocks)
         sim_top_escc_drain();
     }
     console_feed();
+    if (fb_req) { fb_req = 0; fb_dump("usr", ++fb_usr); }
     uint32_t n = top->irq_out ? 1u : 0u;
     if (n != irq_state) tr_note(n ? "IRQ on" : "IRQ off", n);
     irq_state = n;
