@@ -14,14 +14,17 @@ Two oracles:
   * output diff: the "REGS" lines of the generic interpreter and the JIT
     must be identical (sw/g3cpu/tests/run_jit_diff.sh).
 
-OE is always 0: neither core implements the OE=1 forms (addo, subfeo., ...;
-the generic core stops with "...o unimplemented", the JIT core's decoder
-treats them as invalid opcodes). The generic core also warns and single-steps
-on divide by zero, so divw/divwu are left out unless --div is given; such
-ELFs are for the lock-step oracle only, name them jl_*.
+OE=1 forms (addo, subfeo., mullwo, ...; jit/0118 in the JIT core,
+phase2/0021 in the generic core) are chosen for one XO op in four. The choice
+comes from its own random stream, so with --no-oe a seed gives exactly the
+pre-0118 ELF (OE = 0 everywhere). The generic core warns and single-steps on
+divide by zero in divw/divwu, so those are left out unless --div is given;
+such ELFs are for the lock-step oracle only, name them jl_*. The OE forms
+divwo/divwuo define the divide-by-zero result, so they are safe for both
+oracles: they are not in the default mix but can be named with --only.
 
 Usage: gen_jit_diff_elf.py <out.elf> [--seed N] [--ops N] [--iters N]
-                           [--only OPNAME[,OPNAME...]] [--div]
+                           [--only OPNAME[,OPNAME...]] [--div] [--no-oe]
 """
 import argparse
 import random
@@ -95,6 +98,9 @@ OTHER = ['cmp', 'cmpl', 'cmpi', 'cmpli', 'rlwinm', 'rlwnm', 'rlwimi', 'srawi',
          'mcrf', 'mcrxr', 'mfcr', 'mtcrf', 'mtxer', 'mfxer', 'mtlr', 'mflr', 'mtctr',
          'mfctr', 'bc', 'li32']
 ALL = list(XO_OPS) + list(X_LOGIC) + list(X_UNARY) + list(D_OPS) + list(CR_OPS) + OTHER
+# always OE=1, divide by zero defined: only by name (--only), not in ALL, so
+# the default mix (and every existing seed) is unchanged
+OE_ONLY = {'divwo': 491, 'divwuo': 459}
 
 
 def rnd_imm(r):
@@ -102,6 +108,8 @@ def rnd_imm(r):
 
 
 DIV = False
+OE = True
+OE_RNG = random.Random(0)
 
 
 def gen_op(r, name):
@@ -109,8 +117,11 @@ def gen_op(r, name):
     rd, ra, rb = r.choice(REGS), r.choice(SRC), r.choice(SRC)
     if name in XO_OPS:
         x, has_rb, oe_ok = XO_OPS[name]
-        oe = 0  # no OE=1 forms in either core (see module doc)
+        # OE from its own stream: the main stream is the same as with --no-oe
+        oe = 1 if (OE and oe_ok and OE_RNG.randrange(4) == 0) else 0
         return [xo(rd, ra if ra else r.choice(REGS), rb if has_rb else 0, oe, x, r.randint(0, 1))]
+    if name in OE_ONLY:
+        return [xo(rd, ra if ra else r.choice(REGS), rb, 1, OE_ONLY[name], r.randint(0, 1))]
     if name in X_LOGIC:
         return [xf(r.choice(SRC), rd, rb, X_LOGIC[name], r.randint(0, 1))]
     if name in X_UNARY:
@@ -203,7 +214,9 @@ def hexdump_code(nwords):
 
 
 def build(seed, nops, iters, only):
+    global OE_RNG
     r = random.Random(seed)
+    OE_RNG = random.Random(seed * 7919 + 0x0e)
     names = only or [n for n in ALL if DIV or n not in ('divw', 'divwu')]
     code = []
     # initial register values
@@ -255,13 +268,15 @@ def main():
     ap.add_argument('--iters', type=int, default=2000, help='loop iterations')
     ap.add_argument('--only', default='', help='comma-separated op names (default: all)')
     ap.add_argument('--div', action='store_true', help='add divw/divwu (lock-step oracle only)')
+    ap.add_argument('--no-oe', action='store_true', help='OE = 0 everywhere (the pre-jit/0118 ELFs)')
     a = ap.parse_args()
-    global DIV
+    global DIV, OE
     DIV = a.div
+    OE = not a.no_oe
     only = [x for x in a.only.split(',') if x]
     for x in only:
-        if x not in ALL:
-            sys.exit('unknown op %s (known: %s)' % (x, ' '.join(ALL)))
+        if x not in ALL and x not in OE_ONLY:
+            sys.exit('unknown op %s (known: %s)' % (x, ' '.join(ALL + list(OE_ONLY))))
     text, data = build(a.seed, a.ops, a.iters, only)
     with open(a.out, 'wb') as f:
         f.write(elf(text, data))

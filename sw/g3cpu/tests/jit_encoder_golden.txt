@@ -1,0 +1,244 @@
+# J1-U golden words for jit_encoder_test.cc, from GNU as (GNU assembler (Linaro_Binutils-2018.12) 2.27.0.20161229)
+# regenerate: sw/g3cpu/tests/jit_encoder_test.sh <patched-tree> --regen
+e3a03000	mov r3, #0x0
+e3a03001	mov r3, #0x1
+e3a030ff	mov r3, #0xff
+e3a03c01	mov r3, #0x100
+e3a03fff	mov r3, #0x3fc
+e3a034ff	mov r3, #0xff000000
+e3a032ff	mov r3, #0xf000000f
+e3a03bff	mov r3, #0x3fc00
+e3a03102	mov r3, #0x80000000
+e3a0310f	mov r3, #0xc0000003
+e3a038ab	mov r3, #0xab0000
+e2821eff	add r1, r2, #0xff0
+e29bc0ff	adds r12, r11, #0xff
+128e0004	addne r0, lr, #4
+e2421eff	sub r1, r2, #0xff0
+e25bc0ff	subs r12, r11, #0xff
+124e0004	subne r0, lr, #4
+e2621eff	rsb r1, r2, #0xff0
+e27bc0ff	rsbs r12, r11, #0xff
+126e0004	rsbne r0, lr, #4
+e2021eff	and r1, r2, #0xff0
+e21bc0ff	ands r12, r11, #0xff
+120e0004	andne r0, lr, #4
+e3821eff	orr r1, r2, #0xff0
+e39bc0ff	orrs r12, r11, #0xff
+138e0004	orrne r0, lr, #4
+e2221eff	eor r1, r2, #0xff0
+e23bc0ff	eors r12, r11, #0xff
+122e0004	eorne r0, lr, #4
+e3c21eff	bic r1, r2, #0xff0
+e3dbc0ff	bics r12, r11, #0xff
+13ce0004	bicne r0, lr, #4
+e2a21eff	adc r1, r2, #0xff0
+e2bbc0ff	adcs r12, r11, #0xff
+12ae0004	adcne r0, lr, #4
+e2c21eff	sbc r1, r2, #0xff0
+e2dbc0ff	sbcs r12, r11, #0xff
+12ce0004	sbcne r0, lr, #4
+03b09001	movseq r9, #1
+e3e04000	mvn r4, #0
+e3e044ff	mvn r4, #0xff000000
+e3550000	cmp r5, #0
+c35a08ff	cmpgt r10, #0xff0000
+e3770001	cmn r7, #1
+e3120102	tst r2, #0x80000000
+e333000f	teq r3, #15
+e0821003	add r1, r2, r3
+e0554006	subs r4, r5, r6
+e1887009	orr r7, r8, r9
+e02ba00c	eor r10, r11, r12
+e150000c	cmp r0, r12
+e0821083	add r1, r2, r3, lsl #1
+e0554086	subs r4, r5, r6, lsl #1
+e1887089	orr r7, r8, r9, lsl #1
+e02ba08c	eor r10, r11, r12, lsl #1
+e150008c	cmp r0, r12, lsl #1
+e0821383	add r1, r2, r3, lsl #7
+e0554386	subs r4, r5, r6, lsl #7
+e1887389	orr r7, r8, r9, lsl #7
+e02ba38c	eor r10, r11, r12, lsl #7
+e150038c	cmp r0, r12, lsl #7
+e0821f83	add r1, r2, r3, lsl #31
+e0554f86	subs r4, r5, r6, lsl #31
+e1887f89	orr r7, r8, r9, lsl #31
+e02baf8c	eor r10, r11, r12, lsl #31
+e1500f8c	cmp r0, r12, lsl #31
+e08210a3	add r1, r2, r3, lsr #1
+e05540a6	subs r4, r5, r6, lsr #1
+e18870a9	orr r7, r8, r9, lsr #1
+e02ba0ac	eor r10, r11, r12, lsr #1
+e15000ac	cmp r0, r12, lsr #1
+e08213a3	add r1, r2, r3, lsr #7
+e05543a6	subs r4, r5, r6, lsr #7
+e18873a9	orr r7, r8, r9, lsr #7
+e02ba3ac	eor r10, r11, r12, lsr #7
+e15003ac	cmp r0, r12, lsr #7
+e0821fa3	add r1, r2, r3, lsr #31
+e0554fa6	subs r4, r5, r6, lsr #31
+e1887fa9	orr r7, r8, r9, lsr #31
+e02bafac	eor r10, r11, r12, lsr #31
+e1500fac	cmp r0, r12, lsr #31
+e08210c3	add r1, r2, r3, asr #1
+e05540c6	subs r4, r5, r6, asr #1
+e18870c9	orr r7, r8, r9, asr #1
+e02ba0cc	eor r10, r11, r12, asr #1
+e15000cc	cmp r0, r12, asr #1
+e08213c3	add r1, r2, r3, asr #7
+e05543c6	subs r4, r5, r6, asr #7
+e18873c9	orr r7, r8, r9, asr #7
+e02ba3cc	eor r10, r11, r12, asr #7
+e15003cc	cmp r0, r12, asr #7
+e0821fc3	add r1, r2, r3, asr #31
+e0554fc6	subs r4, r5, r6, asr #31
+e1887fc9	orr r7, r8, r9, asr #31
+e02bafcc	eor r10, r11, r12, asr #31
+e1500fcc	cmp r0, r12, asr #31
+e08210e3	add r1, r2, r3, ror #1
+e05540e6	subs r4, r5, r6, ror #1
+e18870e9	orr r7, r8, r9, ror #1
+e02ba0ec	eor r10, r11, r12, ror #1
+e15000ec	cmp r0, r12, ror #1
+e08213e3	add r1, r2, r3, ror #7
+e05543e6	subs r4, r5, r6, ror #7
+e18873e9	orr r7, r8, r9, ror #7
+e02ba3ec	eor r10, r11, r12, ror #7
+e15003ec	cmp r0, r12, ror #7
+e0821fe3	add r1, r2, r3, ror #31
+e0554fe6	subs r4, r5, r6, ror #31
+e1887fe9	orr r7, r8, r9, ror #31
+e02bafec	eor r10, r11, r12, ror #31
+e1500fec	cmp r0, r12, ror #31
+e1a00000	mov r0, r0
+b1b0c003	movslt r12, r3
+e1e02009	mvn r2, r9
+e0621003	rsb r1, r2, r3
+e0121003	ands r1, r2, r3
+e1c54006	bic r4, r5, r6
+e1170008	tst r7, r8
+e0b10002	adcs r0, r1, r2
+e0c43005	sbc r3, r4, r5
+e173000c	cmn r3, r12
+00821003	addeq r1, r2, r3
+10821003	addne r1, r2, r3
+20821003	addcs r1, r2, r3
+30821003	addcc r1, r2, r3
+40821003	addmi r1, r2, r3
+50821003	addpl r1, r2, r3
+60821003	addvs r1, r2, r3
+70821003	addvc r1, r2, r3
+80821003	addhi r1, r2, r3
+90821003	addls r1, r2, r3
+a0821003	addge r1, r2, r3
+b0821003	addlt r1, r2, r3
+c0821003	addgt r1, r2, r3
+d0821003	addle r1, r2, r3
+e0821003	add r1, r2, r3
+e1a01282	lsl r1, r2, #5
+e1a01fa2	lsr r1, r2, #31
+e1b010c2	asrs r1, r2, #1
+e1a01862	ror r1, r2, #16
+e1a03514	lsl r3, r4, r5
+e1a03534	lsr r3, r4, r5
+e1b03554	asrs r3, r4, r5
+e1a03574	ror r3, r4, r5
+e3000000	movw r0, #0
+e30acbcd	movw r12, #0xabcd
+e341c234	movt r12, #0x1234
+134f3fff	movtne r3, #0xffff
+e0010392	mul r1, r2, r3
+e0140695	muls r4, r5, r6
+e0214392	mla r1, r2, r3, r4
+e0823495	umull r3, r2, r5, r4
+e0c23495	smull r3, r2, r5, r4
+e731f312	udiv r1, r2, r3
+e711f312	sdiv r1, r2, r3
+e59b0000	ldr r0, [r11, #0]
+e58bc000	str r12, [r11, #0]
+e5d21000	ldrb r1, [r2, #0]
+e5c21000	strb r1, [r2, #0]
+e59b0004	ldr r0, [r11, #4]
+e58bc004	str r12, [r11, #4]
+e5d21004	ldrb r1, [r2, #4]
+e5c21004	strb r1, [r2, #4]
+e59b0fff	ldr r0, [r11, #4095]
+e58bcfff	str r12, [r11, #4095]
+e5d21fff	ldrb r1, [r2, #4095]
+e5c21fff	strb r1, [r2, #4095]
+e51b0004	ldr r0, [r11, #-4]
+e50bc004	str r12, [r11, #-4]
+e5521004	ldrb r1, [r2, #-4]
+e5421004	strb r1, [r2, #-4]
+e51b0fff	ldr r0, [r11, #-4095]
+e50bcfff	str r12, [r11, #-4095]
+e5521fff	ldrb r1, [r2, #-4095]
+e5421fff	strb r1, [r2, #-4095]
+e1d430b0	ldrh r3, [r4, #0]
+e1c430b0	strh r3, [r4, #0]
+e1d430b2	ldrh r3, [r4, #2]
+e1c430b2	strh r3, [r4, #2]
+e1d43fbf	ldrh r3, [r4, #255]
+e1c43fbf	strh r3, [r4, #255]
+e15430b2	ldrh r3, [r4, #-2]
+e14430b2	strh r3, [r4, #-2]
+e1543fbf	ldrh r3, [r4, #-255]
+e1443fbf	strh r3, [r4, #-255]
+e7910002	ldr r0, [r1, r2]
+e7910102	ldr r0, [r1, r2, lsl #2]
+e7843005	str r3, [r4, r5]
+e7843205	str r3, [r4, r5, lsl #4]
+e7c01012	bfi r1, r2, #0, #1
+e7df1e12	bfi r1, r2, #28, #4
+e7df3014	bfi r3, r4, #0, #32
+e7e91652	ubfx r1, r2, #12, #10
+e7e01fd2	ubfx r1, r2, #31, #1
+e7af1052	sbfx r1, r2, #0, #16
+e16f5f16	clz r5, r6
+e6bf5f36	rev r5, r6
+e6bf5fb6	rev16 r5, r6
+e6ff5f36	rbit r5, r6
+e6af7078	sxtb r7, r8
+e6bf7078	sxth r7, r8
+e6ef7078	uxtb r7, r8
+e6ff7078	uxth r7, r8
+eafffffe	b .+0
+ebfffffe	bl .+0
+eaffffff	b .+4
+ebffffff	bl .+4
+ea000000	b .+8
+eb000000	bl .+8
+eafffffd	b .-4
+ebfffffd	bl .-4
+eafffffc	b .-8
+ebfffffc	bl .-8
+ea000062	b .+400
+eb000062	bl .+400
+eaffff9a	b .-400
+ebffff9a	bl .-400
+ea7ffffd	b .+33554428
+eb7ffffd	bl .+33554428
+ea800000	b .-33554424
+eb800000	bl .-33554424
+0a000001	beq .+12
+1a000001	bne .+12
+2a000001	bcs .+12
+3a000001	bcc .+12
+4a000001	bmi .+12
+5a000001	bpl .+12
+6a000001	bvs .+12
+7a000001	bvc .+12
+8a000001	bhi .+12
+9a000001	bls .+12
+aa000001	bge .+12
+ba000001	blt .+12
+ca000001	bgt .+12
+da000001	ble .+12
+ea000001	b .+12
+e12fff1e	bx lr
+112fff13	bxne r3
+e12fff3c	blx r12
+e320f000	nop
+e92d4ff0	push {r4-r11, lr}
+e8bd8ff0	pop {r4-r11, pc}
