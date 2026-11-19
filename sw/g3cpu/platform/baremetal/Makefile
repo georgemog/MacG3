@@ -29,7 +29,7 @@ ARCH := -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -marm
 BASE := $(ARCH) -O2 -g -ffreestanding -nostdinc -isystem include -isystem $(GCCINC) -I. \
 	-fno-common -fno-pic -fno-pie -fno-stack-protector -fno-math-errno \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-strict-aliasing \
-	-Wall -Wno-unused-function
+	-Wall -Wno-unused-function -MMD -MP
 CXXONLY := -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 PPFLAGS := -DHAVE_CONFIG_H -DMACG3_BAREMETAL -I$(PP)/src -Wno-unused-variable -Wno-unused-but-set-variable \
 	-Wno-sign-compare -Wno-parentheses -Wno-misleading-indentation -Wno-class-memaccess \
@@ -137,3 +137,7 @@ $(foreach o,$(ORDERS),$(eval $(call ORDER_RULES,$(o))))
 	@$(SIZE) $< | tail -1 | awk '{printf "  %-40s text %7d data %6d bss %7d\n", "$@", $$1, $$2, $$3}'
 
 .SECONDARY:
+
+# header dependencies (-MMD): a changed PearPC header (e.g. PPC_CPU_State)
+# must rebuild every object that uses it
+-include $(shell find out -name '*.d' 2>/dev/null)
