@@ -13,6 +13,8 @@
 #   g3cpu_fw_testelf.bin PearPC interpreter, test-ELF flavour (host-call opcodes)
 #   g3cpu_fw_rom.bin     PearPC interpreter, boot-ROM flavour
 #   g3cpu_fw_selftest.bin  M2 runtime self-tests
+#   g3cpu_fw_jit.bin     ARMv7 JIT (cpu_jitc_armv7), test-ELF flavour (J1-S2);
+#                        built when PP has the jit/ series applied
 
 CROSS ?= $(HOME)/toolchains/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf/bin/arm-none-linux-gnueabihf-
 CC := $(CROSS)gcc
@@ -46,13 +48,18 @@ FWCORE := start.S fw.c mmu.c
 
 PPCORE := ppc_alu ppc_cpu ppc_dec ppc_exc ppc_fpu ppc_mmu ppc_opc ppc_vec
 PPGLUE := g3_main.cc cpu_platform_bm.cc bus_bm.cc
+# ARMv7 JIT core (jit/ series): built only if PP has it
+PPJIT := ppc_alu ppc_cpu ppc_dec ppc_exc ppc_fpu ppc_mmu ppc_opc ppc_vec jitc jitc_debug \
+	jitc_lockstep armv7asm
+HAVE_JIT := $(if $(PP),$(wildcard $(PP)/src/cpu/cpu_jitc_armv7/jitc.cc))
 
 objname = $(subst /,_,$(basename $(1))).o
 
-.PHONY: all hello pearpc clean
+.PHONY: all hello pearpc jit clean
 all: hello pearpc
 hello: $(foreach o,$(ORDERS),out/$(o)/fw_hello_nommu.bin out/$(o)/fw_hello.bin)
-pearpc: $(foreach o,$(ORDERS),$(foreach f,testelf rom selftest,out/$(o)/g3cpu_fw_$(f).bin))
+pearpc: $(foreach o,$(ORDERS),$(foreach f,testelf rom selftest $(if $(HAVE_JIT),jit),out/$(o)/g3cpu_fw_$(f).bin))
+jit: $(foreach o,$(ORDERS),out/$(o)/g3cpu_fw_jit.bin)
 
 clean:
 	rm -rf out
@@ -105,6 +112,17 @@ PPOBJ_$(1)_rom := $$(addprefix out/$(1)/pp-rom/,$$(addsuffix .o,$$(PPCORE)) $$(a
 out/$(1)/g3cpu_fw_testelf.elf: $$(FWOBJ_$(1)) $$(PPOBJ_$(1)_testelf) $$(RTOBJ_$(1))
 	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
 out/$(1)/g3cpu_fw_rom.elf: $$(FWOBJ_$(1)) $$(PPOBJ_$(1)_rom) $$(RTOBJ_$(1))
+	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
+# ARMv7 JIT core, test-ELF flavour (-DMACG3_JITC selects the JIT core's
+# headers in the glue)
+out/$(1)/pp-jit/%.o: $$(PP)/src/cpu/cpu_jitc_armv7/%.cc | out/$(1)/pp-jit/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_JITC -std=gnu++14 -c $$< -o $$@
+out/$(1)/pp-jit/%.o: $$(PP)/src/cpu/cpu_jitc_armv7/%.S | out/$(1)/pp-jit/.dir
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_JITC -c $$< -o $$@
+out/$(1)/pp-jit/glue_%.o: %.cc fw.h | out/$(1)/pp-jit/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_JITC -std=gnu++14 -c $$< -o $$@
+PPOBJ_$(1)_jit := $$(addprefix out/$(1)/pp-jit/,$$(addsuffix .o,$$(PPJIT)) jitc_mmu.o $$(addprefix glue_,$$(PPGLUE:.cc=.o)))
+out/$(1)/g3cpu_fw_jit.elf: $$(FWOBJ_$(1)) $$(PPOBJ_$(1)_jit) $$(RTOBJ_$(1))
 	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
 out/$(1)/g3cpu_fw_selftest.elf: $$(FWOBJ_$(1)) out/$(1)/obj/selftest.o $$(RTOBJ_$(1))
 	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@

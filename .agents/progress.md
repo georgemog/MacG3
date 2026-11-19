@@ -369,3 +369,10 @@ line dropped, checked). Fast-forwarded `main` (e8e3301); `git diff 08b3e0a e8e33
 `make -C sim tb`: 158 checks, 0 failed. HANDOFF updated (Phase 2 merged, branches gone, app sessions can push;
 56c05d8), pushed `origin/main` from the app. Removed the clean `housekeeping-5d1a` and `p2-5-boot` worktrees and
 deleted both branches (ancestors of `main`). Left: `main` + Rage Pro (`claude/affectionate-williamson-4a8c09`).
+
+## 2026-11-19 jit-j1-exit session (branch claude/jit-j1-exit-6a0034)
+- Done: jit/0118 OE=1 XO forms in the JIT core (interpreter fallback); generator OE=1 one-in-four (own RNG, --no-oe = old ELFs), jd_oe. Board: 37/37 diff, 11/11 gen/JIT/lock-step. check_series last green, 147 warnings.
+- Done: J1-U jit_encoder_test.{cc,sh} + golden (242 cases vs GNU as 2.27), runs in check_series.sh.
+- WIP J1-S2: firmware Makefile `jit` target + glue (MACG3_JITC) committed here; JIT side is an UNCOMMITTED-TO-SERIES patch 0119 (drop PACKED from PPC_CPU_State for GCC 10, bulk allocs in JITC::init, BE8-safe asmResolveFixup), saved in the side-session notes folder `jit-j1-exit/0119-*.patch`. LE+BE8 g3cpu_fw_jit.bin link. First board run hung in BOOTING: ~33k small mallocs in JITC::init on the first-fit heap -> fixed in 0119; re-run of `g3core run-tests le/g3cpu_fw_jit.bin img` was in flight, result unknown.
+- Found: SMC is not handled at all in the JIT (ppc_write_physical_* never invalidates client pages).
+- J2 design notes (not started): pinned r8 budget counter charged at block start (patched len), exit words carry block end for partial counts; same-page direct links; EA|IR hash for indirect/cross-page; inline soft-TLB loads, stores slow in LOCKSTEP builds; SMC via clientPages check in write paths + TLB_CODE; per-translation icache range flush.
