@@ -14,9 +14,11 @@ full BAT/page-table walk, page lookup). Patches `jit/0120–`; J1 results in `do
 |---|---|---|---|---|
 | J1 exit | `jit/0119` | 2.91 | 6.48 | 6.71 |
 | SMC invalidation (correctness, no speed change expected) | `jit/0120` | — | — | — |
-| same-page linking, loads/stores stay in the block | `jit/0121` | **11.19** | **23.85** | **25.88** |
+| same-page linking, loads/stores stay in the block | `jit/0121` | 11.19 | 23.85 | 25.88 |
+| inline soft-TLB loads/stores | `jit/0122` | **27.89** | **66.86** | **66.94** |
 
-Gate: **met on BE8 bare-metal** (the product configuration), LE 0.6 % short of it. The bare-metal JIT is
+Gate: **met** — 66.9 MIPS bare-metal in both byte orders after `jit/0122` (2.7× the gate, above the J5 target of
+60; `jit/0121` alone gave 25.88 BE8 / 23.85 LE). The bare-metal JIT is
 2.1–2.3× faster than the Linux process for the same code (no `cacheflush` syscall per translation, no page
 faults, `/dev/g3mem` vs carve-out RAM).
 
@@ -54,6 +56,28 @@ take the slow path for these pages (`TLB_CODE`, `docs/jit_abi.md` §3).
   the page frees the patched code with it). An EA→PA remap of the running code page is not seen until the next
   dispatch (≤ 4096 instructions).
 
+## jit/0122 — inline soft-TLB loads and stores
+
+- `gJitcTlb`: 1024 direct-mapped entries `{tag_r, tag_w, addend, pad}` (16 KB), index EA bits 21:12, base pinned
+  in **r10** (loaded in `ppc_start_jitc_asm`). One table for all MSR contexts instead of the four of
+  `docs/jit_abi.md` §3: it is flushed when IR/DR/PR change. Invalid tag = `0xff0`: the compare value is
+  `EA & ~0xff0 & ~(0xf & ~(size − 1))`, which never has bits 4–11 set, so an invalid entry never matches and a
+  misaligned access (low bits set) misses.
+- Fill: the interpreter's `ppc_read/write_effective_{byte,half,word}` after a successful translation, RAM pages
+  only (`addend = host(pa_page) − ea_page`; a slot holds one mapping, so filling R with a different addend drops
+  W and vice versa). `tag_w` is never set for pages with translated code and is purged when a page gets
+  translated (SMC stays on the slow path), and never under lock-step (its RAM write log is in
+  `ppc_write_physical_*`; loads are fast under lock-step too).
+- Flush (`ppc_mmu_tlb_invalidate`): tlbie, tlbia, SDR1 as before, plus mtsr/mtsrin and BAT writes (were missing);
+  `ppc_set_msr` and exceptions only when MSR[IR/DR/PR] change (Mac OS toggles EE often).
+- Ops: lwz/lwzu/lwzx, lbz/lbzu/lbzx, lhz/lhzu/lhzx, lha/lhax, stw/stwu/stwx, stb/stbu/stbx, sth/sthu/sthx
+  (~14 A32 instructions on a hit; REV/REV16 only on an LE host). Miss, misaligned, MMIO, code pages: interpreter
+  fallback, which fills the TLB. Not yet: lmw/stmw, string ops, FP loads/stores, lwarx/stwcx., byte-reversed forms.
+- Tests: `gen_jit_diff_elf.py --mem` adds D/X/update-form loads and stores on DATA+0x300 (some misaligned);
+  `mk_jit_diff_set.sh` makes `jm_201…210`, which `run_jit_diff.sh` runs three-way: **47/47**. Lock-step on
+  `test_bench` (15-minute slice): 1.0 × 10⁸ instructions, 22.8 M blocks, 0 mismatches. `check_series.sh last`:
+  native 11/11, J1-U 249/249, armhf generic + JIT link, 147 warnings.
+
 ## Pitfalls found
 
 - Build box: `rsync -a` from the Mac keeps the Mac's mtimes, so incremental `make` in a box tree skipped edited
@@ -64,9 +88,8 @@ take the slow path for these pages (`TLB_CODE`, `docs/jit_abi.md` §3).
 
 ## Next
 
-1. Inline soft-TLB fast paths for loads/stores (`docs/jit_abi.md` §3; r10 is reserved): today each access is
-   an interpreter call with a full `ppc_effective_to_physical` walk. Stores to `gJitcCodePage` pages and to MMIO
-   take the helper. Under lock-step, stores always take the helper (the validator logs RAM writes there).
+1. Soft-TLB for the remaining memory ops (lmw/stmw, FP loads/stores, byte-reversed) and the Linux gap (27.9 vs
+   66.9 MIPS bare-metal: `cacheflush` syscalls per translation, see 3).
 2. Inline indirect-branch hash for `blr`/`bctr` and cross-page direct branches (EA | MSR[IR] → native, sets
    `current_code_base`), flushed on any client-page destroy and on MMU changes.
 3. Batched `__clear_cache`: flush only the bytes written by a translation (today every fragment of the page, per

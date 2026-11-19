@@ -189,6 +189,13 @@ e7910002	ldr r0, [r1, r2]
 e7910102	ldr r0, [r1, r2, lsl #2]
 e7843005	str r3, [r4, r5]
 e7843205	str r3, [r4, r5, lsl #4]
+e7d03002	ldrb r3, [r0, r2]
+e7c03002	strb r3, [r0, r2]
+e19030b2	ldrh r3, [r0, r2]
+e18030b2	strh r3, [r0, r2]
+119ac0b1	ldrhne r12, [r10, r1]
+e08a1201	add r1, r10, r1, lsl #4
+e3c03eff	bic r3, r0, #0xff0
 e7c01012	bfi r1, r2, #0, #1
 e7df1e12	bfi r1, r2, #28, #4
 e7df3014	bfi r3, r4, #0, #32

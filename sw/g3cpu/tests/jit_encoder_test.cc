@@ -178,6 +178,13 @@ int main()
 	T(arm_ldr_reg(ARM_CC_AL, 0, 1, 2, 2), "ldr r0, [r1, r2, lsl #2]");
 	T(arm_str_reg(ARM_CC_AL, 3, 4, 5, 0), "str r3, [r4, r5]");
 	T(arm_str_reg(ARM_CC_AL, 3, 4, 5, 4), "str r3, [r4, r5, lsl #4]");
+	T(arm_ldrb_reg(ARM_CC_AL, 3, 0, 2), "ldrb r3, [r0, r2]");
+	T(arm_strb_reg(ARM_CC_AL, 3, 0, 2), "strb r3, [r0, r2]");
+	T(arm_ldrh_reg(ARM_CC_AL, 3, 0, 2), "ldrh r3, [r0, r2]");
+	T(arm_strh_reg(ARM_CC_AL, 3, 0, 2), "strh r3, [r0, r2]");
+	T(arm_ldrh_reg(ARM_CC_NE, 12, 10, 1), "ldrhne r12, [r10, r1]");
+	T(arm_add_reg(ARM_CC_AL, 0, 1, 10, 1, ARM_SHIFT_LSL, 4), "add r1, r10, r1, lsl #4");
+	T(arm_bic_imm(ARM_CC_AL, 0, 3, 0, 0xeff), "bic r3, r0, #0xff0");
 
 	/* --- bit fields, misc ---------------------------------------------------- */
 	T(arm_bfi(ARM_CC_AL, 1, 2, 0, 1), "bfi r1, r2, #0, #1");
