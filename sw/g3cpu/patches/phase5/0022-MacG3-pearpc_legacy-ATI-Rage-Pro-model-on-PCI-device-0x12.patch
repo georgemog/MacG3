@@ -1,0 +1,116 @@
+From: Nigel Shearman
+Subject: [PATCH] MacG3: pearpc_legacy: ATI Rage Pro model on PCI device 0x12
+
+With -DMACG3_RAGEPRO (build_x86.sh) the pearpc_legacy BusBackend puts the
+sim/ragepro model on the PCI bus as device 0x12 (Gossamer onboard video):
+config cycles to that device go to the model, PCI memory and I/O cycles
+it claims are served before PearPC's decoders. Same C interface as the
+Verilator bench (ragepro_bus.h). No change without the define.
+---
+--- a/src/io/bus/bus_pearpc_legacy.cc
++++ b/src/io/bus/bus_pearpc_legacy.cc
+@@ -9,6 +9,13 @@
+  *	accesses (the CPU core used to swap), the BusBackend contract is
+  *	PPC significance, so this file swaps on the way in and out.
+  *
++ *	MacG3 Phase 5a: built with -DMACG3_RAGEPRO, the ATI Rage Pro model
++ *	(sim/ragepro, C interface ragepro_bus.h) sits on PearPC's PCI bus as
++ *	device 0x12, the Gossamer slot: config cycles to that device go to the
++ *	model instead of PearPC's device list, and PCI memory / I/O cycles it
++ *	claims (its BARs) are served before PearPC's own decoders. Same model
++ *	and the same C interface as the Verilator bench (sim/sim_top.cpp).
++ *
+  *	This program is free software; you can redistribute it and/or modify
+  *	it under the terms of the GNU General Public License version 2 as
+  *	published by the Free Software Foundation.
+@@ -31,6 +38,29 @@
+ #include "io/nvram/nvram.h"
+ #include "bus.h"
+ 
++#ifdef MACG3_RAGEPRO
++#include "ragepro/ragepro_bus.h"
++extern uint32 gPCI_Address;		/* io/pci/pci.cc: CONFIG_ADDR as written */
++
++/* CONFIG_DATA byte lane 0..3 if pa is a config data access to the Rage Pro */
++static int ragepro_cfg_lane(uint32 pa)
++{
++	if (!ragepro_bus_present() || pa - IO_PCI_PA_START - 0x200000 >= 0x100000) return -1;
++	uint32 a = gPCI_Address;
++	if (!(a & 0x80000000) || ((a >> 16) & 0xff) || ((a >> 11) & 0x1f) != 0x12 || ((a >> 8) & 7))
++		return -1;
++	return pa & 3;
++}
++
++/* PCI memory (below the config window) and I/O space go to the card first */
++static bool ragepro_space(uint32 pa, int &io, uint32 &addr)
++{
++	if (pa >= 0x80000000 && pa < IO_ISA_PA_START) { io = 0; addr = pa; return true; }
++	if (pa >= IO_ISA_PA_START && pa < IO_PCI_PA_START) { io = 1; addr = pa - IO_ISA_PA_START; return true; }
++	return false;
++}
++#endif
++
+ static volatile uint32 gLegacyIrq = 0;
+ 
+ void bus_legacy_set_irq(bool asserted)
+@@ -50,6 +80,18 @@
+ 
+ static int legacy_write32(uint32 addr, uint32 data, int size)
+ {
++#ifdef MACG3_RAGEPRO
++	{
++		int lane = ragepro_cfg_lane(addr), io;
++		uint32 a;
++		if (lane >= 0) {
++			ragepro_cfg_write((uint8)((gPCI_Address & 0xfc) + lane), (uint32)legacy_swap(data, size), size);
++			return BUS_OK;
++		}
++		if (ragepro_space(addr, io, a) && ragepro_bus_write(io, a, (uint32)legacy_swap(data, size), size))
++			return BUS_OK;
++	}
++#endif
+ 	if (addr >= IO_GCARD_FRAMEBUFFER_PA_START && addr < IO_GCARD_FRAMEBUFFER_PA_END) {
+ 		gcard_write(addr, data, size);
+ 		return BUS_OK;
+@@ -92,6 +134,21 @@
+ 
+ static int legacy_read32(uint32 addr, uint32 &data, int size)
+ {
++#ifdef MACG3_RAGEPRO
++	{
++		int lane = ragepro_cfg_lane(addr), io;
++		uint32 a, v;
++		if (lane >= 0) {
++			ragepro_cfg_read((uint8)((gPCI_Address & 0xfc) + lane), size, &v);
++			data = (uint32)legacy_swap(v, size);
++			return BUS_OK;
++		}
++		if (ragepro_space(addr, io, a) && ragepro_bus_read(io, a, size, &v)) {
++			data = (uint32)legacy_swap(v, size);
++			return BUS_OK;
++		}
++	}
++#endif
+ 	if (addr >= IO_GCARD_FRAMEBUFFER_PA_START && addr < IO_GCARD_FRAMEBUFFER_PA_END) {
+ 		gcard_read(addr, data, size);
+ 		return BUS_OK;
+@@ -193,12 +250,19 @@
+ static bool legacy_init()
+ {
+ 	io_init();
++#ifdef MACG3_RAGEPRO
++	if (ragepro_bus_init())
++		fprintf(stderr, "[MacG3] pearpc_legacy: ATI Rage Pro model on PCI device 0x12\n");
++#endif
+ 	if (gBusRomFile[0] && !bus_rom_load_file(gBusRomFile, gBus)) return false;
+ 	return true;
+ }
+ 
+ static void legacy_done()
+ {
++#ifdef MACG3_RAGEPRO
++	ragepro_bus_done();
++#endif
+ 	io_done();
+ }
+ 

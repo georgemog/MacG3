@@ -369,3 +369,10 @@ line dropped, checked). Fast-forwarded `main` (e8e3301); `git diff 08b3e0a e8e33
 `make -C sim tb`: 158 checks, 0 failed. HANDOFF updated (Phase 2 merged, branches gone, app sessions can push;
 56c05d8), pushed `origin/main` from the app. Removed the clean `housekeeping-5d1a` and `p2-5-boot` worktrees and
 deleted both branches (ancestors of `main`). Left: `main` + Rage Pro (`claude/affectionate-williamson-4a8c09`).
+
+## 2026-11-19 — Phase 5a Rage Pro integration (branch claude/ragepro-integration-3b8495)
+Model cherry-picked onto main, reworked (byte lanes, 0x4750 identity, monitor sense, VLINE). New `pci_*` target
+port on macg3_top; Grackle forwards dev 0x12; sim_top serves it from the model. Real ROM: OF node
+`ATY,mach64_3DUPro @12`, grey desktop + "?" disk after bye (docs/phase5a.md). Unit 30/30, bench 170/170.
+Decision: keep physical GP_IO sense read-back where DingusPPC differs. Left: clean ref diff, OF screen output,
+legacy patch 0022 unbuilt. Usage limit reached mid-task.

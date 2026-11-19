@@ -48,7 +48,7 @@ cp -a "$PEARPC" "$OUT/src"
 rm -rf "$OUT/src/.git"
 cd "$OUT/src"
 for p in "$HERE"/patches/phase0/*.patch "$HERE"/patches/phase1/*.patch \
-	 "$HERE"/patches/phase1b/*.patch "$HERE"/patches/phase2/*.patch; do
+	 "$HERE"/patches/phase1b/*.patch "$HERE"/patches/phase2/*.patch "$HERE"/patches/phase5/*.patch; do
 	[ -e "$p" ] || continue
 	echo "applying $(basename "$p")"
 	patch -p1 -s --no-backup-if-mismatch < "$p"
@@ -58,7 +58,7 @@ done
 NCPU="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 ./configure -q --enable-cpu=generic --enable-ui=none --enable-macg3=rom \
 	--enable-release --disable-debug \
-	CPPFLAGS="-DMACG3_VERILATOR -I$SIM -I$OBJ -isystem $VROOT/include -isystem $VROOT/include/vltstd" \
+	CPPFLAGS="-DMACG3_VERILATOR -DMACG3_RAGEPRO -I$SIM -I$OBJ -isystem $VROOT/include -isystem $VROOT/include/vltstd" \
 	LIBS="$OBJ/libsimtop.a $OBJ/libVmacg3_top.a $OBJ/libverilated.a"
 make -s -j"$NCPU" >build.log 2>&1 || { tail -40 build.log; exit 1; }
 cp src/ppc "$OUT/ppc"
