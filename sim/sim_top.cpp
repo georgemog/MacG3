@@ -21,6 +21,14 @@
  *
  * Sound: MACG3_SIM_WAV=<file> records the AWACS output frames as a
  * 16-bit stereo WAV (rate from the AWACS sound control register).
+ *
+ * Disk: MACG3_SIM_DISK=<raw image> backs the ATA disk on IDE0 (rtl/ata.v
+ * block-device port, one buffer word per clock); guest writes stay in a
+ * copy-on-write overlay unless MACG3_SIM_DISK_WRITE=1. MACG3_SIM_DISK_LOG=1
+ * prints every request on stderr; requests are also noted in the trace.
+ *
+ * ADB input: MACG3_SIM_ADB=<event file | -> and MACG3_SIM_ADB_TTY=1, see
+ * "ADB input" below.
  */
 
 #include "sim_top.h"
@@ -31,6 +39,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <csignal>
+#include <string>
+#include <vector>
+#include <deque>
+#include <unordered_map>
+#include <array>
+#include <fcntl.h>
+#include <unistd.h>
+#include <termios.h>
 
 /* Required when not using SystemC */
 double sc_time_stamp() { return 0; }
@@ -196,6 +212,140 @@ static void audio_sample(void)
     ++wav_frames;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* ATA disk image (rtl/ata.v block-device port)                         */
+/* ------------------------------------------------------------------ */
+static FILE    *disk_f = nullptr;
+static bool     disk_wt = false;            /* write-through */
+static bool     disk_log = false;
+static uint32_t disk_nsect = 0;
+static std::unordered_map<uint32_t, std::array<uint8_t, 512>> disk_ovl;
+static enum { DK_IDLE, DK_FILL, DK_DRAIN, DK_ACK } dk_st = DK_IDLE;
+static uint8_t  dk_buf[32 * 512];
+static uint32_t dk_lba, dk_words, dk_i, dk_issue;
+static uint64_t dk_rd_req, dk_rd_sect, dk_wr_req, dk_wr_sect;
+
+static void disk_note(char rw, uint32_t lba, uint32_t n)
+{
+    if (disk_log)
+        fprintf(stderr, "[sim] disk %c lba %u count %u pc=%08x\n", rw, lba, n, ppc_cpu_get_pc(0));
+    if (tr_f && tr_left > 0) {
+        tr_flush();
+        fprintf(tr_f, "## DISK %c lba=%u n=%u pc=%08x\n", rw, lba, n, ppc_cpu_get_pc(0));
+        tr_left--;
+    }
+}
+
+static void disk_read_sect(uint32_t lba, uint8_t *p)
+{
+    auto it = disk_ovl.find(lba);
+    if (it != disk_ovl.end()) { memcpy(p, it->second.data(), 512); return; }
+    memset(p, 0, 512);
+    if (disk_f && lba < disk_nsect && fseek(disk_f, (long)lba * 512, SEEK_SET) == 0)
+        if (fread(p, 1, 512, disk_f) != 512) { /* short read: rest stays 0 */ }
+}
+
+static void disk_write_sect(uint32_t lba, const uint8_t *p)
+{
+    if (lba >= disk_nsect) return;
+    if (disk_wt && disk_f && fseek(disk_f, (long)lba * 512, SEEK_SET) == 0) {
+        fwrite(p, 1, 512, disk_f);
+        fflush(disk_f);
+        return;
+    }
+    std::array<uint8_t, 512> &s = disk_ovl[lba];
+    memcpy(s.data(), p, 512);
+}
+
+/* called after every clock edge: one buffer word per clock */
+static void disk_serve(void)
+{
+    top->disk_buf_we = 0;
+    switch (dk_st) {
+    case DK_IDLE:
+        if (!top->disk_req) break;
+        dk_lba = top->disk_lba;
+        {
+            uint32_t n = top->disk_cnt ? top->disk_cnt : 1;
+            if (n > 32) n = 32;
+            dk_words = n * 256;
+            dk_i = 0; dk_issue = 0;
+            if (top->disk_write) {
+                ++dk_wr_req; dk_wr_sect += n;
+                disk_note('W', dk_lba, n);
+                top->disk_buf_addr = 0;
+                dk_issue = 1;
+                dk_st = DK_DRAIN;
+            } else {
+                ++dk_rd_req; dk_rd_sect += n;
+                disk_note('R', dk_lba, n);
+                for (uint32_t k = 0; k < n; ++k) disk_read_sect(dk_lba + k, dk_buf + 512 * k);
+                dk_st = DK_FILL;
+            }
+        }
+        break;
+    case DK_FILL:
+        top->disk_buf_addr  = dk_i;
+        top->disk_buf_wdata = (uint16_t)(dk_buf[2 * dk_i] << 8 | dk_buf[2 * dk_i + 1]);
+        top->disk_buf_we    = 1;
+        if (++dk_i == dk_words) dk_st = DK_ACK;
+        break;
+    case DK_DRAIN:
+        /* rdata = word at the address presented before the last edge */
+        dk_buf[2 * dk_i]     = (uint8_t)(top->disk_buf_rdata >> 8);
+        dk_buf[2 * dk_i + 1] = (uint8_t)top->disk_buf_rdata;
+        ++dk_i;
+        if (dk_issue < dk_words) top->disk_buf_addr = dk_issue++;
+        if (dk_i == dk_words) {
+            for (uint32_t k = 0; k < dk_words / 256; ++k) disk_write_sect(dk_lba + k, dk_buf + 512 * k);
+            dk_st = DK_ACK;
+        }
+        break;
+    case DK_ACK:
+        if (!top->disk_ack) top->disk_ack = 1;
+        else { top->disk_ack = 0; dk_st = DK_IDLE; }
+        break;
+    }
+}
+
+int sim_top_disk_open(const char *path, int writable)
+{
+    sim_top_disk_close();
+    disk_f = fopen(path, writable ? "r+b" : "rb");
+    if (!disk_f) return -1;
+    fseek(disk_f, 0, SEEK_END);
+    long sz = ftell(disk_f);
+    disk_nsect = sz > 0 ? (uint32_t)(sz / 512) : 0;
+    disk_wt = writable != 0;
+    disk_ovl.clear();
+    top->disk_size    = disk_nsect;
+    top->disk_present = disk_nsect ? 1 : 0;
+    fprintf(stderr, "[sim] disk: %s, %u sectors (%u MB)%s\n", path, disk_nsect, disk_nsect / 2048,
+            disk_wt ? ", write-through" : ", writes kept in memory");
+    return disk_nsect ? 0 : -1;
+}
+
+void sim_top_disk_close(void)
+{
+    if (top) { top->disk_present = 0; top->disk_size = 0; }
+    if (disk_f) fclose(disk_f);
+    disk_f = nullptr;
+    disk_nsect = 0;
+    disk_ovl.clear();
+}
+
+void sim_top_disk_stats(uint64_t *rq, uint64_t *rs, uint64_t *wq, uint64_t *ws)
+{
+    if (rq) *rq = dk_rd_req;
+    if (rs) *rs = dk_rd_sect;
+    if (wq) *wq = dk_wr_req;
+    if (ws) *ws = dk_wr_sect;
+}
+
+static void adb_tty_open(void);
+static void adb_tty_restore(void);
+
 /* Tick the clock once */
 static void tick(void)
 {
@@ -205,6 +355,7 @@ static void tick(void)
     top->eval();
     ++sim_time;
     dma_serve();
+    disk_serve();
     audio_sample();
 }
 
@@ -273,11 +424,31 @@ int sim_top_init(void)
     }
     const char *wf = getenv("MACG3_SIM_WAV");
     if (wf && *wf) wav_f = fopen(wf, "w+b");
+
+    const char *dl = getenv("MACG3_SIM_DISK_LOG");
+    disk_log = dl && *dl && *dl != '0';
+    const char *df = getenv("MACG3_SIM_DISK");
+    if (df && *df) {
+        const char *dw = getenv("MACG3_SIM_DISK_WRITE");
+        if (sim_top_disk_open(df, dw && *dw && *dw != '0') != 0)
+            fprintf(stderr, "[sim] disk: cannot open %s\n", df);
+    }
+    const char *as = getenv("MACG3_SIM_ADB");
+    if (as && *as && sim_top_adb_script(as) != 0)
+        fprintf(stderr, "[sim] adb: cannot open %s\n", as);
+    const char *at = getenv("MACG3_SIM_ADB_TTY");
+    if (at && *at && *at != '0') adb_tty_open();
     return 0;
 }
 
 void sim_top_done(void)
 {
+    adb_tty_restore();
+    if (dk_rd_req || dk_wr_req)
+        fprintf(stderr, "[sim] disk: %llu reads (%llu sectors), %llu writes (%llu sectors)\n",
+                (unsigned long long)dk_rd_req, (unsigned long long)dk_rd_sect,
+                (unsigned long long)dk_wr_req, (unsigned long long)dk_wr_sect);
+    sim_top_disk_close();
     if (tr_f) { tr_flush(); fclose(tr_f); tr_f = nullptr; }
     if (wav_f) {
         if (!wav_rate) wav_rate = 22050;
@@ -319,6 +490,175 @@ static void console_feed(void)
     con_gap = CONSOLE_GAP;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* ADB input                                                            */
+/*   MACG3_SIM_ADB=<file>   event script; "-" = stdin, read without      */
+/*                          blocking, so events can be piped in live.    */
+/*   MACG3_SIM_ADB_TTY=1    stdin as a raw terminal: each key pressed is */
+/*                          typed into the ADB keyboard (ASCII map).     */
+/* Script lines (one event each, '#' comments):                         */
+/*   wait <ms>               guest time (66.82 MHz bus clocks)           */
+/*   wait_console <text>     until the ESCC console printed <text>       */
+/*   down <code> / up <code> ADB key code (hex 0x.. or decimal)          */
+/*   tap <code>              down, 30 ms, up                            */
+/*   type <text>             US layout, Shift added, 30 ms per edge;     */
+/*                           \n = Return, \t = Tab, \e = Escape          */
+/*   mouse <dx> <dy> [btn]   relative motion (+dy = down), button state  */
+/*   button <0|1>                                                       */
+/* ------------------------------------------------------------------ */
+static const uint64_t BUS_HZ = 66820000ull;
+static const uint64_t KEY_GAP = BUS_HZ * 30 / 1000;    /* 30 ms between key edges */
+struct AdbEv { enum { WAIT, WAITCON, KEY, MOUSE } op; uint64_t n; int a, b, c; std::string text; };
+static std::deque<AdbEv> adb_q;
+static FILE       *adb_src = nullptr;     /* stdin script */
+static std::string adb_line;
+static bool        adb_tty = false;
+static struct termios adb_tio_save;
+static uint64_t    adb_due = 0;           /* sim_time the next event may run */
+static bool        adb_wait_armed = false;
+static std::string con_hist;              /* console output, for wait_console */
+static size_t      con_mark = 0;
+static int         mouse_btn = 0;
+
+/* ASCII -> ADB key code (US); bit 8 = needs Shift; -1 = none */
+static int adb_ascii(int ch)
+{
+    static const char *lo = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.";
+    static const char *hi = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>";
+    if (ch == '\n' || ch == '\r') return 0x24;
+    if (ch == '\t') return 0x30;
+    if (ch == ' ')  return 0x31;
+    if (ch == '`')  return 0x32;
+    if (ch == '~')  return 0x132;
+    if (ch == 0x7F || ch == '\b') return 0x33;
+    if (ch == 0x1B) return 0x35;
+    for (int i = 0; i < 0x30; ++i) {
+        if (lo[i] && lo[i] == ch) return i;
+        if (hi[i] && hi[i] == ch) return 0x100 | i;
+    }
+    return -1;
+}
+
+static void adb_push_key(int code, bool down) { AdbEv e{AdbEv::KEY, 0, code & 0x7F, down ? 1 : 0, 0, ""}; adb_q.push_back(e); }
+static void adb_push_wait(uint64_t clocks) { AdbEv e{AdbEv::WAIT, clocks, 0, 0, 0, ""}; adb_q.push_back(e); }
+static void adb_push_tap(int code)
+{
+    if (code < 0) return;
+    if (code & 0x100) { adb_push_key(0x38, true); adb_push_wait(KEY_GAP); }
+    adb_push_key(code, true);  adb_push_wait(KEY_GAP);
+    adb_push_key(code, false); adb_push_wait(KEY_GAP);
+    if (code & 0x100) { adb_push_key(0x38, false); adb_push_wait(KEY_GAP); }
+}
+
+static void adb_parse(const std::string &l)
+{
+    size_t p = l.find_first_not_of(" \t");
+    if (p == std::string::npos || l[p] == '#') return;
+    size_t q = l.find_first_of(" \t", p);
+    std::string cmd = l.substr(p, q == std::string::npos ? std::string::npos : q - p);
+    std::string arg = q == std::string::npos ? "" : l.substr(l.find_first_not_of(" \t", q) == std::string::npos ? l.size() : l.find_first_not_of(" \t", q));
+    while (!arg.empty() && (arg.back() == '\r' || arg.back() == '\n')) arg.pop_back();
+    long v1 = strtol(arg.c_str(), nullptr, 0);
+    if (cmd == "wait") adb_push_wait((uint64_t)v1 * BUS_HZ / 1000);
+    else if (cmd == "wait_console") { AdbEv e{AdbEv::WAITCON, 0, 0, 0, 0, arg}; adb_q.push_back(e); }
+    else if (cmd == "down") { adb_push_key((int)v1, true);  adb_push_wait(KEY_GAP); }
+    else if (cmd == "up")   { adb_push_key((int)v1, false); adb_push_wait(KEY_GAP); }
+    else if (cmd == "tap")  adb_push_tap((int)v1 & 0x7F);
+    else if (cmd == "type") {
+        for (size_t i = 0; i < arg.size(); ++i) {
+            int ch = (unsigned char)arg[i];
+            if (ch == '\\' && i + 1 < arg.size()) {
+                char n = arg[++i];
+                ch = n == 'n' ? '\n' : n == 't' ? '\t' : n == 'e' ? 0x1B : n;
+            }
+            adb_push_tap(adb_ascii(ch));
+        }
+    } else if (cmd == "mouse" || cmd == "button") {
+        int dx = 0, dy = 0, b = mouse_btn;
+        if (cmd == "mouse") sscanf(arg.c_str(), "%d %d %d", &dx, &dy, &b);
+        else b = (int)v1;
+        mouse_btn = b;
+        AdbEv e{AdbEv::MOUSE, 0, dx, dy, b, ""};
+        adb_q.push_back(e);
+        adb_push_wait(KEY_GAP);
+    } else
+        fprintf(stderr, "[sim] adb: unknown event '%s'\n", l.c_str());
+}
+
+int sim_top_adb_script(const char *path)
+{
+    if (!strcmp(path, "-")) {
+        adb_src = stdin;
+        fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+        return 0;
+    }
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char buf[1024];
+    while (fgets(buf, sizeof buf, f)) adb_parse(buf);
+    fclose(f);
+    return 0;
+}
+
+int sim_top_adb_pending(void) { return (int)adb_q.size() + (adb_src ? 1 : 0); }
+
+static void adb_tty_restore(void) { if (adb_tty) tcsetattr(0, TCSANOW, &adb_tio_save); adb_tty = false; }
+
+static void adb_tty_open(void)
+{
+    if (!isatty(0) || tcgetattr(0, &adb_tio_save) != 0) {
+        fprintf(stderr, "[sim] adb: MACG3_SIM_ADB_TTY needs a terminal on stdin\n");
+        return;
+    }
+    struct termios t = adb_tio_save;
+    t.c_lflag &= ~(ICANON | ECHO);             /* ISIG kept: ^C still stops the sim */
+    t.c_cc[VMIN] = 0; t.c_cc[VTIME] = 0;
+    tcsetattr(0, TCSANOW, &t);
+    fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+    adb_tty = true;
+    atexit(adb_tty_restore);
+    fprintf(stderr, "[sim] adb: typing goes to the ADB keyboard (^C stops)\n");
+}
+
+static void adb_poll(void)
+{
+    /* new input */
+    if (adb_tty) {
+        unsigned char c;
+        while (read(0, &c, 1) == 1) adb_push_tap(adb_ascii(c == '\n' ? '\r' : c));
+    } else if (adb_src) {
+        int c;
+        while ((c = fgetc(adb_src)) != EOF) {
+            if (c == '\n') { adb_parse(adb_line); adb_line.clear(); }
+            else adb_line += (char)c;
+        }
+        if (feof(adb_src)) { if (!adb_line.empty()) adb_parse(adb_line); adb_line.clear(); adb_src = nullptr; }
+        else clearerr(adb_src);
+    }
+    /* due events */
+    while (!adb_q.empty() && sim_time >= adb_due) {
+        AdbEv &e = adb_q.front();
+        if (e.op == AdbEv::WAIT) { adb_due = sim_time + e.n; adb_q.pop_front(); continue; }
+        if (e.op == AdbEv::WAITCON) {
+            if (!adb_wait_armed) { adb_wait_armed = true; con_mark = con_hist.size(); }
+            size_t f = con_hist.find(e.text, con_mark > e.text.size() ? con_mark - e.text.size() : 0);
+            if (f == std::string::npos || f + e.text.size() <= con_mark) break;
+            adb_wait_armed = false;
+            adb_q.pop_front();
+            continue;
+        }
+        if (e.op == AdbEv::KEY) sim_top_adb_key((uint8_t)(e.a | (e.b ? 0 : 0x80)));
+        else sim_top_adb_mouse(e.a, e.b, e.c);
+        adb_q.pop_front();
+    }
+    if (con_hist.size() > 65536) {                /* keep the tail */
+        size_t cut = con_hist.size() - 4096;
+        con_hist.erase(0, cut);
+        con_mark = con_mark > cut ? con_mark - cut : 0;
+    }
+}
+
 /* Load one byte into the ESCC channel A receive buffer (test hook).
    Returns 0 if the buffer was full. */
 int sim_top_escc_rx(uint8_t c)
@@ -338,6 +678,7 @@ void sim_top_escc_drain(void)
         char c = (char)top->escc_tx_char;
         fputc(c, stderr);
         fflush(stderr);
+        con_hist += c;
         if (tx_prev == '>' && c == ' ') {
             /* console script done and the prompt is back: stop cleanly */
             if (con_armed && con_in && !*con_in && getenv("MACG3_SIM_CONSOLE_EXIT"))
@@ -424,6 +765,7 @@ uint32_t sim_top_poll_irq(uint32_t clocks)
         sim_top_escc_drain();
     }
     console_feed();
+    adb_poll();
     uint32_t n = top->irq_out ? 1u : 0u;
     if (n != irq_state) tr_note(n ? "IRQ on" : "IRQ off", n);
     irq_state = n;

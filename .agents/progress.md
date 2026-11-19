@@ -369,3 +369,16 @@ line dropped, checked). Fast-forwarded `main` (e8e3301); `git diff 08b3e0a e8e33
 `make -C sim tb`: 158 checks, 0 failed. HANDOFF updated (Phase 2 merged, branches gone, app sessions can push;
 56c05d8), pushed `origin/main` from the app. Removed the clean `housekeeping-5d1a` and `p2-5-boot` worktrees and
 deleted both branches (ancestors of `main`). Left: `main` + Rage Pro (`claude/affectionate-williamson-4a8c09`).
+
+2026-11-19 (boot disk, in progress, branch claude/boot-disk-4eee41): Disk path = ATA, not MESH. Why: DingusPPC
+pmg3dt puts its HDD on Ide0:0; ATA is a register task file + PIO/DMA (no SCSI phase machine). DingusPPC run with a
+blank 32 MB APM/HFS+ image on Ide0 (scratchpad): ROM does reset-signature probe, IDENTIFY (EC), INIT DEVICE PARAMS
+(91, 16 heads x 32), PIO READ SECTORS (20) of block 0 in CHS mode, then nothing more (no driver partition). Data reg
+16-bit reads give disk bytes in memory order (R2 = 4552 for "ER"). New `rtl/ata.v` (IDE0 at +0x20000, PIC 13, DBDMA
+ch 11 / DMA int 2, 8 KB sector buffer, sd_*-style block port), wired through heathrow_top/macg3_top (new disk_* ports
+— expect a merge with Phase 3). sim_top: MACG3_SIM_DISK image (copy-on-write overlay unless MACG3_SIM_DISK_WRITE=1,
+MACG3_SIM_DISK_LOG=1, `## DISK` trace notes); ADB live input MACG3_SIM_ADB=<script|-> and MACG3_SIM_ADB_TTY=1
+(not yet bench-checked). No CPU patch changes. Bench 202/202 (44 ATA checks). NOT done: full ROM run with the
+image, ADB script bench check, docs/phase2.md write-up, OF diff re-check; a bootable Mac OS 8/9 image is needed
+from the user (folder sw/disks/ is gitignored) for DBDMA reads (the ROM itself uses PIO; DMA comes from the disk's
+ATA driver).

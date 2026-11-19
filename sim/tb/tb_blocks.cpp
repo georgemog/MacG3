@@ -15,11 +15,16 @@
  * AWACS at the sample rate with descriptor write-back and the PIC DMA
  * interrupt, NOP branch, STORE/LOAD_QUAD, wait, invalid command -> DEAD,
  * input channel without a device), ADB keyboard + mouse (Talk/Listen
- * R0/R2/R3, address and handler changes, SendReset, clamping, autopoll).
+ * R0/R2/R3, address and handler changes, SendReset, clamping, autopoll),
+ * ATA disk on IDE0 (signature, SRST, absent slave, IDENTIFY, PIO READ /
+ * WRITE SECTORS, CHS translation, READ/WRITE MULTIPLE, errors, READ/WRITE
+ * DMA through DBDMA channel 11, INTRQ on PIC 13, DMA interrupt 2), ADB
+ * event script.
  */
 #include "sim_top.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -470,6 +475,192 @@ int main()
         CHECK(rd(D9 + 4, 4) == 0, "ch9 RUN off");
         CHECK(bswap(rd(0xF300002C, 4)) & (1u << 9), "abort raised DMA interrupt 9");
         wr(0xF3000028, bswap(1u << 9), 4);
+    }
+
+    /* ---- ATA disk on IDE0 (+0x20000), DBDMA channel 11, PIC 13 / DMA 2 ---- */
+    {
+        const uint32_t A = 0xF3020000, D11 = 0xF3008B00;
+        auto areg = [&](int r) { return A + (uint32_t)r * 0x10; };
+        auto pat = [](uint32_t lba, uint32_t j) { return (uint8_t)(lba * 7 + j * 3 + (j >> 8)); };
+        const char *df = getenv("TB_DISK_FILE");
+        std::string dpath = df ? df : "tb_disk.img";
+        {
+            FILE *f = fopen(dpath.c_str(), "wb");
+            for (uint32_t l = 0; l < 64; ++l)
+                for (uint32_t j = 0; j < 512; ++j) {
+                    uint8_t b = pat(l, j);
+                    if (l == 0 && j < 2) b = j ? 'R' : 'E';
+                    fputc(b, f);
+                }
+            fclose(f);
+        }
+        CHECK(rd(areg(7), 1) == 0 && rd(areg(0x16), 1) == 0, "ATA: no disk, status reads 0");
+        wr(areg(0x20), 0x26852F00, 4);
+        CHECK(rd(areg(0x20), 4) == 0x26852F00, "ATA timing config reads back");
+        CHECK(sim_top_disk_open(dpath.c_str(), 0) == 0, "disk image opened");
+        clocks(200);
+        CHECK(rd(areg(0x16), 1) == 0x50 && rd(areg(2), 1) == 1 && rd(areg(3), 1) == 1 &&
+              rd(areg(4), 1) == 0 && rd(areg(5), 1) == 0 && rd(areg(1), 1) == 1,
+              "ATA reset signature (status %02x)", rd(areg(0x16), 1));
+        auto wait_nbsy = [&]() { for (int k = 0; k < 20000; ++k) { uint32_t s = rd(areg(0x16), 1); if (!(s & 0x80)) return s; clocks(20); } return 0xFFu; };
+        /* SRST */
+        wr(areg(0x16), 0x0E, 1);
+        CHECK(rd(areg(0x16), 1) == 0x80, "SRST -> BSY");
+        wr(areg(3), 0x55, 1);
+        wr(areg(0x16), 0x0A, 1);
+        CHECK(wait_nbsy() == 0x50 && rd(areg(3), 1) == 1, "SRST released: signature again");
+        /* absent slave */
+        wr(areg(6), 0xB0, 1);
+        CHECK(rd(areg(7), 1) == 0 && rd(areg(0x16), 1) == 0, "slave selected: status 0");
+        wr(areg(7), 0xEC, 1);
+        clocks(100);
+        wr(areg(6), 0xA0, 1);
+        CHECK(rd(areg(0x16), 1) == 0x50, "command to the absent slave ignored");
+
+        /* IDENTIFY, interrupt through PIC source 13 (nIEN clear) */
+        wr(0xF3000024, bswap(1u << 13), 4);
+        wr(areg(0x16), 0x08, 1);
+        wr(areg(7), 0xEC, 1);
+        CHECK(wait_nbsy() == 0x58, "IDENTIFY -> DRQ");
+        CHECK(sim_top_poll_irq(4) == 1, "ATA INTRQ -> PIC 13 -> irq_out");
+        std::vector<uint16_t> id(256);
+        for (int k = 0; k < 256; ++k) { uint32_t w = rd(areg(0), 2); id[k] = (uint16_t)((w >> 8) | (w << 8)); }
+        CHECK(id[0] == 0x0040 && id[3] == 16 && id[6] == 63 && id[60] == 64 && id[61] == 0,
+              "IDENTIFY words 0/3/6/60 %04x %u %u %u", id[0], id[3], id[6], id[60]);
+        CHECK(id[49] == 0x0300 && id[47] == 0x8010 && id[63] == 0x0407, "IDENTIFY LBA+DMA, multiple 16, MW DMA 2");
+        CHECK((id[27] >> 8) == 'M' && (id[27] & 0xFF) == 'a', "IDENTIFY model string %04x", id[27]);
+        CHECK(rd(areg(0x16), 1) == 0x50, "DRQ off after 256 words");
+        CHECK(bswap(rd(0xF300002C, 4)) & (1u << 13), "INTRQ held until status read (PIC level 13)");
+        rd(areg(7), 1);
+        CHECK(!(bswap(rd(0xF300002C, 4)) & (1u << 13)), "status read clears INTRQ");
+        wr(0xF3000028, bswap(1u << 13), 4);
+        CHECK(sim_top_poll_irq(4) == 0, "irq_out off after IntClear");
+
+        auto pio_read = [&](uint32_t lba, std::vector<uint8_t> &out, uint32_t words) {
+            out.clear();
+            for (uint32_t k = 0; k < words; ++k) {
+                if (k % 256 == 0 && wait_nbsy() != 0x58) return false;
+                uint32_t w = rd(areg(0), 2);
+                out.push_back((uint8_t)(w >> 8)); out.push_back((uint8_t)w);
+            }
+            (void)lba;
+            return true;
+        };
+        auto same = [&](const std::vector<uint8_t> &v, uint32_t lba) {
+            for (size_t j = 0; j < v.size(); ++j)
+                if (v[j] != pat(lba + (uint32_t)(j / 512), (uint32_t)(j % 512))) return false;
+            return true;
+        };
+        std::vector<uint8_t> buf;
+        /* READ SECTORS, LBA 5, 2 sectors (one DRQ block each) */
+        wr(areg(2), 2, 1); wr(areg(3), 5, 1); wr(areg(4), 0, 1); wr(areg(5), 0, 1); wr(areg(6), 0xE0, 1);
+        wr(areg(7), 0x20, 1);
+        CHECK(pio_read(5, buf, 512) && same(buf, 5), "READ SECTORS LBA 5 x2");
+        CHECK(wait_nbsy() == 0x50, "READ SECTORS done");
+        /* INITIALIZE DEVICE PARAMETERS 16 heads x 32 (as the ROM), CHS 0/0/1 = LBA 0 */
+        wr(areg(2), 32, 1); wr(areg(6), 0xAF, 1); wr(areg(7), 0x91, 1);
+        CHECK(wait_nbsy() == 0x50, "INITIALIZE DEVICE PARAMETERS");
+        wr(areg(2), 1, 1); wr(areg(3), 1, 1); wr(areg(4), 0, 1); wr(areg(5), 0, 1); wr(areg(6), 0xA0, 1);
+        wr(areg(7), 0x20, 1);
+        CHECK(pio_read(0, buf, 256) && buf[0] == 'E' && buf[1] == 'R' && buf[2] == pat(0, 2), "CHS 0/0/1 = block 0 (ER..)");
+        /* CHS 0/1/2 with 32 sectors per track = LBA 33 */
+        wr(areg(2), 1, 1); wr(areg(3), 2, 1); wr(areg(6), 0xA1, 1); wr(areg(7), 0x20, 1);
+        CHECK(pio_read(33, buf, 256) && same(buf, 33), "CHS 0/1/2 = LBA 33");
+        /* errors */
+        wr(areg(2), 2, 1); wr(areg(3), 63, 1); wr(areg(6), 0xE0, 1); wr(areg(7), 0x20, 1);
+        CHECK(wait_nbsy() == 0x51 && rd(areg(1), 1) == 0x10, "past the end -> IDNF");
+        wr(areg(7), 0xA1, 1);
+        CHECK(wait_nbsy() == 0x51 && rd(areg(1), 1) == 0x04, "IDENTIFY PACKET -> abort");
+        wr(areg(2), 1, 1); wr(areg(3), 1, 1); wr(areg(7), 0xC4, 1);
+        CHECK(wait_nbsy() == 0x51 && rd(areg(1), 1) == 0x04, "READ MULTIPLE without SET MULTIPLE -> abort");
+        wr(areg(2), 3, 1); wr(areg(7), 0xC6, 1);
+        CHECK(wait_nbsy() == 0x51, "SET MULTIPLE 3 -> abort");
+        /* SET MULTIPLE 4, READ MULTIPLE 8 from LBA 10: two blocks of 4 sectors */
+        wr(areg(2), 4, 1); wr(areg(7), 0xC6, 1);
+        CHECK(wait_nbsy() == 0x50, "SET MULTIPLE 4");
+        wr(areg(2), 8, 1); wr(areg(3), 10, 1); wr(areg(7), 0xC4, 1);
+        bool ok = wait_nbsy() == 0x58;
+        buf.clear();
+        bool mid = true;
+        for (int k = 0; ok && k < 1024; ++k) {
+            if (k == 512) mid = rd(areg(0x16), 1) == 0x58;
+            uint32_t w = rd(areg(0), 2); buf.push_back(w >> 8); buf.push_back(w);
+        }
+        CHECK(ok && mid && same(buf, 10), "READ MULTIPLE block 1 (4 sectors, DRQ across sectors)");
+        ok = wait_nbsy() == 0x58;
+        buf.clear();
+        for (int k = 0; ok && k < 1024; ++k) { uint32_t w = rd(areg(0), 2); buf.push_back(w >> 8); buf.push_back(w); }
+        CHECK(ok && same(buf, 14) && wait_nbsy() == 0x50, "READ MULTIPLE block 2");
+        /* WRITE SECTORS LBA 20 (overlay), read back; image file unchanged */
+        wr(areg(2), 1, 1); wr(areg(3), 20, 1); wr(areg(7), 0x30, 1);
+        CHECK(rd(areg(0x16), 1) == 0x58, "WRITE SECTORS: DRQ for the first block");
+        for (int k = 0; k < 256; ++k) wr(areg(0), (uint32_t)(0xA500 + k), 2);
+        CHECK(wait_nbsy() == 0x50 && sim_top_poll_irq(4) == 1, "WRITE SECTORS done with INTRQ");
+        rd(areg(7), 1);
+        wr(areg(2), 1, 1); wr(areg(3), 20, 1); wr(areg(7), 0x20, 1);
+        CHECK(pio_read(20, buf, 256) && buf[0] == 0xA5 && buf[1] == 0x00 && buf[510] == 0xA5 && buf[511] == 0xFF,
+              "written sector reads back");
+        {
+            FILE *f = fopen(dpath.c_str(), "rb");
+            uint8_t b[2] = {0, 0};
+            if (f) { fseek(f, 20 * 512, SEEK_SET); fread(b, 1, 2, f); fclose(f); }
+            CHECK(b[0] == pat(20, 0) && b[1] == pat(20, 1), "image file not written (overlay)");
+        }
+        rd(areg(7), 1);
+
+        /* READ DMA LBA 30 x3 through DBDMA ch 11: INPUT_MORE 0x400 @0x6000, INPUT_LAST 0x200 @0x7001
+           (unaligned), interrupt, STOP */
+        memset(tb_ram + 0x6000, 0, 0x2000);
+        desc(0x1400, 0x2000, 0x400, 0x6000, 0);
+        desc(0x1410, 0x3030, 0x200, 0x7001, 0);
+        desc(0x1420, 0x7000, 0, 0, 0);
+        wr(D11 + 0x0C, bswap(0x1400), 4);
+        wr(D11, 0x008000F0, 4);
+        wr(0xF3000024, bswap((1u << 13) | (1u << 2)), 4);
+        wr(areg(2), 3, 1); wr(areg(3), 30, 1); wr(areg(6), 0xE0, 1); wr(areg(7), 0xC8, 1);
+        CHECK(rd(areg(0x16), 1) & 0x80, "READ DMA: BSY");
+        ok = false;
+        for (int k = 0; k < 2000 && !ok; ++k) { clocks(500); ok = !(rd(areg(0x16), 1) & 0x80); }
+        CHECK(ok && rd(areg(0x16), 1) == 0x50, "READ DMA done");
+        {
+            bool m = true;
+            for (uint32_t j = 0; j < 0x400; ++j) m = m && tb_ram[0x6000 + j] == pat(30 + j / 512, j % 512);
+            for (uint32_t j = 0; j < 0x200; ++j) m = m && tb_ram[0x7001 + j] == pat(32, j);
+            CHECK(m && tb_ram[0x7000] == 0 && tb_ram[0x7201] == 0, "READ DMA data in RAM (unaligned tail buffer)");
+        }
+        CHECK(gle16(0x140E) == 0x8400 && gle16(0x141E) == 0x8400 && gle16(0x141C) == 0,
+              "DMA descriptors written back %04x %04x", gle16(0x140E), gle16(0x141E));
+        CHECK(rd(D11 + 4, 4) == 0x00800000 && rd(D11 + 0x0C, 4) == bswap(0x1420), "ch 11 stopped on STOP");
+        CHECK(bswap(rd(0xF300002C, 4)) & (1u << 2), "PIC DMA level 2 (IDE0 DMA)");
+        CHECK(bswap(rd(0xF300002C, 4)) & (1u << 13), "PIC level 13 (IDE0 INTRQ)");
+        rd(areg(7), 1);
+        wr(0xF3000028, bswap((1u << 13) | (1u << 2)), 4);
+        wr(D11, 0x000000F0, 4);
+
+        /* WRITE DMA LBA 40 x2 from RAM 0x6000, read back with PIO */
+        for (uint32_t j = 0; j < 0x400; ++j) tb_ram[0x6000 + j] = (uint8_t)(0x5A ^ j ^ (j >> 8));
+        desc(0x1500, 0x1030, 0x400, 0x6000, 0);
+        desc(0x1510, 0x7000, 0, 0, 0);
+        wr(D11 + 0x0C, bswap(0x1500), 4);
+        wr(D11, 0x008000F0, 4);
+        wr(areg(2), 2, 1); wr(areg(3), 40, 1); wr(areg(7), 0xCA, 1);
+        ok = false;
+        for (int k = 0; k < 2000 && !ok; ++k) { clocks(500); ok = !(rd(areg(0x16), 1) & 0x80); }
+        CHECK(ok && rd(areg(0x16), 1) == 0x50 && sim_top_poll_irq(4) == 1, "WRITE DMA done with INTRQ");
+        rd(areg(7), 1);
+        wr(0xF3000028, bswap((1u << 13) | (1u << 2)), 4);
+        wr(D11, 0x000000F0, 4);
+        wr(areg(2), 2, 1); wr(areg(3), 40, 1); wr(areg(7), 0x20, 1);
+        ok = pio_read(40, buf, 512);
+        for (uint32_t j = 0; ok && j < 0x400; ++j) ok = buf[j] == (uint8_t)(0x5A ^ j ^ (j >> 8));
+        CHECK(ok, "WRITE DMA data reads back");
+        wr(0xF3000024, 0, 4);
+        uint64_t rq, rs, wq, ws;
+        sim_top_disk_stats(&rq, &rs, &wq, &ws);
+        CHECK(rq == 10 && rs == 18 && wq == 2 && ws == 3, "block requests %llu/%llu reads, %llu/%llu writes",
+              (unsigned long long)rq, (unsigned long long)rs, (unsigned long long)wq, (unsigned long long)ws);
+        sim_top_disk_close();
+        CHECK(rd(areg(0x16), 1) == 0, "disk removed: status 0");
     }
 
     /* ---- Cuda ---- */

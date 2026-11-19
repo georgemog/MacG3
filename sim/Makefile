@@ -39,6 +39,7 @@ RTL_SRCS := \
     $(RTL_DIR)/swim3_stub.v \
     $(RTL_DIR)/cuda_via.v \
     $(RTL_DIR)/mesh.v \
+    $(RTL_DIR)/ata.v \
     $(RTL_DIR)/nvram.v \
     $(RTL_DIR)/ragepro_stub.v
 
@@ -76,7 +77,7 @@ $(VOBJ_DIR)/tb_blocks: tb/tb_blocks.cpp $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libV
 		$(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libverilated.a
 
 tb: $(VOBJ_DIR)/tb_blocks
-	TB_PRAM_FILE=$(VOBJ_DIR)/tb_pram.bin $(VOBJ_DIR)/tb_blocks
+	TB_PRAM_FILE=$(VOBJ_DIR)/tb_pram.bin TB_DISK_FILE=$(VOBJ_DIR)/tb_disk.img $(VOBJ_DIR)/tb_blocks
 
 clean:
 	rm -rf $(VOBJ_DIR) $(SIM_BIN)
