@@ -360,3 +360,12 @@ native 11/11, armhf + jitc_armv7 link, 151 warnings). `claude/p2-5-boot` ff-able
 Proposed order: (1) commit PLAN.md/log, land p2-5-boot, fix HANDOFF §8 push note; (2) boot-disk model + live
 ADB input; then independent sessions for (3) Phase 3 bring-up, (4) JIT J1-S2/J1-U + OE=1 ops, then J2,
 (5) Rage Pro integration; (6) 1b leftovers.
+
+## 2026-11-19 — Phase 2 landed on main
+
+Committed the PLAN.md translation-offload section + coordinator log (a86b2e9). Rebased `claude/p2-5-boot` (7 commits)
+onto it; only `.agents/progress.md` conflicted, resolved by keeping every entry from both sides in date order (no
+line dropped, checked). Fast-forwarded `main` (e8e3301); `git diff 08b3e0a e8e3301` = only PLAN.md + progress.md.
+`make -C sim tb`: 158 checks, 0 failed. HANDOFF updated (Phase 2 merged, branches gone, app sessions can push;
+56c05d8), pushed `origin/main` from the app. Removed the clean `housekeeping-5d1a` and `p2-5-boot` worktrees and
+deleted both branches (ancestors of `main`). Left: `main` + Rage Pro (`claude/affectionate-williamson-4a8c09`).
