@@ -33,6 +33,8 @@
 #define G3_CTRL_SIZE		0x1000
 #define G3_BOOTSTATE_BASE	0x27801000	/* guest start state (cpu_state_image.h) */
 #define G3_BOOTSTATE_SIZE	0x1000
+#define G3_NVRAM_BASE		0x27802000	/* Heathrow NVRAM image (8 KB), Phase 3 */
+#define G3_NVRAM_SIZE		0x2000
 #define G3_MBOX_BASE		0x27F00000	/* mailbox, uncached, LE */
 #define G3_MBOX_SIZE		0x10000
 #define G3_RAM_BASE		0x28000000	/* guest RAM (same as g3mem) */

@@ -7,12 +7,18 @@
  * Backends (mailbox G3MB_CFG_BUS_BACKEND):
  *   null     reads return all-ones, writes are dropped (boot ROM watching)
  *   testmem  RAM only: any MMIO is a fatal error (test ELFs never do I/O)
+ *   mister   Phase 3: the MacG3 MiSTer core. Guest MMIO PA >= 0xC4000000
+ *            goes over the H2F bridge at PA - 0x04000000 (strongly
+ *            ordered, sized); the seam registers on the LW-H2F bridge set
+ *            up the DBDMA/ACP windows; the IRQ comes from the word the
+ *            core mirrors into G3_CTRL_BASE over the ACP (docs/phase3.md).
  * The bus trace has the same format as the Linux build's bus_trace.
  */
 #include "fw.h"
 #include "system/types.h"
 #include "io/bus/bus.h"
 #include "cpu/cpu.h"
+#include "seam.h"
 
 static volatile uint32 gIrqNever = 0;
 static int gTraceLeft = 0;
@@ -43,6 +49,129 @@ static int bm_write_burst(uint32 pa, const byte *src, uint32 len)
 
 static uint32 bm_poll_irq() { return 0; }
 
+/* ---- mister backend ------------------------------------------------- */
+/*
+ * Value contract of the bridge: the value of a 1/2/4-byte access is the
+ * little-endian integer in the byte lanes of that access. A BE8 build
+ * swaps half-words and words (as the LE mailbox).
+ */
+static inline uint16 le16(uint16 v)
+{
+#ifdef __ARMEB__
+	return __builtin_bswap16(v);
+#else
+	return v;
+#endif
+}
+static inline uintptr_t h2f(uint32 pa) { return (uintptr_t)(pa - G3H2F_SHIFT); }
+static inline uint32 seam_rd(uint32 off) { return le32_read(G3SEAM_BASE + off); }
+static inline void seam_wr(uint32 off, uint32 v) { le32_write(G3SEAM_BASE + off, v); }
+
+static uint32 mister_rd(uint32 pa, int size)
+{
+	uintptr_t a = h2f(pa);
+	switch (size) {
+	case 1: return *(volatile uint8 *)a;
+	case 2:
+		if (pa & 1) return (mister_rd(pa, 1) << 8) | mister_rd(pa + 1, 1);
+		return le16(*(volatile uint16 *)a);
+	default:
+		if (pa & 3) return (mister_rd(pa, 2) << 16) | mister_rd(pa + 2, 2);
+		return le32_swap(*(volatile uint32 *)a);
+	}
+}
+
+static void mister_wr(uint32 pa, uint32 v, int size)
+{
+	uintptr_t a = h2f(pa);
+	switch (size) {
+	case 1: *(volatile uint8 *)a = (uint8)v; break;
+	case 2:
+		if (pa & 1) { mister_wr(pa, v >> 8, 1); mister_wr(pa + 1, v & 0xff, 1); break; }
+		*(volatile uint16 *)a = le16((uint16)v);
+		break;
+	default:
+		if (pa & 3) { mister_wr(pa, v >> 16, 2); mister_wr(pa + 2, v & 0xffff, 2); break; }
+		*(volatile uint32 *)a = le32_swap(v);
+		break;
+	}
+}
+
+static int bm_mister_read(uint32 pa, uint64 &data, int size)
+{
+	if (pa < G3H2F_GUEST_MIN) {
+		/* PCI memory (Rage Pro aperture, Phase 5): nothing there yet */
+		data = size == 8 ? ~0ULL : ((1ULL << (size * 8)) - 1);
+		return BUS_OK;
+	}
+	if (size == 8)
+		data = ((uint64)mister_rd(pa, 4) << 32) | mister_rd(pa + 4, 4);
+	else
+		data = mister_rd(pa, size);
+	return BUS_OK;
+}
+
+static int bm_mister_write(uint32 pa, uint64 data, int size)
+{
+	if (pa < G3H2F_GUEST_MIN) return BUS_OK;
+	if (size == 8) {
+		mister_wr(pa, (uint32)(data >> 32), 4);
+		mister_wr(pa + 4, (uint32)data, 4);
+	} else
+		mister_wr(pa, (uint32)data, size);
+	return BUS_OK;
+}
+
+static int bm_mister_write_burst(uint32 pa, const byte *src, uint32 len)
+{
+	/* PPC byte order: big-endian words */
+	for (uint32 i = 0; i + 4 <= len; i += 4)
+		bm_mister_write(pa + i, ((uint32)src[i] << 24) | ((uint32)src[i + 1] << 16) |
+				((uint32)src[i + 2] << 8) | src[i + 3], 4);
+	return BUS_OK;
+}
+
+static volatile uint32 *gIrqMister = &gIrqNever;
+static uint32 bm_mister_poll_irq() { return *gIrqMister; }
+
+static void mister_init(uint32 rom_base, uint32 rom_size)
+{
+	uint32 id = seam_rd(G3SEAM_ID);
+	if (id != G3SEAM_ID_VALUE) fw_panic("mister: seam ID %08x (want %08x)", id, G3SEAM_ID_VALUE);
+	fw_printf("[MacG3] seam v%08x, MacG3 core\n", seam_rd(G3SEAM_VERSION));
+
+	/* fresh chipset, DMA and IRQ mirror off while the windows change */
+	seam_wr(G3SEAM_CTRL, G3SEAM_CTRL_RESET);
+	gt_delay_us(10);
+	seam_wr(G3SEAM_CTRL, 0);
+	seam_wr(G3SEAM_RAM_BASE, G3_RAM_BASE);
+	seam_wr(G3SEAM_RAM_SIZE, mb_read(G3MB_CFG_RAM_SIZE));
+	seam_wr(G3SEAM_ROM_BASE, rom_base);
+	seam_wr(G3SEAM_ROM_SIZE, rom_size);
+	seam_wr(G3SEAM_IRQ_ADDR, G3_CTRL_BASE);
+	for (uint32 off = G3SEAM_MMIO_CNT; off <= G3SEAM_IRQ_WR; off += 4) seam_wr(off, 0);
+
+	volatile uint32 *word = (volatile uint32 *)G3_CTRL_BASE;
+	*word = 0;
+	dsb();
+	if (mb_read(G3MB_CFG_IRQ_MODE) == 1) {
+		gIrqMister = (volatile uint32 *)(G3SEAM_BASE + G3SEAM_STATUS);	/* bit 0, any byte order: != 0 */
+		seam_wr(G3SEAM_CTRL, G3SEAM_CTRL_DMA);
+		fw_printf("[MacG3] IRQ: polled seam STATUS\n");
+	} else {
+		gIrqMister = word;
+		seam_wr(G3SEAM_CTRL, G3SEAM_CTRL_DMA | G3SEAM_CTRL_IRQ);
+		fw_printf("[MacG3] IRQ: ACP-mirrored word at %08x\n", G3_CTRL_BASE);
+	}
+
+	uint32 nv = mb_read(G3MB_CFG_NVRAM);
+	if (nv) {
+		const byte *p = (const byte *)(uintptr_t)nv;
+		for (uint32 i = 0; i < G3_NVRAM_SIZE; i++) mister_wr(0xF3060000 + i * 16, p[i], 1);
+		fw_printf("[MacG3] NVRAM: 8 KB image from %08x\n", nv);
+	}
+}
+
 static BusBackend gBusBm = {
 	"baremetal", NULL, NULL, NULL, bm_alloc_ram, bm_read, bm_write, bm_write_burst, bm_poll_irq,
 	NULL, 0, 0, NULL, 0, 0, 0, &gIrqNever,
@@ -58,6 +187,13 @@ void bus_bm_init(uint32 backend, uint32 trace, uint32 rom_base, uint32 rom_size)
 {
 	gTestmem = backend == G3BUS_TESTMEM;
 	gBusBm.name = gTestmem ? "testmem" : "null";
+	if (backend == G3BUS_MISTER) {
+		gBusBm.name = "mister";
+		gBusBm.read = bm_mister_read;
+		gBusBm.write = bm_mister_write;
+		gBusBm.write_burst = bm_mister_write_burst;
+		gBusBm.poll_irq = bm_mister_poll_irq;
+	}
 	gTraceLeft = (int)trace;
 	if (rom_size) {
 		gBusRom = (byte *)(uintptr_t)rom_base;
@@ -70,6 +206,11 @@ void bus_bm_init(uint32 backend, uint32 trace, uint32 rom_base, uint32 rom_size)
 		fw_printf("[MacG3] ROM: %u KB at PA %08x\n", rom_size >> 10, gBusRomPA);
 	}
 	fw_printf("[MacG3] bus backend: %s\n", gBusBm.name);
+	if (backend == G3BUS_MISTER) {
+		mister_init(rom_base, rom_size);
+		gBusIrqWord = gIrqMister;
+		gBusBm.irq_word = gIrqMister;
+	}
 }
 
 static inline void trace(char rw, uint32 pa, uint64 data, int size, int r)

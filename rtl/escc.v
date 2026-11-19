@@ -135,10 +135,10 @@ wire [2:0] vcode = rxip_a ? 3'b110 : txip_a ? 3'b100 :
 wire [7:0] rr2_b = wr9[4] ? {wr2[7], vcode[0], vcode[1], vcode[2], wr2[3:0]}
                           : {wr2[7:4], vcode, wr2[0]};
 
-function [7:0] rr(input [3:0] n, input a, input full,
+function [7:0] rr(input [3:0] n, input a, input full, input txe,
                   input [7:0] w12, input [7:0] w13, input [7:0] w15);
     case (n)
-        4'd0, 4'd4:   rr = {7'b0100010, full};
+        4'd0, 4'd4:   rr = {5'b01000, txe, 1'b0, full};
         4'd1, 4'd5:   rr = 8'h07;
         4'd2, 4'd6:   rr = a ? wr2 : rr2_b;
         4'd3, 4'd7:   rr = a ? rr3 : 8'h00;
@@ -241,8 +241,8 @@ always @(posedge clk or negedge rst_n) begin
                             rx_full <= 1'b0;
                         end
                     end else
-                        rdata <= {24'h0, chn_a ? rr(rd_ptr, 1'b1, rx_full, wr_a[12], wr_a[13], wr_a[15])
-                                               : rr(rd_ptr, 1'b0, 1'b0,    wr_b[12], wr_b[13], wr_b[15])};
+                        rdata <= {24'h0, chn_a ? rr(rd_ptr, 1'b1, rx_full, tx_ready, wr_a[12], wr_a[13], wr_a[15])
+                                               : rr(rd_ptr, 1'b0, 1'b0,    1'b1,     wr_b[12], wr_b[13], wr_b[15])};
                     ptr <= 4'h0;
                 end else if (ptr == 4'h0) begin
                     /* WR0 */

@@ -61,20 +61,21 @@ initial begin
         mem[i] = 8'hFF;
 end
 
-always @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-        rdata <= 32'h0;
-        ack   <= 1'b0;
-    end else begin
-        ack <= 1'b0;
-        if (we || re) begin
-            ack <= 1'b1;
-            if (re)
-                rdata <= {24'h0, mem[nv_idx]};
-            if (we)
-                mem[nv_idx] <= wdata[7:0];
-        end
-    end
+/* memory port without reset, so synthesis maps it to block RAM */
+reg [7:0] q;
+always @(posedge clk) begin
+    if (we) mem[nv_idx] <= wdata[7:0];
+    q <= mem[nv_idx];
 end
+
+/* rdata/ack one clock after the access, as before (q holds the old byte
+   on a write, which nobody reads) */
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n)
+        ack <= 1'b0;
+    else
+        ack <= we || re;
+end
+always @(*) rdata = {24'h0, q};
 
 endmodule

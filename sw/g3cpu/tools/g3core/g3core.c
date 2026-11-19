@@ -11,6 +11,10 @@
  *                                    entry state; see tools/mk_guest_image.py)
  *       --rom FILE                   boot ROM, loaded at G3_ROM_BASE
  *       --timebase icount|host  --pvr N  --bus-trace N  --ram-size N
+ *       --bus null|mister            bus backend for the rom flavour
+ *                                    (mister needs the MacG3 core loaded)
+ *       --nvram FILE                 8 KB Heathrow NVRAM image (mister)
+ *       --irq-poll                   mister: poll seam STATUS, no ACP word
  *       --wait                       wait for EXITED/FAULT, print the log,
  *                                    stop; exit status = guest exit code
  *       --timeout SEC                for --wait (default 600)
@@ -20,6 +24,9 @@
  *   g3core log [-f]                  print (and follow) the log ring
  *   g3core doorbell N                ring doorbell N (G3DB_*)
  *   g3core stress N FW.bin           N x (run, wait RUNNING, stop) (T1.4)
+ *   g3core seam                      Phase 3: dump the MacG3 core's seam regs
+ *   g3core console                   Phase 3: ESCC ch A console via the seam
+ *                                    (stdin -> RX, TX tap -> stdout; ^] quits)
  *
  * Build: arm-linux-gnueabihf-gcc -O2 -static -o g3core g3core.c
  *        -I../../platform/baremetal -I../../../kernel/g3mem
@@ -37,9 +44,12 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <termios.h>
+#include <poll.h>
 
 #include "memmap.h"
 #include "mailbox.h"
+#include "seam.h"
 #include "g3core_uapi.h"
 
 static int fd = -1;
@@ -179,6 +189,70 @@ static void cmd_status(void)
 	printf("\n");
 }
 
+/* ---- Phase 3: MacG3 core seam (LW-H2F) ---- */
+static int macg3_core_loaded(void)
+{
+	char name[64] = "";
+	FILE *f = fopen("/tmp/CORENAME", "r");
+	if (!f) return 0;
+	if (!fgets(name, sizeof name, f)) name[0] = 0;
+	fclose(f);
+	name[strcspn(name, "\r\n")] = 0;
+	return !strcmp(name, "MacG3");
+}
+
+static volatile uint32_t *seam;
+
+static void seam_open(void)
+{
+	if (!macg3_core_loaded()) die("the MacG3 core is not loaded (/tmp/CORENAME)");
+	int m = open("/dev/mem", O_RDWR | O_SYNC);
+	if (m < 0) die("/dev/mem: %s", strerror(errno));
+	void *p = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, m, G3SEAM_BASE);
+	if (p == MAP_FAILED) die("mmap seam: %s", strerror(errno));
+	seam = p;
+	if (seam[G3SEAM_ID / 4] != G3SEAM_ID_VALUE) die("seam ID %08x, want %08x", seam[0], G3SEAM_ID_VALUE);
+}
+
+static void cmd_seam(void)
+{
+	static const char *n[] = { "ID", "VERSION", "CTRL", "STATUS", "RAM_BASE", "RAM_SIZE", "ROM_BASE",
+				   "ROM_SIZE", "IRQ_ADDR", "MMIO_CNT", "MMIO_TMO", "DMA_CNT", "DMA_ERR",
+				   "AUDIO_CNT", "IRQ_WR", "LAST_PA" };
+	seam_open();
+	for (int i = 0; i < 16; i++) printf("%-10s %08x\n", n[i], seam[i]);
+	printf("%-10s %08x\n%-10s %08x\n", "CYCLES", seam[G3SEAM_CYCLES / 4], "SCRATCH", seam[G3SEAM_SCRATCH / 4]);
+}
+
+static void cmd_console(void)
+{
+	seam_open();
+	struct termios t0, t;
+	int tty = isatty(0);
+	if (tty) {
+		tcgetattr(0, &t0);
+		t = t0;
+		cfmakeraw(&t);
+		tcsetattr(0, TCSANOW, &t);
+		fprintf(stderr, "[g3core console: ^] quits]\r\n");
+	}
+	for (;;) {
+		uint32_t v;
+		int any = 0;
+		while ((v = seam[G3SEAM_CON_TX / 4]) & 0x100) { putchar(v & 0xff); any = 1; }
+		if (any) fflush(stdout);
+		struct pollfd p = { .fd = 0, .events = POLLIN };
+		if (poll(&p, 1, any ? 0 : 10) > 0) {
+			char c;
+			if (read(0, &c, 1) != 1 || c == 0x1d) break;
+			if (c == '\n') c = '\r';
+			while (!(seam[G3SEAM_CON_RX / 4] & 1)) usleep(100);
+			seam[G3SEAM_CON_RX / 4] = (uint8_t)c;
+		}
+	}
+	if (tty) tcsetattr(0, TCSANOW, &t0);
+}
+
 struct cfgword { uint32_t off, val; };
 
 struct runopts {
@@ -191,6 +265,8 @@ struct runopts {
 	const char *image, *rom;
 	int timebase, wait, quiet;
 	uint32_t pvr, bus_trace, ram_size, hid1;
+	int bus_mister, irq_poll;
+	const char *nvram;
 	double timeout;
 	FILE *logf;		/* log ring output (default stdout) */
 };
@@ -250,6 +326,8 @@ static int run(struct runopts *o)
 	struct g3core_info info;
 	if (ioctl(fd, G3CORE_IOC_INFO, &info)) die("info: %s", strerror(errno));
 	if (info.cpu1_online) die("cpu1 is online: echo 0 > /sys/devices/system/cpu/cpu1/online");
+	if (o->bus_mister && !macg3_core_loaded())
+		die("--bus mister needs the MacG3 core (/tmp/CORENAME); a bridge access with no slave hangs core #1");
 	stop(1);		/* hold core #1 (no-op doorbell if not started) */
 
 	/* mailbox: header + config */
@@ -263,7 +341,9 @@ static int run(struct runopts *o)
 	W(G3MB_CFG_PVR, o->pvr);
 	W(G3MB_CFG_HID1, o->hid1);
 	W(G3MB_CFG_BUS_TRACE, o->bus_trace);
-	W(G3MB_CFG_BUS_BACKEND, o->flavour == G3FL_TESTELF ? G3BUS_TESTMEM : G3BUS_NULL);
+	W(G3MB_CFG_BUS_BACKEND, o->flavour == G3FL_TESTELF ? G3BUS_TESTMEM :
+				o->bus_mister ? G3BUS_MISTER : G3BUS_NULL);
+	W(G3MB_CFG_IRQ_MODE, o->irq_poll);
 
 	load_file(o->fw, G3_FW_BASE);
 	for (int i = 0; i < o->nloads; i++) load_file(o->loads[i].path, o->loads[i].pa);
@@ -286,6 +366,14 @@ static int run(struct runopts *o)
 		free(buf);
 	}
 	if (o->image) load_guest_image(o, ram_size);
+	if (o->nvram) {
+		size_t len;
+		void *buf = read_file(o->nvram, &len);
+		if (len != G3_NVRAM_SIZE) die("%s: NVRAM image must be %u bytes", o->nvram, G3_NVRAM_SIZE);
+		load(buf, len, G3_NVRAM_BASE);
+		W(G3MB_CFG_NVRAM, G3_NVRAM_BASE);
+		free(buf);
+	}
 	for (int i = 0; i < o->ncfg; i++) W(o->cfg[i].off, o->cfg[i].val);
 	W(G3MB_MAGIC_OFF, G3MB_MAGIC);
 	log_tail = 0;
@@ -489,6 +577,13 @@ static int parse_run(int argc, char **argv, struct runopts *o)
 		else if (!strcmp(a, "--bus-trace") && v) { i++; o->bus_trace = num(v); }
 		else if (!strcmp(a, "--ram-size") && v) { i++; o->ram_size = num(v); }
 		else if (!strcmp(a, "--timeout") && v) { i++; o->timeout = atof(v); }
+		else if (!strcmp(a, "--bus") && v) {
+			i++;
+			if (!strcmp(v, "mister")) o->bus_mister = 1;
+			else if (strcmp(v, "null")) die("bus %s", v);
+		}
+		else if (!strcmp(a, "--nvram") && v) { i++; o->nvram = v; }
+		else if (!strcmp(a, "--irq-poll")) o->irq_poll = 1;
 		else if (!strcmp(a, "--wait")) o->wait = 1;
 		else if (!strcmp(a, "--quiet")) o->quiet = 1;
 		else if (a[0] == '-') die("unknown option %s", a);
@@ -502,11 +597,13 @@ static int parse_run(int argc, char **argv, struct runopts *o)
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
-		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW\n");
+		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW|seam|console\n");
 		return 2;
 	}
-	open_dev();
 	const char *c = argv[1];
+	if (!strcmp(c, "seam")) { cmd_seam(); return 0; }
+	if (!strcmp(c, "console")) { cmd_console(); return 0; }
+	open_dev();
 	if (!strcmp(c, "info")) cmd_info();
 	else if (!strcmp(c, "status")) cmd_status();
 	else if (!strcmp(c, "stop")) stop(0);

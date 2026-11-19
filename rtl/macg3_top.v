@@ -35,6 +35,7 @@
  *   irq_out             combined IRQ from all blocks
  *   escc_tx_char[7:0]   ESCC channel A TX byte (console)
  *   escc_tx_valid       one-cycle strobe when escc_tx_char is valid
+ *   escc_tx_ready       sink can take a byte (ch A RR0 Tx empty)
  */
 `include "macg3_bus.vh"
 
@@ -54,6 +55,7 @@ module macg3_top (
     output wire        irq_out,
     output wire [7:0]  escc_tx_char,
     output wire        escc_tx_valid,
+    input  wire        escc_tx_ready,    /* console sink not full (ch A RR0 Tx empty); 1 in the sim */
     input  wire [7:0]  escc_rx_char,     /* console input, ch A */
     input  wire        escc_rx_valid,
     output wire        escc_rx_ready,
@@ -178,6 +180,7 @@ heathrow_top u_heathrow (
     .irq_out      (heathrow_irq),
     .escc_tx_char (escc_tx_char),
     .escc_tx_valid(escc_tx_valid),
+    .escc_tx_ready(escc_tx_ready),
     .escc_rx_char (escc_rx_char),
     .escc_rx_valid(escc_rx_valid),
     .escc_rx_ready(escc_rx_ready),

@@ -48,6 +48,7 @@ module heathrow_top (
     /* ESCC channel A TX (console output in sim) */
     output wire [7:0]  escc_tx_char,
     output wire        escc_tx_valid,
+    input  wire        escc_tx_ready,    /* console sink can take a byte (RR0 Tx empty, ch A) */
     input  wire [7:0]  escc_rx_char,
     input  wire        escc_rx_valid,
     output wire        escc_rx_ready,
@@ -192,7 +193,7 @@ escc u_escc (
     .ack      (escc_ack),
     .tx_char  (escc_tx_char_w),
     .tx_valid (escc_tx_valid_w),
-    .tx_ready (1'b1),
+    .tx_ready (escc_tx_ready),
     .rx_char  (escc_rx_char),
     .rx_valid (escc_rx_valid),
     .rx_ready (escc_rx_ready),

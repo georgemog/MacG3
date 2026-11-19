@@ -369,3 +369,10 @@ line dropped, checked). Fast-forwarded `main` (e8e3301); `git diff 08b3e0a e8e33
 `make -C sim tb`: 158 checks, 0 failed. HANDOFF updated (Phase 2 merged, branches gone, app sessions can push;
 56c05d8), pushed `origin/main` from the app. Removed the clean `housekeeping-5d1a` and `p2-5-boot` worktrees and
 deleted both branches (ancestors of `main`). Left: `main` + Rage Pro (`claude/affectionate-williamson-4a8c09`).
+
+## 2026-11-19 — Phase 3 start (claude/phase3-bringup-5bd60c)
+- Plan in `docs/phase3.md` (M3-1..M3-6). Design: H2F 32-bit for guest MMIO at PA-0x04000000 (PA >= 0xC4000000), LW-H2F seam regs at 0xFF200000, F2H->ACP for DBDMA + IRQ-word mirror to G3_CTRL_BASE, ESCC ch A -> 115200 UART -> /dev/ttyS1 + seam console FIFO; one 66.67 MHz clock.
+- `fpga/`: Template_MiSTer e901a9f sys/ (sysmem.sv: bridge atoms left out under MACG3_HPS_BRIDGES; the core instantiates them), MacG3.qpf/qsf/sdc/sv, rtl/macg3_{fpga,h2f,seam,acp,uart}.v, pll 66.67/25 MHz.
+- RTL: new `escc_tx_ready` port (RR0 Tx empty back-pressure), nvram.v RAM without reset (M10K). Sim bench still 158/158.
+- Firmware: `mister` backend in bus_bm.cc, H2F/LW mapped SO in mmu.c, seam.h, CFG_NVRAM/CFG_IRQ_MODE. g3core: --bus mister, --nvram, --irq-poll, `seam`, `console`. Not yet compiled (firmware/CLI) — box was busy with Quartus.
+- First Quartus compile failed in synthesis (nvram loop limit) -> fixed; second compile started on the box (~/Development/MacG3-p3/fpga, build_*.log), result not read yet. Board untouched.

@@ -218,6 +218,7 @@ static void bus_idle(void)
     top->cpu_size = 2; /* word */
     top->bd_we    = 0;
     top->escc_rx_valid = 0;
+    top->escc_tx_ready = 1;   /* console sink never full in the sim */
     top->adb_kbd_stb   = 0;
     top->adb_mouse_stb = 0;
 }
@@ -316,6 +317,7 @@ static void console_feed(void)
     top->escc_rx_valid = 1;
     tick();
     top->escc_rx_valid = 0;
+    top->escc_tx_ready = 1;   /* console sink never full in the sim */
     con_gap = CONSOLE_GAP;
 }
 
@@ -328,6 +330,7 @@ int sim_top_escc_rx(uint8_t c)
     top->escc_rx_valid = 1;
     tick();
     top->escc_rx_valid = 0;
+    top->escc_tx_ready = 1;   /* console sink never full in the sim */
     return 1;
 }
 

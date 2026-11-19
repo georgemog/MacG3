@@ -1,0 +1,254 @@
+/*
+ * macg3_fpga.v -- MacG3 chipset on the DE10-Nano: macg3_top behind the
+ * HPS bridges (docs/phase3.md section 2). One clock domain (clk).
+ *
+ *   H2F  (0xC0000000, 32-bit)  -> macg3_h2f  -> macg3_top CPU bus
+ *   LW   (0xFF200000)          -> macg3_seam (control, counters, console)
+ *   F2H  (ACP window)          <- macg3_acp  <- DBDMA master + IRQ mirror
+ *   ESCC ch A                  <-> macg3_uart (UART_TXD/RXD -> /dev/ttyS1)
+ *
+ * The bridge atoms are instantiated here; sys/sysmem.sv leaves them out
+ * when MACG3_HPS_BRIDGES is defined (MacG3.qsf).
+ */
+module macg3_fpga (
+    input  wire        clk,
+    input  wire        reset,         /* MiSTer reset (active high) */
+
+    output wire [15:0] audio_l,
+    output wire [15:0] audio_r,
+    output wire        audio_stb,
+
+    output wire        uart_txd,
+    input  wire        uart_rxd,
+
+    output wire        led_irq,
+    output wire        led_act
+);
+
+/* ------------------------------------------------------------------ */
+/* HPS bridge atoms                                                     */
+/* ------------------------------------------------------------------ */
+/* H2F (full, 32-bit) */
+wire [11:0]  h_awid, h_arid, h_wid;
+wire [29:0]  h_awaddr, h_araddr;
+wire [3:0]   h_awlen, h_arlen, h_awcache, h_arcache;
+wire [2:0]   h_awsize, h_arsize, h_awprot, h_arprot;
+wire [1:0]   h_awburst, h_arburst, h_awlock, h_arlock;
+wire         h_awvalid, h_arvalid, h_wlast, h_wvalid, h_bready, h_rready;
+wire [127:0] h_wdata;
+wire [15:0]  h_wstrb;
+wire         h_awready, h_wready, h_bvalid, h_arready, h_rlast, h_rvalid;
+wire [11:0]  h_bid, h_rid;
+wire [1:0]   h_bresp, h_rresp;
+wire [31:0]  h_rdata;
+
+cyclonev_hps_interface_hps2fpga hps2fpga (
+    .port_size_config (2'b00),          /* 32-bit */
+    .clk     (clk),
+    .awid    (h_awid),    .awaddr  (h_awaddr),  .awlen   (h_awlen),   .awsize  (h_awsize),
+    .awburst (h_awburst), .awlock  (h_awlock),  .awcache (h_awcache), .awprot  (h_awprot),
+    .awvalid (h_awvalid), .awready (h_awready),
+    .wid     (h_wid),     .wdata   (h_wdata),   .wstrb   (h_wstrb),   .wlast   (h_wlast),
+    .wvalid  (h_wvalid),  .wready  (h_wready),
+    .bid     (h_bid),     .bresp   (h_bresp),   .bvalid  (h_bvalid),  .bready  (h_bready),
+    .arid    (h_arid),    .araddr  (h_araddr),  .arlen   (h_arlen),   .arsize  (h_arsize),
+    .arburst (h_arburst), .arlock  (h_arlock),  .arcache (h_arcache), .arprot  (h_arprot),
+    .arvalid (h_arvalid), .arready (h_arready),
+    .rid     (h_rid),     .rdata   ({96'h0, h_rdata}), .rresp (h_rresp), .rlast (h_rlast),
+    .rvalid  (h_rvalid),  .rready  (h_rready)
+);
+
+/* LW H2F */
+wire [11:0]  l_awid, l_arid, l_wid;
+wire [20:0]  l_awaddr, l_araddr;
+wire [3:0]   l_awlen, l_arlen, l_awcache, l_arcache;
+wire [2:0]   l_awsize, l_arsize, l_awprot, l_arprot;
+wire [1:0]   l_awburst, l_arburst, l_awlock, l_arlock;
+wire         l_awvalid, l_arvalid, l_wlast, l_wvalid, l_bready, l_rready;
+wire [31:0]  l_wdata;
+wire [3:0]   l_wstrb;
+wire         l_awready, l_wready, l_bvalid, l_arready, l_rlast, l_rvalid;
+wire [11:0]  l_bid, l_rid;
+wire [1:0]   l_bresp, l_rresp;
+wire [31:0]  l_rdata;
+
+cyclonev_hps_interface_hps2fpga_light_weight hps2fpga_light_weight (
+    .clk     (clk),
+    .awid    (l_awid),    .awaddr  (l_awaddr),  .awlen   (l_awlen),   .awsize  (l_awsize),
+    .awburst (l_awburst), .awlock  (l_awlock),  .awcache (l_awcache), .awprot  (l_awprot),
+    .awvalid (l_awvalid), .awready (l_awready),
+    .wid     (l_wid),     .wdata   (l_wdata),   .wstrb   (l_wstrb),   .wlast   (l_wlast),
+    .wvalid  (l_wvalid),  .wready  (l_wready),
+    .bid     (l_bid),     .bresp   (l_bresp),   .bvalid  (l_bvalid),  .bready  (l_bready),
+    .arid    (l_arid),    .araddr  (l_araddr),  .arlen   (l_arlen),   .arsize  (l_arsize),
+    .arburst (l_arburst), .arlock  (l_arlock),  .arcache (l_arcache), .arprot  (l_arprot),
+    .arvalid (l_arvalid), .arready (l_arready),
+    .rid     (l_rid),     .rdata   (l_rdata),   .rresp   (l_rresp),   .rlast   (l_rlast),
+    .rvalid  (l_rvalid),  .rready  (l_rready)
+);
+
+/* F2H (32-bit) into the ACP window */
+wire [7:0]   f_awid, f_arid, f_wid, f_bid, f_rid;
+wire [31:0]  f_awaddr, f_araddr, f_wdata;
+wire [3:0]   f_awlen, f_arlen, f_awcache, f_arcache, f_wstrb;
+wire [2:0]   f_awsize, f_arsize, f_awprot, f_arprot;
+wire [1:0]   f_awburst, f_arburst, f_awlock, f_arlock, f_bresp, f_rresp;
+wire [4:0]   f_awuser, f_aruser;
+wire         f_awvalid, f_awready, f_wlast, f_wvalid, f_wready, f_bvalid, f_bready;
+wire         f_arvalid, f_arready, f_rlast, f_rvalid, f_rready;
+wire [127:0] f_rdata;
+
+cyclonev_hps_interface_fpga2hps fpga2hps (
+    .port_size_config (2'b00),          /* 32-bit */
+    .clk     (clk),
+    .awid    (f_awid),    .awaddr  (f_awaddr),  .awlen   (f_awlen),   .awsize  (f_awsize),
+    .awburst (f_awburst), .awlock  (f_awlock),  .awcache (f_awcache), .awprot  (f_awprot),
+    .awvalid (f_awvalid), .awready (f_awready), .awuser  (f_awuser),
+    .wid     (f_wid),     .wdata   ({96'h0, f_wdata}), .wstrb ({12'h0, f_wstrb}), .wlast (f_wlast),
+    .wvalid  (f_wvalid),  .wready  (f_wready),
+    .bid     (f_bid),     .bresp   (f_bresp),   .bvalid  (f_bvalid),  .bready  (f_bready),
+    .arid    (f_arid),    .araddr  (f_araddr),  .arlen   (f_arlen),   .arsize  (f_arsize),
+    .arburst (f_arburst), .arlock  (f_arlock),  .arcache (f_arcache), .arprot  (f_arprot),
+    .arvalid (f_arvalid), .arready (f_arready), .aruser  (f_aruser),
+    .rid     (f_rid),     .rdata   (f_rdata),   .rresp   (f_rresp),   .rlast   (f_rlast),
+    .rvalid  (f_rvalid),  .rready  (f_rready)
+);
+
+/* ------------------------------------------------------------------ */
+/* Resets                                                               */
+/* ------------------------------------------------------------------ */
+reg [1:0] rst_sync;
+always @(posedge clk or posedge reset)
+    if (reset) rst_sync <= 2'b00;
+    else       rst_sync <= {rst_sync[0], 1'b1};
+wire bridge_rst_n = rst_sync[1];          /* bridges, seam: MiSTer reset only */
+
+wire chip_reset;
+reg  [1:0] chip_sync;
+always @(posedge clk or negedge bridge_rst_n)
+    if (!bridge_rst_n)   chip_sync <= 2'b00;
+    else if (chip_reset) chip_sync <= 2'b00;
+    else                 chip_sync <= {chip_sync[0], 1'b1};
+wire chip_rst_n = chip_sync[1];           /* chipset: also the seam CTRL bit */
+
+/* ------------------------------------------------------------------ */
+/* H2F slave -> chipset bus                                             */
+/* ------------------------------------------------------------------ */
+wire [31:0] cpu_addr, cpu_wdata, cpu_rdata;
+wire        cpu_we, cpu_re, cpu_ack, cpu_err;
+wire [1:0]  cpu_size;
+wire        mmio_stb, mmio_tmo;
+
+macg3_h2f u_h2f (
+    .clk(clk), .rst_n(bridge_rst_n),
+    .awid(h_awid), .awaddr(h_awaddr), .awlen(h_awlen), .awsize(h_awsize),
+    .awvalid(h_awvalid), .awready(h_awready),
+    .wdata(h_wdata[31:0]), .wstrb(h_wstrb[3:0]), .wlast(h_wlast), .wvalid(h_wvalid), .wready(h_wready),
+    .bid(h_bid), .bresp(h_bresp), .bvalid(h_bvalid), .bready(h_bready),
+    .arid(h_arid), .araddr(h_araddr), .arlen(h_arlen), .arsize(h_arsize),
+    .arvalid(h_arvalid), .arready(h_arready),
+    .rid(h_rid), .rdata(h_rdata), .rresp(h_rresp), .rlast(h_rlast), .rvalid(h_rvalid), .rready(h_rready),
+    .cpu_addr(cpu_addr), .cpu_wdata(cpu_wdata), .cpu_rdata(cpu_rdata),
+    .cpu_we(cpu_we), .cpu_re(cpu_re), .cpu_size(cpu_size), .cpu_ack(cpu_ack),
+    .acc_stb(mmio_stb), .tmo_stb(mmio_tmo)
+);
+
+/* ------------------------------------------------------------------ */
+/* Chipset                                                              */
+/* ------------------------------------------------------------------ */
+wire        irq;
+wire [7:0]  tx_char;
+wire        tx_valid, tx_ready;
+wire [7:0]  esc_rx_char;
+wire        esc_rx_valid, esc_rx_ready;
+wire [31:0] dma_addr, dma_wdata, dma_rdata;
+wire        dma_req, dma_we, dma_ack;
+wire [3:0]  dma_be;
+wire [2:0]  audio_rate;
+
+macg3_top u_top (
+    .clk(clk), .rst_n(chip_rst_n),
+    .cpu_addr(cpu_addr), .cpu_wdata(cpu_wdata), .cpu_rdata(cpu_rdata),
+    .cpu_we(cpu_we), .cpu_re(cpu_re), .cpu_size(cpu_size), .cpu_ack(cpu_ack), .cpu_err(cpu_err),
+    .irq_out(irq),
+    .escc_tx_char(tx_char), .escc_tx_valid(tx_valid), .escc_tx_ready(tx_ready),
+    .escc_rx_char(esc_rx_char), .escc_rx_valid(esc_rx_valid), .escc_rx_ready(esc_rx_ready),
+    .bd_addr(9'h0), .bd_we(1'b0), .bd_wdata(8'h0), .bd_rdata(),
+    .adb_kbd_code(8'h0), .adb_kbd_stb(1'b0),
+    .adb_mouse_dx(8'h0), .adb_mouse_dy(8'h0), .adb_mouse_btn(1'b0), .adb_mouse_stb(1'b0),
+    .dma_addr(dma_addr), .dma_req(dma_req), .dma_we(dma_we), .dma_wdata(dma_wdata),
+    .dma_be(dma_be), .dma_rdata(dma_rdata), .dma_ack(dma_ack),
+    .audio_l(audio_l), .audio_r(audio_r), .audio_stb(audio_stb), .audio_rate(audio_rate)
+);
+
+/* ------------------------------------------------------------------ */
+/* Seam registers                                                       */
+/* ------------------------------------------------------------------ */
+wire        dma_en, irq_en;
+wire [31:0] ram_base, ram_size, rom_base, rom_size, irq_addr;
+wire        dma_stb, dma_err, irqwr_stb, uart_tx_empty;
+wire [7:0]  seam_rx_char, uart_rx_char;
+wire        seam_rx_stb, uart_rx_stb;
+
+macg3_seam u_seam (
+    .clk(clk), .rst_n(bridge_rst_n),
+    .awid(l_awid), .awaddr(l_awaddr), .awlen(l_awlen), .awvalid(l_awvalid), .awready(l_awready),
+    .wdata(l_wdata), .wstrb(l_wstrb), .wlast(l_wlast), .wvalid(l_wvalid), .wready(l_wready),
+    .bid(l_bid), .bresp(l_bresp), .bvalid(l_bvalid), .bready(l_bready),
+    .arid(l_arid), .araddr(l_araddr), .arlen(l_arlen), .arvalid(l_arvalid), .arready(l_arready),
+    .rid(l_rid), .rdata(l_rdata), .rresp(l_rresp), .rlast(l_rlast), .rvalid(l_rvalid), .rready(l_rready),
+    .chip_reset(chip_reset), .dma_en(dma_en), .irq_en(irq_en),
+    .ram_base(ram_base), .ram_size(ram_size), .rom_base(rom_base), .rom_size(rom_size),
+    .irq_addr(irq_addr),
+    .irq(irq), .escc_rx_ready(esc_rx_ready), .uart_tx_empty(uart_tx_empty),
+    .mmio_stb(mmio_stb), .mmio_tmo_stb(mmio_tmo), .mmio_pa(cpu_addr),
+    .dma_stb(dma_stb), .dma_err_stb(dma_err), .audio_stb(audio_stb), .irqwr_stb(irqwr_stb),
+    .con_char(tx_char), .con_stb(tx_valid),
+    .rx_char(seam_rx_char), .rx_stb(seam_rx_stb)
+);
+
+/* ------------------------------------------------------------------ */
+/* ACP master                                                           */
+/* ------------------------------------------------------------------ */
+macg3_acp u_acp (
+    .clk(clk), .rst_n(bridge_rst_n),
+    .dma_en(dma_en), .irq_en(irq_en),
+    .ram_base(ram_base), .ram_size(ram_size), .rom_base(rom_base), .rom_size(rom_size),
+    .irq_addr(irq_addr), .irq(irq),
+    .dma_addr(dma_addr), .dma_req(dma_req), .dma_we(dma_we), .dma_wdata(dma_wdata),
+    .dma_be(dma_be), .dma_rdata(dma_rdata), .dma_ack(dma_ack),
+    .awid(f_awid), .awaddr(f_awaddr), .awlen(f_awlen), .awsize(f_awsize), .awburst(f_awburst),
+    .awlock(f_awlock), .awcache(f_awcache), .awprot(f_awprot), .awvalid(f_awvalid),
+    .awready(f_awready), .awuser(f_awuser),
+    .wid(f_wid), .wdata(f_wdata), .wstrb(f_wstrb), .wlast(f_wlast), .wvalid(f_wvalid), .wready(f_wready),
+    .bid(f_bid), .bresp(f_bresp), .bvalid(f_bvalid), .bready(f_bready),
+    .arid(f_arid), .araddr(f_araddr), .arlen(f_arlen), .arsize(f_arsize), .arburst(f_arburst),
+    .arlock(f_arlock), .arcache(f_arcache), .arprot(f_arprot), .arvalid(f_arvalid),
+    .arready(f_arready), .aruser(f_aruser),
+    .rid(f_rid), .rdata(f_rdata[31:0]), .rresp(f_rresp), .rlast(f_rlast), .rvalid(f_rvalid), .rready(f_rready),
+    .dma_stb(dma_stb), .err_stb(dma_err), .irqwr_stb(irqwr_stb)
+);
+
+/* ------------------------------------------------------------------ */
+/* Console: ESCC ch A <-> UART (+ seam input)                           */
+/* ------------------------------------------------------------------ */
+macg3_uart u_uart (
+    .clk(clk), .rst_n(bridge_rst_n),
+    .tx_char(tx_char), .tx_stb(tx_valid), .tx_ready(tx_ready), .tx_empty(uart_tx_empty),
+    .txd(uart_txd),
+    .rxd(uart_rxd), .rx_char(uart_rx_char), .rx_stb(uart_rx_stb), .rx_ack(esc_rx_ready && !seam_rx_stb)
+);
+
+/* seam input has priority; each source holds its byte until the ESCC is ready */
+assign esc_rx_char  = seam_rx_stb ? seam_rx_char : uart_rx_char;
+assign esc_rx_valid = seam_rx_stb | uart_rx_stb;
+
+/* ------------------------------------------------------------------ */
+/* LEDs                                                                 */
+/* ------------------------------------------------------------------ */
+reg [22:0] act;
+always @(posedge clk) act <= mmio_stb ? 23'h7FFFFF : (act != 0 ? act - 23'd1 : 23'd0);
+assign led_act = act != 0;
+assign led_irq = irq;
+
+endmodule
