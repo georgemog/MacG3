@@ -90,4 +90,10 @@ loaded with `load_core` (no `MacG3.txt` effect) or from the OSD (with `maxcpus=1
 
 ## 4. Results
 
-(filled in as milestones complete)
+### M3-1 compile log
+
+| Run | Result |
+|---|---|
+| 1 | Synthesis error: `nvram.v` init loop > 5000 iterations; the 8 KB array also sat in an async-reset block (would be 64 K registers). Fixed: `VERILOG_CONSTANT_LOOP_LIMIT 10000`, NVRAM memory port without reset (block RAM). |
+| 2 | Synthesis OK (22.5 k registers, 474 kbit block RAM, 34 DSP), **fit failed: 5241 LABs needed, 4191 available**. By entity (LUTs): `cuda_via` **38 521**, `grackle` **10 557**, `dbdma` 3 172, `ascal` 2 929, `audio_out` 1 526, OSDs 1 758, seam/ACP/H2F/UART ≈ 1 100, rest small. The sim RTL does whole Cuda commands in one clock: `WRITE_PRAM`/`WRITE_MCU_MEM` copied up to 28 bytes into the 256-byte PRAM in a loop (28 write ports), the I2C write likewise; Grackle wrote up to 4 config bytes at computed 8-bit offsets (4 write ports with full decode). |
+| fix | `cuda_via.v`: PRAM and I2C writes go through a one-byte-per-clock write engine (done within 32 clocks, long before the reply leaves); `grackle.v`: the lane loops iterate over the four byte lanes of the dword (constant low address bits). Sim bench 158/158 after both. |
