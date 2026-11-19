@@ -115,3 +115,28 @@ firmware on core #1 (`g3core run g3cpu_fw_rom_be8.bin --flavour rom --rom beige.
 | Console | `/dev/ttyS1` 115200: `Open Firmware, 2.0f1` banner, `ok`, `0 >` prompt |
 | Speed | 478 M instructions in 90 s = **5.31 MIPS** (interpreter, MMIO over H2F; 7.8 MIPS without I/O) |
 | Chime on the MiSTer audio out | frames reached `AUDIO_L/R`; not yet confirmed by ear (user) |
+
+### M3-5: `bye` on hardware (`sw/g3cpu/tests/p3_bye.sh`)
+
+`ok` 7 s after start; `bye` typed over `/dev/ttyS1` is echoed and accepted. Seam `LAST_PA` sampled every 3 s for
+180 s afterwards: NVRAM xPRAM block (`F3073xxx`, the Toolbox reads xPRAM), MESH (`F3010xxx`: SCSI Manager bus
+scan), Cuda/VIA (`F3016/7xxx`), PIC (`F30000xx`); 3.7 M MMIO accesses in the window, guest still running at the
+end. ATA (`F302xxxx`) was not caught by the coarse sampling: **partial** — the sim's boot-device search is
+consistent with this, a counted/trace check (per-block MMIO counters or a late trace window) is still to do.
+
+### M3-6: product core
+
+`/media/fat/_Computer/MacG3.rbf` is now this core (md5 `35636d8f…`); the NeXT copy is kept as
+`/media/fat/macg3/p3/MacG3_placeholder_NeXT.rbf`; `MacG3.txt` (`maxcpus=1`) unchanged. The core leaves the carve-out
+alone until the firmware enables DMA (CTRL = 0 after reset). Not yet done: a boot from the OSD (it reboots the
+board, needs the user), and nothing starts the firmware automatically (Main_MiSTer launcher, later).
+
+## 5. Open items
+
+- 7 DBDMA accesses outside guest RAM/ROM in the first-light run: find the channel/address (seam could latch the first bad PA).
+- Chime by ear on the MiSTer audio out (user).
+- M3-5 evidence for the ATA probes (add per-window MMIO counters or a trace that starts after N accesses).
+- Log ring overrun at start with `--bus-trace` (first 6 accesses lost): drain faster or trace into a RAM buffer.
+- H2F/LW/ACP latency and throughput numbers (Phase 0 carry-over): 5.31 MIPS with ~29 k MMIO/s during POST vs 7.8 MIPS without I/O.
+- Linux-process `mister` backend (dev path via `/dev/mem` + g3mem), Main_MiSTer launcher, ADB from MiSTer input.
+- `macg3_top` gained the `escc_tx_ready` input: the boot-disk session's `macg3_top` changes need it on merge.
