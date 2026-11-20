@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000022 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 20 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0022] MacG3: generic: accept writes to SPR 944-951
+
+Mac OS 9.2.2 booting on the Beige G3 writes SPR 944 (MMCR2 on the
+7400) while it starts up; the generic core stopped with "unknown mtspr:
+16:29" and halted the CPU. mfspr already reads 0 for SPR 944/945/946/
+950/951 but mtspr accepted only 945. Writes to those SPRs are now
+ignored, matching the reads.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_generic/ppc_opc.cc | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -691,7 +691,8 @@
+         case 29: gCPU.hid[SPR750_PMC3] = gCPU.gpr[rS]; return;
+         case 30: gCPU.hid[SPR750_PMC4] = gCPU.gpr[rS]; return;
+         case 31: return; /* SDA (604 only): ignored on the 750 */
+-        case 17: return;
++        case 16: case 17: case 18: case 22: case 23:
++            return; /* SPR 944-951 (7400 MMCR2, PMC5/6, BAMR): ignored, read 0 */
+         }
+         break;
+     case 31:
+-- 
+2.43.0
