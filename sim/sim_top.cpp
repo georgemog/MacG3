@@ -793,10 +793,46 @@ int sim_top_write(uint32_t pa, uint64_t data, int size)
     return BUS_OK;
 }
 
+/* MACG3_SIM_WATCH=<pa>[,<pa>...]: debug aid, the 32-bit word at each guest
+   physical address is compared on every poll (every 64 instructions); a
+   change is printed on stderr with the PPC pc and r24 (the 68k PC in the
+   Mac OS 68k emulator) and noted in the trace. */
+static uint32_t watch_pa[8], watch_v[8];
+static int      watch_n = -1;
+static void watch_check(void)
+{
+    if (watch_n < 0) {
+        watch_n = 0;
+        const char *w = getenv("MACG3_SIM_WATCH");
+        while (w && *w && watch_n < 8) {
+            char *e;
+            watch_pa[watch_n] = (uint32_t)strtoul(w, &e, 0) & ~3u;
+            watch_v[watch_n] = 0xDEADBEEF;
+            ++watch_n;
+            w = (*e == ',') ? e + 1 : nullptr;
+        }
+    }
+    for (int i = 0; i < watch_n; ++i) {
+        uint32_t a = watch_pa[i];
+        if (!gMemory || a + 4 > gMemorySize) continue;
+        uint32_t v = (uint32_t)gMemory[a] << 24 | gMemory[a + 1] << 16 | gMemory[a + 2] << 8 | gMemory[a + 3];
+        if (v == watch_v[i]) continue;
+        fprintf(stderr, "[sim] watch %08x: %08x -> %08x pc=%08x r24=%08x\n", a, watch_v[i], v,
+                ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 24));
+        if (tr_f && tr_left > 0) {
+            tr_flush();
+            fprintf(tr_f, "## WATCH %08x %08x pc=%08x r24=%08x\n", a, v, ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 24));
+            tr_left--;
+        }
+        watch_v[i] = v;
+    }
+}
+
 uint32_t sim_top_poll_irq(uint32_t clocks)
 {
     if (!top) return 0;
     pc_sample();
+    watch_check();
     bus_idle();
     for (uint32_t i = 0; i < clocks; ++i) {
         tick();

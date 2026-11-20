@@ -58,6 +58,7 @@ MACG3_SIM_CONSOLE_IN='printenv\n' MACG3_SIM_CONSOLE_EXIT=1 \
 | `MACG3_SIM_DISK_LOG=1` | every block request on stderr (`[sim] scsi R lba 96 count 2 pc=…`); always noted in the trace as `## DISK` |
 | `MACG3_SIM_ADB=<file>` / `-` | ADB event script (or stdin, read without blocking, for piping events in live): `wait <ms>`, `wait_console <text>`, `down/up/tap <code>`, `type <text>`, `mouse <dx> <dy> [btn]`, `button <0/1>` (`sim/sim_top.cpp` "ADB input") |
 | `MACG3_SIM_ADB_TTY=1` | stdin as a raw terminal: each key typed goes to the ADB keyboard (US layout, Shift added; ^C still stops) |
+| `MACG3_SIM_WATCH=<pa>[,<pa>…]` | log every change of the 32-bit guest RAM word at each address (checked every 64 instructions) with pc and r24 (68k PC); trace `## WATCH` |
 | SIGINT / SIGTERM | stop cleanly: NVRAM and PRAM/RTC images are saved |
 
 `sim/tools/trace_cuda.py` decodes Cuda packets from a trace; `sim/tools/romdis.py` disassembles ROM code (capstone);
@@ -332,11 +333,22 @@ DingusPPC stops after the first MDB write; ours goes on into the System file. In
 (trace on) there were 74 reads (305 sectors) and 2 MDB writes; the Toolbox then set up the ADB devices (handler
 changes on the mouse, keyboard flush), enabled the Cuda one-second packets and sat in a 68k loop at
 `680661xx/680a51xx/680b37xx` with only Cuda interrupt traffic — 8 guest seconds after the RTC packets started, so
-the run looked slow rather than stuck. It is stuck: an untraced run reaches the same 74 reads in ~10 minutes and then
-does no disk I/O for 25 more minutes, stopping with identical registers (`pc=680b37d4`, `r1=003e7d40`) — a
-deterministic wait in 68k code with Cuda/ADB interrupts still served. A mouse click and Return sent through
-`MACG3_SIM_ADB=-` (stdin FIFO) did not change it within 7 minutes. Open question (follow-up): what the System waits
-for here; the machine has no display device at all (`RAGEPRO_PRESENT` off), which a Beige G3 never lacks, so that is
-the first suspect — not verified. The OF-window diff against
+the run looked slow rather than stuck. It is a **System Error 102 (`dsOldSystem`)**, the same thing a real Beige G3
+does with this disk:
+
+- The stop registers put the 68k PC (r24 in the Mac OS 68k emulator) at `ffc0346e`: the ROM's system-error alert,
+  drawing with QuickDraw, then `tst.b MBState ($172); bne` waiting for a click on Restart. Same registers on every
+  run (deterministic).
+- A RAM dump (`MACG3_SIM_RAMDUMP`) has `DSErrCode` ($AF0) = `0x0066` = 102.
+- The System file is Mac OS 8.0 (`vers` 1/2 "8.0", made on the 7300 core). Its `boot` 3 resource checks
+  `GetResource('vers',1) >= 8.00`, then `btst #2,$0B20`: set → `SysError(102)`. Low memory $100–$2800 is filled with
+  `FF` by the 68k start code (`ffc00600`) and nothing in the ROM clears bit 2 of $0B20 (`MACG3_SIM_WATCH=0xB20`
+  shows all its changes: bits 7/1/0 only). DingusPPC has the same value at the same point (`$0B20 = 7D FF EC 80`,
+  read with its debugger), so this is ROM behaviour, not a model difference; DingusPPC just stops earlier.
+- Forum reports agree that retail Mac OS 8.0 does not boot a Beige G3: it needs the G3-specific 8.0 disc, 8.1
+  (with the enabler) or a standard 8.5/8.6/9.x CD.
+
+So the disk path works as far as this image allows. Next image to use: Mac OS 8.5/8.6 or 9.x (the 7300 core runs up
+to 9.1), installed on MiSTer1 the same way; it then boots here from MESH unchanged. The OF-window diff against
 DingusPPC is unchanged at **5981/6000** (with the disk attached). Bench: 234/234 (ATA 44 checks, SCSI/MESH 28, ADB
 script 4).

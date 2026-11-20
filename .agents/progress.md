@@ -401,3 +401,8 @@ System Folder:System (resource fork, 16-block DMA reads). OF diff 5981/6000 with
 Stall after System file reads is deterministic (untraced run: same 74 reads, same registers pc=680b37d4
 r1=003e7d40 at stop); ADB click + Return via stdin FIFO did not change it in 7 min. Suspect: no display device
 (not verified). Left as follow-up.
+2026-11-20 stall diagnosed: System Error 102 dsOldSystem. 68k PC (r24) ffc0346e = ROM SysError alert waiting on
+MBState; DSErrCode $AF0 = 0x66 in a RAM dump. System 8.0 'boot' 3 checks vers >= 8.00 and btst #2,$0B20 -> error.
+$0B20 starts FF (68k start code fills $100-$2800 with FF), nothing clears bit 2 (new MACG3_SIM_WATCH aid); DingusPPC
+shows the same $0B20 (7DFFEC80) via its debugger -> ROM behaviour, not a model bug. Retail 8.0 doesn't boot Beige G3
+(forums): need 8.5/8.6/9.x image. Note: web search says 79D68D63 is the original Rev 1 ROM ($77D.40F2).
