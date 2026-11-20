@@ -519,3 +519,8 @@ requests (m2, m3), m4 220 with "Welcome to Mac OS" on screen (25 min). Quartus 1
 11/11, firmware LE+BE8 with JIT, Quartus 16,115 ALMs timing met, not on the board), corrected boot results (8.0 →
 System Error 102 as on real HW; 8.6 "Welcome to Mac OS" then NanoKernel stale-pointer crash; 9.2.2 $FE06 selector
 2), and that boot-disk d07d0e5 (3 docs commits) is still unmerged. Not pushed.
+2026-11-20 9.2.2 stop narrowed: kernel call via 68k $FE06 glue, selector 2, returns -1 and hands back to the emulator
+with r28/r29/r31 = kernel values (00232c90/001ba000/ffffffe4); emulator dispatch through r29 jumps into kernel heap
+code in user mode -> privileged trap in kernel crash entry -> nested exception. PearPC MSR/rfi/sc/trap/cache ops/PVR
+checked OK. DingusPPC with the same disk sits in the same emulator loop (hangs on SIGTERM: kill -9). Next: why
+selector 2 fails.
