@@ -215,6 +215,7 @@ an unmodelled cell, or a CPU-core gap). Note: on merged `main` (Rage Pro present
 Rage Pro framebuffer (220 requests in a 25-minute run, then still running); whether the NanoKernel stop is still
 there was not checked. The NanoKernel debugger expects an SCC at `0x74000000`/`FF000000` (master aborts), so its dump is invisible.
 IDE1 is unmodelled. The board does not serve the disk ports yet (tied off in `macg3_fpga.v`).
+See also [`docs/handover_boot_disk.md`](handover_boot_disk.md) for the full boot-disk branch map.
 
 ### 6.3 Phase 5a — Rage Pro finish
 
