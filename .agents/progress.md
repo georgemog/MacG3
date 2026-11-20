@@ -382,3 +382,11 @@ MACG3_SIM_DISK_LOG=1, `## DISK` trace notes); ADB live input MACG3_SIM_ADB=<scri
 image, ADB script bench check, docs/phase2.md write-up, OF diff re-check; a bootable Mac OS 8/9 image is needed
 from the user (folder sw/disks/ is gitignored) for DBDMA reads (the ROM itself uses PIO; DMA comes from the disk's
 ATA driver).
+2026-11-20: user image `boot.vhd` from the `mister` board (192.168.1.31, /media/usb0/games/MacPPC7300/) copied to
+<main>/sw/disks/macos8_boot.vhd (raw, 1.5 GB, no VHD footer; gitignored). It is SCSI-formatted (made by the
+PM7300 core): APM with one driver, Apple_Driver43 (DDM type 1). Sim run (bye → Toolbox): ATA IDENTIFY, INIT
+PARAMS, PIO read of block 0 at ffee4854, then nothing more; DingusPPC with the same image on Ide0 does exactly the
+same. The Beige ROM loads an ATA disk's driver from a DDM entry of type 0x701 (the Mac OS 8 CD `macos8.iso` on the
+board has one: Apple_Driver_ATAPI), so this image cannot boot over ATA. Routes: MESH SCSI target (image boots as
+is, ROM already scans MESH), ATAPI CD on IDE1 (boot macos8.iso), or an ATA-formatted image. Asked the user.
+ADB event-script bench check added: bench 206/206.

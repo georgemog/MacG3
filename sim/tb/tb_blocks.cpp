@@ -755,6 +755,21 @@ int main()
         sim_top_adb_key(0x82);
         CHECK(wait_treq() == false, "no autopoll packet when stopped");
         CHECK(adb({0x00, 0x2C}) && is({0x00, 0x80, 0x2C, 0x82, 0xFF}), "queued key still there for Talk");
+
+        /* ADB event script (MACG3_SIM_ADB format): type + mouse, delivered in guest time */
+        {
+            const char *sp = "tb_adb.txt";
+            FILE *f = fopen(sp, "w");
+            fprintf(f, "# bench\nwait 1\ntype a\nmouse 3 -2 1\n");
+            fclose(f);
+            CHECK(sim_top_adb_script(sp) == 0 && sim_top_adb_pending() > 0, "ADB script loaded");
+            remove(sp);
+            for (int k = 0; k < 400 && sim_top_adb_pending(); ++k) clocks(100000);
+            CHECK(sim_top_adb_pending() == 0, "ADB script played");
+            CHECK(adb({0x00, 0x2C}) && is({0x00, 0x80, 0x2C, 0x00, 0x80}), "script 'type a' -> key down/up %s", hex(r).c_str());
+            CHECK(adb({0x00, 0x3C}) && r.size() == 5 && (r[3] & 0x7F) == 0x7E && !(r[3] & 0x80) && (r[4] & 0x7F) == 3,
+                  "script mouse 3 -2 button -> %s", hex(r).c_str());
+        }
     }
     /* SPD byte 2..5 of DIMM 1 (I2C 0x57 -> 0xAE/0xAF) */
     CHECK(cuda_read_n({0x01, 0x25, 0xAE, 0x02, 0xAF}, 4, r) && r.size() == 7 &&
