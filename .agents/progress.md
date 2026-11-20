@@ -369,3 +369,26 @@ line dropped, checked). Fast-forwarded `main` (e8e3301); `git diff 08b3e0a e8e33
 `make -C sim tb`: 158 checks, 0 failed. HANDOFF updated (Phase 2 merged, branches gone, app sessions can push;
 56c05d8), pushed `origin/main` from the app. Removed the clean `housekeeping-5d1a` and `p2-5-boot` worktrees and
 deleted both branches (ancestors of `main`). Left: `main` + Rage Pro (`claude/affectionate-williamson-4a8c09`).
+
+## 2026-11-19 — Coordinator: Phase 2 landed, four parallel tracks started
+
+`land-phase2` session put p2-5-boot on main and pushed (main = origin/main = 86c1f49; bench 158/158; HANDOFF
+updated; only the Rage Pro worktree left). On the user's word, started four sessions, each in its own worktree
+from 86c1f49: boot-disk (disk model + live ADB, sim), phase3-bringup (MiSTer core + `mister` backend, board +
+Quartus), jit-j1-exit (J1-S2 BE8 JIT, J1-U, OE=1 in JIT, then J2), ragepro (integrate `sim/ragepro/` from
+affectionate-williamson, OF display). Shared-resource rule given to all: `flock ~/macg3-box.lock` on the build
+box, `flock /tmp/macg3-board.lock` on the board; no `pgrep -f` waiters. Expected merge overlap: boot-disk vs
+phase3 vs ragepro in `macg3_top`/Grackle/sim. None merge to main without the user.
+
+## 2026-11-20 — Coordinator: four tracks reported (all pushed, none merged)
+
+- JIT `claude/jit-j1-exit-6a0034` c3a0537: J1 exit met (0118 OE=1 + J1-U, 0119 bare-metal LE/BE8); J2 0120 SMC,
+  0121 block linking, 0122 inline soft-TLB → test_bench 66.9 MIPS core #1 / 27.9 Linux, exact counts.
+- Phase 3 `claude/phase3-bringup-5bd60c` 83a84ae: core 16k ALMs timing met; ROM on core #1 via `mister` backend →
+  OF ok on ttyS1, MMIO trace = sim; MacG3.rbf replaced. Open: ATA probes after bye proof, chime audible, OSD boot.
+- Boot disk `claude/boot-disk-4eee41` 101ed9f: ATA + SCSI disk, ADB input; OS 8.6 boots from SCSI; 9.2.2 through
+  extensions, then 68k-emulator double exception. CPU fixes phase2/0022 (SPR 944-951), 0023 (FP Rc, fres).
+- Rage Pro `claude/ragepro-integration-3b8495` 7064e90: PCI dev 0x12, grey desktop + "?" after bye. Open: Dingus
+  register diff, OF on screen, phase5/0022 legacy patch not built.
+Merge risk: boot-disk, ragepro, phase3 all touch rtl/macg3_top.v + sim/sim_top.cpp (ragepro+phase3 also grackle.v);
+two "0022" patches (phase2/, phase5/). Proposed order JIT → boot-disk → ragepro → phase3; asked user.
