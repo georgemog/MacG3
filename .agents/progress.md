@@ -512,3 +512,10 @@ requests (m2, m3), m4 220 with "Welcome to Mac OS" on screen (25 min). Quartus 1
 16 115 ALMs, clk_sys +1.243 ns, hold ≥ +0.237, all met (not on the board). Not merged: boot-disk 14db398/ed92460
 (docs/progress only, after 101ed9f). Branches + worktrees of the four tracks and affectionate-williamson (patch-equal,
 `git cherry`) safe to delete when their sessions finish.
+
+## 2026-11-20 — Coordinator: handover note updated with final merge results
+
+`docs/HANDOVER_2026-11-20.md` now records main 60aab68 and the merge checks (bench 263, box 47 patches zero fuzz,
+11/11, firmware LE+BE8 with JIT, Quartus 16,115 ALMs timing met, not on the board), corrected boot results (8.0 →
+System Error 102 as on real HW; 8.6 "Welcome to Mac OS" then NanoKernel stale-pointer crash; 9.2.2 $FE06 selector
+2), and that boot-disk d07d0e5 (3 docs commits) is still unmerged. Not pushed.
