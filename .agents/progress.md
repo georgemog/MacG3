@@ -524,3 +524,8 @@ with r28/r29/r31 = kernel values (00232c90/001ba000/ffffffe4); emulator dispatch
 code in user mode -> privileged trap in kernel crash entry -> nested exception. PearPC MSR/rfi/sc/trap/cache ops/PVR
 checked OK. DingusPPC with the same disk sits in the same emulator loop (hangs on SIGTERM: kill -9). Next: why
 selector 2 fails.
+2026-11-20 housekeeping (user asked): stopped superseded sim runs from another session's scratchpad (ccf53821: r2-d86,
+r3-bye, r3-disk86) with SIGTERM, kept its newest pair; killed stale DingusPPC instances (they ignore SIGTERM, need -9).
+Rule written to the shared notes folder as sim-processes.md: stop sim runs when done, list with ps + lsof cwd.
+Also found: 9.2.2 kernel call 2 = legacy VMInit; the disk asks for 0x3ff00 logical pages (~1 GB VM, made in QEMU) on
+a 128 MB machine; failure path leaks kernel r29/r31 to the emulator. Testing a boot with Command held (VM off).
