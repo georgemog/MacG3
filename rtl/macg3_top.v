@@ -101,6 +101,7 @@ module macg3_top (
     /* SCSI disk on MESH (same block-device protocol, see scsi_disk.v) */
     input  wire        scsi_present,
     input  wire [31:0] scsi_size,
+    input  wire        scsi_wp,       /* SCSI disk write protected */
     output wire        scsi_req,
     output wire        scsi_write,
     output wire [31:0] scsi_lba,
@@ -241,6 +242,7 @@ heathrow_top u_heathrow (
     .disk_buf_rdata(disk_buf_rdata),
     .scsi_present   (scsi_present),
     .scsi_size      (scsi_size),
+    .scsi_wp       (scsi_wp),
     .scsi_req       (scsi_req),
     .scsi_write     (scsi_write),
     .scsi_lba       (scsi_lba),

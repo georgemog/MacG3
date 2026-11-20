@@ -35,6 +35,7 @@ module scsi_disk #(
 
     input  wire        disk_present,
     input  wire [31:0] disk_size,
+    input  wire        disk_wp,      /* write protected (CD-ROMs always are) */
 
     input  wire        sel,          /* pulse: selected */
     input  wire        sel_atn,
@@ -137,6 +138,7 @@ localparam [63:0]  VENDOR  = "MACG3   ";
 localparam [127:0] PRODUCT = IS_CD ? "SIM SCSI CD-ROM " : "SIM SCSI DISK   ";
 localparam [31:0]  REV     = "P2  ";
 localparam [175:0] APPLE_PG = "APPLE COMPUTER, INC   ";   /* vendor mode page 0x30 */
+wire        wprot = IS_CD || disk_wp;
 wire [31:0] last_lba = bs2k ? {2'b00, cd_n} - 32'd1 : disk_size - 32'd1;
 /* READ TOC: format 0 = track 1 (data) + lead-out, format 1 = first session;
    addresses as LBA or MSF (lead-out MSF from cd_n + 150 frames) */
@@ -192,6 +194,7 @@ function [7:0] gen_byte(input [2:0] k, input [7:0] i, input lunb, input [3:0] ke
         end
         G_MS6: begin                    /* header 4 + block descriptor 8 [+ page 0x30] */
             if (i == 0)       gen_byte = pg30 ? 8'd35 : 8'd11;
+            else if (i == 2)  gen_byte = wprot ? 8'h80 : 8'h00;     /* device-specific: WP */
             else if (pg30 && i == 12) gen_byte = 8'h30;
             else if (pg30 && i == 13) gen_byte = 8'h16;
             else if (pg30 && i >= 14 && i < 36) gen_byte = APPLE_PG[175 - 8 * (i - 14) -: 8];
@@ -201,6 +204,7 @@ function [7:0] gen_byte(input [2:0] k, input [7:0] i, input lunb, input [3:0] ke
         end
         G_MS10: begin                   /* header 8 + block descriptor 8 */
             if (i == 1)       gen_byte = 8'd14;
+            else if (i == 3)  gen_byte = wprot ? 8'h80 : 8'h00;
             else if (i == 7)  gen_byte = 8'd8;
             else if (i >= 9 && i <= 11) gen_byte = last[31 - 8 * (i - 8) -: 8];
             else if (i == 14) gen_byte = bs2k ? 8'h08 : 8'h02;
@@ -339,7 +343,7 @@ always @(posedge clk or negedge rst_n) begin
             end
             8'h08, 8'h28, 8'h0A, 8'h2A: begin
                 if (x_cnt == 17'h0) st <= T_STAT;
-                else if (IS_CD && op[1]) check(4'h7, 8'h27);          /* write protected */
+                else if (wprot && op[1]) check(4'h7, 8'h27);          /* write protected */
                 else if (x_bad) check(4'h5, 8'h21);
                 else begin
                     cur_lba  <= xs_lba[31:0];

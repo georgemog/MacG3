@@ -843,6 +843,10 @@ int main()
             uint32_t i = wait_int();
             return i == 1 && finish(st) && st == 0;
         };
+        select(false, 3);
+        cmd({0x1A, 0, 0x3F, 0, 12, 0});
+        CHECK(pio_in(12, b) == 1 && (b[2] & 0x80) && b[10] == 0x08 && finish(st) && st == 0,
+              "CD MODE SENSE: write protected, 2048-byte blocks");
         CHECK(mode_select_bs(0x02), "MODE SELECT block length 512");
         select(false, 3);
         cmd({0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0});

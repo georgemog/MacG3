@@ -73,6 +73,7 @@ module mesh #(
     /* block device for the target (see ata.v / scsi_disk.v) */
     input  wire        disk_present,
     input  wire [31:0] disk_size,
+    input  wire        disk_wp,
     output wire        blk_req,
     output wire        blk_write,
     output wire [31:0] blk_lba,
@@ -139,6 +140,7 @@ scsi_disk #(.IS_CD(1)) u_cd (
     .rst_n        (rst_n),
     .disk_present (cd_present),
     .disk_size    (cd_size),
+    .disk_wp      (1'b1),
     .sel          (t_sel && tsel),
     .sel_atn      (t_sel_atn),
     .bus_reset    (t_reset),
@@ -168,6 +170,7 @@ scsi_disk u_disk (
     .rst_n        (rst_n),
     .disk_present (disk_present),
     .disk_size    (disk_size),
+    .disk_wp      (disk_wp),
     .sel          (t_sel && !tsel),
     .sel_atn      (t_sel_atn),
     .bus_reset    (t_reset),

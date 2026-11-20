@@ -83,6 +83,7 @@ module heathrow_top (
     /* SCSI disk on MESH: block device served by the host (see scsi_disk.v) */
     input  wire        scsi_present,
     input  wire [31:0] scsi_size,
+    input  wire        scsi_wp,
     output wire        scsi_req,
     output wire        scsi_write,
     output wire [31:0] scsi_lba,
@@ -331,6 +332,7 @@ mesh u_mesh (
     .dma_rdata    (mesh_dma_rdata),
     .disk_present (scsi_present),
     .disk_size    (scsi_size),
+    .disk_wp      (scsi_wp),
     .blk_req      (scsi_req),
     .blk_write    (scsi_write),
     .blk_lba      (scsi_lba),

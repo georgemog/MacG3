@@ -355,6 +355,11 @@ int sim_top_drive_open(int u, const char *path, int writable)
     DiskPort pt = port_of(u);
     pt.size    = d.nsect;
     pt.present = d.nsect ? 1 : 0;
+    if (u == 1) {                     /* SCSI disk: MACG3_SIM_SCSI_RO=1 = write protected */
+        const char *ro = getenv("MACG3_SIM_SCSI_RO");
+        top->scsi_wp = ro && *ro && *ro != '0';
+        if (top->scsi_wp) fprintf(stderr, "[sim] scsi disk: write protected\n");
+    }
     fprintf(stderr, "[sim] %s disk: %s, %u sectors (%u MB)%s\n", d.name, path, d.nsect, d.nsect / 2048,
             d.wt ? ", write-through" : ", writes kept in memory");
     return d.nsect ? 0 : -1;
