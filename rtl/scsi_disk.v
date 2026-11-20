@@ -27,7 +27,8 @@
 `include "macg3_bus.vh"
 
 module scsi_disk #(
-    parameter BUF_SECTORS = 16
+    parameter BUF_SECTORS = 16,
+    parameter IS_CD       = 0       /* 1: CD-ROM (type 5, removable, 2048-byte blocks, read only) */
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -72,7 +73,7 @@ localparam [3:0] T_FREE = 4'd0, T_MSGOUT = 4'd1, T_CMD = 4'd2, T_EXEC = 4'd3, T_
                  T_WAITFREE = 4'd10, T_GEN = 4'd11, T_DISCARD = 4'd12;
 localparam [2:0] PH_DOUT = 3'b000, PH_DIN = 3'b001, PH_CMD = 3'b010, PH_STAT = 3'b011,
                  PH_MSGOUT = 3'b110, PH_MSGIN = 3'b111;
-localparam [2:0] G_INQ = 3'd0, G_SENSE = 3'd1, G_MS6 = 3'd2, G_MS10 = 3'd3, G_CAP = 3'd4;
+localparam [2:0] G_INQ = 3'd0, G_SENSE = 3'd1, G_MS6 = 3'd2, G_MS10 = 3'd3, G_CAP = 3'd4, G_TOC = 3'd5;
 
 /* ---------------- sector buffer ---------------- */
 reg [15:0] sbuf [0:BUFW-1];
@@ -100,7 +101,17 @@ reg [7:0]  s_asc;
 reg [3:0]  rs_key;                 /* sense being returned by REQUEST SENSE */
 reg [7:0]  rs_asc;
 reg [31:0] cur_lba;
-reg [16:0] left;                   /* sectors still to fetch / store */
+reg [18:0] left;                   /* image sectors still to fetch / store */
+reg        bs2k;                   /* CD-ROM: logical block = 2048 bytes (MODE SELECT can set 512) */
+reg [15:0] dpos;                   /* MODE SELECT parameter byte index */
+reg        pg30;                   /* MODE SENSE(6) asked for Apple vendor page 0x30 */
+reg        toc_msf;
+reg [1:0]  toc_fmt;
+/* CD-ROM size in 2048-byte blocks and the lead-out MSF (computed when a disc appears) */
+reg [29:0] cd_n;
+reg [31:0] msf_rem;
+reg [7:0]  msf_m, msf_s;
+reg        msf_done, present_q;
 reg [4:0]  nblk;
 reg [12:0] bi;                     /* byte index in the block (DIN / DOUT) */
 reg [7:0]  hi_byte;
@@ -123,16 +134,50 @@ endfunction
 
 /* generated DATA IN bytes */
 localparam [63:0]  VENDOR  = "MACG3   ";
-localparam [127:0] PRODUCT = "SIM SCSI DISK   ";
+localparam [127:0] PRODUCT = IS_CD ? "SIM SCSI CD-ROM " : "SIM SCSI DISK   ";
 localparam [31:0]  REV     = "P2  ";
-wire [31:0] last_lba = disk_size - 32'd1;
+localparam [175:0] APPLE_PG = "APPLE COMPUTER, INC   ";   /* vendor mode page 0x30 */
+wire [31:0] last_lba = bs2k ? {2'b00, cd_n} - 32'd1 : disk_size - 32'd1;
+/* READ TOC: format 0 = track 1 (data) + lead-out, format 1 = first session;
+   addresses as LBA or MSF (lead-out MSF from cd_n + 150 frames) */
+function [7:0] toc_byte(input [7:0] i);
+    reg [31:0] lo;
+    begin
+        lo = {2'b00, cd_n};
+        toc_byte = 8'h00;
+        if (toc_fmt == 2'd1) begin
+            case (i)
+                8'd1: toc_byte = 8'h0A;
+                8'd2, 8'd3, 8'd6: toc_byte = 8'h01;
+                8'd5: toc_byte = 8'h14;
+                8'd10: toc_byte = toc_msf ? 8'h02 : 8'h00;
+                default: ;
+            endcase
+        end else begin
+            case (i)
+                8'd1: toc_byte = 8'h12;
+                8'd2, 8'd3, 8'd6: toc_byte = 8'h01;
+                8'd5, 8'd13: toc_byte = 8'h14;
+                8'd10: toc_byte = toc_msf ? 8'h02 : 8'h00;
+                8'd14: toc_byte = 8'hAA;
+                8'd16: toc_byte = toc_msf ? 8'h00 : lo[31:24];
+                8'd17: toc_byte = toc_msf ? msf_m : lo[23:16];
+                8'd18: toc_byte = toc_msf ? msf_s : lo[15:8];
+                8'd19: toc_byte = toc_msf ? msf_rem[7:0] : lo[7:0];
+                default: ;
+            endcase
+        end
+    end
+endfunction
+
 function [7:0] gen_byte(input [2:0] k, input [7:0] i, input lunb, input [3:0] key, input [7:0] asc,
                         input [31:0] last);
     begin
         gen_byte = 8'h00;
         case (k)
         G_INQ: begin
-            if (i == 0)                gen_byte = lunb ? 8'h7F : 8'h00;
+            if (i == 0)                gen_byte = lunb ? 8'h7F : (IS_CD ? 8'h05 : 8'h00);
+            else if (i == 1)           gen_byte = IS_CD ? 8'h80 : 8'h00;
             else if (i == 2 || i == 3) gen_byte = 8'h02;
             else if (i == 4)           gen_byte = 8'd31;
             else if (i >= 8 && i < 16)  gen_byte = VENDOR[63 - 8 * (i - 8) -: 8];
@@ -145,28 +190,33 @@ function [7:0] gen_byte(input [2:0] k, input [7:0] i, input lunb, input [3:0] ke
             else if (i == 7)  gen_byte = 8'd10;
             else if (i == 12) gen_byte = asc;
         end
-        G_MS6: begin                    /* header 4 + block descriptor 8 */
-            if (i == 0)       gen_byte = 8'd11;
+        G_MS6: begin                    /* header 4 + block descriptor 8 [+ page 0x30] */
+            if (i == 0)       gen_byte = pg30 ? 8'd35 : 8'd11;
+            else if (pg30 && i == 12) gen_byte = 8'h30;
+            else if (pg30 && i == 13) gen_byte = 8'h16;
+            else if (pg30 && i >= 14 && i < 36) gen_byte = APPLE_PG[175 - 8 * (i - 14) -: 8];
             else if (i == 3)  gen_byte = 8'd8;
             else if (i >= 5 && i <= 7) gen_byte = last[31 - 8 * (i - 4) -: 8];
-            else if (i == 10) gen_byte = 8'h02;
+            else if (i == 10) gen_byte = bs2k ? 8'h08 : 8'h02;
         end
         G_MS10: begin                   /* header 8 + block descriptor 8 */
             if (i == 1)       gen_byte = 8'd14;
             else if (i == 7)  gen_byte = 8'd8;
             else if (i >= 9 && i <= 11) gen_byte = last[31 - 8 * (i - 8) -: 8];
-            else if (i == 14) gen_byte = 8'h02;
+            else if (i == 14) gen_byte = bs2k ? 8'h08 : 8'h02;
         end
+        G_TOC:
+            gen_byte = toc_byte(i);
         default: begin                  /* READ CAPACITY */
             if (i < 4)        gen_byte = last[31 - 8 * i -: 8];
-            else if (i == 6)  gen_byte = 8'h02;
+            else if (i == 6)  gen_byte = bs2k ? 8'h08 : 8'h02;
         end
         endcase
     end
 endfunction
 
-function [4:0] min5(input [16:0] a, input [4:0] b);
-    min5 = (a < {12'h0, b}) ? a[4:0] : b;
+function [4:0] min5(input [18:0] a, input [4:0] b);
+    min5 = (a < {14'h0, b}) ? a[4:0] : b;
 endfunction
 
 assign phase = (st == T_MSGOUT)                 ? PH_MSGOUT :
@@ -192,7 +242,9 @@ wire [16:0] cnt10 = {1'b0, cdb[7], cdb[8]};
 wire        g0    = op[7:5] == 3'd0;
 wire [31:0] x_lba = g0 ? lba6 : lba10;
 wire [16:0] x_cnt = g0 ? cnt6 : cnt10;
-wire        x_bad = {1'b0, x_lba} + {16'h0, x_cnt} > {1'b0, disk_size};
+wire [33:0] xs_lba = bs2k ? {x_lba, 2'b00} : {2'b00, x_lba};      /* in image sectors */
+wire [18:0] xs_cnt = bs2k ? {x_cnt, 2'b00} : {2'b00, x_cnt};
+wire        x_bad  = xs_lba + {15'h0, xs_cnt} > {2'b00, disk_size};
 
 task check(input [3:0] key, input [7:0] asc);
     begin
@@ -213,12 +265,30 @@ always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         st <= T_FREE; connected <= 1'b0; ci <= 4'h0;
         stat_byte <= 8'h0; s_key <= 4'h0; s_asc <= 8'h0; rs_key <= 4'h0; rs_asc <= 8'h0;
-        cur_lba <= 32'h0; left <= 17'h0; nblk <= 5'h0; bi <= 13'h0; hi_byte <= 8'h0;
+        bs2k <= IS_CD; dpos <= 16'h0; pg30 <= 1'b0; toc_msf <= 1'b0; toc_fmt <= 2'd0;
+        cd_n <= 30'h0; msf_rem <= 32'h0; msf_m <= 8'h0; msf_s <= 8'h0; msf_done <= 1'b0; present_q <= 1'b0;
+        cur_lba <= 32'h0; left <= 19'h0; nblk <= 5'h0; bi <= 13'h0; hi_byte <= 8'h0;
         is_write <= 1'b0; gk <= 3'h0; gi <= 8'h0; glen <= 8'h0; lun_bad <= 1'b0; disc <= 16'h0;
         blk_req <= 1'b0; blk_write <= 1'b0; blk_lba <= 32'h0; blk_cnt <= 5'h0;
         a_we <= 1'b0; a_waddr <= 12'h0; a_wdata <= 16'h0;
     end else begin
         a_we <= 1'b0;
+
+        /* CD size in 2048-byte blocks and lead-out MSF, by repeated subtraction */
+        present_q <= disk_present;
+        if (disk_present && !present_q) begin
+            cd_n     <= disk_size[31:2];
+            msf_rem  <= {2'b00, disk_size[31:2]} + 32'd150;
+            msf_m    <= 8'h0;
+            msf_s    <= 8'h0;
+            msf_done <= 1'b0;
+            bs2k     <= IS_CD;
+        end else if (present_q && !msf_done) begin
+            if (msf_rem >= 32'd4500)    begin msf_rem <= msf_rem - 32'd4500; msf_m <= msf_m + 8'h1; end
+            else if (msf_rem >= 32'd75) begin msf_rem <= msf_rem - 32'd75;   msf_s <= msf_s + 8'h1; end
+            else msf_done <= 1'b1;
+        end
+
         case (st)
         T_FREE: if (sel && disk_present) begin
             connected <= 1'b1;
@@ -248,23 +318,36 @@ always @(posedge clk or negedge rst_n) begin
                 s_key <= 4'h0; s_asc <= 8'h0;    /* sense is cleared once read */
             end
             8'h12: gen(G_INQ, 8'd36, cdb[4]);
-            8'h1A: gen(G_MS6, 8'd12, cdb[4]);
+            8'h1A: begin
+                pg30 <= cdb[2][5:0] == 6'h30;
+                gen(G_MS6, (cdb[2][5:0] == 6'h30) ? 8'd36 : 8'd12, cdb[4]);
+            end
             8'h5A: gen(G_MS10, 8'd16, (cdb[7] != 8'h0) ? 8'hFF : cdb[8]);
             8'h25: gen(G_CAP, 8'd8, 8'd8);
+            8'h43: if (!IS_CD) check(4'h5, 8'h20);
+                   else begin
+                       toc_msf <= cdb[1][1];
+                       toc_fmt <= (cdb[9][7:6] == 2'd1 || cdb[2][3:0] == 4'd1) ? 2'd1 : 2'd0;
+                       gen(G_TOC, (cdb[9][7:6] == 2'd1 || cdb[2][3:0] == 4'd1) ? 8'd12 : 8'd20,
+                           (cdb[7] != 8'h0) ? 8'hFF : cdb[8]);
+                   end
+            8'hBB: if (IS_CD) st <= T_STAT; else check(4'h5, 8'h20);
             8'h15, 8'h55: begin
                 disc <= (op == 8'h15) ? {8'h0, cdb[4]} : {cdb[7], cdb[8]};
+                dpos <= (op == 8'h15) ? 16'd0 : 16'hFFFC;        /* (10): 4 more header bytes */
                 st   <= ((op == 8'h15) ? (cdb[4] == 8'h0) : ({cdb[7], cdb[8]} == 16'h0)) ? T_STAT : T_DISCARD;
             end
             8'h08, 8'h28, 8'h0A, 8'h2A: begin
                 if (x_cnt == 17'h0) st <= T_STAT;
+                else if (IS_CD && op[1]) check(4'h7, 8'h27);          /* write protected */
                 else if (x_bad) check(4'h5, 8'h21);
                 else begin
-                    cur_lba  <= x_lba;
-                    left     <= x_cnt;
+                    cur_lba  <= xs_lba[31:0];
+                    left     <= xs_cnt;
                     is_write <= op[1];
                     bi       <= 13'h0;
                     if (op[1]) begin
-                        nblk <= min5(x_cnt, BUF_SECTORS);
+                        nblk <= min5(xs_cnt, BUF_SECTORS);
                         st   <= T_DOUT;
                     end else
                         st   <= T_FETCH;
@@ -281,6 +364,12 @@ always @(posedge clk or negedge rst_n) begin
 
         T_DISCARD: if (in_wr) begin
             disc <= disc - 16'h1;
+            dpos <= dpos + 16'h1;
+            /* block descriptor block length, middle byte: 08 = 2048, 02 = 512 */
+            if (IS_CD && dpos == 16'd10) begin
+                if (in_data == 8'h08) bs2k <= 1'b1;
+                else if (in_data == 8'h02) bs2k <= 1'b0;
+            end
             if (disc == 16'h1) st <= T_STAT;
         end
 
@@ -294,7 +383,7 @@ always @(posedge clk or negedge rst_n) begin
             end else if (blk_ack) begin
                 blk_req <= 1'b0;
                 cur_lba <= cur_lba + {27'h0, nblk};
-                left    <= left - {12'h0, nblk};
+                left    <= left - {14'h0, nblk};
                 bi      <= 13'h0;
                 st      <= T_DIN;
             end
@@ -302,7 +391,7 @@ always @(posedge clk or negedge rst_n) begin
 
         T_DIN: if (out_rd) begin
             bi <= bi + 13'h1;
-            if (bi + 13'h1 == {nblk, 9'h0}) st <= (left != 17'h0) ? T_FETCH : T_STAT;
+            if (bi + 13'h1 == {nblk, 9'h0}) st <= (left != 19'h0) ? T_FETCH : T_STAT;
         end
 
         T_DOUT: if (in_wr) begin
@@ -325,11 +414,11 @@ always @(posedge clk or negedge rst_n) begin
             end else if (blk_ack) begin
                 blk_req <= 1'b0;
                 cur_lba <= cur_lba + {27'h0, nblk};
-                left    <= left - {12'h0, nblk};
+                left    <= left - {14'h0, nblk};
                 bi      <= 13'h0;
-                if (left == {12'h0, nblk}) st <= T_STAT;
+                if (left == {14'h0, nblk}) st <= T_STAT;
                 else begin
-                    nblk <= min5(left - {12'h0, nblk}, BUF_SECTORS);
+                    nblk <= min5(left - {14'h0, nblk}, BUF_SECTORS);
                     st   <= T_DOUT;
                 end
             end

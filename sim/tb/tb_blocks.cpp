@@ -21,7 +21,9 @@
  * DMA through DBDMA channel 11, INTRQ on PIC 13, DMA interrupt 2), SCSI
  * disk on MESH (selection with/without ATN, INQUIRY, READ(6/10) by PIO and
  * by DMA on channel 0, WRITE(10) by DMA, phase mismatch on BusFree, CHECK
- * CONDITION + REQUEST SENSE, READ CAPACITY), ADB event script.
+ * CONDITION + REQUEST SENSE, READ CAPACITY), SCSI CD-ROM at ID 3 (INQUIRY
+ * type 5, 2048-byte blocks, MODE SELECT to 512 and back, Apple mode page
+ * 0x30, READ TOC LBA/MSF, write protect), ADB event script.
  */
 #include "sim_top.h"
 #include <cstdio>
@@ -712,8 +714,8 @@ int main()
             uint32_t i3 = wait_int();
             return i1 == 1 && i2 == 1 && i3 == 1 && msg == 0 && msg_ph && ackh && rd(mr(4), 1) == 0 && rd(mr(5), 1) == 0;
         };
-        auto select = [&](bool atn) {
-            wr(mr(0xC), 0, 1); wr(mr(3), 0x01, 1); wait_int();
+        auto select = [&](bool atn, int id = 0) {
+            wr(mr(0xC), (uint32_t)id, 1); wr(mr(3), 0x01, 1); wait_int();
             wr(mr(3), atn ? 0x22 : 0x02, 1);
             uint32_t i = wait_int();
             if (atn && i == 1) {
@@ -803,6 +805,71 @@ int main()
         CHECK(rq == 3 && rs == 4 && wq == 1 && ws == 1, "SCSI block requests %llu/%llu, %llu/%llu",
               (unsigned long long)rq, (unsigned long long)rs, (unsigned long long)wq, (unsigned long long)ws);
         sim_top_drive_close(1);
+        remove(dpath.c_str());
+
+        /* CD-ROM at ID 3: 64 sectors = 16 blocks of 2048 */
+        {
+            FILE *f = fopen(dpath.c_str(), "wb");
+            for (uint32_t l = 0; l < 64; ++l)
+                for (uint32_t j = 0; j < 512; ++j) fputc(pat(l, j), f);
+            fclose(f);
+        }
+        CHECK(sim_top_drive_open(2, dpath.c_str(), 0) == 0, "CD image opened");
+        clocks(2000);
+        CHECK(select(false, 0) == 3, "no disk at ID 0 now: selection timeout");
+        CHECK(select(false, 3) == 1, "CD-ROM selected at ID 3");
+        cmd({0x12, 0, 0, 0, 36, 0});
+        CHECK(pio_in(36, b) == 1 && b[0] == 0x05 && b[1] == 0x80 &&
+              std::string(b.begin() + 16, b.begin() + 31) == "SIM SCSI CD-ROM" && finish(st) && st == 0,
+              "CD INQUIRY: type 5, removable");
+        select(false, 3);
+        cmd({0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        CHECK(pio_in(8, b) == 1 && b[3] == 15 && b[6] == 0x08 && finish(st) && st == 0, "CD READ CAPACITY: 16 x 2048");
+        select(false, 3);
+        cmd({0x28, 0, 0, 0, 0, 2, 0, 0, 1, 0});
+        same = pio_in(2048, b) == 1 && b.size() == 2048;
+        for (uint32_t j = 0; same && j < 2048; ++j) same = b[j] == pat(8 + j / 512, j % 512);
+        CHECK(same && finish(st) && st == 0, "CD READ(10) block 2 = sectors 8..11");
+        select(false, 3);
+        cmd({0x1A, 0, 0x30, 0, 36, 0});
+        CHECK(pio_in(36, b) == 1 && b[0] == 35 && b[12] == 0x30 && b[13] == 0x16 &&
+              std::string(b.begin() + 14, b.begin() + 33) == "APPLE COMPUTER, INC" && finish(st) && st == 0,
+              "MODE SENSE Apple page 0x30");
+        auto mode_select_bs = [&](uint8_t mid) {
+            select(false, 3);
+            cmd({0x15, 0x10, 0, 0, 12, 0});
+            wr(mr(1), 0, 1); wr(mr(0), 12, 1); wr(mr(3), 0x05, 1);
+            for (uint8_t v : std::vector<uint8_t>{0, 0, 0, 8, 0, 0, 0, 0, 0, 0, mid, 0}) wr(mr(2), v, 1);
+            uint32_t i = wait_int();
+            return i == 1 && finish(st) && st == 0;
+        };
+        CHECK(mode_select_bs(0x02), "MODE SELECT block length 512");
+        select(false, 3);
+        cmd({0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        CHECK(pio_in(8, b) == 1 && b[3] == 63 && b[6] == 0x02 && finish(st) && st == 0, "512-byte blocks: 64 x 512");
+        select(false, 3);
+        cmd({0x08, 0, 0, 5, 1, 0});
+        same = pio_in(512, b) == 1;
+        for (uint32_t j = 0; same && j < 512; ++j) same = b[j] == pat(5, j);
+        CHECK(same && finish(st) && st == 0, "READ(6) of 512-byte block 5");
+        CHECK(mode_select_bs(0x08), "MODE SELECT back to 2048");
+        select(false, 3);
+        cmd({0x43, 0, 0, 0, 0, 0, 0, 0, 20, 0});
+        CHECK(pio_in(20, b) == 1 && b[1] == 0x12 && b[2] == 1 && b[5] == 0x14 && b[14] == 0xAA && b[19] == 16 &&
+              finish(st) && st == 0, "READ TOC (LBA): track 1, lead-out at 16");
+        select(false, 3);
+        cmd({0x43, 0x02, 0, 0, 0, 0, 0, 0, 20, 0});
+        CHECK(pio_in(20, b) == 1 && b[17] == 0 && b[18] == 2 && b[19] == 16 && finish(st) && st == 0,
+              "READ TOC (MSF): lead-out 00:02:16");
+        select(false, 3);
+        CHECK(cmd({0x2A, 0, 0, 0, 0, 1, 0, 0, 1, 0}) == 1 && rd(mr(4), 1) == 0x23 && finish(st) && st == 2,
+              "CD WRITE -> CHECK CONDITION");
+        select(false, 3);
+        cmd({0x03, 0, 0, 0, 18, 0});
+        CHECK(pio_in(18, b) == 1 && b[2] == 7 && b[12] == 0x27 && finish(st) && st == 0, "sense: DATA PROTECT / 27");
+        sim_top_drive_stats(2, &rq, &rs, &wq, &ws);
+        CHECK(rq == 2 && rs == 5 && wq == 0, "CD block requests %llu/%llu", (unsigned long long)rq, (unsigned long long)rs);
+        sim_top_drive_close(2);
         remove(dpath.c_str());
     }
 

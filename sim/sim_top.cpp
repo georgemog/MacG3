@@ -23,7 +23,8 @@
  * 16-bit stereo WAV (rate from the AWACS sound control register).
  *
  * Disk: MACG3_SIM_DISK=<raw image> backs the ATA disk on IDE0 (rtl/ata.v),
- * MACG3_SIM_SCSI=<raw image> the SCSI disk at ID 0 on MESH (rtl/scsi_disk.v)
+ * MACG3_SIM_SCSI=<raw image> the SCSI disk at ID 0 on MESH (rtl/scsi_disk.v),
+ * MACG3_SIM_CDROM=<.iso> the SCSI CD-ROM at ID 3 (read only)
  * (block-device port, one buffer word per clock); guest writes stay in a
  * copy-on-write overlay unless MACG3_SIM_DISK_WRITE=1. MACG3_SIM_DISK_LOG=1
  * prints every request on stderr; requests are also noted in the trace.
@@ -233,11 +234,15 @@ struct Drive {
     uint32_t lba = 0, words = 0, i = 0, issue = 0;
     uint64_t rd_req = 0, rd_sect = 0, wr_req = 0, wr_sect = 0;
 };
-static Drive drives[2];
+static Drive drives[3];
 static bool  disk_log = false;
 
 static DiskPort port_of(int u)
 {
+    if (u == 2)
+        return { top->cd_present, top->cd_size, top->cd_req, top->cd_write, top->cd_lba,
+                 top->cd_cnt, top->cd_ack, top->cd_buf_addr, top->cd_buf_wdata,
+                 top->cd_buf_we, top->cd_buf_rdata };
     if (u == 0)
         return { top->disk_present, top->disk_size, top->disk_req, top->disk_write, top->disk_lba,
                  top->disk_cnt, top->disk_ack, top->disk_buf_addr, top->disk_buf_wdata,
@@ -332,14 +337,14 @@ static void disk_serve_unit(int u)
     }
 }
 
-static void disk_serve(void) { disk_serve_unit(0); disk_serve_unit(1); }
+static void disk_serve(void) { disk_serve_unit(0); disk_serve_unit(1); disk_serve_unit(2); }
 
 int sim_top_drive_open(int u, const char *path, int writable)
 {
-    if (u < 0 || u > 1) return -1;
+    if (u < 0 || u > 2) return -1;
     sim_top_drive_close(u);
     Drive &d = drives[u];
-    d.name = u ? "scsi" : "ata";
+    d.name = u == 2 ? "cdrom" : u ? "scsi" : "ata";
     d.f = fopen(path, writable ? "r+b" : "rb");
     if (!d.f) return -1;
     fseek(d.f, 0, SEEK_END);
@@ -357,7 +362,7 @@ int sim_top_drive_open(int u, const char *path, int writable)
 
 void sim_top_drive_close(int u)
 {
-    if (u < 0 || u > 1) return;
+    if (u < 0 || u > 2) return;
     Drive &d = drives[u];
     if (top) { DiskPort pt = port_of(u); pt.present = 0; pt.size = 0; }
     if (d.f) fclose(d.f);
@@ -368,7 +373,7 @@ void sim_top_drive_close(int u)
 
 void sim_top_drive_stats(int u, uint64_t *rq, uint64_t *rs, uint64_t *wq, uint64_t *ws)
 {
-    const Drive &d = drives[u & 1];
+    const Drive &d = drives[u < 0 || u > 2 ? 0 : u];
     if (rq) *rq = d.rd_req;
     if (rs) *rs = d.rd_sect;
     if (wq) *wq = d.wr_req;
@@ -464,9 +469,9 @@ int sim_top_init(void)
     const char *dl = getenv("MACG3_SIM_DISK_LOG");
     disk_log = dl && *dl && *dl != '0';
     const char *dw = getenv("MACG3_SIM_DISK_WRITE");
-    const char *dfs[2] = { getenv("MACG3_SIM_DISK"), getenv("MACG3_SIM_SCSI") };
-    for (int u = 0; u < 2; ++u)
-        if (dfs[u] && *dfs[u] && sim_top_drive_open(u, dfs[u], dw && *dw && *dw != '0') != 0)
+    const char *dfs[3] = { getenv("MACG3_SIM_DISK"), getenv("MACG3_SIM_SCSI"), getenv("MACG3_SIM_CDROM") };
+    for (int u = 0; u < 3; ++u)
+        if (dfs[u] && *dfs[u] && sim_top_drive_open(u, dfs[u], u < 2 && dw && *dw && *dw != '0') != 0)
             fprintf(stderr, "[sim] disk: cannot open %s\n", dfs[u]);
     const char *as = getenv("MACG3_SIM_ADB");
     if (as && *as && sim_top_adb_script(as) != 0)
@@ -479,7 +484,7 @@ int sim_top_init(void)
 void sim_top_done(void)
 {
     adb_tty_restore();
-    for (int u = 0; u < 2; ++u) {
+    for (int u = 0; u < 3; ++u) {
         const Drive &d = drives[u];
         if (d.rd_req || d.wr_req)
             fprintf(stderr, "[sim] %s disk: %llu reads (%llu sectors), %llu writes (%llu sectors)\n", d.name,

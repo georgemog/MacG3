@@ -10,7 +10,7 @@
  *     +0x010..+0x02F  PIC (heathrow_pic)
  *     +0x034  ID, +0x038 Feature Control, +0x03C Aux Control
  *   +0x08000..+0x08FFF  DBDMA (16 channels x 0x100; engine, memory master)
- *   +0x10000..+0x10FFF  MESH SCSI (mesh.v: one disk target, DBDMA channel 0)
+ *   +0x10000..+0x10FFF  MESH SCSI (mesh.v: disk ID 0 + CD-ROM ID 3, DBDMA channel 0)
  *   +0x11000..+0x11FFF  BMac Ethernet (not modelled: ack, reads 0)
  *   +0x12000..+0x12FFF  ESCC Z85C30, legacy (compatible) addressing
  *   +0x13000..+0x13FFF  ESCC Z85C30, MacRISC addressing (same cell, escc.v)
@@ -92,6 +92,19 @@ module heathrow_top (
     input  wire [15:0] scsi_buf_wdata,
     input  wire        scsi_buf_we,
     output wire [15:0] scsi_buf_rdata,
+
+    /* SCSI CD-ROM on MESH (ID 3), same protocol */
+    input  wire        cd_present,
+    input  wire [31:0] cd_size,
+    output wire        cd_req,
+    output wire        cd_write,
+    output wire [31:0] cd_lba,
+    output wire [4:0]  cd_cnt,
+    input  wire        cd_ack,
+    input  wire [11:0] cd_buf_addr,
+    input  wire [15:0] cd_buf_wdata,
+    input  wire        cd_buf_we,
+    output wire [15:0] cd_buf_rdata,
 
     /* DBDMA memory master (guest physical, see dbdma.v) */
     output wire [31:0] dma_addr,
@@ -326,7 +339,18 @@ mesh u_mesh (
     .blk_buf_addr (scsi_buf_addr),
     .blk_buf_wdata(scsi_buf_wdata),
     .blk_buf_we   (scsi_buf_we),
-    .blk_buf_rdata(scsi_buf_rdata)
+    .blk_buf_rdata(scsi_buf_rdata),
+    .cd_present   (cd_present),
+    .cd_size      (cd_size),
+    .cd_req       (cd_req),
+    .cd_write     (cd_write),
+    .cd_lba       (cd_lba),
+    .cd_cnt       (cd_cnt),
+    .cd_ack       (cd_ack),
+    .cd_buf_addr  (cd_buf_addr),
+    .cd_buf_wdata (cd_buf_wdata),
+    .cd_buf_we    (cd_buf_we),
+    .cd_buf_rdata (cd_buf_rdata)
 );
 
 /* ATA 0: one disk (master), DBDMA channel 11, PIC source 13 */

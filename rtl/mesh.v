@@ -1,9 +1,10 @@
 /*
  * mesh.v -- MESH SCSI cell of Heathrow (+0x10000), one hard disk target
  *
- * The MESH sequencer as the Mac OS SCSI Manager drives it, with one
- * direct-access target (scsi_disk.v) at SCSI ID TGT_ID when the host has a
- * disk image; every other ID times out on selection as before.
+ * The MESH sequencer as the Mac OS SCSI Manager drives it, with two targets
+ * (scsi_disk.v): a hard disk at SCSI ID TGT_ID and a CD-ROM at CD_ID, each
+ * present when the host has an image for it; every other ID times out on
+ * selection as before.
  *
  * Registers (byte wide, one per 16 bytes; offsets from +0x10000):
  *   0x00 count lo   0x10 count hi   0x20 FIFO       0x30 sequence
@@ -49,7 +50,8 @@
 module mesh #(
     parameter [15:0] SEL_DELAY = 16'd4096,  /* bus clocks, ~61 us at 66.8 MHz */
     parameter [15:0] SEL_OK    = 16'd64,
-    parameter [2:0]  TGT_ID    = 3'd0
+    parameter [2:0]  TGT_ID    = 3'd0,  /* hard disk */
+    parameter [2:0]  CD_ID     = 3'd3   /* CD-ROM */
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -79,7 +81,20 @@ module mesh #(
     input  wire [11:0] blk_buf_addr,
     input  wire [15:0] blk_buf_wdata,
     input  wire        blk_buf_we,
-    output wire [15:0] blk_buf_rdata
+    output wire [15:0] blk_buf_rdata,
+
+    /* block device for the CD-ROM target (2048-byte blocks = 4 sectors) */
+    input  wire        cd_present,
+    input  wire [31:0] cd_size,
+    output wire        cd_req,
+    output wire        cd_write,
+    output wire [31:0] cd_lba,
+    output wire [4:0]  cd_cnt,
+    input  wire        cd_ack,
+    input  wire [11:0] cd_buf_addr,
+    input  wire [15:0] cd_buf_wdata,
+    input  wire        cd_buf_we,
+    output wire [15:0] cd_buf_rdata
 );
 
 localparam [7:0] INT_CMD_DONE = 8'h01, INT_EXCEPTION = 8'h02, INT_ERROR = 8'h04;
@@ -104,31 +119,68 @@ reg [17:0] dacc;                   /* DMA out: bytes the DBDMA may still hand ov
 wire [7:0] wb  = wdata[7:0];
 wire [3:0] reg_sel = addr[7:4];
 
-/* target */
-wire        t_conn, t_in_ready, t_out_valid;
-wire [2:0]  t_phase;
-wire [7:0]  t_out_data;
+/* targets: 0 = hard disk (TGT_ID), 1 = CD-ROM (CD_ID); one connected at a time.
+   tsel picks the one being selected / connected; the t_* signals are the
+   connected target's. */
+reg         tsel;
+wire        t0_conn, t0_in_ready, t0_out_valid, t1_conn, t1_in_ready, t1_out_valid;
+wire [2:0]  t0_phase, t1_phase;
+wire [7:0]  t0_out_data, t1_out_data;
+wire        t_conn      = tsel ? t1_conn      : t0_conn;
+wire        t_in_ready  = tsel ? t1_in_ready  : t0_in_ready;
+wire        t_out_valid = tsel ? t1_out_valid : t0_out_valid;
+wire [2:0]  t_phase     = tsel ? t1_phase     : t0_phase;
+wire [7:0]  t_out_data  = tsel ? t1_out_data  : t0_out_data;
 reg         t_sel, t_sel_atn, t_reset, t_release, t_in_wr, t_in_last, t_out_rd;
 reg  [7:0]  t_in_data;
+
+scsi_disk #(.IS_CD(1)) u_cd (
+    .clk          (clk),
+    .rst_n        (rst_n),
+    .disk_present (cd_present),
+    .disk_size    (cd_size),
+    .sel          (t_sel && tsel),
+    .sel_atn      (t_sel_atn),
+    .bus_reset    (t_reset),
+    .release_bus  (t_release && tsel),
+    .connected    (t1_conn),
+    .phase        (t1_phase),
+    .in_ready     (t1_in_ready),
+    .in_wr        (t_in_wr && tsel),
+    .in_data      (t_in_data),
+    .in_last      (t_in_last),
+    .out_valid    (t1_out_valid),
+    .out_data     (t1_out_data),
+    .out_rd       (t_out_rd && tsel),
+    .blk_req      (cd_req),
+    .blk_write    (cd_write),
+    .blk_lba      (cd_lba),
+    .blk_cnt      (cd_cnt),
+    .blk_ack      (cd_ack),
+    .blk_buf_addr (cd_buf_addr),
+    .blk_buf_wdata(cd_buf_wdata),
+    .blk_buf_we   (cd_buf_we),
+    .blk_buf_rdata(cd_buf_rdata)
+);
 
 scsi_disk u_disk (
     .clk          (clk),
     .rst_n        (rst_n),
     .disk_present (disk_present),
     .disk_size    (disk_size),
-    .sel          (t_sel),
+    .sel          (t_sel && !tsel),
     .sel_atn      (t_sel_atn),
     .bus_reset    (t_reset),
-    .release_bus  (t_release),
-    .connected    (t_conn),
-    .phase        (t_phase),
-    .in_ready     (t_in_ready),
-    .in_wr        (t_in_wr),
+    .release_bus  (t_release && !tsel),
+    .connected    (t0_conn),
+    .phase        (t0_phase),
+    .in_ready     (t0_in_ready),
+    .in_wr        (t_in_wr && !tsel),
     .in_data      (t_in_data),
     .in_last      (t_in_last),
-    .out_valid    (t_out_valid),
-    .out_data     (t_out_data),
-    .out_rd       (t_out_rd),
+    .out_valid    (t0_out_valid),
+    .out_data     (t0_out_data),
+    .out_rd       (t_out_rd && !tsel),
     .blk_req      (blk_req),
     .blk_write    (blk_write),
     .blk_lba      (blk_lba),
@@ -196,6 +248,7 @@ always @(posedge clk or negedge rst_n) begin
         dq         <= 64'h0;
         dqn        <= 4'h0;
         dacc       <= 18'h0;
+        tsel <= 1'b0;
         t_sel <= 1'b0; t_sel_atn <= 1'b0; t_reset <= 1'b0; t_release <= 1'b0;
         t_in_wr <= 1'b0; t_in_last <= 1'b0; t_out_rd <= 1'b0; t_in_data <= 8'h0;
     end else begin
@@ -341,9 +394,13 @@ always @(posedge clk or negedge rst_n) begin
                                 atn       <= wb[5];
                                 t_sel_atn <= wb[5];
                                 ack_held  <= 1'b0;
-                                if (dst_id[2:0] == TGT_ID && disk_present && !t_conn)
+                                if (!t0_conn && !t1_conn && dst_id[2:0] == TGT_ID && disk_present) begin
+                                    tsel        <= 1'b0;
                                     selok_timer <= SEL_OK;
-                                else
+                                end else if (!t0_conn && !t1_conn && dst_id[2:0] == CD_ID && cd_present) begin
+                                    tsel        <= 1'b1;
+                                    selok_timer <= SEL_OK;
+                                end else
                                     sel_timer <= SEL_DELAY;
                             end
                             4'h3, 4'h4, 4'h5, 4'h6, 4'h7, 4'h8: begin

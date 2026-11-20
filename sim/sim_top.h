@@ -81,8 +81,9 @@ void sim_top_disk_close(void);
 /* requests served so far: read/write commands and sectors */
 void sim_top_disk_stats(uint64_t *rd_req, uint64_t *rd_sect, uint64_t *wr_req, uint64_t *wr_sect);
 
-/* Same per unit: 0 = ATA disk on IDE0, 1 = SCSI disk at ID 0 on MESH
-   (sim_top_init opens MACG3_SIM_SCSI as unit 1). */
+/* Same per unit: 0 = ATA disk on IDE0, 1 = SCSI disk at ID 0 on MESH,
+   2 = SCSI CD-ROM at ID 3 on MESH (sim_top_init opens MACG3_SIM_SCSI as
+   unit 1 and MACG3_SIM_CDROM as unit 2, read only). */
 int  sim_top_drive_open(int unit, const char *path, int writable);
 void sim_top_drive_close(int unit);
 void sim_top_drive_stats(int unit, uint64_t *rd_req, uint64_t *rd_sect, uint64_t *wr_req, uint64_t *wr_sect);
