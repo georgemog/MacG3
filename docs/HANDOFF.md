@@ -1,5 +1,10 @@
 # MacG3 — session handoff
 
+**Update 2026-11-20:** the four parallel tracks started from `86c1f49` on 2026-11-19 are merged into `main`
+(JIT J1 exit + J2 gate, boot disks, Rage Pro on PCI, Phase 3 first light); §3 and §6 are current, the paragraph
+below is the 2026-11-14 picture.
+Progress handover for the user, same day: [`docs/HANDOVER_2026-11-20.md`](HANDOVER_2026-11-20.md).
+
 State on 2026-11-14 (late), after merging the JIT compile work and Phase 2 into `main`: Phases 0, 1, 1b done;
 Track C J0 done; **J1: the ARMv7 JIT builds, links and passes the 11 test ELFs on the board**, but `test_bench`
 live-locks under it, the lock-step validator has never run and there is no BE8 JIT build, so the J1 exit is not
@@ -59,23 +64,28 @@ Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0020` (v
 | 1 Bus seam | done 2026-11-11 | `BusBackend` (`pearpc_legacy`, `null`, `verilator`/`mister` stubs); 11/11 test ELFs; real Beige ROM runs from `0xFFF00100` through Grackle/Heathrow/Cuda set-up on `null`; IRQ polled every 64 instr; TB = global timer / 12 |
 | 1b Bare-metal core #1 | **done 2026-11-12, merged 2026-11-14** | `test_bench` on core #1 **7.54 MIPS LE, 7.79 MIPS BE8** (Linux 6.83); 11/11 ELFs LE and BE8; ROM's first 1000 MMIO accesses identical to Linux; soak 25/25 (~1 h); 200/200 start/stop; product boot (`MacG3.txt`, `maxcpus=1`) verified. Not done: JTAG (T0.5), full 8 h soak |
 | Track C J0 | done | `docs/jit_j0.md`: fresh A32 emitter at the JITC method layer, PearPC translator/translation-cache structure kept |
-| Track C J1 | **JIT builds, links, 11/11 ELFs and test_bench (exact count, 2.92 MIPS) under the JIT; lock-step clean over all of test_bench, 1.04 × 10⁹ instructions (J1-S3 met, 2026-11-15); J1 exit not met (J1-S2)** | `jit/0100–0117`, results in `docs/jit_j1.md` §6. test_bench was never live-locked (JIT 2.4× slower than the interpreter). Lock-step + J1-D differential ELFs found and fixed `srawi.` CR0 (×2) and `mcrxr` (×2). JIT counts instructions, TB/DEC advance in icount. Open: no BE8/bare-metal JIT build (J1-S2), JIT slower than the interpreter (J2), no ROM-window execution, OE=1 ops unimplemented in the JIT (generic interpreter has them since `phase2/0021`) |
-| 2 Co-sim + chipset RTL | **merged 2026-11-14; P2-1/3/4/5/6/7/8 done (P2-3/P2-5/P2-7 guest from `claude/p2-5-boot`, merged 2026-11-19)** | ROM → POST → OF `ok` on ESCC → `bye` → NanoKernel → 68k Toolbox → boot-device search (MESH bus scan + ATA probes, repeating without a disk) in Verilator sim; guest xPRAM in NVRAM, guest RTC via Cuda one-second packets; 158/158 block bench checks; MMIO trace diff vs a locally built DingusPPC: 5981/6000 accesses identical to OF `ok`; DBDMA engine plays the POST startup chime (DBDMA → AWACS, WAV capture in the sim); ADB keyboard + mouse behind Cuda (autopoll), same ADB traffic as the ref. Legacy SCC window (+0x12000) shares one Z85C30 cell with the MacRISC window, with Rx/Tx interrupts on PIC 15/16. Fixes: `phase2/0021` (OE=1 arithmetic, e.g. `addo.` in the 68k emulator), PIC Mac OS mode (IntClear bit 31, transition events), `rtl/mesh.v` empty bus (`docs/phase2.md` §6); from the diff: AWACS Screamer status, TDA7433, DBDMA registers, Cuda one-second packets (§8) |
-| 5a Rage Pro model | model + 15/15 unit checks; integration missing; **not merged** | Branch `claude/affectionate-williamson-4a8c09`: `sim/ragepro/` (PCI config `0x1002:0x4749` rev `0x5C`, register file, PLL, DAC, CRTC, FIFO/GUI_STAT, 2D engine, framebuffer dump) |
-| 3, 4, 5 RTL, 6–8; JIT J2–J5 | not started | |
+| Track C J1 / J2 | **J1 exit met; J2 gate met (2026-11-20, merged)** | `jit/0100–0122`, `docs/jit_j1.md` §7, `docs/jit_j2.md`. J1: OE=1 XO forms + J1-U encoder goldens (`0118`), JIT in the bare-metal firmware LE + BE8 (`0119`, `make -C sw/g3cpu/platform/baremetal PP=<tree> jit`). J2: SMC invalidation (`0120`), same-page block linking (`0121`), inline soft-TLB (`0122`): **`test_bench` 66.9 MIPS on core #1 (LE and BE8), 27.9 MIPS Linux**, exact instruction count. Open: soft-TLB for the remaining memory ops, indirect-branch hash, batched cache flush, register caching, full lock-step `test_bench` with the J2 patches |
+| 2 Co-sim + chipset RTL | **merged 2026-11-14; P2-1/3/4/5/6/7/8 done (P2-3/P2-5/P2-7 guest from `claude/p2-5-boot`, merged 2026-11-19)** | ROM → POST → OF `ok` on ESCC → `bye` → NanoKernel → 68k Toolbox → boot-device search (MESH bus scan + ATA probes, repeating without a disk) in Verilator sim; guest xPRAM in NVRAM, guest RTC via Cuda one-second packets; block bench (`make -C sim tb`) **263/263** after the 2026-11-20 merges; MMIO trace diff vs a locally built DingusPPC: 5981/6000 accesses identical to OF `ok`; DBDMA engine plays the POST startup chime (DBDMA → AWACS, WAV capture in the sim); ADB keyboard + mouse behind Cuda (autopoll), same ADB traffic as the ref. Legacy SCC window (+0x12000) shares one Z85C30 cell with the MacRISC window, with Rx/Tx interrupts on PIC 15/16. Fixes: `phase2/0021` (OE=1 arithmetic, e.g. `addo.` in the 68k emulator), PIC Mac OS mode (IntClear bit 31, transition events), `rtl/mesh.v` empty bus (`docs/phase2.md` §6); from the diff: AWACS Screamer status, TDA7433, DBDMA registers, Cuda one-second packets (§8). **Boot disks (merged 2026-11-20, `docs/phase2.md` §9):** ATA disk on IDE0 (`rtl/ata.v`, DBDMA ch 11), SCSI disk ID 0 + CD-ROM ID 3 on MESH (`rtl/scsi_disk.v`), live host ADB input; Mac OS 8.6 (from the CD, `sim/tools/mk_boot_disk.py`) loads System + extensions over SCSI, then the NanoKernel debugger (stale native pointer); 9.2.2 gets through all extensions over SCSI or ATA after `phase2/0022` (SPR 944–951) and `0023` (FP record forms, `fres`), then a 68k-emulator double exception (`sim/tools/nklog.py`) |
+| 5a Rage Pro model | **on the PCI bus in the sim; merged 2026-11-20** | `sim/ragepro/` (unit checks 30/30) behind `macg3_top`'s `pci_*` target port (Grackle dev 0x12, PCI memory/I/O), served by `sim_top.cpp`; real ROM: POST programs the card, OF creates `/pci/ATY,mach64_3DUPro`, after `bye` the Toolbox draws the grey desktop + flashing "?" (`docs/phase5a.md`, `MACG3_SIM_FBDUMP`). `phase5/0500` (was `phase5/0022`) puts it on `pearpc_legacy` with `-DMACG3_RAGEPRO`. Open: DingusPPC register diff over the display window, OF output on screen, legacy backend not run, VBLANK IRQ |
+| 3 HW bring-up | **first light 2026-11-19, merged 2026-11-20** | `fpga/` MiSTer core (Template_MiSTer `sys/`, `macg3_fpga.v`: H2F → CPU bus, LW seam, F2H → ACP for DBDMA + IRQ mirror, AWACS → audio, ESCC → `/dev/ttyS1`), `mister` BusBackend in the firmware; Cuda PRAM/I2C and Grackle config writes reworked to fit (16k ALMs, timing met before the merge). ROM on core #1 → OF `ok` on ttyS1, MMIO trace identical to Verilator, chime frames over ACP; `bye` accepted, SCSI scan seen. `_Computer/MacG3.rbf` replaced. `docs/phase3.md` |
+| 4, 5 RTL, 6–8; JIT J3–J5 | not started | |
 
-Git: `main` holds everything except the Rage Pro model (`claude/affectionate-williamson-4a8c09`, unmerged, keep).
-Housekeeping 2026-11-15 deleted the merged local branches and their (clean) worktrees: `determined-nash`,
+Git (2026-11-20): `main` holds everything. Merged with `--no-ff` (track history kept), in this order:
+`claude/jit-j1-exit-6a0034` (c3a0537), `claude/boot-disk-4eee41` (101ed9f), `claude/ragepro-integration-3b8495`
+(7064e90), `claude/phase3-bringup-5bd60c` (83a84ae). Fixes made at the merge: `phase2/0023` includes `<string.h>`
+(the freestanding firmware has no `<cstring>`); the Rage Pro patch renumbered `phase5/0022` → `phase5/0500` and all
+three scripts apply phase0 → 1 → 1b → 2 → 5 (→ jit); `fpga/rtl/macg3_fpga.v` ties off the new block-device and
+`pci_*` ports (`RAGEPRO_PRESENT=0` on the board), `fpga/files.qip` lists `ata.v`/`scsi_disk.v` instead of the removed
+`ragepro_stub.v`. These four branches and their worktrees, and the Rage Pro model branch
+`claude/affectionate-williamson-4a8c09` (its model came in via the integration branch), are safe to delete once their
+sessions are done. Earlier housekeeping: 2026-11-15/16 deleted the merged branches and worktrees `determined-nash`,
 `eloquent-hugle`, `jit-lockstep`, `merge-phase1b`, `nervous-swirles`, `phase1b-baremetal`, `sad-curie`,
-`sleepy-hugle`, `work-review-status-report` (the last was a rebased copy of 78e8c73, content identical).
-On the user's OK (2026-11-16) also deleted, with their worktrees (only uncommitted `.agents/progress.md`; copies
-in the side-session notes folder `worktree-leftovers/`): `adoring-galileo`, `confident-tereshkova`,
-`goofy-archimedes`, `goofy-blackwell`, `gracious-brattain`, `inspiring-bhabha`, `laughing-stonebraker`,
-`musing-roentgen`, and `practical-lehmann` (279dbd0, identical copy of `jit/0103`, superseded by
-`jit/0115–0117`). Merged to `main` and deleted with their worktrees on 2026-11-19: `claude/housekeeping-5d1a`
-and `claude/p2-5-boot` (Phase 2, rebased onto `main`). Local branches left: `main` and the Rage Pro model. Remote `claude/*`
-branches are deleted from the user's terminal (`git push origin --delete …`). Write `refs/remotes/origin/main` in git
-commands (a local branch named `origin` existed earlier).
+`sleepy-hugle`, `work-review-status-report`, `adoring-galileo`, `confident-tereshkova`, `goofy-archimedes`,
+`goofy-blackwell`, `gracious-brattain`, `inspiring-bhabha`, `laughing-stonebraker`, `musing-roentgen`,
+`practical-lehmann` (leftover `.agents/progress.md` copies in the side-session notes folder `worktree-leftovers/`);
+2026-11-19 `claude/housekeeping-5d1a` and `claude/p2-5-boot`. Remote `claude/*` branches are deleted from the user's
+terminal (`git push origin --delete …`). Write `refs/remotes/origin/main` in git commands (a local branch named
+`origin` exists).
 
 ### Things to know about the JIT patches
 
@@ -187,33 +197,40 @@ The user wants **each phase run as its own session**, each in its own worktree c
 Done 2026-11-15 (branch `claude/housekeeping-5d1a`): merged branches/worktrees deleted (all of them, §3 "Git"),
 patches refreshed (zero offset/fuzz), `.gitignore` covers `sw/ROM/` and `.codegraph/`.
 
-### 6.1 Track C — J1 exit
+### 6.1 Track C — J2 → J3
 
-> Finish J1 of MacG3's ARMv7 JIT (read `docs/HANDOFF.md`, `docs/jit_j1.md` §6, `docs/TEST_PLAN.md` §2,
-> `docs/jit_abi.md`). Done 2026-11-15: lock-step validator, instruction count, test_bench exact under the JIT,
-> J1-D differential ELFs, four op fixes (`jit/0115–0117`). Left: build the JIT into the bare-metal BE8 firmware
-> and pass `g3core run-tests` (J1-S2), J1-U encoder golden tests. Keep the 11 ELFs, `run_jit_diff.sh` and the
-> lock-step build clean after each patch. New patches from `jit/0118`. Board: NeXT core loaded, never the Menu
-> core; files under `/media/fat/macg3/`. Then J2 — speed first: the JIT (2.9 MIPS) is slower than the
-> interpreter (6.9).
+J1 exit and the J2 gate (≥ 25 MIPS) are met (`docs/jit_j2.md`). Next, from `docs/jit_j2.md` "Next": soft-TLB for the
+remaining memory ops (lmw/stmw, FP, byte-reversed); the Linux gap (27.9 vs 66.9 MIPS: one `cacheflush` per
+translation fragment → batched flush); inline indirect-branch hash (`blr`/`bctr`) and cross-page direct branches;
+register caching; a full lock-step `test_bench` run with `jit/0120–0122` (2+ h on the board). New patches from
+`jit/0123`. Not yet done: running the ROM (`--flavour rom`) under the JIT.
 
-### 6.2 Phase 2 — boot-device search (P2-5)
+### 6.2 Boot disks — past the extensions
 
-Done 2026-11-16/17 on `claude/p2-5-boot`, merged to `main` 2026-11-19 (`docs/phase2.md` §5–§8): after `bye` the Toolbox scans the MESH
-bus and probes ATA, repeating without a boot disk; guest xPRAM lives in NVRAM, the guest gets RTC one-second packets
-from Cuda; P2-3 diff against DingusPPC done (built locally with the user's OK). DBDMA engine, ADB keyboard/mouse
-and the legacy SCC window are done too. Boot disks (2026-11-20, branch `claude/boot-disk-4eee41`, `docs/phase2.md` §9):
-SCSI disk at ID 0 on MESH (`rtl/scsi_disk.v`, DBDMA ch 0) boots the user's Mac OS 8 image (SCSI-formatted, from the
-MacPPC7300 core) through the driver, the HFS boot blocks by DMA and into the System file, which then stops with System
-Error 102 (`dsOldSystem`: retail 8.0 does not support the Beige G3, as on real hardware; needs 8.5+); ATA disk on IDE0
-(`rtl/ata.v`, DBDMA ch 11) needs an ATA-formatted image; live host ADB input in the sim. New `macg3_top` ports
-`disk_*`/`scsi_*` (block devices) to merge with Phase 3. Then Phase 3 (hardware bring-up).
+`docs/phase2.md` §9. Mac OS 8.6 from SCSI: NanoKernel debugger after 218 block requests (native code jumps to
+`0x30800`, a stale routine pointer; first suspects were the missing display — now present — and generic-core gaps);
+9.2.2 over SCSI or ATA: ~3040 requests, then the replacement NanoKernel terminates the blue task on a 68k-emulator
+double exception at `6806d3a4` — find the first exception (an access the model or PearPC turns into a bus error,
+an unmodelled cell, or a CPU-core gap). Note: on merged `main` (Rage Pro present) the 8.6 run reaches the "Welcome to Mac OS" screen on the
+Rage Pro framebuffer (220 requests in a 25-minute run, then still running); whether the NanoKernel stop is still
+there was not checked. The NanoKernel debugger expects an SCC at `0x74000000`/`FF000000` (master aborts), so its dump is invisible.
+IDE1 is unmodelled. The board does not serve the disk ports yet (tied off in `macg3_fpga.v`).
 
-### 6.3 Phase 5a model — finish
+### 6.3 Phase 5a — Rage Pro finish
 
-> BusBackend integration of `sim/ragepro/` (usable from `pearpc_legacy` and the Verilator bench); drive it with the
-> real ROM's ATI driver until the framebuffer dump shows the grey/happy-Mac screen and register reads match
-> DingusPPC on the same trace.
+`docs/phase5a.md` "Left": a clean DingusPPC reference trace and diff over the display window (POST, OF, after `bye`),
+OF output on the screen (`output-device screen`, or why `" screen" output` stays on ttya), run the legacy backend
+with `phase5/0500`, the VBLANK interrupt to the PIC. Then Phase 5 RTL (the card is C++ only; `RAGEPRO_PRESENT=0` on
+the board).
+
+### 6.3a Phase 3 — finish the bring-up
+
+`docs/phase3.md` §5. Re-fit with the merged RTL done 2026-11-20 (box, Quartus 17.0): 16 115 ALMs (38 %), clk_sys setup
++1.243 ns, hold ≥ +0.237 ns, all clocks met; the ATA/SCSI/CD models are tied off on the board and mostly pruned,
+so serving disks from the HPS will cost more. Not run on the board after the merge. Open: M3-5 evidence for the ATA probes
+(per-window MMIO counters or a late trace); the 7 DBDMA accesses outside RAM/ROM; the chime by ear (user); log-ring
+overrun at start with `--bus-trace`; H2F/LW/ACP latency numbers; boot from the OSD (user); Linux-process `mister`
+backend, Main_MiSTer launcher, ADB from MiSTer input, disk images served from the HPS.
 
 ### 6.4 Phase 1b leftovers (small, any session)
 

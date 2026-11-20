@@ -486,3 +486,29 @@ legacy patch 0022 unbuilt. Usage limit reached mid-task.
   register diff, OF on screen, phase5/0022 legacy patch not built.
 Merge risk: boot-disk, ragepro, phase3 all touch rtl/macg3_top.v + sim/sim_top.cpp (ragepro+phase3 also grackle.v);
 two "0022" patches (phase2/, phase5/). Proposed order JIT → boot-disk → ragepro → phase3; asked user.
+
+## 2026-11-20 — Coordinator: handover note
+
+All four tracks merged into local main by `merge-tracks` (39 ahead of origin/main 86c1f49, not pushed; Quartus
+re-fit + sim r4 still pending at writing). User asked for a handover note: `docs/HANDOVER_2026-11-20.md` (state,
+per-track status, next steps, gotchas). Separate file so it doesn't collide with merge-tracks' HANDOFF.md edits;
+asked that session to commit it unchanged and link it from HANDOFF. Boot-disk 14db398 (9.2.2 narrowed to $FE06
+selector 2 returning −1 with leaked r28/r29/r31) not merged yet.
+
+## 2026-11-20 — merge-tracks: four tracks merged into main (not pushed)
+
+`--no-ff`, in order: jit-j1-exit c3a0537 (7d83a2d), boot-disk 101ed9f (e201e6f), ragepro-integration 7064e90
+(337db65), phase3-bringup 83a84ae (bd6db8d). Text conflicts only in progress.md/.gitignore/sim/Makefile/sim_top.cpp/
+macg3_top.v header: all kept both sides (Makefile: ata.v + scsi_disk.v, ragepro_stub.v gone). grackle.v auto-merged
+with both the ext_cfg port and the per-lane config writes. Fixes: 0b5eb89 `phase2/0023` `<string.h>` (firmware has no
+`<cstring>`; found by the box firmware build); e4e4b99 `phase5/0022` → `phase5/0500`, build_armhf.sh/check_series.sh
+apply phase5 (order 0 → 1 → 1b → 2 → 5 → jit); in bd6db8d `macg3_fpga.v` ties off the disk/SCSI/CD/pci ports
+(RAGEPRO_PRESENT=0 on the board) and `files.qip` swaps ragepro_stub.v for ata.v/scsi_disk.v.
+Checks: bench 158 → 158 (m1) → 251 (m2) → 263 (m3, m4); `sim/ragepro` unit 30/30. Box (GNU patch 2.7.6, pristine
+2e27a1f, zero offset/fuzz): m1 44 patches, m2 46, final 47 incl. phase5/0500; each 11/11 native, J1-U 249, armhf
+generic + jitc_armv7 link (147 warnings), firmware LE + BE8 incl. g3cpu_fw_jit.bin. Verilator ROM runs (m2, m3, m4):
+OF `ok` + printenv; after bye MESH scan + ATA probes; m3/m4 grey desktop + "?" framebuffer; 8.6 SCSI disk 219
+requests (m2, m3), m4 220 with "Welcome to Mac OS" on screen (25 min). Quartus 17.0 full compile of the merged core:
+16 115 ALMs, clk_sys +1.243 ns, hold ≥ +0.237, all met (not on the board). Not merged: boot-disk 14db398/ed92460
+(docs/progress only, after 101ed9f). Branches + worktrees of the four tracks and affectionate-williamson (patch-equal,
+`git cherry`) safe to delete when their sessions finish.

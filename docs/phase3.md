@@ -139,4 +139,8 @@ board, needs the user), and nothing starts the firmware automatically (Main_MiST
 - Log ring overrun at start with `--bus-trace` (first 6 accesses lost): drain faster or trace into a RAM buffer.
 - H2F/LW/ACP latency and throughput numbers (Phase 0 carry-over): 5.31 MIPS with ~29 k MMIO/s during POST vs 7.8 MIPS without I/O.
 - Linux-process `mister` backend (dev path via `/dev/mem` + g3mem), Main_MiSTer launcher, ADB from MiSTer input.
-- `macg3_top` gained the `escc_tx_ready` input: the boot-disk session's `macg3_top` changes need it on merge.
+- Merged to `main` 2026-11-20 with the boot-disk and Rage Pro tracks: `macg3_fpga.v` ties off the new `disk_*`/`scsi_*`/`cd_*`
+  block-device ports and the `pci_*` target port (`RAGEPRO_PRESENT=0`: no Rage Pro on the board yet); `files.qip` adds
+  `ata.v`/`scsi_disk.v`. Re-fit after the merge (2026-11-20): **16 115 ALMs (38 %)**, setup `clk_sys` +1.243 ns, HDMI PLL +0.602,
+  hold ≥ +0.237 ns, 0 errors; the tied-off ATA/SCSI/CD models are mostly pruned. Not loaded on the board. Serving disk
+  images from the HPS is open.
