@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  #include "ppc_cpu.h"
  #include "ppc_dec.h"
  #include "ppc_fpu.h"
-+#include <cstring>
++#include <string.h>
  
  // .121
  
