@@ -406,3 +406,9 @@ MBState; DSErrCode $AF0 = 0x66 in a RAM dump. System 8.0 'boot' 3 checks vers >=
 $0B20 starts FF (68k start code fills $100-$2800 with FF), nothing clears bit 2 (new MACG3_SIM_WATCH aid); DingusPPC
 shows the same $0B20 (7DFFEC80) via its debugger -> ROM behaviour, not a model bug. Retail 8.0 doesn't boot Beige G3
 (forums): need 8.5/8.6/9.x image. Note: web search says 79D68D63 is the original Rev 1 ROM ($77D.40F2).
+2026-11-20 image hunt: local ~/Downloads/Mac-OS-8.5.iso is a bootable retail CD (Apple_Driver43 + ATAPI, DDM
+type 0x701); Mac-OS-8.6.iso is a bare HFS volume (no partition map, not bootable, updater source only). archive.org
+has QEMU/UTM Mac OS 9.2.2 disks (mac_os_9.2.2_machten_qemu 2.2 GB, mac-os-9.2.2-qemu 5.5 GB) but they are
+anonymous uploads (one with a malware warning) — not downloaded, links given to the user. Options put to the user:
+install 8.5 (+8.6 update) on MiSTer1's 7300 core onto a new VHD (boots via MESH unchanged), or add a SCSI CD-ROM
+target so the 8.5 CD boots in the sim.
