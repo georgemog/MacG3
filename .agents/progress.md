@@ -427,3 +427,8 @@ HFS+ in an HFS wrapper. Booted on both MESH (SCSI) and IDE0 (ATA, DBDMA ch 11): 
 MMCR2). New CPU patch phase2/0022: mtspr to SPR 944-951 ignored (mfspr already read 0). check_series last running
 on the box from an rsync'd tree (~/Development/MacG3-bootdisk, box has no git checkouts). Rerun with 0022 in progress.
 New HFS+ file mapper (scratch) used to name the files read.
+2026-11-20 9.2.2 continued: phase2/0023 (FP record forms update CR1, fres) after FATAL fnmadd.; box check_series
+last with 0022+0023 11/11. Boot then reaches ~3040 requests (System Preferences) and stops: replacement NanoKernel
+(v0227) log says "Blue task terminated - no exception handler registered - srr1/0 0002d072 6806d3a4" = 68k emulator
+double exception (twnei on r25 bit 0x800). New sim/tools/nklog.py prints the NK log from a RAM dump. Next: find
+the first 68k exception (trace 68k vectors / bus errors near the end).

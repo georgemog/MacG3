@@ -384,3 +384,27 @@ script 4).
   a scratch exception logger + jump ring buffer in the CPU core (not committed) and `MACG3_SIM_TRACE_DISK`.
   Open: why the pointer is stale — suspects are the missing display (no Rage Pro, OF has no display node) and
   CPU-core gaps in PearPC's generic interpreter (it never ran classic Mac OS).
+
+### Mac OS 9.2.2 (2026-11-20)
+
+The user's `macos922.vhd` (a qemu-img *dynamic* VHD; `qemu-img convert -f vpc -O raw` → `macos922.img`, 4 GB
+sparse) is a Drive Setup disk with both `Apple_Driver43` (SCSI) and `Apple_Driver_ATA` partitions and an HFS+
+volume in an HFS wrapper, so it boots over either path; both were run side by side (`MACG3_SIM_SCSI` /
+`MACG3_SIM_DISK`), with the same result each time:
+
+1. ~2330 (SCSI) / ~2400 (ATA, more, smaller requests) block requests: System, `Mac OS ROM`, the whole Extensions
+   folder (OpenGL, QuickDraw 3D, Security, Open Transport, …) and Text Encodings — the ATA path's reads all go
+   through DBDMA channel 11. Then PearPC halted: `unknown mtspr: 16:29` (SPR 944, MMCR2 on the 7400). Fixed by
+   **`phase2/0022`** (writes to SPR 944–951 ignored; reads already returned 0).
+2. ~3000 requests, then `*** FATAL: [CPU/FPU] fnmadd.`: none of PearPC's floating-point record forms (Rc=1) wrote
+   CR1 (all were fatal stubs) and `fres` was missing. Fixed by **`phase2/0023`** (CR1 = FPSCR[FX,FEX,VX,OX]; `fres`
+   = rounded single reciprocal). Box `check_series.sh last` with 0022+0023: 11/11, armhf generic + jitc_armv7
+   link, 151 JIT warnings (unchanged).
+3. ~3040 requests (last: System, `Preferences:System Preferences`), then no disk I/O: the CPU polls SCC channel A
+   (RR0, RR1) for ever — the replacement NanoKernel's debugger waiting for serial input. Its log in RAM
+   (`sim/tools/nklog.py <ramdump>`) ends with **"Blue task terminated - no exception handler registered - srr1/0
+   0002d072 6806d3a4"**: at `6806d3a4` (ROM `fff6d3a4`) the 68k emulator executes `twnei r3,0` when its
+   "exception in progress" flag (r25 bit 0x800) is already set, i.e. a 68k exception while handling another one;
+   the replacement NanoKernel (v0227, "ROM vers 40f2") terminates the blue task. Open: which 68k exception comes
+   first. Candidates: an access the model or PearPC turns into a bus error (no display/Rage Pro, unmodelled cells),
+   or another CPU-core gap.
