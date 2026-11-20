@@ -12,9 +12,10 @@ end to end against the real Beige G3 ROM (`79D68D63`) for the first time.
 | M2-2 (R-11, `pearpc_legacy`, full series) | **11/11** native on the build box, armhf testelf compiles; bare-metal firmware (LE + BE8) builds |
 | M2-3 `cd sim && make` | Verilator 5.050 (macOS): `libVmacg3_top.a`, `libsimtop.a`, no warnings with the project flags |
 | M2-4 `build_x86.sh` | builds `ppc` with the live `verilator` backend from a pristine tree on macOS (arm64) |
-| P2-1 block bench | `cd sim && make tb`: **158/158** checks (42 before 2026-11-16, 71 before the DBDMA engine, 96 before ADB, 121 before the legacy SCC cell) |
+| P2-1 block bench | `cd sim && make tb`: **234/234** checks (42 before 2026-11-16, 71 before the DBDMA engine, 96 before ADB, 121 before the legacy SCC cell, 158 before the boot disks) |
 | Real ROM end to end | POST → Cuda/I2C/SPD → memory config → startup chime (DBDMA → AWACS, 51928 frames) → Open Firmware 2.0f1 → `ok` on ESCC; `printenv` shows `auto-boot? false` |
 | Real ROM after `bye` (2026-11-16) | NanoKernel → 68k emulator → Toolbox → SCSI bus scan on MESH (IDs 6..0, selection timeouts), ATA probes on both channels, repeated (no boot disk); xPRAM read/initialised in NVRAM |
+| Boot disk (2026-11-20, §9) | SCSI disk at ID 0 on MESH (`rtl/scsi_disk.v`) backed by a raw image: the user's Mac OS 8 disk boots past the search — ROM reads the partition map and the SCSI driver (PIO), the driver reads the HFS boot blocks (LBA 96, 2 blocks) **through DBDMA channel 0**, then the MDB, catalog and the System file; also an ATA disk on IDE0 (`rtl/ata.v`, DBDMA channel 11). Host ADB input: event script / stdin / raw terminal |
 | Gates | P2-3 **done** (§8), P2-4 **pass**, P2-5 **pass** (§6), P2-6 **pass**, P2-7 **pass** (guest: xPRAM in NVRAM, RTC via Cuda one-second packets) |
 
 ## 1. Reproduce
@@ -51,6 +52,12 @@ MACG3_SIM_CONSOLE_IN='printenv\n' MACG3_SIM_CONSOLE_EXIT=1 \
 | `MACG3_SIM_RAMDUMP=<file>` | on a clean stop, write guest RAM to the file (GPRs are always printed on a clean stop) |
 | `MACG3_SIM_CONSOLE_IN=<text>` | typed into ESCC ch A after the first `> ` prompt (`\n` = CR) |
 | `MACG3_SIM_CONSOLE_EXIT=1` | stop cleanly when the script is done and the prompt is back |
+| `MACG3_SIM_SCSI=<image>` | raw disk image (512-byte sectors, Apple partition map) as the SCSI disk at ID 0 on MESH (§9) |
+| `MACG3_SIM_DISK=<image>` | raw disk image as the ATA disk (master) on IDE0 (§9) |
+| `MACG3_SIM_DISK_WRITE=1` | guest writes go to the image files; default: kept in memory, files never changed |
+| `MACG3_SIM_DISK_LOG=1` | every block request on stderr (`[sim] scsi R lba 96 count 2 pc=…`); always noted in the trace as `## DISK` |
+| `MACG3_SIM_ADB=<file>` / `-` | ADB event script (or stdin, read without blocking, for piping events in live): `wait <ms>`, `wait_console <text>`, `down/up/tap <code>`, `type <text>`, `mouse <dx> <dy> [btn]`, `button <0/1>` (`sim/sim_top.cpp` "ADB input") |
+| `MACG3_SIM_ADB_TTY=1` | stdin as a raw terminal: each key typed goes to the ADB keyboard (US layout, Shift added; ^C still stops) |
 | SIGINT / SIGTERM | stop cleanly: NVRAM and PRAM/RTC images are saved |
 
 `sim/tools/trace_cuda.py` decodes Cuda packets from a trace; `sim/tools/romdis.py` disassembles ROM code (capstone);
@@ -70,11 +77,12 @@ sim/sim_top.cpp  → Vmacg3_top (rtl/macg3_top.v)
   ├─ machine ID       0xFF000004 (16 bit) = 0xBF3D
   └─ heathrow_top     512 KB at BAR0
         ├─ +0x10–0x2C PIC (LE regs), +0x34 ID, +0x38 FCR, +0x3C aux
-        ├─ +0x08000 dbdma (16 channels, engine → memory master)   +0x10000 mesh (empty bus, IRQ 12)
+        ├─ +0x08000 dbdma (16 channels, engine → memory master)   +0x10000 mesh (+ scsi_disk at ID 0, DBDMA ch 0, IRQ 12)
         ├─ +0x12000/+0x13000 escc (legacy + MacRISC)   +0x14000 awacs (DBDMA ch 8 sink, paced at the sample rate)   +0x15000 swim3_stub
         ├─ +0x16000 cuda_via (VIA + Cuda MCU model, PRAM/RTC backdoor port, ADB keyboard 2 + mouse 3, autopoll)
         ├─ +0x60000 nvram (8 KB, one byte per 16)
-        └─ other cells (BMac +0x11000, ATA +0x20000/+0x21000): ack, read 0
+        ├─ +0x20000 ata (one ATA disk, DBDMA ch 11, IRQ 13)
+        └─ other cells (BMac +0x11000, ATA 1 +0x21000): ack, read 0
 ```
 
 ROM and RAM never go through the model for the CPU. The DBDMA engine reaches them through the `dma_*` master port
@@ -82,6 +90,12 @@ of `macg3_top`: word accesses with byte enables, `dma_req` held until a one-cloc
 it on every clock from PearPC's `gMemory`/`gBusRom` (ROM writes dropped), the board will serve it through F2H → ACP.
 DMA interrupts are one-clock pulses latched in the PIC (group 1 bits 0–9, group 2 bits 0/1) until IntClear.
 `MACG3_SIM_WAV=<file>` records the AWACS output as a WAV.
+
+Disks: `ata.v` and `scsi_disk.v` each have a sector buffer (16 × 512 bytes) and a block-device port on `macg3_top`
+(`disk_*` for ATA, `scsi_*` for SCSI): the drive raises `req` with `write`, `lba`, `cnt` (1–16 sectors) and holds it
+until a one-clock `ack`; the host fills (read) or drains (write) the buffer one 16-bit word per clock through
+`buf_addr/buf_wdata/buf_we/buf_rdata` (word = bytes 2i, 2i+1). `sim_top.cpp` serves both ports from raw image files;
+on the board the HPS will (MiSTer `sd_*` style). `present`/`size` (sectors) come from the host.
 
 ## 3. Changes in this session (divergences found with the real ROM)
 
@@ -200,9 +214,10 @@ our model answers `02 03` (error, packet too short) and the Toolbox carries on. 
 
 ## 7. What's left before Phase 3
 
-- A boot disk (SCSI target or ATA drive model) to go past the search, with its DBDMA device stream (the engine is
-  done; only audio out has a device); host keyboard/mouse into the ADB ports (HPS on the
-  board; the sim has only the `sim_top_adb_*` calls, no live input).
+- ~~A boot disk~~ done 2026-11-20 (§9): SCSI disk on MESH and ATA disk on IDE0 with their DBDMA streams; host
+  keyboard/mouse into ADB from a script, stdin or a raw terminal in the sim. On the board the HPS still has to
+  serve the two block-device ports and feed `adb_*` (Phase 3).
+- No display yet: past the System file the boot can only be followed through disk requests and the trace.
 - Sound to the MiSTer audio output (Phase 3; `audio_l/r/stb` are on `macg3_top`).
 - Rage Pro (`RAGEPRO_PRESENT`) once the Phase 5a model is integrated; OF currently sees no display.
 
@@ -257,3 +272,67 @@ Remaining differences (understood, not fixed):
 - Athens read `22 51`: ref `41` (marked as a guessed ID in DingusPPC's source), ours `00`.
 - NVRAM bytes `0x1252/0x1253` written by POST (`fff06b34`): RTC-derived (ref deterministic date 2001, ours `BA000000`).
 - Whisper ID EEPROM read: ref streams more bytes (`… 02 00 … ff …`) after the ones ours returns.
+
+## 9. Boot disk (2026-11-19/20)
+
+### Which disk path
+
+Both are modelled; the one that boots the user's image is **MESH SCSI**.
+
+- DingusPPC `d0fb7118` (`pmg3dt`, reference only) puts its hard disk on IDE0 (`hdd_config Ide0:0`) and can also put
+  one on MESH (`--hdd_img2`, SCSI ID 0). ATA was modelled first as the simpler interface (task-file registers, PIO,
+  multiword DMA; no SCSI phases): with a blank 32 MB APM/HFS+ image on IDE0 the ROM (DingusPPC and ours alike)
+  probes the reset signature, sends IDENTIFY, INITIALIZE DEVICE PARAMETERS (16 heads × 32), PIO READ SECTORS of
+  block 0 in CHS mode — and stops: an Old World ROM loads an ATA disk's driver from a driver-map entry of type
+  0x701 (`Apple_Driver_ATA`/`_ATAPI`), and an image without one is not bootable over ATA. The data register is
+  byte-transparent (`R2 f3020000 00004552` for "ER").
+- The user's image (`boot.vhd`, a fresh Mac OS 8 install made by the MacPPC7300 core on MiSTer1, raw, 1.5 GB) is
+  SCSI-formatted: one driver, `Apple_Driver43` (type 1). Over ATA it stops after block 0 (ours and DingusPPC). The
+  Beige G3 has the same MESH cell as the 7300, so the image boots unchanged from a SCSI disk on MESH.
+- DingusPPC with the image on MESH ID 0 (`--hdd_img2`): INQUIRY, READ(10) of blocks 0–3 and the driver (64, 19
+  blocks) by PIO through the MESH FIFO, then the driver's reads with DMA (sequence `86`, DBDMA channel 0): partition
+  map again, the HFS boot blocks (96, 2 blocks), MDB, catalog, one MDB write (`2a`, sequence `85`) — and nothing more
+  within 300 s.
+
+### Models
+
+- `rtl/ata.v`: IDE0 at +0x20000 (IDE1 still unmodelled), master only, PIC 13, DBDMA channel 11 (DMA interrupt 2).
+  READ/WRITE SECTORS and MULTIPLE, READ/WRITE DMA, IDENTIFY, INITIALIZE DEVICE PARAMETERS, SET FEATURES/MULTIPLE,
+  READ VERIFY, power and flush commands; CHS and LBA28; IDNF/ABRT errors; SRST; timing register +0x200.
+- `rtl/scsi_disk.v` behind `rtl/mesh.v` (ID 0): selection with/without ATN (MESSAGE OUT taken and ignored), INQUIRY,
+  READ/WRITE(6/10), READ CAPACITY, MODE SENSE/SELECT, REQUEST SENSE, CHECK CONDITION; status 00/02, COMMAND COMPLETE.
+  MESH: 16-byte FIFO, live count register, PIO and DMA DataIn/DataOut, Status/MessageIn into the FIFO, ACK held after
+  MessageIn, BusFree releases the target (or phase mismatch while it is still connected), bus status from the target.
+  Other IDs keep the selection timeout.
+- `sim/sim_top.cpp`: two drive units, copy-on-write overlay by default; ADB event script / stdin / raw terminal.
+- No CPU patch changes.
+
+### Run with the user's image
+
+```sh
+MACG3_SIM_SCSI=<main>/sw/disks/macos8_boot.vhd MACG3_SIM_DISK_LOG=1 MACG3_SIM_CONSOLE_IN='bye\n' \
+<build>/ppc --headless --timebase=icount --bus-backend=verilator --rom-file=<rom> \
+    --bus-nvram-file=nvram.bin --bus-pram-file=pram.bin          # nvram.bin = copy of nvram_ab_false.bin
+```
+
+(`sw/disks/` is gitignored; never commit an image.) After `bye` the block requests are, in order (mapped to files
+with the HFS catalog):
+
+| Requests | What | How |
+|---|---|---|
+| LBA 0, 1, 1, 2, 3 | driver descriptor map, partition map | ROM, READ(10) + PIO DataIn (same as DingusPPC) |
+| 64 ×16, 80 ×3 | `Apple_Driver43` (19 blocks) | ROM, PIO |
+| 1, 2, 3, 4 | partition map | SCSI driver, DMA |
+| **96 ×2** | **HFS boot blocks** | driver: `W1 f3010000 00`, `f3010010 04` (count 0x400), `W1 f3010030 86` (DMA DataIn), DBDMA ch 0 `CommandPtr`, RUN |
+| 98, 115, 2136, … | MDB, extents/catalog B-trees | DMA |
+| W 98 | MDB write-back (WRITE(10), DMA out) | kept in memory |
+| 267686 … | `System Folder:System` resource fork (runs of 16-block reads) | DMA |
+
+DingusPPC stops after the first MDB write; ours goes on into the System file. In a 25-minute wall-clock run
+(trace on) there were 74 reads (305 sectors) and 2 MDB writes; the Toolbox then set up the ADB devices (handler
+changes on the mouse, keyboard flush), enabled the Cuda one-second packets and sat in a 68k loop at
+`680661xx/680a51xx/680b37xx` with only Cuda interrupt traffic — 8 guest seconds after the RTC packets started, so
+the run is slow (icount timebase, trace on) rather than shown to be stuck. Without a display (no Rage Pro yet) there
+is no screen to look at; longer runs are the next step. The OF-window diff against
+DingusPPC is unchanged at **5981/6000** (with the disk attached). Bench: 234/234 (ATA 44 checks, SCSI/MESH 28, ADB
+script 4).

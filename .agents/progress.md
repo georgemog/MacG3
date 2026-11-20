@@ -390,3 +390,11 @@ same. The Beige ROM loads an ATA disk's driver from a DDM entry of type 0x701 (t
 board has one: Apple_Driver_ATAPI), so this image cannot boot over ATA. Routes: MESH SCSI target (image boots as
 is, ROM already scans MESH), ATAPI CD on IDE1 (boot macos8.iso), or an ATA-formatted image. Asked the user.
 ADB event-script bench check added: bench 206/206.
+2026-11-20 (MESH disk, user picked MESH): DingusPPC with the image on MESH (--hdd_img2, ID 0) as reference: ROM
+INQUIRY + PIO reads of blocks 0-3 and the driver (64 x19), then the driver's DMA reads (seq 86, DBDMA ch 0): map,
+HFS boot blocks 96 x2, MDB, catalog, MDB write; stops there. New rtl/scsi_disk.v (target) + rtl/mesh.v data path
+(FIFO, live count register, PIO/DMA phases, BusFree release, phase mismatch), second block port scsi_* on
+macg3_top, sim_top drive units (MACG3_SIM_SCSI). Bugs found on the way: count register must be the live counter
+(ROM reads 0 after DMA; bench wrote only the low byte), REQUEST SENSE cleared the sense before sending it.
+Bench 234/234. ROM run: same requests as DingusPPC through the MDB write, then beyond it into
+System Folder:System (resource fork, 16-block DMA reads). OF diff 5981/6000 with the disk attached.
