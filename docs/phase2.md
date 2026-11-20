@@ -332,7 +332,11 @@ DingusPPC stops after the first MDB write; ours goes on into the System file. In
 (trace on) there were 74 reads (305 sectors) and 2 MDB writes; the Toolbox then set up the ADB devices (handler
 changes on the mouse, keyboard flush), enabled the Cuda one-second packets and sat in a 68k loop at
 `680661xx/680a51xx/680b37xx` with only Cuda interrupt traffic — 8 guest seconds after the RTC packets started, so
-the run is slow (icount timebase, trace on) rather than shown to be stuck. Without a display (no Rage Pro yet) there
-is no screen to look at; longer runs are the next step. The OF-window diff against
+the run looked slow rather than stuck. It is stuck: an untraced run reaches the same 74 reads in ~10 minutes and then
+does no disk I/O for 25 more minutes, stopping with identical registers (`pc=680b37d4`, `r1=003e7d40`) — a
+deterministic wait in 68k code with Cuda/ADB interrupts still served. A mouse click and Return sent through
+`MACG3_SIM_ADB=-` (stdin FIFO) did not change it within 7 minutes. Open question (follow-up): what the System waits
+for here; the machine has no display device at all (`RAGEPRO_PRESENT` off), which a Beige G3 never lacks, so that is
+the first suspect — not verified. The OF-window diff against
 DingusPPC is unchanged at **5981/6000** (with the disk attached). Bench: 234/234 (ATA 44 checks, SCSI/MESH 28, ADB
 script 4).

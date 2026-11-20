@@ -398,3 +398,6 @@ macg3_top, sim_top drive units (MACG3_SIM_SCSI). Bugs found on the way: count re
 (ROM reads 0 after DMA; bench wrote only the low byte), REQUEST SENSE cleared the sense before sending it.
 Bench 234/234. ROM run: same requests as DingusPPC through the MDB write, then beyond it into
 System Folder:System (resource fork, 16-block DMA reads). OF diff 5981/6000 with the disk attached.
+Stall after System file reads is deterministic (untraced run: same 74 reads, same registers pc=680b37d4
+r1=003e7d40 at stop); ADB click + Return via stdin FIFO did not change it in 7 min. Suspect: no display device
+(not verified). Left as follow-up.
