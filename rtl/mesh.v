@@ -1,9 +1,9 @@
 /*
- * mesh.v -- MESH SCSI cell of Heathrow (+0x10000), empty bus
+ * mesh.v -- MESH SCSI cell of Heathrow (+0x10000), one hard disk target
  *
- * Enough of the MESH sequencer for the Mac OS SCSI Manager to scan the
- * bus and find nothing: every command completes, a selection times out.
- * No targets, no data phases, no DMA.
+ * The MESH sequencer as the Mac OS SCSI Manager drives it, with one
+ * direct-access target (scsi_disk.v) at SCSI ID TGT_ID when the host has a
+ * disk image; every other ID times out on selection as before.
  *
  * Registers (byte wide, one per 16 bytes; offsets from +0x10000):
  *   0x00 count lo   0x10 count hi   0x20 FIFO       0x30 sequence
@@ -11,26 +11,45 @@
  *   0x80 error      0x90 int mask   0xA0 interrupt  0xB0 source ID
  *   0xC0 dest ID    0xD0 sync parms 0xE0 MESH ID    0xF0 sel timeout
  *
- * Sequencer (low nibble of a sequence write; bit 7 = DMA, ignored):
- *   ResetMesh (0xE)   reset state, CMD_DONE
+ * Sequencer (low nibble of a sequence write; bit 7 = DMA, bit 5 = ATN for
+ * Select):
+ *   ResetMesh (0xE)   reset state, CMD_DONE (the target stays connected)
  *   Arbitrate (0x1)   always won, CMD_DONE
- *   Select    (0x2)   no target answers: after SEL_DELAY clocks
- *                     exception SEL_TIMEOUT, INT_EXCEPTION | CMD_DONE
- *   BusFree   (0x9)   bus is free, CMD_DONE
- *   Ena/DisReselect (0xC/0xD) CMD_DONE
- *   Ena/DisParity (0xA/0xB), FlushFIFO (0xF), NoOp: no interrupt
- *   phase commands (0x3..0x8): nobody is connected, so phase mismatch:
- *                     exception PHASE_MM, INT_EXCEPTION | CMD_DONE
- * Writing 1s to the interrupt register clears those bits. irq = any
- * (interrupt & int mask), to Heathrow PIC source 12. Bus status reads
- * back the lines the initiator drives (BS1: RST/BSY/SEL only).
- * MESH ID 4 = the MESH cell in Heathrow. Behaviour follows DingusPPC's
- * MeshController (behavioural reference only, nothing copied).
+ *   Select    (0x2)   TGT_ID with a disk: target connects after SEL_OK
+ *                     clocks, CMD_DONE (ATN -> MESSAGE OUT phase); otherwise
+ *                     SEL_TIMEOUT exception after SEL_DELAY clocks
+ *   Command (3), MessageOut (7), DataOut (5): count bytes from the FIFO
+ *                     (CPU writes, or the DBDMA for DMA DataOut) go to the
+ *                     target; CMD_DONE once all are taken
+ *   DataIn (6):       count bytes (0 = 65536) from the target into the
+ *                     16-byte FIFO (PIO; CMD_DONE when the count is done and
+ *                     the FIFO drained) or to DBDMA channel 0 (DMA; CMD_DONE
+ *                     when the DBDMA has taken them all)
+ *   Status (4), MessageIn (8): count bytes into the FIFO, CMD_DONE at once;
+ *                     after MessageIn the initiator holds ACK
+ *   BusFree (0x9)     target in MESSAGE IN with ACK held: it disconnects,
+ *                     CMD_DONE; target still connected otherwise: PHASE_MM
+ *                     exception (INT_EXCEPTION only); bus free: CMD_DONE
+ *   Ena/DisReselect (0xC/0xD) CMD_DONE; Ena/DisParity, NoOp: nothing;
+ *   FlushFIFO (0xF)   empties the FIFO
+ *   a phase command whose phase the target is not in (or no target):
+ *                     PHASE_MM exception, INT_EXCEPTION | CMD_DONE
+ * Count registers read the bytes still to move. Bus status 0 reads the
+ * target's REQ (DATA IN/OUT, STATUS, MESSAGE OUT), ACK held after a
+ * message, ATN and the phase lines while connected; bus status 1 adds BSY.
+ * Writing RST in bus status 1 resets the target. Writing 1s to the
+ * interrupt register clears those bits; irq = any (interrupt & int mask),
+ * to Heathrow PIC source 12. MESH ID 4 = the MESH cell in Heathrow.
+ * Behaviour follows DingusPPC's MeshController / ScsiBusController and the
+ * MMIO trace of its pmg3dt run with a disk on MESH (reference only,
+ * nothing copied).
  */
 `include "macg3_bus.vh"
 
 module mesh #(
-    parameter [15:0] SEL_DELAY = 16'd4096   /* bus clocks, ~61 us at 66.8 MHz */
+    parameter [15:0] SEL_DELAY = 16'd4096,  /* bus clocks, ~61 us at 66.8 MHz */
+    parameter [15:0] SEL_OK    = 16'd64,
+    parameter [2:0]  TGT_ID    = 3'd0
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -40,23 +59,121 @@ module mesh #(
     input  wire        we,
     input  wire        re,
     output reg         ack,
-    output wire        irq
+    output wire        irq,
+
+    /* DBDMA channel 0 device stream */
+    output wire        dma_ready,
+    input  wire        dma_stb,
+    input  wire [31:0] dma_wdata,
+    input  wire [2:0]  dma_nbytes,
+    output wire [31:0] dma_rdata,
+
+    /* block device for the target (see ata.v / scsi_disk.v) */
+    input  wire        disk_present,
+    input  wire [31:0] disk_size,
+    output wire        blk_req,
+    output wire        blk_write,
+    output wire [31:0] blk_lba,
+    output wire [4:0]  blk_cnt,
+    input  wire        blk_ack,
+    input  wire [11:0] blk_buf_addr,
+    input  wire [15:0] blk_buf_wdata,
+    input  wire        blk_buf_we,
+    output wire [15:0] blk_buf_rdata
 );
 
 localparam [7:0] INT_CMD_DONE = 8'h01, INT_EXCEPTION = 8'h02, INT_ERROR = 8'h04;
 localparam [7:0] EXC_SEL_TO = 8'h01, EXC_PHASE_MM = 8'h02;
+localparam [2:0] PH_DOUT = 3'b000, PH_DIN = 3'b001, PH_CMD = 3'b010, PH_STAT = 3'b011,
+                 PH_MSGOUT = 3'b110, PH_MSGIN = 3'b111;
 
-reg [15:0] xfer_count;
 reg [7:0]  seq, bs0, bs1, exc, int_mask, int_stat, src_id, dst_id, sync, sel_to;
-reg [15:0] sel_timer;
+reg [15:0] sel_timer, selok_timer;
+reg [16:0] cnt;                    /* count register: bytes still to move (live) */
+reg        act;                    /* phase command in progress */
+reg [3:0]  kind;
+reg        kdma;
+reg        ack_held, atn;
+reg [7:0]  fifo [0:15];
+reg [4:0]  fcnt;
+/* DMA in queue (target -> DBDMA) and out queue (DBDMA -> target) */
+reg [63:0] dq;
+reg [3:0]  dqn;
+reg [17:0] dacc;                   /* DMA out: bytes the DBDMA may still hand over */
+
 wire [7:0] wb  = wdata[7:0];
 wire [3:0] reg_sel = addr[7:4];
+
+/* target */
+wire        t_conn, t_in_ready, t_out_valid;
+wire [2:0]  t_phase;
+wire [7:0]  t_out_data;
+reg         t_sel, t_sel_atn, t_reset, t_release, t_in_wr, t_in_last, t_out_rd;
+reg  [7:0]  t_in_data;
+
+scsi_disk u_disk (
+    .clk          (clk),
+    .rst_n        (rst_n),
+    .disk_present (disk_present),
+    .disk_size    (disk_size),
+    .sel          (t_sel),
+    .sel_atn      (t_sel_atn),
+    .bus_reset    (t_reset),
+    .release_bus  (t_release),
+    .connected    (t_conn),
+    .phase        (t_phase),
+    .in_ready     (t_in_ready),
+    .in_wr        (t_in_wr),
+    .in_data      (t_in_data),
+    .in_last      (t_in_last),
+    .out_valid    (t_out_valid),
+    .out_data     (t_out_data),
+    .out_rd       (t_out_rd),
+    .blk_req      (blk_req),
+    .blk_write    (blk_write),
+    .blk_lba      (blk_lba),
+    .blk_cnt      (blk_cnt),
+    .blk_ack      (blk_ack),
+    .blk_buf_addr (blk_buf_addr),
+    .blk_buf_wdata(blk_buf_wdata),
+    .blk_buf_we   (blk_buf_we),
+    .blk_buf_rdata(blk_buf_rdata)
+);
+
+function [2:0] want_phase(input [3:0] k);
+    case (k)
+        4'h3: want_phase = PH_CMD;
+        4'h4: want_phase = PH_STAT;
+        4'h5: want_phase = PH_DOUT;
+        4'h6: want_phase = PH_DIN;
+        4'h7: want_phase = PH_MSGOUT;
+        default: want_phase = PH_MSGIN;
+    endcase
+endfunction
+
+wire k_out  = kind == 4'h3 || kind == 4'h5 || kind == 4'h7;      /* initiator -> target */
+wire on_ph  = t_conn && t_phase == want_phase(kind);
+wire dma_in_act  = act && kdma && kind == 4'h6;
+wire dma_out_act = act && kdma && kind == 4'h5;
+wire t_req  = t_conn && (t_phase == PH_DIN || t_phase == PH_DOUT || t_phase == PH_STAT || t_phase == PH_MSGOUT);
+wire [7:0] bs0_rd = t_conn ? {2'b00, t_req, ack_held, atn | bs0[3], t_phase} : bs0;
+wire [7:0] bs1_rd = (bs1 & 8'hA0) | (t_conn ? 8'h40 : 8'h00);
+
+assign dma_rdata = dq[63:32];
+assign dma_ready = !dma_stb &&
+    ((dma_in_act && (dqn >= 4'd4 || (dqn != 4'd0 && cnt == 17'h0))) ||
+     (dma_out_act && dacc != 18'h0 && fcnt <= 5'd12));
+
+reg [63:0] q;
+reg [3:0]  qn;
+reg [4:0]  fc;
+reg        pop_cpu;
+integer    i;
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         rdata      <= 32'h0;
         ack        <= 1'b0;
-        xfer_count <= 16'h0;
         seq        <= 8'h0;
         bs0        <= 8'h0;
         bs1        <= 8'h0;
@@ -68,9 +185,31 @@ always @(posedge clk or negedge rst_n) begin
         sync       <= 8'h02;
         sel_to     <= 8'h0;
         sel_timer  <= 16'h0;
+        selok_timer <= 16'h0;
+        cnt        <= 17'h0;
+        act        <= 1'b0;
+        kind       <= 4'h0;
+        kdma       <= 1'b0;
+        ack_held   <= 1'b0;
+        atn        <= 1'b0;
+        fcnt       <= 5'h0;
+        dq         <= 64'h0;
+        dqn        <= 4'h0;
+        dacc       <= 18'h0;
+        t_sel <= 1'b0; t_sel_atn <= 1'b0; t_reset <= 1'b0; t_release <= 1'b0;
+        t_in_wr <= 1'b0; t_in_last <= 1'b0; t_out_rd <= 1'b0; t_in_data <= 8'h0;
     end else begin
-        ack <= 1'b0;
-        /* selection in progress: nobody answers */
+        ack       <= 1'b0;
+        t_sel     <= 1'b0;
+        t_reset   <= 1'b0;
+        t_release <= 1'b0;
+        t_in_wr   <= 1'b0;
+        t_in_last <= 1'b0;
+        t_out_rd  <= 1'b0;
+        fc = fcnt;
+        pop_cpu = 1'b0;
+
+        /* selection */
         if (sel_timer != 16'h0) begin
             sel_timer <= sel_timer - 16'h1;
             if (sel_timer == 16'h1) begin
@@ -78,15 +217,87 @@ always @(posedge clk or negedge rst_n) begin
                 int_stat <= int_stat | INT_EXCEPTION | INT_CMD_DONE;
             end
         end
+        if (selok_timer != 16'h0) begin
+            selok_timer <= selok_timer - 16'h1;
+            if (selok_timer == 16'h1) begin
+                t_sel    <= 1'b1;
+                int_stat <= int_stat | INT_CMD_DONE;
+            end
+        end
+
+        /* ---------- data movement (one byte per clock each way) ---------- */
+        q = dq; qn = dqn;
+        if (dma_in_act && dma_stb) begin
+            q  = q << (8 * dma_nbytes);
+            qn = qn - {1'b0, dma_nbytes};
+        end
+        if (act && !k_out && on_ph && cnt != 17'h0 && t_out_valid && !t_out_rd) begin
+            if (kdma) begin
+                if (qn <= 4'd7) begin
+                    q  = q | ({t_out_data, 56'h0} >> (8 * qn));
+                    qn = qn + 4'd1;
+                    t_out_rd <= 1'b1;
+                    cnt <= cnt - 17'h1;
+                end
+            end else if (fc != 5'd16) begin
+                fifo[fc[3:0]] <= t_out_data;
+                fc = fc + 5'h1;
+                t_out_rd <= 1'b1;
+                cnt <= cnt - 17'h1;
+            end
+        end
+        dq <= q; dqn <= qn;
+
+        /* DMA out: DBDMA bytes into the FIFO */
+        if (dma_out_act && dma_stb) begin
+            for (i = 0; i < 4; i = i + 1)
+                if (i < dma_nbytes) fifo[fc[3:0] + i] <= dma_wdata[31 - 8 * i -: 8];
+            fc   = fc + {2'b00, dma_nbytes};
+            dacc <= dacc - {15'h0, dma_nbytes};
+        end
+
+        /* FIFO -> target (Command, MessageOut, DataOut) */
+        if (act && k_out && on_ph && cnt != 17'h0 && fcnt != 5'h0 && t_in_ready && !t_in_wr) begin
+            t_in_wr   <= 1'b1;
+            t_in_data <= fifo[0];
+            t_in_last <= cnt == 17'h1;
+            cnt       <= cnt - 17'h1;
+            pop_cpu   = 1'b1;
+            if (kind == 4'h7 && cnt == 17'h1) atn <= 1'b0;
+        end
+
+        /* completion */
+        if (act) begin
+            if (!t_conn || (t_phase != want_phase(kind) && cnt != 17'h0 && !(k_out && t_in_wr))) begin
+                if (!(t_out_rd || t_in_wr)) begin
+                    exc      <= exc | EXC_PHASE_MM;
+                    int_stat <= int_stat | INT_EXCEPTION | INT_CMD_DONE;
+                    act      <= 1'b0;
+                end
+            end else if (cnt == 17'h0 && !t_out_rd && !t_in_wr) begin
+                if (k_out || kind == 4'h4 || kind == 4'h8 ||
+                    (kind == 4'h6 && (kdma ? dqn == 4'h0 : fcnt == 5'h0))) begin
+                    int_stat <= int_stat | INT_CMD_DONE;
+                    act      <= 1'b0;
+                    if (kind == 4'h8) ack_held <= 1'b1;
+                end
+            end
+        end
+
         if (we || re) begin
             ack <= 1'b1;
             if (re) begin
                 case (reg_sel)
-                    4'h0: rdata <= {24'h0, xfer_count[7:0]};
-                    4'h1: rdata <= {24'h0, xfer_count[15:8]};
+                    4'h0: rdata <= {24'h0, cnt[7:0]};
+                    4'h1: rdata <= {24'h0, cnt[15:8]};
+                    4'h2: begin
+                        rdata <= {24'h0, fifo[0]};
+                        if (fcnt != 5'h0) pop_cpu = 1'b1;
+                    end
                     4'h3: rdata <= {24'h0, seq};
-                    4'h4: rdata <= {24'h0, bs0};
-                    4'h5: rdata <= {24'h0, bs1 & 8'hE0};
+                    4'h4: rdata <= {24'h0, bs0_rd};
+                    4'h5: rdata <= {24'h0, bs1_rd};
+                    4'h6: rdata <= {27'h0, fcnt};
                     4'h7: rdata <= {24'h0, exc};
                     4'h9: rdata <= {24'h0, int_mask};
                     4'hA: rdata <= {24'h0, int_stat};
@@ -95,13 +306,17 @@ always @(posedge clk or negedge rst_n) begin
                     4'hD: rdata <= {24'h0, sync};
                     4'hE: rdata <= 32'd4;                   /* Heathrow MESH */
                     4'hF: rdata <= {24'h0, sel_to};
-                    default: rdata <= 32'h0;                /* FIFO, FIFO count, error */
+                    default: rdata <= 32'h0;                /* error */
                 endcase
             end
             if (we) begin
                 case (reg_sel)
-                    4'h0: xfer_count[7:0]  <= wb;
-                    4'h1: xfer_count[15:8] <= wb;
+                    4'h0: if (!act) cnt[7:0]  <= wb;
+                    4'h1: if (!act) cnt[16:8] <= {1'b0, wb};
+                    4'h2: if (fc != 5'd16) begin
+                        fifo[fc[3:0]] <= wb;
+                        fc = fc + 5'h1;
+                    end
                     4'h3: begin
                         seq <= wb;
                         case (wb[3:0])
@@ -109,30 +324,70 @@ always @(posedge clk or negedge rst_n) begin
                                 exc       <= 8'h0;
                                 int_mask  <= 8'h0;
                                 src_id    <= 8'd7;
-                                xfer_count <= 16'h0;
+                                cnt       <= 17'h0;
                                 sel_timer <= 16'h0;
+                                selok_timer <= 16'h0;
+                                act       <= 1'b0;
+                                fc        = 5'h0;
                                 int_stat  <= INT_CMD_DONE;
                             end
                             4'h1: begin                     /* Arbitrate: won */
                                 exc      <= 8'h0;
                                 int_stat <= (int_stat & ~INT_CMD_DONE) | INT_CMD_DONE;
                             end
-                            4'h2: begin                     /* Select: times out */
+                            4'h2: begin                     /* Select */
                                 exc       <= exc & ~EXC_SEL_TO;
                                 int_stat  <= int_stat & ~INT_CMD_DONE;
-                                sel_timer <= SEL_DELAY;
+                                atn       <= wb[5];
+                                t_sel_atn <= wb[5];
+                                ack_held  <= 1'b0;
+                                if (dst_id[2:0] == TGT_ID && disk_present && !t_conn)
+                                    selok_timer <= SEL_OK;
+                                else
+                                    sel_timer <= SEL_DELAY;
                             end
                             4'h3, 4'h4, 4'h5, 4'h6, 4'h7, 4'h8: begin
-                                exc      <= exc | EXC_PHASE_MM;
-                                int_stat <= int_stat | INT_EXCEPTION | INT_CMD_DONE;
+                                int_stat <= int_stat & ~INT_CMD_DONE;
+                                if (!t_conn || t_phase != want_phase(wb[3:0])) begin
+                                    exc      <= exc | EXC_PHASE_MM;
+                                    int_stat <= int_stat | INT_EXCEPTION | INT_CMD_DONE;
+                                end else begin
+                                    act  <= 1'b1;
+                                    kind <= wb[3:0];
+                                    kdma <= wb[7];
+                                    cnt  <= (cnt[15:0] == 16'h0 && (wb[3:0] == 4'h5 || wb[3:0] == 4'h6))
+                                            ? 17'h10000 : {1'b0, cnt[15:0]};
+                                    dacc <= (cnt[15:0] == 16'h0) ? 18'h10000 : {2'b00, cnt[15:0]};
+                                    if (wb[7] && wb[3:0] == 4'h6) begin dq <= 64'h0; dqn <= 4'h0; end
+                                end
                             end
-                            4'h9, 4'hC, 4'hD:               /* BusFree, Ena/DisReselect */
+                            4'h9: begin                     /* BusFree */
+                                if (!t_conn)
+                                    int_stat <= int_stat | INT_CMD_DONE;
+                                else if (t_phase == PH_MSGIN && ack_held) begin
+                                    t_release <= 1'b1;
+                                    ack_held  <= 1'b0;
+                                    int_stat  <= int_stat | INT_CMD_DONE;
+                                end else begin
+                                    exc      <= exc | EXC_PHASE_MM;
+                                    int_stat <= (int_stat & ~INT_CMD_DONE) | INT_EXCEPTION;
+                                end
+                            end
+                            4'hC, 4'hD:                     /* Ena/DisReselect */
                                 int_stat <= int_stat | INT_CMD_DONE;
-                            default: ;                      /* NoOp, parity, FlushFIFO */
+                            4'hF: fc = 5'h0;                /* FlushFIFO */
+                            default: ;                      /* NoOp, parity */
                         endcase
                     end
                     4'h4: bs0      <= wb;
-                    4'h5: bs1      <= wb;
+                    4'h5: begin
+                        bs1 <= wb;
+                        if (wb[7]) begin                    /* SCSI bus reset */
+                            t_reset  <= 1'b1;
+                            act      <= 1'b0;
+                            ack_held <= 1'b0;
+                        end
+                    end
                     4'h9: int_mask <= wb;
                     4'hA: begin
                         int_stat <= int_stat & ~(wb & (INT_CMD_DONE | INT_EXCEPTION | INT_ERROR));
@@ -146,6 +401,20 @@ always @(posedge clk or negedge rst_n) begin
                 endcase
             end
         end
+
+        /* FIFO pop (CPU read or byte to the target): shift down */
+        if (pop_cpu) begin
+            for (i = 0; i < 15; i = i + 1) fifo[i] <= fifo[i + 1];
+            /* a byte written in this same clock lands one slot lower */
+            if (we && reg_sel == 4'h2 && fcnt != 5'd16) fifo[fcnt[3:0] - 4'h1] <= wb;
+            if (dma_out_act && dma_stb)
+                for (i = 0; i < 4; i = i + 1)
+                    if (i < dma_nbytes) fifo[fcnt[3:0] - 4'h1 + i] <= dma_wdata[31 - 8 * i -: 8];
+            if (act && !k_out && on_ph && !kdma && cnt != 17'h0 && t_out_valid && !t_out_rd && fcnt != 5'd16)
+                fifo[fcnt[3:0] - 4'h1] <= t_out_data;
+            fc = fc - 5'h1;
+        end
+        fcnt <= fc;
     end
 end
 

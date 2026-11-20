@@ -18,8 +18,10 @@
  * R0/R2/R3, address and handler changes, SendReset, clamping, autopoll),
  * ATA disk on IDE0 (signature, SRST, absent slave, IDENTIFY, PIO READ /
  * WRITE SECTORS, CHS translation, READ/WRITE MULTIPLE, errors, READ/WRITE
- * DMA through DBDMA channel 11, INTRQ on PIC 13, DMA interrupt 2), ADB
- * event script.
+ * DMA through DBDMA channel 11, INTRQ on PIC 13, DMA interrupt 2), SCSI
+ * disk on MESH (selection with/without ATN, INQUIRY, READ(6/10) by PIO and
+ * by DMA on channel 0, WRITE(10) by DMA, phase mismatch on BusFree, CHECK
+ * CONDITION + REQUEST SENSE, READ CAPACITY), ADB event script.
  */
 #include "sim_top.h"
 #include <cstdio>
@@ -661,6 +663,147 @@ int main()
               (unsigned long long)rq, (unsigned long long)rs, (unsigned long long)wq, (unsigned long long)ws);
         sim_top_disk_close();
         CHECK(rd(areg(0x16), 1) == 0, "disk removed: status 0");
+    }
+
+    /* ---- SCSI disk at ID 0 on MESH, DBDMA channel 0 ---- */
+    {
+        const uint32_t M = 0xF3010000, D0 = 0xF3008000;
+        auto mr = [&](int r) { return M + (uint32_t)r * 0x10; };
+        auto pat = [](uint32_t lba, uint32_t j) { return (uint8_t)(lba * 5 + j * 7 + (j >> 8)); };
+        const char *df = getenv("TB_DISK_FILE");
+        std::string dpath = std::string(df ? df : "tb_disk.img") + ".scsi";
+        {
+            FILE *f = fopen(dpath.c_str(), "wb");
+            for (uint32_t l = 0; l < 64; ++l)
+                for (uint32_t j = 0; j < 512; ++j) fputc(pat(l, j), f);
+            fclose(f);
+        }
+        CHECK(sim_top_drive_open(1, dpath.c_str(), 0) == 0, "SCSI image opened");
+        auto wait_int = [&]() {
+            for (int k = 0; k < 5000; ++k) { uint32_t v = rd(mr(0xA), 1); if (v) { wr(mr(0xA), 0x07, 1); return v; } clocks(20); }
+            return 0xFFu;
+        };
+        auto cmd = [&](std::vector<uint8_t> cdb) {
+            wr(mr(1), 0, 1); wr(mr(0), (uint32_t)cdb.size(), 1); wr(mr(3), 0x03, 1);
+            for (uint8_t b : cdb) wr(mr(2), b, 1);
+            return wait_int();
+        };
+        auto pio_in = [&](uint32_t n, std::vector<uint8_t> &out) {
+            out.clear();
+            wr(mr(1), n >> 8, 1); wr(mr(0), n & 0xFF, 1); wr(mr(3), 0x06, 1);
+            for (int k = 0; k < 200000 && out.size() < n; ++k) {
+                uint32_t c = rd(mr(6), 1);
+                for (uint32_t j = 0; j < c; ++j) out.push_back((uint8_t)rd(mr(2), 1));
+                if (!c) clocks(10);
+            }
+            return wait_int();
+        };
+        auto finish = [&](uint8_t &status) {
+            std::vector<uint8_t> b;
+            wr(mr(0), 1, 1); wr(mr(3), 0x04, 1);
+            uint32_t i1 = wait_int();
+            status = (uint8_t)rd(mr(2), 1);
+            bool msg_ph = rd(mr(4), 1) == 0x07;
+            wr(mr(0), 1, 1); wr(mr(3), 0x08, 1);
+            uint32_t i2 = wait_int();
+            uint8_t msg = (uint8_t)rd(mr(2), 1);
+            bool ackh = rd(mr(4), 1) == 0x17;
+            wr(mr(3), 0x09, 1);
+            uint32_t i3 = wait_int();
+            return i1 == 1 && i2 == 1 && i3 == 1 && msg == 0 && msg_ph && ackh && rd(mr(4), 1) == 0 && rd(mr(5), 1) == 0;
+        };
+        auto select = [&](bool atn) {
+            wr(mr(0xC), 0, 1); wr(mr(3), 0x01, 1); wait_int();
+            wr(mr(3), atn ? 0x22 : 0x02, 1);
+            uint32_t i = wait_int();
+            if (atn && i == 1) {
+                wr(mr(0), 1, 1); wr(mr(3), 0x07, 1); wr(mr(2), 0x80, 1);   /* IDENTIFY */
+                i = wait_int();
+            }
+            return i;
+        };
+        std::vector<uint8_t> b;
+        uint8_t st = 0xFF;
+        CHECK(select(false) == 1 && rd(mr(4), 1) == 0x02 && rd(mr(5), 1) == 0x40, "SCSI select ID 0: connected, COMMAND phase");
+        CHECK(cmd({0x12, 0, 0, 0, 36, 0}) == 1 && rd(mr(4), 1) == 0x21, "INQUIRY command -> DATA IN with REQ");
+        CHECK(pio_in(36, b) == 1 && b.size() == 36 && b[0] == 0 && b[2] == 2 && b[4] == 31 &&
+              std::string(b.begin() + 8, b.begin() + 13) == "MACG3", "INQUIRY data via the FIFO");
+        CHECK(finish(st) && st == 0, "STATUS 00, MESSAGE IN 00 (ACK held), BusFree");
+        /* READ(10) LBA 5 x2 by DMA into RAM 0x8000 (one INPUT_LAST, interrupt), ATN + IDENTIFY first */
+        memset(tb_ram + 0x8000, 0, 0x500);
+        desc(0x1600, 0x3030, 0x400, 0x8000, 0);
+        desc(0x1610, 0x7000, 0, 0, 0);
+        CHECK(select(true) == 1 && rd(mr(4), 1) == 0x02, "select with ATN, IDENTIFY message, COMMAND phase");
+        CHECK(cmd({0x28, 0, 0, 0, 0, 5, 0, 0, 2, 0}) == 1, "READ(10) LBA 5 x2");
+        wr(mr(1), 0x04, 1); wr(mr(0), 0x00, 1); wr(mr(3), 0x86, 1);
+        wr(D0 + 0x0C, bswap(0x1600), 4);
+        wr(D0, 0x008000F0, 4);
+        CHECK(wait_int() == 1 && rd(mr(0), 1) == 0 && rd(mr(1), 1) == 0, "DMA DataIn 1024 -> CMD_DONE, count 0");
+        clocks(200);
+        {
+            bool m = true;
+            for (uint32_t j = 0; j < 0x400; ++j) m = m && tb_ram[0x8000 + j] == pat(5 + j / 512, j % 512);
+            CHECK(m && tb_ram[0x8400] == 0, "READ(10) data in RAM through DBDMA ch 0");
+        }
+        CHECK(gle16(0x160E) == 0x8400 && gle16(0x160C) == 0 && rd(D0 + 4, 4) == 0x00800000,
+              "ch 0 descriptor written back, stopped (%04x %08x)", gle16(0x160E), rd(D0 + 4, 4));
+        CHECK(bswap(rd(0xF300002C, 4)) & 1u, "PIC DMA level 0 (MESH DMA)");
+        wr(0xF3000028, bswap(1u), 4);
+        wr(D0, 0x000000F0, 4);
+        CHECK(finish(st) && st == 0, "READ(10) status GOOD");
+        /* READ(6) LBA 1, BusFree while DATA IN -> phase mismatch, then the data by PIO */
+        select(false);
+        CHECK(cmd({0x08, 0, 0, 1, 1, 0}) == 1, "READ(6) LBA 1");
+        wr(mr(3), 0x09, 1);
+        CHECK(wait_int() == 0x02, "BusFree in DATA IN -> exception only");
+        bool same = pio_in(512, b) == 1 && b.size() == 512;
+        for (uint32_t j = 0; same && j < 512; ++j) same = b[j] == pat(1, j);
+        CHECK(same, "READ(6) data by PIO (FIFO, 16 at a time)");
+        CHECK(finish(st) && st == 0, "READ(6) status GOOD");
+        /* WRITE(10) LBA 20 by DMA from RAM, read back */
+        for (uint32_t j = 0; j < 512; ++j) tb_ram[0x8000 + j] = (uint8_t)(0xC3 ^ j);
+        desc(0x1600, 0x1030, 0x200, 0x8000, 0);
+        select(false);
+        CHECK(cmd({0x2A, 0, 0, 0, 0, 20, 0, 0, 1, 0}) == 1 && rd(mr(4), 1) == 0x20, "WRITE(10) -> DATA OUT");
+        wr(mr(1), 0x02, 1); wr(mr(0), 0x00, 1); wr(mr(3), 0x85, 1);
+        wr(D0 + 0x0C, bswap(0x1600), 4);
+        wr(D0, 0x008000F0, 4);
+        CHECK(wait_int() == 1, "DMA DataOut 512 -> CMD_DONE");
+        clocks(2000);
+        CHECK(finish(st) && st == 0, "WRITE(10) status GOOD");
+        wr(0xF3000028, bswap(1u), 4);
+        wr(D0, 0x000000F0, 4);
+        select(false);
+        cmd({0x28, 0, 0, 0, 0, 20, 0, 0, 1, 0});
+        same = pio_in(512, b) == 1;
+        for (uint32_t j = 0; same && j < 512; ++j) same = b[j] == (uint8_t)(0xC3 ^ j);
+        CHECK(same && finish(st) && st == 0, "written block reads back");
+        /* errors and capacity */
+        select(false);
+        CHECK(cmd({0x28, 0, 0, 0, 0, 63, 0, 0, 2, 0}) == 1 && rd(mr(4), 1) == 0x23, "past the end -> STATUS phase");
+        CHECK(finish(st) && st == 2, "CHECK CONDITION");
+        select(false);
+        cmd({0x03, 0, 0, 0, 18, 0});
+        CHECK(pio_in(18, b) == 1 && b[0] == 0x70 && b[2] == 5 && b[12] == 0x21 && finish(st) && st == 0,
+              "REQUEST SENSE: ILLEGAL REQUEST / 21");
+        select(false);
+        cmd({0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        CHECK(pio_in(8, b) == 1 && b[3] == 63 && b[6] == 2 && b[7] == 0 && finish(st) && st == 0,
+              "READ CAPACITY: last block 63, 512 bytes");
+        select(false);
+        cmd({0xC1, 0, 0, 0, 0, 0});
+        CHECK(rd(mr(4), 1) == 0x23 && finish(st) && st == 2, "unknown opcode -> CHECK CONDITION");
+        wr(mr(3), 0x04, 1);
+        CHECK(wait_int() == 3 && (rd(mr(7), 1) & 2) == 0, "phase command with no target -> PHASE_MM");
+        wr(mr(0xC), 1, 1); wr(mr(3), 0x02, 1);
+        clocks(5000);
+        CHECK(wait_int() == 3, "ID 1 still times out");
+        uint64_t rq, rs, wq, ws;
+        sim_top_drive_stats(1, &rq, &rs, &wq, &ws);
+        CHECK(rq == 3 && rs == 4 && wq == 1 && ws == 1, "SCSI block requests %llu/%llu, %llu/%llu",
+              (unsigned long long)rq, (unsigned long long)rs, (unsigned long long)wq, (unsigned long long)ws);
+        sim_top_drive_close(1);
+        remove(dpath.c_str());
     }
 
     /* ---- Cuda ---- */

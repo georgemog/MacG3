@@ -10,7 +10,7 @@
  *     +0x010..+0x02F  PIC (heathrow_pic)
  *     +0x034  ID, +0x038 Feature Control, +0x03C Aux Control
  *   +0x08000..+0x08FFF  DBDMA (16 channels x 0x100; engine, memory master)
- *   +0x10000..+0x10FFF  MESH SCSI (stub)
+ *   +0x10000..+0x10FFF  MESH SCSI (mesh.v: one disk target, DBDMA channel 0)
  *   +0x11000..+0x11FFF  BMac Ethernet (not modelled: ack, reads 0)
  *   +0x12000..+0x12FFF  ESCC Z85C30, legacy (compatible) addressing
  *   +0x13000..+0x13FFF  ESCC Z85C30, MacRISC addressing (same cell, escc.v)
@@ -79,6 +79,19 @@ module heathrow_top (
     input  wire [15:0] disk_buf_wdata,
     input  wire        disk_buf_we,
     output wire [15:0] disk_buf_rdata,
+
+    /* SCSI disk on MESH: block device served by the host (see scsi_disk.v) */
+    input  wire        scsi_present,
+    input  wire [31:0] scsi_size,
+    output wire        scsi_req,
+    output wire        scsi_write,
+    output wire [31:0] scsi_lba,
+    output wire [4:0]  scsi_cnt,
+    input  wire        scsi_ack,
+    input  wire [11:0] scsi_buf_addr,
+    input  wire [15:0] scsi_buf_wdata,
+    input  wire        scsi_buf_we,
+    output wire [15:0] scsi_buf_rdata,
 
     /* DBDMA memory master (guest physical, see dbdma.v) */
     output wire [31:0] dma_addr,
@@ -158,8 +171,8 @@ heathrow_pic u_pic (
     .irq_out(irq_pic)
 );
 
-/* DBDMA sub-block. Device streams: audio out (channel 8) and IDE0
-   (channel 11); the other channels stay ACTIVE on a data descriptor. */
+/* DBDMA sub-block. Device streams: MESH (channel 0), audio out (8) and
+   IDE0 (11); the other channels stay ACTIVE on a data descriptor. */
 wire [31:0] dbdma_rdata;
 wire        dbdma_ack;
 wire [15:0] dma_dev_stb;
@@ -168,6 +181,8 @@ wire [2:0]  dma_dev_nbytes;
 wire        awacs_dma_ready;
 wire        ata0_dma_ready;
 wire [31:0] ata0_dma_rdata;
+wire        mesh_dma_ready;
+wire [31:0] mesh_dma_rdata;
 
 dbdma u_dbdma (
     .clk       (clk),
@@ -185,11 +200,11 @@ dbdma u_dbdma (
     .m_be      (dma_be),
     .m_rdata   (dma_rdata),
     .m_ack     (dma_ack),
-    .dev_ready ({4'h0, ata0_dma_ready, 2'h0, awacs_dma_ready, 8'h0}),
+    .dev_ready ({4'h0, ata0_dma_ready, 2'h0, awacs_dma_ready, 7'h0, mesh_dma_ready}),
     .dev_stb   (dma_dev_stb),
     .dev_wdata (dma_dev_wdata),
     .dev_nbytes(dma_dev_nbytes),
-    .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, {11{32'h0}}}),
+    .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, {10{32'h0}}, mesh_dma_rdata}),
     .irq       (dma_irq)
 );
 
@@ -282,7 +297,7 @@ cuda_via u_via (
     .adb_mouse_stb(adb_mouse_stb)
 );
 
-/* MESH SCSI (empty bus) */
+/* MESH SCSI, one disk target */
 wire [31:0] mesh_rdata;
 wire        mesh_ack;
 
@@ -295,7 +310,23 @@ mesh u_mesh (
     .we     (we && cs_mesh),
     .re     (re && cs_mesh),
     .ack    (mesh_ack),
-    .irq    (mesh_irq)
+    .irq    (mesh_irq),
+    .dma_ready    (mesh_dma_ready),
+    .dma_stb      (dma_dev_stb[0]),
+    .dma_wdata    (dma_dev_wdata),
+    .dma_nbytes   (dma_dev_nbytes),
+    .dma_rdata    (mesh_dma_rdata),
+    .disk_present (scsi_present),
+    .disk_size    (scsi_size),
+    .blk_req      (scsi_req),
+    .blk_write    (scsi_write),
+    .blk_lba      (scsi_lba),
+    .blk_cnt      (scsi_cnt),
+    .blk_ack      (scsi_ack),
+    .blk_buf_addr (scsi_buf_addr),
+    .blk_buf_wdata(scsi_buf_wdata),
+    .blk_buf_we   (scsi_buf_we),
+    .blk_buf_rdata(scsi_buf_rdata)
 );
 
 /* ATA 0: one disk (master), DBDMA channel 11, PIC source 13 */

@@ -22,8 +22,9 @@
  * Sound: MACG3_SIM_WAV=<file> records the AWACS output frames as a
  * 16-bit stereo WAV (rate from the AWACS sound control register).
  *
- * Disk: MACG3_SIM_DISK=<raw image> backs the ATA disk on IDE0 (rtl/ata.v
- * block-device port, one buffer word per clock); guest writes stay in a
+ * Disk: MACG3_SIM_DISK=<raw image> backs the ATA disk on IDE0 (rtl/ata.v),
+ * MACG3_SIM_SCSI=<raw image> the SCSI disk at ID 0 on MESH (rtl/scsi_disk.v)
+ * (block-device port, one buffer word per clock); guest writes stay in a
  * copy-on-write overlay unless MACG3_SIM_DISK_WRITE=1. MACG3_SIM_DISK_LOG=1
  * prints every request on stderr; requests are also noted in the trace.
  *
@@ -214,134 +215,169 @@ static void audio_sample(void)
 
 
 /* ------------------------------------------------------------------ */
-/* ATA disk image (rtl/ata.v block-device port)                         */
+/* Disk images: unit 0 = ATA disk on IDE0 (rtl/ata.v), unit 1 = SCSI     */
+/* disk on MESH (rtl/scsi_disk.v); same block-device port protocol.     */
 /* ------------------------------------------------------------------ */
-static FILE    *disk_f = nullptr;
-static bool     disk_wt = false;            /* write-through */
-static bool     disk_log = false;
-static uint32_t disk_nsect = 0;
-static std::unordered_map<uint32_t, std::array<uint8_t, 512>> disk_ovl;
-static enum { DK_IDLE, DK_FILL, DK_DRAIN, DK_ACK } dk_st = DK_IDLE;
-static uint8_t  dk_buf[32 * 512];
-static uint32_t dk_lba, dk_words, dk_i, dk_issue;
-static uint64_t dk_rd_req, dk_rd_sect, dk_wr_req, dk_wr_sect;
+struct DiskPort {                 /* the model's port signals for one unit */
+    CData &present; IData &size; CData &req; CData &write; IData &lba; CData &cnt;
+    CData &ack; SData &buf_addr; SData &buf_wdata; CData &buf_we; SData &buf_rdata;
+};
+struct Drive {
+    const char *name;
+    FILE    *f = nullptr;
+    bool     wt = false;
+    uint32_t nsect = 0;
+    std::unordered_map<uint32_t, std::array<uint8_t, 512>> ovl;
+    enum { IDLE, FILL, DRAIN, ACK } st = IDLE;
+    uint8_t  buf[32 * 512];
+    uint32_t lba = 0, words = 0, i = 0, issue = 0;
+    uint64_t rd_req = 0, rd_sect = 0, wr_req = 0, wr_sect = 0;
+};
+static Drive drives[2];
+static bool  disk_log = false;
 
-static void disk_note(char rw, uint32_t lba, uint32_t n)
+static DiskPort port_of(int u)
+{
+    if (u == 0)
+        return { top->disk_present, top->disk_size, top->disk_req, top->disk_write, top->disk_lba,
+                 top->disk_cnt, top->disk_ack, top->disk_buf_addr, top->disk_buf_wdata,
+                 top->disk_buf_we, top->disk_buf_rdata };
+    return { top->scsi_present, top->scsi_size, top->scsi_req, top->scsi_write, top->scsi_lba,
+             top->scsi_cnt, top->scsi_ack, top->scsi_buf_addr, top->scsi_buf_wdata,
+             top->scsi_buf_we, top->scsi_buf_rdata };
+}
+
+static void disk_note(const Drive &d, char rw, uint32_t lba, uint32_t n)
 {
     if (disk_log)
-        fprintf(stderr, "[sim] disk %c lba %u count %u pc=%08x\n", rw, lba, n, ppc_cpu_get_pc(0));
+        fprintf(stderr, "[sim] %s %c lba %u count %u pc=%08x\n", d.name, rw, lba, n, ppc_cpu_get_pc(0));
     if (tr_f && tr_left > 0) {
         tr_flush();
-        fprintf(tr_f, "## DISK %c lba=%u n=%u pc=%08x\n", rw, lba, n, ppc_cpu_get_pc(0));
+        fprintf(tr_f, "## DISK %s %c lba=%u n=%u pc=%08x\n", d.name, rw, lba, n, ppc_cpu_get_pc(0));
         tr_left--;
     }
 }
 
-static void disk_read_sect(uint32_t lba, uint8_t *p)
+static void disk_read_sect(Drive &d, uint32_t lba, uint8_t *p)
 {
-    auto it = disk_ovl.find(lba);
-    if (it != disk_ovl.end()) { memcpy(p, it->second.data(), 512); return; }
+    auto it = d.ovl.find(lba);
+    if (it != d.ovl.end()) { memcpy(p, it->second.data(), 512); return; }
     memset(p, 0, 512);
-    if (disk_f && lba < disk_nsect && fseek(disk_f, (long)lba * 512, SEEK_SET) == 0)
-        if (fread(p, 1, 512, disk_f) != 512) { /* short read: rest stays 0 */ }
+    if (d.f && lba < d.nsect && fseek(d.f, (long)lba * 512, SEEK_SET) == 0)
+        if (fread(p, 1, 512, d.f) != 512) { /* short read: rest stays 0 */ }
 }
 
-static void disk_write_sect(uint32_t lba, const uint8_t *p)
+static void disk_write_sect(Drive &d, uint32_t lba, const uint8_t *p)
 {
-    if (lba >= disk_nsect) return;
-    if (disk_wt && disk_f && fseek(disk_f, (long)lba * 512, SEEK_SET) == 0) {
-        fwrite(p, 1, 512, disk_f);
-        fflush(disk_f);
+    if (lba >= d.nsect) return;
+    if (d.wt && d.f && fseek(d.f, (long)lba * 512, SEEK_SET) == 0) {
+        fwrite(p, 1, 512, d.f);
+        fflush(d.f);
         return;
     }
-    std::array<uint8_t, 512> &s = disk_ovl[lba];
-    memcpy(s.data(), p, 512);
+    memcpy(d.ovl[lba].data(), p, 512);
 }
 
-/* called after every clock edge: one buffer word per clock */
-static void disk_serve(void)
+/* called after every clock edge: one buffer word per clock per unit */
+static void disk_serve_unit(int u)
 {
-    top->disk_buf_we = 0;
-    switch (dk_st) {
-    case DK_IDLE:
-        if (!top->disk_req) break;
-        dk_lba = top->disk_lba;
+    Drive &d = drives[u];
+    if (!d.f && d.st == Drive::IDLE) return;
+    DiskPort pt = port_of(u);
+    pt.buf_we = 0;
+    switch (d.st) {
+    case Drive::IDLE:
+        if (!pt.req) break;
         {
-            uint32_t n = top->disk_cnt ? top->disk_cnt : 1;
+            d.lba = pt.lba;
+            uint32_t n = pt.cnt ? pt.cnt : 1;
             if (n > 32) n = 32;
-            dk_words = n * 256;
-            dk_i = 0; dk_issue = 0;
-            if (top->disk_write) {
-                ++dk_wr_req; dk_wr_sect += n;
-                disk_note('W', dk_lba, n);
-                top->disk_buf_addr = 0;
-                dk_issue = 1;
-                dk_st = DK_DRAIN;
+            d.words = n * 256;
+            d.i = 0; d.issue = 0;
+            if (pt.write) {
+                ++d.wr_req; d.wr_sect += n;
+                disk_note(d, 'W', d.lba, n);
+                pt.buf_addr = 0;
+                d.issue = 1;
+                d.st = Drive::DRAIN;
             } else {
-                ++dk_rd_req; dk_rd_sect += n;
-                disk_note('R', dk_lba, n);
-                for (uint32_t k = 0; k < n; ++k) disk_read_sect(dk_lba + k, dk_buf + 512 * k);
-                dk_st = DK_FILL;
+                ++d.rd_req; d.rd_sect += n;
+                disk_note(d, 'R', d.lba, n);
+                for (uint32_t k = 0; k < n; ++k) disk_read_sect(d, d.lba + k, d.buf + 512 * k);
+                d.st = Drive::FILL;
             }
         }
         break;
-    case DK_FILL:
-        top->disk_buf_addr  = dk_i;
-        top->disk_buf_wdata = (uint16_t)(dk_buf[2 * dk_i] << 8 | dk_buf[2 * dk_i + 1]);
-        top->disk_buf_we    = 1;
-        if (++dk_i == dk_words) dk_st = DK_ACK;
+    case Drive::FILL:
+        pt.buf_addr  = d.i;
+        pt.buf_wdata = (uint16_t)(d.buf[2 * d.i] << 8 | d.buf[2 * d.i + 1]);
+        pt.buf_we    = 1;
+        if (++d.i == d.words) d.st = Drive::ACK;
         break;
-    case DK_DRAIN:
+    case Drive::DRAIN:
         /* rdata = word at the address presented before the last edge */
-        dk_buf[2 * dk_i]     = (uint8_t)(top->disk_buf_rdata >> 8);
-        dk_buf[2 * dk_i + 1] = (uint8_t)top->disk_buf_rdata;
-        ++dk_i;
-        if (dk_issue < dk_words) top->disk_buf_addr = dk_issue++;
-        if (dk_i == dk_words) {
-            for (uint32_t k = 0; k < dk_words / 256; ++k) disk_write_sect(dk_lba + k, dk_buf + 512 * k);
-            dk_st = DK_ACK;
+        d.buf[2 * d.i]     = (uint8_t)(pt.buf_rdata >> 8);
+        d.buf[2 * d.i + 1] = (uint8_t)pt.buf_rdata;
+        ++d.i;
+        if (d.issue < d.words) pt.buf_addr = d.issue++;
+        if (d.i == d.words) {
+            for (uint32_t k = 0; k < d.words / 256; ++k) disk_write_sect(d, d.lba + k, d.buf + 512 * k);
+            d.st = Drive::ACK;
         }
         break;
-    case DK_ACK:
-        if (!top->disk_ack) top->disk_ack = 1;
-        else { top->disk_ack = 0; dk_st = DK_IDLE; }
+    case Drive::ACK:
+        if (!pt.ack) pt.ack = 1;
+        else { pt.ack = 0; d.st = Drive::IDLE; }
         break;
     }
 }
 
-int sim_top_disk_open(const char *path, int writable)
+static void disk_serve(void) { disk_serve_unit(0); disk_serve_unit(1); }
+
+int sim_top_drive_open(int u, const char *path, int writable)
 {
-    sim_top_disk_close();
-    disk_f = fopen(path, writable ? "r+b" : "rb");
-    if (!disk_f) return -1;
-    fseek(disk_f, 0, SEEK_END);
-    long sz = ftell(disk_f);
-    disk_nsect = sz > 0 ? (uint32_t)(sz / 512) : 0;
-    disk_wt = writable != 0;
-    disk_ovl.clear();
-    top->disk_size    = disk_nsect;
-    top->disk_present = disk_nsect ? 1 : 0;
-    fprintf(stderr, "[sim] disk: %s, %u sectors (%u MB)%s\n", path, disk_nsect, disk_nsect / 2048,
-            disk_wt ? ", write-through" : ", writes kept in memory");
-    return disk_nsect ? 0 : -1;
+    if (u < 0 || u > 1) return -1;
+    sim_top_drive_close(u);
+    Drive &d = drives[u];
+    d.name = u ? "scsi" : "ata";
+    d.f = fopen(path, writable ? "r+b" : "rb");
+    if (!d.f) return -1;
+    fseek(d.f, 0, SEEK_END);
+    long sz = ftell(d.f);
+    d.nsect = sz > 0 ? (uint32_t)(sz / 512) : 0;
+    d.wt = writable != 0;
+    d.ovl.clear();
+    DiskPort pt = port_of(u);
+    pt.size    = d.nsect;
+    pt.present = d.nsect ? 1 : 0;
+    fprintf(stderr, "[sim] %s disk: %s, %u sectors (%u MB)%s\n", d.name, path, d.nsect, d.nsect / 2048,
+            d.wt ? ", write-through" : ", writes kept in memory");
+    return d.nsect ? 0 : -1;
 }
 
-void sim_top_disk_close(void)
+void sim_top_drive_close(int u)
 {
-    if (top) { top->disk_present = 0; top->disk_size = 0; }
-    if (disk_f) fclose(disk_f);
-    disk_f = nullptr;
-    disk_nsect = 0;
-    disk_ovl.clear();
+    if (u < 0 || u > 1) return;
+    Drive &d = drives[u];
+    if (top) { DiskPort pt = port_of(u); pt.present = 0; pt.size = 0; }
+    if (d.f) fclose(d.f);
+    d.f = nullptr;
+    d.nsect = 0;
+    d.ovl.clear();
 }
 
-void sim_top_disk_stats(uint64_t *rq, uint64_t *rs, uint64_t *wq, uint64_t *ws)
+void sim_top_drive_stats(int u, uint64_t *rq, uint64_t *rs, uint64_t *wq, uint64_t *ws)
 {
-    if (rq) *rq = dk_rd_req;
-    if (rs) *rs = dk_rd_sect;
-    if (wq) *wq = dk_wr_req;
-    if (ws) *ws = dk_wr_sect;
+    const Drive &d = drives[u & 1];
+    if (rq) *rq = d.rd_req;
+    if (rs) *rs = d.rd_sect;
+    if (wq) *wq = d.wr_req;
+    if (ws) *ws = d.wr_sect;
 }
+
+int  sim_top_disk_open(const char *path, int writable) { return sim_top_drive_open(0, path, writable); }
+void sim_top_disk_close(void) { sim_top_drive_close(0); }
+void sim_top_disk_stats(uint64_t *rq, uint64_t *rs, uint64_t *wq, uint64_t *ws) { sim_top_drive_stats(0, rq, rs, wq, ws); }
 
 static void adb_tty_open(void);
 static void adb_tty_restore(void);
@@ -427,12 +463,11 @@ int sim_top_init(void)
 
     const char *dl = getenv("MACG3_SIM_DISK_LOG");
     disk_log = dl && *dl && *dl != '0';
-    const char *df = getenv("MACG3_SIM_DISK");
-    if (df && *df) {
-        const char *dw = getenv("MACG3_SIM_DISK_WRITE");
-        if (sim_top_disk_open(df, dw && *dw && *dw != '0') != 0)
-            fprintf(stderr, "[sim] disk: cannot open %s\n", df);
-    }
+    const char *dw = getenv("MACG3_SIM_DISK_WRITE");
+    const char *dfs[2] = { getenv("MACG3_SIM_DISK"), getenv("MACG3_SIM_SCSI") };
+    for (int u = 0; u < 2; ++u)
+        if (dfs[u] && *dfs[u] && sim_top_drive_open(u, dfs[u], dw && *dw && *dw != '0') != 0)
+            fprintf(stderr, "[sim] disk: cannot open %s\n", dfs[u]);
     const char *as = getenv("MACG3_SIM_ADB");
     if (as && *as && sim_top_adb_script(as) != 0)
         fprintf(stderr, "[sim] adb: cannot open %s\n", as);
@@ -444,11 +479,14 @@ int sim_top_init(void)
 void sim_top_done(void)
 {
     adb_tty_restore();
-    if (dk_rd_req || dk_wr_req)
-        fprintf(stderr, "[sim] disk: %llu reads (%llu sectors), %llu writes (%llu sectors)\n",
-                (unsigned long long)dk_rd_req, (unsigned long long)dk_rd_sect,
-                (unsigned long long)dk_wr_req, (unsigned long long)dk_wr_sect);
-    sim_top_disk_close();
+    for (int u = 0; u < 2; ++u) {
+        const Drive &d = drives[u];
+        if (d.rd_req || d.wr_req)
+            fprintf(stderr, "[sim] %s disk: %llu reads (%llu sectors), %llu writes (%llu sectors)\n", d.name,
+                    (unsigned long long)d.rd_req, (unsigned long long)d.rd_sect,
+                    (unsigned long long)d.wr_req, (unsigned long long)d.wr_sect);
+        sim_top_drive_close(u);
+    }
     if (tr_f) { tr_flush(); fclose(tr_f); tr_f = nullptr; }
     if (wav_f) {
         if (!wav_rate) wav_rate = 22050;

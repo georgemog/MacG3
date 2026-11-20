@@ -81,6 +81,12 @@ void sim_top_disk_close(void);
 /* requests served so far: read/write commands and sectors */
 void sim_top_disk_stats(uint64_t *rd_req, uint64_t *rd_sect, uint64_t *wr_req, uint64_t *wr_sect);
 
+/* Same per unit: 0 = ATA disk on IDE0, 1 = SCSI disk at ID 0 on MESH
+   (sim_top_init opens MACG3_SIM_SCSI as unit 1). */
+int  sim_top_drive_open(int unit, const char *path, int writable);
+void sim_top_drive_close(int unit);
+void sim_top_drive_stats(int unit, uint64_t *rd_req, uint64_t *rd_sect, uint64_t *wr_req, uint64_t *wr_sect);
+
 /* ADB input script (see sim_top.cpp "ADB input"): a file of events, or
    "-" for stdin read without blocking (events can be piped in live).
    sim_top_init loads MACG3_SIM_ADB; MACG3_SIM_ADB_TTY=1 turns stdin into a
