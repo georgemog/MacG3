@@ -424,5 +424,8 @@ Narrowing the 9.2.2 stop (scratch CPU instrumentation, not committed):
   a path that changed r28–r31 without saving them — which on real hardware does not happen, or the failing call
   (selector 2) takes a path that real hardware never takes. Checked and correct in PearPC: exception entry MSR
   (IP/ME/ILE kept), `rfi`, `sc`, trap SRR0/SRR1, `dcbt`/`dcbtst`/`dcbz`, PVR (`00080202`, 750).
-- Next: identify kernel call 2 of the `$FE06` interface and why it fails here (it may depend on hardware the
+- Kernel call 2 is the code that logs "Protecting the nanokernel: ffffffe4 00043fe4" (it loads kernel values into
+  r29/r31 at `0019d810/818` and fails out without restoring them). Virtual memory is not the cause: with ⌘ held at
+  boot (`MACG3_SIM_ADB`, KeyMap `$178` = `00008000`) VMInit is skipped and the same call fails the same way.
+- Next (see `docs/handover_boot_disk.md` §4): why that call computes the range `ffffffe4..00043fe4`; identify kernel call 2 of the `$FE06` interface and why it fails here (it may depend on hardware the
   kernel probes or on a CPU-core gap), e.g. by logging the kernel's dispatch for that call.

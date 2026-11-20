@@ -442,3 +442,6 @@ r3-bye, r3-disk86) with SIGTERM, kept its newest pair; killed stale DingusPPC in
 Rule written to the shared notes folder as sim-processes.md: stop sim runs when done, list with ps + lsof cwd.
 Also found: 9.2.2 kernel call 2 = legacy VMInit; the disk asks for 0x3ff00 logical pages (~1 GB VM, made in QEMU) on
 a 128 MB machine; failure path leaks kernel r29/r31 to the emulator. Testing a boot with Command held (VM off).
+2026-11-20 end of session: VM-off boot (Command via MACG3_SIM_ADB, KeyMap $178=00008000) skips VMInit but still
+fails in the "Protecting the nanokernel" call -> VM is not the cause. Handover written: docs/handover_boot_disk.md
+(state, images, repro, open problem with next step, follow-ups, housekeeping). All my sim runs stopped.

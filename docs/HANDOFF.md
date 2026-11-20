@@ -207,7 +207,9 @@ SCSI disk at ID 0 on MESH (`rtl/scsi_disk.v`, DBDMA ch 0) boots the user's Mac O
 MacPPC7300 core) through the driver, the HFS boot blocks by DMA and into the System file, which then stops with System
 Error 102 (`dsOldSystem`: retail 8.0 does not support the Beige G3, as on real hardware; needs 8.5+); ATA disk on IDE0
 (`rtl/ata.v`, DBDMA ch 11) needs an ATA-formatted image; live host ADB input in the sim. New `macg3_top` ports
-`disk_*`/`scsi_*` (block devices) to merge with Phase 3. Then Phase 3 (hardware bring-up).
+`disk_*`/`scsi_*` (block devices) to merge with Phase 3. Later the same day: SCSI CD-ROM (ID 3), Mac OS 8.6 and 9.2.2
+boots (9.2.2 reaches System Preferences, then a kernel crash) and CPU patches `phase2/0022`/`0023`; handover in
+[`docs/handover_boot_disk.md`](handover_boot_disk.md). Then Phase 3 (hardware bring-up).
 
 ### 6.3 Phase 5a model — finish
 
