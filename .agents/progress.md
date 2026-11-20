@@ -432,3 +432,8 @@ last with 0022+0023 11/11. Boot then reaches ~3040 requests (System Preferences)
 (v0227) log says "Blue task terminated - no exception handler registered - srr1/0 0002d072 6806d3a4" = 68k emulator
 double exception (twnei on r25 bit 0x800). New sim/tools/nklog.py prints the NK log from a RAM dump. Next: find
 the first 68k exception (trace 68k vectors / bus errors near the end).
+2026-11-20 9.2.2 stop narrowed: kernel call via 68k $FE06 glue, selector 2, returns -1 and hands back to the emulator
+with r28/r29/r31 = kernel values (00232c90/001ba000/ffffffe4); emulator dispatch through r29 jumps into kernel heap
+code in user mode -> privileged trap in kernel crash entry -> nested exception. PearPC MSR/rfi/sc/trap/cache ops/PVR
+checked OK. DingusPPC with the same disk sits in the same emulator loop (hangs on SIGTERM: kill -9). Next: why
+selector 2 fails.

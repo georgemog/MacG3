@@ -408,3 +408,21 @@ volume in an HFS wrapper, so it boots over either path; both were run side by si
    the replacement NanoKernel (v0227, "ROM vers 40f2") terminates the blue task. Open: which 68k exception comes
    first. Candidates: an access the model or PearPC turns into a bus error (no display/Rage Pro, unmodelled cells),
    or another CPU-core gap.
+
+Narrowing the 9.2.2 stop (scratch CPU instrumentation, not committed):
+
+- Just before the fatal trap the 68k emulator runs `moveq #n,d0; $FE06` glue (68k PC `2367a6`, `2368b6`, …), i.e.
+  calls into the kernel. The call with selector 2 returns −1 (r3) to `6806d9c0`; the emulator then raises a 68k
+  Line-F exception (vector 0x2C, which points into ROM, `ffc03052`) and dispatches through its opcode table.
+- At that hand-back the emulator's registers are wrong: **r28 = 00232c90, r29 = 001ba000, r31 = ffffffe4** (its
+  own values are a `68xxxxxx` dispatch base in r29 and `68fff000` in r31). Earlier −1 returns (selector 0x14) came
+  back with them intact. With r29 pointing into the kernel, the dispatch jumps to `001a7780` (kernel heap code) in
+  user mode; that code takes bogus DSIs, then the kernel's crash entry (`mfspr r1,SPRG0` at `001ac12c`) traps as
+  privileged → the nested exception → "Blue task terminated".
+- The kernel's return path (`001a9320–9378`) restores only r0, r6–r13; r14–r31 are saved/restored by
+  `001a87cc`/`001a883c` (plain `stw`/`lwz` to the task context) on the scheduler path, so the bad values came from
+  a path that changed r28–r31 without saving them — which on real hardware does not happen, or the failing call
+  (selector 2) takes a path that real hardware never takes. Checked and correct in PearPC: exception entry MSR
+  (IP/ME/ILE kept), `rfi`, `sc`, trap SRR0/SRR1, `dcbt`/`dcbtst`/`dcbz`, PVR (`00080202`, 750).
+- Next: identify kernel call 2 of the `$FE06` interface and why it fails here (it may depend on hardware the
+  kernel probes or on a CPU-core gap), e.g. by logging the kernel's dispatch for that call.
