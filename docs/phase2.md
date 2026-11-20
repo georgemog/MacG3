@@ -47,12 +47,15 @@ MACG3_SIM_CONSOLE_IN='printenv\n' MACG3_SIM_CONSOLE_EXIT=1 \
 | Variable | Effect |
 |---|---|
 | `MACG3_SIM_TRACE=<file>` | every MMIO access `R/W<size> <pa> <data> pc=<pc>`; identical consecutive accesses folded (`xN`); lower-case `r`/`w` = no ack (master abort); IRQ changes as `## IRQ` |
+| `MACG3_SIM_TRACE_DISK=<n>` | start the trace only at the nth disk block request (late boot debugging) |
 | `MACG3_SIM_TRACE_MAX=<n>` | line limit (default 500000) |
 | `MACG3_SIM_PCLOG=1` / `=2` | adds `## PC` lines when the PC moves to another 64 KB region (sampled every 64 instructions); `2` also logs r1 |
 | `MACG3_SIM_RAMDUMP=<file>` | on a clean stop, write guest RAM to the file (GPRs are always printed on a clean stop) |
 | `MACG3_SIM_CONSOLE_IN=<text>` | typed into ESCC ch A after the first `> ` prompt (`\n` = CR) |
 | `MACG3_SIM_CONSOLE_EXIT=1` | stop cleanly when the script is done and the prompt is back |
 | `MACG3_SIM_SCSI=<image>` | raw disk image (512-byte sectors, Apple partition map) as the SCSI disk at ID 0 on MESH (§9) |
+| `MACG3_SIM_SCSI_RO=1` | the SCSI disk reports write protect (MODE SENSE WP, writes → DATA PROTECT) |
+| `MACG3_SIM_CDROM=<.iso>` | CD image as the SCSI CD-ROM at ID 3 on MESH (2048-byte blocks, read only) (§9) |
 | `MACG3_SIM_DISK=<image>` | raw disk image as the ATA disk (master) on IDE0 (§9) |
 | `MACG3_SIM_DISK_WRITE=1` | guest writes go to the image files; default: kept in memory, files never changed |
 | `MACG3_SIM_DISK_LOG=1` | every block request on stderr (`[sim] scsi R lba 96 count 2 pc=…`); always noted in the trace as `## DISK` |
@@ -352,3 +355,32 @@ So the disk path works as far as this image allows. Next image to use: Mac OS 8.
 to 9.1), installed on MiSTer1 the same way; it then boots here from MESH unchanged. The OF-window diff against
 DingusPPC is unchanged at **5981/6000** (with the disk attached). Bench: 234/234 (ATA 44 checks, SCSI/MESH 28, ADB
 script 4).
+
+### SCSI CD-ROM and Mac OS 8.6 (2026-11-20)
+
+- `scsi_disk.v` `IS_CD`: INQUIRY type 5 removable, 2048-byte blocks (MODE SELECT block descriptor switches 512/2048),
+  READ TOC (formats 0/1, LBA/MSF), SET CD SPEED, write protect; Apple vendor MODE SENSE page 0x30
+  (`APPLE COMPUTER, INC`) on both targets, which the Apple drivers ask for. `mesh.v` muxes the disk (ID 0) and the
+  CD-ROM (ID 3); `cd_*` block port; `MACG3_SIM_CDROM`. DingusPPC with the 8.5 CD on MESH ID 3: ROM reads block 0 and
+  the CD driver (READ(10), 2048-byte blocks), the driver sends TUR, READ CAPACITY, READ(6), INQUIRY, MODE SENSE
+  page 0x30 (which DingusPPC does not have) and stops.
+- Ours with the user's `Mac-OS-8.5.iso`: ROM loads the CD driver, the driver reads the partition map, patch
+  partition, HFS volume and catalog, then one block of the System file — zeros — and ejects the disc
+  (START STOP UNIT, LoEj). **The ISO is damaged**: its last 161 MB are zeros (incomplete download from mac-attic),
+  and the System file lies there. `Mac-OS-8.6.iso` is a bare HFS volume (no partition map; 82 MB of zeros = free
+  space, no file touches them) with an intact Mac OS 8.6 System Folder; the 1999 Legacy Recovery CD is a 7.6.1
+  data disc.
+- `sim/tools/mk_boot_disk.py` wraps a bare HFS volume into a bootable SCSI disk image, taking the partition-map
+  layout and driver (`Apple_Driver43`) from another disk image (the user's `boot.vhd`); no Apple data in the repo.
+  `--strip-xboo`: the 8.6 CD System carries an `xboo` resource and its `boot` 3 raises SysError 118
+  (`dsUnBootableSystem`) unless the boot volume is hardware-locked (VCB attribute bit 7); the Apple hard-disk driver
+  never asks MODE SENSE, so `MACG3_SIM_SCSI_RO` does not help, and renaming the resource type does.
+- Mac OS 8.6 from MESH (`macos86_scsi.img`, `--strip-xboo`): ROM → driver → boot blocks (DMA) → System (≈130
+  requests), `Mac OS ROM`, Extensions (AppleScriptLib, Text Encoding Converter) — 218 block requests — then the
+  **Mac OS 8.6 NanoKernel enters its debugger**: native code jumps to `0x30800` (once straight from the 68k emulator
+  at `6806d9d8`, once by the NanoKernel's `rfi` at `000a3cdc`), an address that now holds device-tree data, i.e. a
+  stale native routine pointer; illegal instruction → "Nanokernel debugger", whose output goes to an SCC it
+  expects at physical `0x74000000`/logical `FF000000` (master aborts), so its crash dump is not visible. Found with
+  a scratch exception logger + jump ring buffer in the CPU core (not committed) and `MACG3_SIM_TRACE_DISK`.
+  Open: why the pointer is stale — suspects are the missing display (no Rage Pro, OF has no display node) and
+  CPU-core gaps in PearPC's generic interpreter (it never ran classic Mac OS).

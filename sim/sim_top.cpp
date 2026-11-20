@@ -252,8 +252,12 @@ static DiskPort port_of(int u)
              top->scsi_buf_we, top->scsi_buf_rdata };
 }
 
+static long trace_at_disk = 0;      /* MACG3_SIM_TRACE_DISK: trace only from the nth disk request */
+static long trace_held = 0;
+static long disk_reqs = 0;
 static void disk_note(const Drive &d, char rw, uint32_t lba, uint32_t n)
 {
+    if (++disk_reqs == trace_at_disk && trace_held) { tr_left = trace_held; trace_held = 0; }
     if (disk_log)
         fprintf(stderr, "[sim] %s %c lba %u count %u pc=%08x\n", d.name, rw, lba, n, ppc_cpu_get_pc(0));
     if (tr_f && tr_left > 0) {
@@ -467,6 +471,9 @@ int sim_top_init(void)
         tr_left = m ? atol(m) : 500000;
         const char *pl = getenv("MACG3_SIM_PCLOG");
         pc_log = pl ? atoi(pl) : 0;
+        const char *td = getenv("MACG3_SIM_TRACE_DISK");
+        trace_at_disk = td ? atol(td) : 0;
+        if (trace_at_disk > 0) { trace_held = tr_left; tr_left = 0; }
     }
     const char *wf = getenv("MACG3_SIM_WAV");
     if (wf && *wf) wav_f = fopen(wf, "w+b");

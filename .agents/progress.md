@@ -412,3 +412,11 @@ has QEMU/UTM Mac OS 9.2.2 disks (mac_os_9.2.2_machten_qemu 2.2 GB, mac-os-9.2.2-
 anonymous uploads (one with a malware warning) — not downloaded, links given to the user. Options put to the user:
 install 8.5 (+8.6 update) on MiSTer1's 7300 core onto a new VHD (boots via MESH unchanged), or add a SCSI CD-ROM
 target so the 8.5 CD boots in the sim.
+2026-11-20 SCSI CD-ROM (user asked): IS_CD in scsi_disk.v (type 5, 2048 blocks, MODE SELECT 512/2048, READ TOC
+LBA/MSF, WP), Apple mode page 0x30 on both targets, MESH muxes disk ID 0 + CD ID 3, cd_* port, MACG3_SIM_CDROM.
+Bench 251/251. User's Mac-OS-8.5.iso is damaged (last 161 MB zeros; System file there) -> Mac ejects it (correct).
+Built macos86_scsi.img from Mac-OS-8.6.iso (bare HFS) + boot.vhd's driver with new sim/tools/mk_boot_disk.py;
+--strip-xboo needed (8.6 CD System's xboo -> SysError 118 unless hardware-locked volume; HD driver never asks
+MODE SENSE so SCSI_RO doesn't help). 8.6 boots through System, Mac OS ROM, extensions (218 requests), then
+NanoKernel 2 debugger: jump to stale pointer 0x30800 (device-tree data). Diagnosed with scratch exception logger
+(not committed) + new MACG3_SIM_TRACE_DISK. Next: find why (no display? PearPC CPU gap?).
