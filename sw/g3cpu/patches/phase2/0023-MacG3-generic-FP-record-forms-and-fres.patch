@@ -1,0 +1,309 @@
+From 0000000000000000000000000000000000000023 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 20 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0023] MacG3: generic: FP record forms (Rc=1) and fres
+
+PearPC's generic FPU stopped with a fatal error on every record form of
+the floating-point instructions ("fnmadd.", ...): the CR1 update was
+never written. Mac OS 9.2.2 executes fnmadd. while it starts up. CR1 now
+gets FPSCR[FX,FEX,VX,OX], as the architecture defines. fres (single
+reciprocal estimate, implemented on the 750) was unimplemented; it now
+returns the correctly rounded single-precision reciprocal computed on
+the host, which is a valid estimate. fsqrt/fsqrts stay unimplemented
+(not on the 750).
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_generic/ppc_fpu.cc | 71 ++++++++++++++++++++++++++++++++++++++++-----------------------------
+ 1 file changed, 42 insertions(+), 29 deletions(-)
+
+--- a/src/cpu/cpu_generic/ppc_fpu.cc
++++ b/src/cpu/cpu_generic/ppc_fpu.cc
+@@ -23,6 +23,7 @@
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_fpu.h"
++#include <cstring>
+ 
+ // .121
+ 
+@@ -736,6 +737,12 @@
+  */
+  
+  
++/* MacG3: record forms (Rc=1) copy FPSCR[FX,FEX,VX,OX] into CR1 */
++static inline void ppc_fpu_update_cr1()
++{
++	gCPU.cr = (gCPU.cr & ~0x0f000000) | ((gCPU.fpscr >> 4) & 0x0f000000);
++}
++
+ /*
+  *	fabsx		Floating Absolute Value
+  *	.484
+@@ -748,7 +755,7 @@
+ 	gCPU.fpr[frD] = gCPU.fpr[frB] & ~FPU_SIGN_BIT;
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fabs.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -770,7 +777,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fadd.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -792,7 +799,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double_as_single(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fadds.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -870,7 +877,7 @@
+ 	gCPU.fpr[frD] = ppc_fpu_double_to_int(B);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fctiw.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -891,7 +898,7 @@
+ 	gCPU.fpscr = oldfpscr;
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fctiwz.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -920,7 +927,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fdiv.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -949,7 +956,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double_as_single(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fdivs.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -968,7 +975,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fmadd.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -987,7 +994,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double_as_single(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fmadds.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1002,7 +1009,7 @@
+ 	gCPU.fpr[frD] = gCPU.fpr[frB];
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fmr.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1022,7 +1029,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fmsub.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1042,7 +1049,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double_as_single(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fmsubs.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1066,7 +1073,7 @@
+ //	*((double*)&gCPU.fpr[frD]) = *((double*)(&gCPU.fpr[frA]))*(*((double*)(&gCPU.fpr[frC])));
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fmul.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1089,7 +1096,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double_as_single(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fmuls.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1104,7 +1111,7 @@
+ 	gCPU.fpr[frD] = gCPU.fpr[frB] | FPU_SIGN_BIT;
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fnabs.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1119,7 +1126,7 @@
+ 	gCPU.fpr[frD] = gCPU.fpr[frB] ^ FPU_SIGN_BIT;
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fneg.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1139,7 +1146,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fnmadd.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1159,7 +1166,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double_as_single(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fnmadds.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1180,7 +1187,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fnmsub.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1201,7 +1208,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double_as_single(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fnmsubs.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1213,11 +1220,18 @@
+ 	int frD, frA, frB, frC;
+ 	PPC_OPC_TEMPL_A(gCPU.current_opc, frD, frA, frB, frC);
+ 	PPC_OPC_ASSERT(frA==0 && frC==0);
++	/* MacG3: single-precision reciprocal, computed on the host (an exact
++	   result is a valid estimate) */
++	double b, d;
++	uint64 bits = gCPU.fpr[frB];
++	memcpy(&b, &bits, sizeof b);
++	d = (double)(float)(1.0 / b);
++	memcpy(&bits, &d, sizeof d);
++	gCPU.fpr[frD] = bits;
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fres.\n");
++		ppc_fpu_update_cr1();
+ 	}
+-	PPC_FPU_ERR("fres\n");
+ }
+ /*
+  *	frspx		Floating Round to Single
+@@ -1233,7 +1247,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double_as_single(B, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("frsp.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1256,7 +1270,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double(D, gCPU.fpr[frD]);	
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("frsqrte.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1276,7 +1290,7 @@
+ 	}
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fsel.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1295,7 +1309,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fsqrt.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1309,7 +1323,7 @@
+ 	PPC_OPC_ASSERT(frA==0 && frC==0);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fsqrts.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ 	PPC_FPU_ERR("fsqrts\n");
+ }
+@@ -1335,7 +1349,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fsub.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ /*
+@@ -1360,7 +1374,7 @@
+ 	gCPU.fpscr |= ppc_fpu_pack_double_as_single(D, gCPU.fpr[frD]);
+ 	if (gCPU.current_opc & PPC_OPC_Rc) {
+ 		// update cr1 flags
+-		PPC_FPU_ERR("fsubs.\n");
++		ppc_fpu_update_cr1();
+ 	}
+ }
+ 
+-- 
+2.43.0

@@ -21,6 +21,16 @@
  *
  * Sound: MACG3_SIM_WAV=<file> records the AWACS output frames as a
  * 16-bit stereo WAV (rate from the AWACS sound control register).
+ *
+ * Disk: MACG3_SIM_DISK=<raw image> backs the ATA disk on IDE0 (rtl/ata.v),
+ * MACG3_SIM_SCSI=<raw image> the SCSI disk at ID 0 on MESH (rtl/scsi_disk.v),
+ * MACG3_SIM_CDROM=<.iso> the SCSI CD-ROM at ID 3 (read only)
+ * (block-device port, one buffer word per clock); guest writes stay in a
+ * copy-on-write overlay unless MACG3_SIM_DISK_WRITE=1. MACG3_SIM_DISK_LOG=1
+ * prints every request on stderr; requests are also noted in the trace.
+ *
+ * ADB input: MACG3_SIM_ADB=<event file | -> and MACG3_SIM_ADB_TTY=1, see
+ * "ADB input" below.
  */
 
 #include "sim_top.h"
@@ -31,6 +41,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <csignal>
+#include <string>
+#include <vector>
+#include <deque>
+#include <unordered_map>
+#include <array>
+#include <fcntl.h>
+#include <unistd.h>
+#include <termios.h>
 
 /* Required when not using SystemC */
 double sc_time_stamp() { return 0; }
@@ -196,6 +214,188 @@ static void audio_sample(void)
     ++wav_frames;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Disk images: unit 0 = ATA disk on IDE0 (rtl/ata.v), unit 1 = SCSI     */
+/* disk on MESH (rtl/scsi_disk.v); same block-device port protocol.     */
+/* ------------------------------------------------------------------ */
+struct DiskPort {                 /* the model's port signals for one unit */
+    CData &present; IData &size; CData &req; CData &write; IData &lba; CData &cnt;
+    CData &ack; SData &buf_addr; SData &buf_wdata; CData &buf_we; SData &buf_rdata;
+};
+struct Drive {
+    const char *name;
+    FILE    *f = nullptr;
+    bool     wt = false;
+    uint32_t nsect = 0;
+    std::unordered_map<uint32_t, std::array<uint8_t, 512>> ovl;
+    enum { IDLE, FILL, DRAIN, ACK } st = IDLE;
+    uint8_t  buf[32 * 512];
+    uint32_t lba = 0, words = 0, i = 0, issue = 0;
+    uint64_t rd_req = 0, rd_sect = 0, wr_req = 0, wr_sect = 0;
+};
+static Drive drives[3];
+static bool  disk_log = false;
+
+static DiskPort port_of(int u)
+{
+    if (u == 2)
+        return { top->cd_present, top->cd_size, top->cd_req, top->cd_write, top->cd_lba,
+                 top->cd_cnt, top->cd_ack, top->cd_buf_addr, top->cd_buf_wdata,
+                 top->cd_buf_we, top->cd_buf_rdata };
+    if (u == 0)
+        return { top->disk_present, top->disk_size, top->disk_req, top->disk_write, top->disk_lba,
+                 top->disk_cnt, top->disk_ack, top->disk_buf_addr, top->disk_buf_wdata,
+                 top->disk_buf_we, top->disk_buf_rdata };
+    return { top->scsi_present, top->scsi_size, top->scsi_req, top->scsi_write, top->scsi_lba,
+             top->scsi_cnt, top->scsi_ack, top->scsi_buf_addr, top->scsi_buf_wdata,
+             top->scsi_buf_we, top->scsi_buf_rdata };
+}
+
+static long trace_at_disk = 0;      /* MACG3_SIM_TRACE_DISK: trace only from the nth disk request */
+static long trace_held = 0;
+static long disk_reqs = 0;
+static void disk_note(const Drive &d, char rw, uint32_t lba, uint32_t n)
+{
+    if (++disk_reqs == trace_at_disk && trace_held) { tr_left = trace_held; trace_held = 0; }
+    if (disk_log)
+        fprintf(stderr, "[sim] %s %c lba %u count %u pc=%08x\n", d.name, rw, lba, n, ppc_cpu_get_pc(0));
+    if (tr_f && tr_left > 0) {
+        tr_flush();
+        fprintf(tr_f, "## DISK %s %c lba=%u n=%u pc=%08x\n", d.name, rw, lba, n, ppc_cpu_get_pc(0));
+        tr_left--;
+    }
+}
+
+static void disk_read_sect(Drive &d, uint32_t lba, uint8_t *p)
+{
+    auto it = d.ovl.find(lba);
+    if (it != d.ovl.end()) { memcpy(p, it->second.data(), 512); return; }
+    memset(p, 0, 512);
+    if (d.f && lba < d.nsect && fseek(d.f, (long)lba * 512, SEEK_SET) == 0)
+        if (fread(p, 1, 512, d.f) != 512) { /* short read: rest stays 0 */ }
+}
+
+static void disk_write_sect(Drive &d, uint32_t lba, const uint8_t *p)
+{
+    if (lba >= d.nsect) return;
+    if (d.wt && d.f && fseek(d.f, (long)lba * 512, SEEK_SET) == 0) {
+        fwrite(p, 1, 512, d.f);
+        fflush(d.f);
+        return;
+    }
+    memcpy(d.ovl[lba].data(), p, 512);
+}
+
+/* called after every clock edge: one buffer word per clock per unit */
+static void disk_serve_unit(int u)
+{
+    Drive &d = drives[u];
+    if (!d.f && d.st == Drive::IDLE) return;
+    DiskPort pt = port_of(u);
+    pt.buf_we = 0;
+    switch (d.st) {
+    case Drive::IDLE:
+        if (!pt.req) break;
+        {
+            d.lba = pt.lba;
+            uint32_t n = pt.cnt ? pt.cnt : 1;
+            if (n > 32) n = 32;
+            d.words = n * 256;
+            d.i = 0; d.issue = 0;
+            if (pt.write) {
+                ++d.wr_req; d.wr_sect += n;
+                disk_note(d, 'W', d.lba, n);
+                pt.buf_addr = 0;
+                d.issue = 1;
+                d.st = Drive::DRAIN;
+            } else {
+                ++d.rd_req; d.rd_sect += n;
+                disk_note(d, 'R', d.lba, n);
+                for (uint32_t k = 0; k < n; ++k) disk_read_sect(d, d.lba + k, d.buf + 512 * k);
+                d.st = Drive::FILL;
+            }
+        }
+        break;
+    case Drive::FILL:
+        pt.buf_addr  = d.i;
+        pt.buf_wdata = (uint16_t)(d.buf[2 * d.i] << 8 | d.buf[2 * d.i + 1]);
+        pt.buf_we    = 1;
+        if (++d.i == d.words) d.st = Drive::ACK;
+        break;
+    case Drive::DRAIN:
+        /* rdata = word at the address presented before the last edge */
+        d.buf[2 * d.i]     = (uint8_t)(pt.buf_rdata >> 8);
+        d.buf[2 * d.i + 1] = (uint8_t)pt.buf_rdata;
+        ++d.i;
+        if (d.issue < d.words) pt.buf_addr = d.issue++;
+        if (d.i == d.words) {
+            for (uint32_t k = 0; k < d.words / 256; ++k) disk_write_sect(d, d.lba + k, d.buf + 512 * k);
+            d.st = Drive::ACK;
+        }
+        break;
+    case Drive::ACK:
+        if (!pt.ack) pt.ack = 1;
+        else { pt.ack = 0; d.st = Drive::IDLE; }
+        break;
+    }
+}
+
+static void disk_serve(void) { disk_serve_unit(0); disk_serve_unit(1); disk_serve_unit(2); }
+
+int sim_top_drive_open(int u, const char *path, int writable)
+{
+    if (u < 0 || u > 2) return -1;
+    sim_top_drive_close(u);
+    Drive &d = drives[u];
+    d.name = u == 2 ? "cdrom" : u ? "scsi" : "ata";
+    d.f = fopen(path, writable ? "r+b" : "rb");
+    if (!d.f) return -1;
+    fseek(d.f, 0, SEEK_END);
+    long sz = ftell(d.f);
+    d.nsect = sz > 0 ? (uint32_t)(sz / 512) : 0;
+    d.wt = writable != 0;
+    d.ovl.clear();
+    DiskPort pt = port_of(u);
+    pt.size    = d.nsect;
+    pt.present = d.nsect ? 1 : 0;
+    if (u == 1) {                     /* SCSI disk: MACG3_SIM_SCSI_RO=1 = write protected */
+        const char *ro = getenv("MACG3_SIM_SCSI_RO");
+        top->scsi_wp = ro && *ro && *ro != '0';
+        if (top->scsi_wp) fprintf(stderr, "[sim] scsi disk: write protected\n");
+    }
+    fprintf(stderr, "[sim] %s disk: %s, %u sectors (%u MB)%s\n", d.name, path, d.nsect, d.nsect / 2048,
+            d.wt ? ", write-through" : ", writes kept in memory");
+    return d.nsect ? 0 : -1;
+}
+
+void sim_top_drive_close(int u)
+{
+    if (u < 0 || u > 2) return;
+    Drive &d = drives[u];
+    if (top) { DiskPort pt = port_of(u); pt.present = 0; pt.size = 0; }
+    if (d.f) fclose(d.f);
+    d.f = nullptr;
+    d.nsect = 0;
+    d.ovl.clear();
+}
+
+void sim_top_drive_stats(int u, uint64_t *rq, uint64_t *rs, uint64_t *wq, uint64_t *ws)
+{
+    const Drive &d = drives[u < 0 || u > 2 ? 0 : u];
+    if (rq) *rq = d.rd_req;
+    if (rs) *rs = d.rd_sect;
+    if (wq) *wq = d.wr_req;
+    if (ws) *ws = d.wr_sect;
+}
+
+int  sim_top_disk_open(const char *path, int writable) { return sim_top_drive_open(0, path, writable); }
+void sim_top_disk_close(void) { sim_top_drive_close(0); }
+void sim_top_disk_stats(uint64_t *rq, uint64_t *rs, uint64_t *wq, uint64_t *ws) { sim_top_drive_stats(0, rq, rs, wq, ws); }
+
+static void adb_tty_open(void);
+static void adb_tty_restore(void);
+
 /* Tick the clock once */
 static void tick(void)
 {
@@ -205,6 +405,7 @@ static void tick(void)
     top->eval();
     ++sim_time;
     dma_serve();
+    disk_serve();
     audio_sample();
 }
 
@@ -270,14 +471,39 @@ int sim_top_init(void)
         tr_left = m ? atol(m) : 500000;
         const char *pl = getenv("MACG3_SIM_PCLOG");
         pc_log = pl ? atoi(pl) : 0;
+        const char *td = getenv("MACG3_SIM_TRACE_DISK");
+        trace_at_disk = td ? atol(td) : 0;
+        if (trace_at_disk > 0) { trace_held = tr_left; tr_left = 0; }
     }
     const char *wf = getenv("MACG3_SIM_WAV");
     if (wf && *wf) wav_f = fopen(wf, "w+b");
+
+    const char *dl = getenv("MACG3_SIM_DISK_LOG");
+    disk_log = dl && *dl && *dl != '0';
+    const char *dw = getenv("MACG3_SIM_DISK_WRITE");
+    const char *dfs[3] = { getenv("MACG3_SIM_DISK"), getenv("MACG3_SIM_SCSI"), getenv("MACG3_SIM_CDROM") };
+    for (int u = 0; u < 3; ++u)
+        if (dfs[u] && *dfs[u] && sim_top_drive_open(u, dfs[u], u < 2 && dw && *dw && *dw != '0') != 0)
+            fprintf(stderr, "[sim] disk: cannot open %s\n", dfs[u]);
+    const char *as = getenv("MACG3_SIM_ADB");
+    if (as && *as && sim_top_adb_script(as) != 0)
+        fprintf(stderr, "[sim] adb: cannot open %s\n", as);
+    const char *at = getenv("MACG3_SIM_ADB_TTY");
+    if (at && *at && *at != '0') adb_tty_open();
     return 0;
 }
 
 void sim_top_done(void)
 {
+    adb_tty_restore();
+    for (int u = 0; u < 3; ++u) {
+        const Drive &d = drives[u];
+        if (d.rd_req || d.wr_req)
+            fprintf(stderr, "[sim] %s disk: %llu reads (%llu sectors), %llu writes (%llu sectors)\n", d.name,
+                    (unsigned long long)d.rd_req, (unsigned long long)d.rd_sect,
+                    (unsigned long long)d.wr_req, (unsigned long long)d.wr_sect);
+        sim_top_drive_close(u);
+    }
     if (tr_f) { tr_flush(); fclose(tr_f); tr_f = nullptr; }
     if (wav_f) {
         if (!wav_rate) wav_rate = 22050;
@@ -319,6 +545,175 @@ static void console_feed(void)
     con_gap = CONSOLE_GAP;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* ADB input                                                            */
+/*   MACG3_SIM_ADB=<file>   event script; "-" = stdin, read without      */
+/*                          blocking, so events can be piped in live.    */
+/*   MACG3_SIM_ADB_TTY=1    stdin as a raw terminal: each key pressed is */
+/*                          typed into the ADB keyboard (ASCII map).     */
+/* Script lines (one event each, '#' comments):                         */
+/*   wait <ms>               guest time (66.82 MHz bus clocks)           */
+/*   wait_console <text>     until the ESCC console printed <text>       */
+/*   down <code> / up <code> ADB key code (hex 0x.. or decimal)          */
+/*   tap <code>              down, 30 ms, up                            */
+/*   type <text>             US layout, Shift added, 30 ms per edge;     */
+/*                           \n = Return, \t = Tab, \e = Escape          */
+/*   mouse <dx> <dy> [btn]   relative motion (+dy = down), button state  */
+/*   button <0|1>                                                       */
+/* ------------------------------------------------------------------ */
+static const uint64_t BUS_HZ = 66820000ull;
+static const uint64_t KEY_GAP = BUS_HZ * 30 / 1000;    /* 30 ms between key edges */
+struct AdbEv { enum { WAIT, WAITCON, KEY, MOUSE } op; uint64_t n; int a, b, c; std::string text; };
+static std::deque<AdbEv> adb_q;
+static FILE       *adb_src = nullptr;     /* stdin script */
+static std::string adb_line;
+static bool        adb_tty = false;
+static struct termios adb_tio_save;
+static uint64_t    adb_due = 0;           /* sim_time the next event may run */
+static bool        adb_wait_armed = false;
+static std::string con_hist;              /* console output, for wait_console */
+static size_t      con_mark = 0;
+static int         mouse_btn = 0;
+
+/* ASCII -> ADB key code (US); bit 8 = needs Shift; -1 = none */
+static int adb_ascii(int ch)
+{
+    static const char *lo = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.";
+    static const char *hi = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>";
+    if (ch == '\n' || ch == '\r') return 0x24;
+    if (ch == '\t') return 0x30;
+    if (ch == ' ')  return 0x31;
+    if (ch == '`')  return 0x32;
+    if (ch == '~')  return 0x132;
+    if (ch == 0x7F || ch == '\b') return 0x33;
+    if (ch == 0x1B) return 0x35;
+    for (int i = 0; i < 0x30; ++i) {
+        if (lo[i] && lo[i] == ch) return i;
+        if (hi[i] && hi[i] == ch) return 0x100 | i;
+    }
+    return -1;
+}
+
+static void adb_push_key(int code, bool down) { AdbEv e{AdbEv::KEY, 0, code & 0x7F, down ? 1 : 0, 0, ""}; adb_q.push_back(e); }
+static void adb_push_wait(uint64_t clocks) { AdbEv e{AdbEv::WAIT, clocks, 0, 0, 0, ""}; adb_q.push_back(e); }
+static void adb_push_tap(int code)
+{
+    if (code < 0) return;
+    if (code & 0x100) { adb_push_key(0x38, true); adb_push_wait(KEY_GAP); }
+    adb_push_key(code, true);  adb_push_wait(KEY_GAP);
+    adb_push_key(code, false); adb_push_wait(KEY_GAP);
+    if (code & 0x100) { adb_push_key(0x38, false); adb_push_wait(KEY_GAP); }
+}
+
+static void adb_parse(const std::string &l)
+{
+    size_t p = l.find_first_not_of(" \t");
+    if (p == std::string::npos || l[p] == '#') return;
+    size_t q = l.find_first_of(" \t", p);
+    std::string cmd = l.substr(p, q == std::string::npos ? std::string::npos : q - p);
+    std::string arg = q == std::string::npos ? "" : l.substr(l.find_first_not_of(" \t", q) == std::string::npos ? l.size() : l.find_first_not_of(" \t", q));
+    while (!arg.empty() && (arg.back() == '\r' || arg.back() == '\n')) arg.pop_back();
+    long v1 = strtol(arg.c_str(), nullptr, 0);
+    if (cmd == "wait") adb_push_wait((uint64_t)v1 * BUS_HZ / 1000);
+    else if (cmd == "wait_console") { AdbEv e{AdbEv::WAITCON, 0, 0, 0, 0, arg}; adb_q.push_back(e); }
+    else if (cmd == "down") { adb_push_key((int)v1, true);  adb_push_wait(KEY_GAP); }
+    else if (cmd == "up")   { adb_push_key((int)v1, false); adb_push_wait(KEY_GAP); }
+    else if (cmd == "tap")  adb_push_tap((int)v1 & 0x7F);
+    else if (cmd == "type") {
+        for (size_t i = 0; i < arg.size(); ++i) {
+            int ch = (unsigned char)arg[i];
+            if (ch == '\\' && i + 1 < arg.size()) {
+                char n = arg[++i];
+                ch = n == 'n' ? '\n' : n == 't' ? '\t' : n == 'e' ? 0x1B : n;
+            }
+            adb_push_tap(adb_ascii(ch));
+        }
+    } else if (cmd == "mouse" || cmd == "button") {
+        int dx = 0, dy = 0, b = mouse_btn;
+        if (cmd == "mouse") sscanf(arg.c_str(), "%d %d %d", &dx, &dy, &b);
+        else b = (int)v1;
+        mouse_btn = b;
+        AdbEv e{AdbEv::MOUSE, 0, dx, dy, b, ""};
+        adb_q.push_back(e);
+        adb_push_wait(KEY_GAP);
+    } else
+        fprintf(stderr, "[sim] adb: unknown event '%s'\n", l.c_str());
+}
+
+int sim_top_adb_script(const char *path)
+{
+    if (!strcmp(path, "-")) {
+        adb_src = stdin;
+        fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+        return 0;
+    }
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char buf[1024];
+    while (fgets(buf, sizeof buf, f)) adb_parse(buf);
+    fclose(f);
+    return 0;
+}
+
+int sim_top_adb_pending(void) { return (int)adb_q.size() + (adb_src ? 1 : 0); }
+
+static void adb_tty_restore(void) { if (adb_tty) tcsetattr(0, TCSANOW, &adb_tio_save); adb_tty = false; }
+
+static void adb_tty_open(void)
+{
+    if (!isatty(0) || tcgetattr(0, &adb_tio_save) != 0) {
+        fprintf(stderr, "[sim] adb: MACG3_SIM_ADB_TTY needs a terminal on stdin\n");
+        return;
+    }
+    struct termios t = adb_tio_save;
+    t.c_lflag &= ~(ICANON | ECHO);             /* ISIG kept: ^C still stops the sim */
+    t.c_cc[VMIN] = 0; t.c_cc[VTIME] = 0;
+    tcsetattr(0, TCSANOW, &t);
+    fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+    adb_tty = true;
+    atexit(adb_tty_restore);
+    fprintf(stderr, "[sim] adb: typing goes to the ADB keyboard (^C stops)\n");
+}
+
+static void adb_poll(void)
+{
+    /* new input */
+    if (adb_tty) {
+        unsigned char c;
+        while (read(0, &c, 1) == 1) adb_push_tap(adb_ascii(c == '\n' ? '\r' : c));
+    } else if (adb_src) {
+        int c;
+        while ((c = fgetc(adb_src)) != EOF) {
+            if (c == '\n') { adb_parse(adb_line); adb_line.clear(); }
+            else adb_line += (char)c;
+        }
+        if (feof(adb_src)) { if (!adb_line.empty()) adb_parse(adb_line); adb_line.clear(); adb_src = nullptr; }
+        else clearerr(adb_src);
+    }
+    /* due events */
+    while (!adb_q.empty() && sim_time >= adb_due) {
+        AdbEv &e = adb_q.front();
+        if (e.op == AdbEv::WAIT) { adb_due = sim_time + e.n; adb_q.pop_front(); continue; }
+        if (e.op == AdbEv::WAITCON) {
+            if (!adb_wait_armed) { adb_wait_armed = true; con_mark = con_hist.size(); }
+            size_t f = con_hist.find(e.text, con_mark > e.text.size() ? con_mark - e.text.size() : 0);
+            if (f == std::string::npos || f + e.text.size() <= con_mark) break;
+            adb_wait_armed = false;
+            adb_q.pop_front();
+            continue;
+        }
+        if (e.op == AdbEv::KEY) sim_top_adb_key((uint8_t)(e.a | (e.b ? 0 : 0x80)));
+        else sim_top_adb_mouse(e.a, e.b, e.c);
+        adb_q.pop_front();
+    }
+    if (con_hist.size() > 65536) {                /* keep the tail */
+        size_t cut = con_hist.size() - 4096;
+        con_hist.erase(0, cut);
+        con_mark = con_mark > cut ? con_mark - cut : 0;
+    }
+}
+
 /* Load one byte into the ESCC channel A receive buffer (test hook).
    Returns 0 if the buffer was full. */
 int sim_top_escc_rx(uint8_t c)
@@ -338,6 +733,7 @@ void sim_top_escc_drain(void)
         char c = (char)top->escc_tx_char;
         fputc(c, stderr);
         fflush(stderr);
+        con_hist += c;
         if (tx_prev == '>' && c == ' ') {
             /* console script done and the prompt is back: stop cleanly */
             if (con_armed && con_in && !*con_in && getenv("MACG3_SIM_CONSOLE_EXIT"))
@@ -414,16 +810,53 @@ int sim_top_write(uint32_t pa, uint64_t data, int size)
     return BUS_OK;
 }
 
+/* MACG3_SIM_WATCH=<pa>[,<pa>...]: debug aid, the 32-bit word at each guest
+   physical address is compared on every poll (every 64 instructions); a
+   change is printed on stderr with the PPC pc and r24 (the 68k PC in the
+   Mac OS 68k emulator) and noted in the trace. */
+static uint32_t watch_pa[8], watch_v[8];
+static int      watch_n = -1;
+static void watch_check(void)
+{
+    if (watch_n < 0) {
+        watch_n = 0;
+        const char *w = getenv("MACG3_SIM_WATCH");
+        while (w && *w && watch_n < 8) {
+            char *e;
+            watch_pa[watch_n] = (uint32_t)strtoul(w, &e, 0) & ~3u;
+            watch_v[watch_n] = 0xDEADBEEF;
+            ++watch_n;
+            w = (*e == ',') ? e + 1 : nullptr;
+        }
+    }
+    for (int i = 0; i < watch_n; ++i) {
+        uint32_t a = watch_pa[i];
+        if (!gMemory || a + 4 > gMemorySize) continue;
+        uint32_t v = (uint32_t)gMemory[a] << 24 | gMemory[a + 1] << 16 | gMemory[a + 2] << 8 | gMemory[a + 3];
+        if (v == watch_v[i]) continue;
+        fprintf(stderr, "[sim] watch %08x: %08x -> %08x pc=%08x r24=%08x\n", a, watch_v[i], v,
+                ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 24));
+        if (tr_f && tr_left > 0) {
+            tr_flush();
+            fprintf(tr_f, "## WATCH %08x %08x pc=%08x r24=%08x\n", a, v, ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 24));
+            tr_left--;
+        }
+        watch_v[i] = v;
+    }
+}
+
 uint32_t sim_top_poll_irq(uint32_t clocks)
 {
     if (!top) return 0;
     pc_sample();
+    watch_check();
     bus_idle();
     for (uint32_t i = 0; i < clocks; ++i) {
         tick();
         sim_top_escc_drain();
     }
     console_feed();
+    adb_poll();
     uint32_t n = top->irq_out ? 1u : 0u;
     if (n != irq_state) tr_note(n ? "IRQ on" : "IRQ off", n);
     irq_state = n;

@@ -370,6 +370,69 @@ line dropped, checked). Fast-forwarded `main` (e8e3301); `git diff 08b3e0a e8e33
 56c05d8), pushed `origin/main` from the app. Removed the clean `housekeeping-5d1a` and `p2-5-boot` worktrees and
 deleted both branches (ancestors of `main`). Left: `main` + Rage Pro (`claude/affectionate-williamson-4a8c09`).
 
+2026-11-19 (boot disk, in progress, branch claude/boot-disk-4eee41): Disk path = ATA, not MESH. Why: DingusPPC
+pmg3dt puts its HDD on Ide0:0; ATA is a register task file + PIO/DMA (no SCSI phase machine). DingusPPC run with a
+blank 32 MB APM/HFS+ image on Ide0 (scratchpad): ROM does reset-signature probe, IDENTIFY (EC), INIT DEVICE PARAMS
+(91, 16 heads x 32), PIO READ SECTORS (20) of block 0 in CHS mode, then nothing more (no driver partition). Data reg
+16-bit reads give disk bytes in memory order (R2 = 4552 for "ER"). New `rtl/ata.v` (IDE0 at +0x20000, PIC 13, DBDMA
+ch 11 / DMA int 2, 8 KB sector buffer, sd_*-style block port), wired through heathrow_top/macg3_top (new disk_* ports
+— expect a merge with Phase 3). sim_top: MACG3_SIM_DISK image (copy-on-write overlay unless MACG3_SIM_DISK_WRITE=1,
+MACG3_SIM_DISK_LOG=1, `## DISK` trace notes); ADB live input MACG3_SIM_ADB=<script|-> and MACG3_SIM_ADB_TTY=1
+(not yet bench-checked). No CPU patch changes. Bench 202/202 (44 ATA checks). NOT done: full ROM run with the
+image, ADB script bench check, docs/phase2.md write-up, OF diff re-check; a bootable Mac OS 8/9 image is needed
+from the user (folder sw/disks/ is gitignored) for DBDMA reads (the ROM itself uses PIO; DMA comes from the disk's
+ATA driver).
+2026-11-20: user image `boot.vhd` from the `mister` board (192.168.1.31, /media/usb0/games/MacPPC7300/) copied to
+<main>/sw/disks/macos8_boot.vhd (raw, 1.5 GB, no VHD footer; gitignored). It is SCSI-formatted (made by the
+PM7300 core): APM with one driver, Apple_Driver43 (DDM type 1). Sim run (bye → Toolbox): ATA IDENTIFY, INIT
+PARAMS, PIO read of block 0 at ffee4854, then nothing more; DingusPPC with the same image on Ide0 does exactly the
+same. The Beige ROM loads an ATA disk's driver from a DDM entry of type 0x701 (the Mac OS 8 CD `macos8.iso` on the
+board has one: Apple_Driver_ATAPI), so this image cannot boot over ATA. Routes: MESH SCSI target (image boots as
+is, ROM already scans MESH), ATAPI CD on IDE1 (boot macos8.iso), or an ATA-formatted image. Asked the user.
+ADB event-script bench check added: bench 206/206.
+2026-11-20 (MESH disk, user picked MESH): DingusPPC with the image on MESH (--hdd_img2, ID 0) as reference: ROM
+INQUIRY + PIO reads of blocks 0-3 and the driver (64 x19), then the driver's DMA reads (seq 86, DBDMA ch 0): map,
+HFS boot blocks 96 x2, MDB, catalog, MDB write; stops there. New rtl/scsi_disk.v (target) + rtl/mesh.v data path
+(FIFO, live count register, PIO/DMA phases, BusFree release, phase mismatch), second block port scsi_* on
+macg3_top, sim_top drive units (MACG3_SIM_SCSI). Bugs found on the way: count register must be the live counter
+(ROM reads 0 after DMA; bench wrote only the low byte), REQUEST SENSE cleared the sense before sending it.
+Bench 234/234. ROM run: same requests as DingusPPC through the MDB write, then beyond it into
+System Folder:System (resource fork, 16-block DMA reads). OF diff 5981/6000 with the disk attached.
+Stall after System file reads is deterministic (untraced run: same 74 reads, same registers pc=680b37d4
+r1=003e7d40 at stop); ADB click + Return via stdin FIFO did not change it in 7 min. Suspect: no display device
+(not verified). Left as follow-up.
+2026-11-20 stall diagnosed: System Error 102 dsOldSystem. 68k PC (r24) ffc0346e = ROM SysError alert waiting on
+MBState; DSErrCode $AF0 = 0x66 in a RAM dump. System 8.0 'boot' 3 checks vers >= 8.00 and btst #2,$0B20 -> error.
+$0B20 starts FF (68k start code fills $100-$2800 with FF), nothing clears bit 2 (new MACG3_SIM_WATCH aid); DingusPPC
+shows the same $0B20 (7DFFEC80) via its debugger -> ROM behaviour, not a model bug. Retail 8.0 doesn't boot Beige G3
+(forums): need 8.5/8.6/9.x image. Note: web search says 79D68D63 is the original Rev 1 ROM ($77D.40F2).
+2026-11-20 image hunt: local ~/Downloads/Mac-OS-8.5.iso is a bootable retail CD (Apple_Driver43 + ATAPI, DDM
+type 0x701); Mac-OS-8.6.iso is a bare HFS volume (no partition map, not bootable, updater source only). archive.org
+has QEMU/UTM Mac OS 9.2.2 disks (mac_os_9.2.2_machten_qemu 2.2 GB, mac-os-9.2.2-qemu 5.5 GB) but they are
+anonymous uploads (one with a malware warning) — not downloaded, links given to the user. Options put to the user:
+install 8.5 (+8.6 update) on MiSTer1's 7300 core onto a new VHD (boots via MESH unchanged), or add a SCSI CD-ROM
+target so the 8.5 CD boots in the sim.
+2026-11-20 SCSI CD-ROM (user asked): IS_CD in scsi_disk.v (type 5, 2048 blocks, MODE SELECT 512/2048, READ TOC
+LBA/MSF, WP), Apple mode page 0x30 on both targets, MESH muxes disk ID 0 + CD ID 3, cd_* port, MACG3_SIM_CDROM.
+Bench 251/251. User's Mac-OS-8.5.iso is damaged (last 161 MB zeros; System file there) -> Mac ejects it (correct).
+Built macos86_scsi.img from Mac-OS-8.6.iso (bare HFS) + boot.vhd's driver with new sim/tools/mk_boot_disk.py;
+--strip-xboo needed (8.6 CD System's xboo -> SysError 118 unless hardware-locked volume; HD driver never asks
+MODE SENSE so SCSI_RO doesn't help). 8.6 boots through System, Mac OS ROM, extensions (218 requests), then
+NanoKernel 2 debugger: jump to stale pointer 0x30800 (device-tree data). Diagnosed with scratch exception logger
+(not committed) + new MACG3_SIM_TRACE_DISK. Next: find why (no display? PearPC CPU gap?).
+2026-11-20 Mac OS 9.2.2: user's sw/disks/macos922.vhd is a dynamic VHD (qemu-img 'vpc'); converted with
+qemu-img convert -O raw -> macos922.img (4 GB sparse). Drive Setup layout with Apple_Driver43 AND Apple_Driver_ATA,
+HFS+ in an HFS wrapper. Booted on both MESH (SCSI) and IDE0 (ATA, DBDMA ch 11): ~2330/2400 block requests each
+(System, Mac OS ROM, all Extensions + Text Encodings), then PearPC halted on "unknown mtspr: 16:29" (SPR 944, 7400
+MMCR2). New CPU patch phase2/0022: mtspr to SPR 944-951 ignored (mfspr already read 0). check_series last running
+on the box from an rsync'd tree (~/Development/MacG3-bootdisk, box has no git checkouts). Rerun with 0022 in progress.
+New HFS+ file mapper (scratch) used to name the files read.
+2026-11-20 9.2.2 continued: phase2/0023 (FP record forms update CR1, fres) after FATAL fnmadd.; box check_series
+last with 0022+0023 11/11. Boot then reaches ~3040 requests (System Preferences) and stops: replacement NanoKernel
+(v0227) log says "Blue task terminated - no exception handler registered - srr1/0 0002d072 6806d3a4" = 68k emulator
+double exception (twnei on r25 bit 0x800). New sim/tools/nklog.py prints the NK log from a RAM dump. Next: find
+the first 68k exception (trace 68k vectors / bus errors near the end).
+
 ## 2026-11-19 — Coordinator: Phase 2 landed, four parallel tracks started
 
 `land-phase2` session put p2-5-boot on main and pushed (main = origin/main = 86c1f49; bench 158/158; HANDOFF

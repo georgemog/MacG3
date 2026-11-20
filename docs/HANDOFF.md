@@ -202,8 +202,12 @@ patches refreshed (zero offset/fuzz), `.gitignore` covers `sw/ROM/` and `.codegr
 Done 2026-11-16/17 on `claude/p2-5-boot`, merged to `main` 2026-11-19 (`docs/phase2.md` §5–§8): after `bye` the Toolbox scans the MESH
 bus and probes ATA, repeating without a boot disk; guest xPRAM lives in NVRAM, the guest gets RTC one-second packets
 from Cuda; P2-3 diff against DingusPPC done (built locally with the user's OK). DBDMA engine, ADB keyboard/mouse
-and the legacy SCC window are done too. Left before Phase 3 (§7 there): a boot disk model (with its DBDMA device
-stream) and live host ADB input. Then Phase 3 (hardware bring-up).
+and the legacy SCC window are done too. Boot disks (2026-11-20, branch `claude/boot-disk-4eee41`, `docs/phase2.md` §9):
+SCSI disk at ID 0 on MESH (`rtl/scsi_disk.v`, DBDMA ch 0) boots the user's Mac OS 8 image (SCSI-formatted, from the
+MacPPC7300 core) through the driver, the HFS boot blocks by DMA and into the System file, which then stops with System
+Error 102 (`dsOldSystem`: retail 8.0 does not support the Beige G3, as on real hardware; needs 8.5+); ATA disk on IDE0
+(`rtl/ata.v`, DBDMA ch 11) needs an ATA-formatted image; live host ADB input in the sim. New `macg3_top` ports
+`disk_*`/`scsi_*` (block devices) to merge with Phase 3. Then Phase 3 (hardware bring-up).
 
 ### 6.3 Phase 5a model — finish
 

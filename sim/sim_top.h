@@ -71,6 +71,32 @@ uint32_t sim_top_audio_last(void);
 void sim_top_adb_key(uint8_t code);
 void sim_top_adb_mouse(int dx, int dy, int button);
 
+/* ATA disk on IDE0, backed by a raw image file (512-byte sectors, e.g. an
+   Apple-partitioned HFS/HFS+ disk). writable = 0: guest writes go to an
+   in-memory overlay (the file is never changed); 1: written through.
+   sim_top_init opens MACG3_SIM_DISK (MACG3_SIM_DISK_WRITE=1 for write-
+   through). Returns 0 on success, -1 if the file cannot be opened. */
+int  sim_top_disk_open(const char *path, int writable);
+void sim_top_disk_close(void);
+/* requests served so far: read/write commands and sectors */
+void sim_top_disk_stats(uint64_t *rd_req, uint64_t *rd_sect, uint64_t *wr_req, uint64_t *wr_sect);
+
+/* Same per unit: 0 = ATA disk on IDE0, 1 = SCSI disk at ID 0 on MESH,
+   2 = SCSI CD-ROM at ID 3 on MESH (sim_top_init opens MACG3_SIM_SCSI as
+   unit 1 and MACG3_SIM_CDROM as unit 2, read only). */
+int  sim_top_drive_open(int unit, const char *path, int writable);
+void sim_top_drive_close(int unit);
+void sim_top_drive_stats(int unit, uint64_t *rd_req, uint64_t *rd_sect, uint64_t *wr_req, uint64_t *wr_sect);
+
+/* ADB input script (see sim_top.cpp "ADB input"): a file of events, or
+   "-" for stdin read without blocking (events can be piped in live).
+   sim_top_init loads MACG3_SIM_ADB; MACG3_SIM_ADB_TTY=1 turns stdin into a
+   raw terminal and types every key pressed into the ADB keyboard.
+   Returns 0 on success. */
+int sim_top_adb_script(const char *path);
+/* events still queued (0 = script done) */
+int sim_top_adb_pending(void);
+
 /* Non-zero once the sim should end cleanly (SIGINT/SIGTERM, or the
    console script finished with MACG3_SIM_CONSOLE_EXIT set). The backend
    then saves NVRAM/PRAM and exits. */

@@ -9,3 +9,7 @@ sw/g3cpu/build-x86/
 sw/ROM/
 # CodeGraph local index
 .codegraph/
+
+# Mac OS disk images for the sim (never commit)
+sw/disks/
+*.hda
