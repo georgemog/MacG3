@@ -8,8 +8,18 @@
 #include "cpu/mem.h"
 #include "cpu/cpu_platform.h"
 #include "cpu/cpu_state_image.h"
+#ifdef MACG3_JITC
+#include "cpu/cpu_jitc_armv7/ppc_cpu.h"
+#include "cpu/cpu_jitc_armv7/ppc_mmu.h"
+extern PPC_CPU_State *gCPU;
+#define GCPU (*gCPU)		/* the JIT core's state is a pointer */
+#define SET_SDR1(v) ppc_mmu_set_sdr1(*gCPU, (v), false)
+#else
 #include "cpu/cpu_generic/ppc_cpu.h"
 #include "cpu/cpu_generic/ppc_mmu.h"
+#define GCPU gCPU
+#define SET_SDR1(v) ppc_mmu_set_sdr1((v), false)
+#endif
 
 extern "C" void fw_mailbox_init(void);
 extern char __heap_start[], __heap_end[];
@@ -38,7 +48,7 @@ extern "C" void fw_main(void)
 	if (mb_read(G3MB_CFG_RAM_BASE) != G3_RAM_BASE || !ppc_init_physical_memory(ram))
 		fw_panic("guest RAM %u bytes at %08x", ram, mb_read(G3MB_CFG_RAM_BASE));
 	if (!ppc_cpu_init()) fw_panic("ppc_cpu_init");
-	fw_printf("CPU: PVR=%08x\n%u MiB RAM\n", gCPU.pvr, ram >> 20);
+	fw_printf("CPU: PVR=%08x\n%u MiB RAM\n", GCPU.pvr, ram >> 20);
 
 #ifdef MACG3_ROM_BOOT
 	ppc_cpu_reset_750();
@@ -50,16 +60,16 @@ extern "C" void fw_main(void)
 		for (int i = 0; i < CS_NUM_WORDS; i++) w[i] = le32_swap(((const uint32 *)(uintptr_t)bs)[i]);
 		if (!ppc_cpu_restore_state(w)) fw_panic("bad guest start state at %08x", bs);
 	} else {
-		gCPU.pc = mb_read(G3MB_CFG_ENTRY_PC);
-		gCPU.msr = mb_read(G3MB_CFG_ENTRY_MSR);
-		gCPU.gpr[1] = mb_read(G3MB_CFG_ENTRY_SP);
-		gCPU.gpr[3] = mb_read(G3MB_CFG_ENTRY_R3);
-		gCPU.gpr[4] = mb_read(G3MB_CFG_ENTRY_R4);
-		gCPU.gpr[5] = mb_read(G3MB_CFG_ENTRY_R5);
-		if (mb_read(G3MB_CFG_ENTRY_SDR1)) ppc_mmu_set_sdr1(mb_read(G3MB_CFG_ENTRY_SDR1), false);
+		GCPU.pc = mb_read(G3MB_CFG_ENTRY_PC);
+		GCPU.msr = mb_read(G3MB_CFG_ENTRY_MSR);
+		GCPU.gpr[1] = mb_read(G3MB_CFG_ENTRY_SP);
+		GCPU.gpr[3] = mb_read(G3MB_CFG_ENTRY_R3);
+		GCPU.gpr[4] = mb_read(G3MB_CFG_ENTRY_R4);
+		GCPU.gpr[5] = mb_read(G3MB_CFG_ENTRY_R5);
+		if (mb_read(G3MB_CFG_ENTRY_SDR1)) SET_SDR1(mb_read(G3MB_CFG_ENTRY_SDR1));
 	}
 #endif
-	fw_printf("[DBG] starting client PC=%08x...\n", gCPU.pc);
+	fw_printf("[DBG] starting client PC=%08x...\n", GCPU.pc);
 	dsb();
 	mb_write(G3MB_STATE, G3ST_RUNNING);
 	ppc_cpu_run();

@@ -14,7 +14,12 @@
 #   jd_mcrxr  mtxer/mcrxr/mfcr/mfxer with carry ops: regression for the
 #             jit/0117 mcrxr bugs (reserved XER bit 3 copied into the CR
 #             field; the interpreter's mcrxr set XER to 0x0fffffff)
-#   jd_<s>    random mixes of every native integer op, seeds 1..nseeds
+#   jd_oe     XO ops with OE=1 (one in four) plus divwo/divwuo, XER/CR dumps:
+#             jit/0118 (OE=1 forms through the JIT core's interpreter)
+#   jd_<s>    random mixes of every native integer op, seeds 1..nseeds; one
+#             XO op in four has OE=1 (jit/0118)
+#   jm_<s>    with loads/stores (--mem: D, X, update forms, some misaligned):
+#             jit/0122 soft-TLB fast and slow paths, 10 seeds
 #   jl_<s>    with divw/divwu (lock-step oracle only: the generic core
 #             single-steps on divide by zero), 4 seeds
 set -euo pipefail
@@ -40,6 +45,8 @@ EOF
 }
 mk jd_srawi --seed 11 --ops 300 --iters 300 --only srawi,li32,cmpi,mfcr
 mk jd_mcrxr --seed 12 --ops 300 --iters 300 --only mcrxr,mtxer,li32,addc,srawi,mfcr,mfxer
+mk jd_oe --seed 13 --ops 400 --iters 300 --only add,addc,adde,subf,subfc,subfe,mullw,neg,addme,addze,subfme,subfze,divwo,divwuo,li32,mtxer,mfxer,mfcr,mcrxr
 for s in $(seq 1 "$N"); do mk "jd_$s" --seed "$s" --ops 400 --iters 300; done
+for s in $(seq 201 210); do mk "jm_$s" --seed "$s" --ops 400 --iters 300 --mem; done
 for s in 101 102 103 104; do mk "jl_$s" --seed "$s" --ops 400 --iters 100 --div; done
 echo "$(ls "$OUT"/*.elf | wc -l) ELFs in $OUT (board dir $BDIR)"

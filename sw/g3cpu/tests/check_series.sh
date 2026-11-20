@@ -8,6 +8,8 @@
 #                   --enable-cpu=generic), run the 11 test ELFs natively.
 #   all:            the same after each phase1b patch in turn (slow); phase2/*
 #                   and jit/* are applied only on top of the complete phase1b series.
+#   With jit/* applied, the J1-U encoder golden test runs too
+#   (jit_encoder_test.sh, host g++).
 #   JIT=1 (default) with jit/* applied: also cross-build the armhf testelf
 #                   with --enable-cpu=jitc_armv7 (compile + link; the ELFs run
 #                   on the board: j1 run_jit.sh) and list -Wall warnings in
@@ -45,6 +47,10 @@ build_and_test() {   # $1 = number of phase1b patches to apply
 		  make -s -j"$(nproc)" >build.log 2>&1 ) || { tail -30 "$d/nat-$fl/build.log"; return 1; }
 	done
 	( cd "$d/nat-testelf" && test/run_tests.sh ./src/ppc 60 )
+	# J1-U: A32 encoder words against the GNU as golden table (host g++)
+	if [ -d "$d/src/src/cpu/cpu_jitc_armv7" ]; then
+		"$HERE/tests/jit_encoder_test.sh" "$d/src" 2>/dev/null
+	fi
 	# armhf (board) build of the same tree, compile only (no qemu on the box)
 	local X=/opt/gcc-linaro-6.5.0-2018.12-x86_64_arm-linux-gnueabihf/bin/arm-linux-gnueabihf-
 	if [ -x "${X}gcc" ]; then

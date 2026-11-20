@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 19:10:42 +0000
+Subject: [PATCH] MacG3: jitc_armv7 builds into the bare-metal firmware (LE and
+ BE8)
+
+J1-S2: the firmware on Cortex-A9 core #1 (platform/baremetal, Arm GNU
+10.2 freestanding) links cpu_jitc_armv7 for the first time
+(g3cpu_fw_jit.bin). What the core needed:
+
+- PPC_CPU_State is no longer PACKED. GCC 10 refuses to bind a packed
+  uint64 fpr[] element to a uint64& (ppc_fpu.cc, ppc_mmu.cc). Nothing
+  depends on the packed layout: generated code uses offsetof(), the asm
+  stubs only offset 0. A static_assert keeps the struct within LDR's
+  12-bit immediate.
+- JITC::init() takes the fragment descriptors (32,768 for 16 MB) and the
+  client pages from one allocation each. ~33,000 small mallocs took
+  longer than the loader's boot timeout in the firmware's first-fit heap
+  (core stuck in BOOTING).
+- asmCALL(): BL reaches +-2^23 words (+-32 MB) from pc + 8; the check
+  allowed +-2^24 words. On bare metal the firmware text (0x24000000) is
+  just over 32 MB below the translation cache (0x26000000), so helper
+  calls wrapped into guest RAM (prefetch abort at 0x2800986c). Linux
+  never hit it. emitAssure() before the size-dependent choice.
+- asmResolveFixup() patches the stored word in instruction order
+  (INSN_TO_LE), so it also works on a BE8 host (unused today).
+
+Board, core #1: g3core run-tests 11/11 LE and 11/11 BE8 under the JIT,
+instruction counts equal to the interpreter's on every ELF. Linux armhf
+JIT 11/11.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc   | 54 +++++++++++++++++---------------
+ src/cpu/cpu_jitc_armv7/ppc_cpu.h |  9 +++++-
+ 2 files changed, 36 insertions(+), 27 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 9b4ca12..bde87f2 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -374,35 +374,29 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	clientPages = (ClientPage **)jitcAlloc(maxPages * sizeof(ClientPage *));
+ 	memset(clientPages, 0, maxPages * sizeof(ClientPage *));
+ 
+-	/* Build fragment free list: slice TC into FRAGMENT_SIZE chunks */
+-	TranslationCacheFragment *tcf =
+-		(TranslationCacheFragment *)jitcAlloc(sizeof(TranslationCacheFragment));
+-	freeFragmentsList = tcf;
+-	tcf->base = (NativeAddress)translationCache;
+-	for (uint32 addr = FRAGMENT_SIZE; addr < tcSize; addr += FRAGMENT_SIZE) {
+-		tcf->prev = (TranslationCacheFragment *)
+-			jitcAlloc(sizeof(TranslationCacheFragment));
+-		tcf = tcf->prev;
+-		tcf->base = (NativeAddress)(translationCache + addr);
++	/* Build fragment free list: slice TC into FRAGMENT_SIZE chunks.
++	 * jit/0119: descriptors and client pages come from one allocation
++	 * each (were ~33,000 small ones: minutes of first-fit list walking
++	 * in the bare-metal firmware's heap before the first instruction). */
++	uint32 nfrag = tcSize / FRAGMENT_SIZE;
++	TranslationCacheFragment *frags = (TranslationCacheFragment *)
++		jitcAlloc(nfrag * sizeof(TranslationCacheFragment));
++	for (uint32 i = 0; i < nfrag; i++) {
++		frags[i].base = (NativeAddress)(translationCache + i * FRAGMENT_SIZE);
++		frags[i].prev = i + 1 < nfrag ? &frags[i + 1] : NULL;
+ 	}
+-	tcf->prev = NULL;
++	freeFragmentsList = &frags[0];
+ 
+ 	/* Build client page free list */
+-	ClientPage *cp = (ClientPage *)jitcAlloc(sizeof(ClientPage));
+-	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+-	cp->tcf_current = NULL;
+-	cp->lessRU = NULL;
+-	LRUpage = NULL;
+-	freeClientPages = cp;
+-	for (uint i = 1; i < maxClientPages; i++) {
+-		cp->moreRU = (ClientPage *)jitcAlloc(sizeof(ClientPage));
+-		cp->moreRU->lessRU = cp;
+-		cp = cp->moreRU;
+-		memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+-		cp->tcf_current = NULL;
++	ClientPage *pages = (ClientPage *)jitcAlloc(maxClientPages * sizeof(ClientPage));
++	memset(pages, 0, maxClientPages * sizeof(ClientPage));
++	for (uint i = 0; i < maxClientPages; i++) {
++		pages[i].lessRU = i ? &pages[i - 1] : NULL;
++		pages[i].moreRU = i + 1 < maxClientPages ? &pages[i + 1] : NULL;
+ 	}
+-	cp->moreRU = NULL;
++	LRUpage = NULL;
+ 	MRUpage = NULL;
++	freeClientPages = &pages[0];
+ 
+ 	/* Build native register LRU: r0–r9 and r12 */
+ 	static const int allocRegs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12};
+@@ -653,8 +647,13 @@ void JITC::asmSTR_cpu(NativeReg rs, uint32 offset)
+ 
+ void JITC::asmCALL(NativeAddress to)
+ {
++	/* jit/0119: BL reaches imm24 words from pc + 8, i.e. +-32 MB (was
++	 * checked as +-64 MB: on bare metal the firmware text at 0x24000000
++	 * is just over 32 MB below the translation cache at 0x26000000, and
++	 * the wrapped offset sent helper calls into guest RAM) */
++	emitAssure(12);
+ 	sint32 ow = (sint32)((to - currentPage->tcp) / 4);
+-	if (ow >= -16777216 && ow < 16777216) {
++	if (ow - 2 >= -0x800000 && ow - 2 < 0x800000) {
+ 		emit32(arm_bl(ARM_CC_AL, ow));
+ 	} else {
+ 		asmMOV(REG_r12, (uint32)(uintptr_t)to);
+@@ -1055,9 +1054,12 @@ NativeAddress JITC::asmCBNZwFixup(NativeReg rt)
+ void JITC::asmResolveFixup(NativeAddress at, NativeAddress to)
+ {
+ 	if (!to) to = currentPage->tcp;
++	/* jit/0119: the stored word is in instruction order (INSN_TO_LE:
++	 * byte-swapped on a BE8 host), so patch it in that order */
+ 	uint32 imm24 = (uint32)((sint32)((to - at) / 4) - 2) & 0x00FFFFFFu;
+ 	uint32 *p = (uint32 *)at;
+-	*p = (*p & 0xFF000000u) | imm24;
++	uint32 w = INSN_TO_LE(*p);
++	*p = INSN_TO_LE((w & 0xFF000000u) | imm24);
+ }
+ 
+ void JITC::asmBccForward(A32Cond cond, uint skip_bytes)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.h b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+index 55b700f..0a03ce3 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+@@ -150,7 +150,14 @@ struct PPC_CPU_State {
+     // Function pointers for asm stubs, indexed by PPC_STUB_*.
+     // Stored here so JIT code can load them via [X20, #offset].
+     byte *stubs[18];
+-} PACKED;
++};
++/* jit/0119: not PACKED any more. GCC 10 (the bare-metal firmware's
++ * toolchain) refuses to bind a packed uint64 fpr[] element to a uint64&
++ * (ppc_fpu.cc, ppc_mmu.cc), and nothing depends on the packed layout:
++ * every offset in generated code is offsetof(), the asm stubs use only
++ * offset 0. Generated code reaches everything with [r11, #imm12]. */
++static_assert(offsetof(PPC_CPU_State, stubs) + sizeof(((PPC_CPU_State *)0)->stubs) <= 4096,
++              "PPC_CPU_State must stay within LDR's 12-bit immediate");
+ 
+ enum {
+     PPC_STUB_READ_WORD = 0,

@@ -244,3 +244,58 @@ J1-S3 asks for ≥ 10⁹ instructions clean over test_bench + the 11 ELFs: **met
 3. Grow the generator for J2 (loads/stores incl. update forms, string/multiple, DSI) and J3 (FPU).
 4. OE=1 forms (`…o`, `…o.`): implement in both cores or document as unsupported (Mac OS 8/9 rarely uses them).
 5. J1-U1 encoder golden tests.
+
+## 7. J1 exit (2026-11-19, `jit/0118–0119`)
+
+### 7.1 OE=1 forms (`jit/0118`)
+
+`addo`, `addco`, `addeo`, `addmeo`, `addzeo`, `subfo`, `subfco`, `subfeo`, `subfmeo`, `subfzeo`, `nego`, `mullwo`,
+`divwo`, `divwuo` (with and without Rc) are in the JIT core's interpreter functions, same semantics as
+`phase2/0021` in the generic core (result and CA from the non-OE function, then OV, SO |= OV, CR0 recomputed),
+decode-table index XO + 512. The JIT runs them through the interpreter fallback (they are rare; the Beige ROM's 68k
+emulator uses `addo.`). `gen_jit_diff_elf.py` sets OE=1 on one XO op in four from its own random stream
+(`--no-oe` gives the pre-0118 ELFs bit for bit) and knows `divwo`/`divwuo` by name; `mk_jit_diff_set.sh` adds the
+targeted `jd_oe`. Board: **37/37** differential ELFs (generic vs JIT vs lock-step); the 0117 JIT runs `jd_oe` into
+`[INVALID]` opcodes.
+
+### 7.2 J1-U encoder golden test
+
+`sw/g3cpu/tests/jit_encoder_test.cc` calls every encoder in `armv7asm.h` (242 cases: immediates and the imm12
+search, data processing with every shift and condition, movw/movt, mul/mla/umull/smull/sdiv/udiv, ldr/str/ldrb/
+strb/ldrh/strh with ± offsets and register offsets, bfi/ubfx/sbfx, clz/rev/rbit/sxt*/uxt*, b/bl over the whole
+±32 MB range and every condition, bx/blx, push/pop) and prints the word with the GNU assembler text of the same
+instruction. `jit_encoder_test.sh <patched-tree>` compiles it with the host g++ and diffs against
+`jit_encoder_golden.txt`; `--regen` (build box) rebuilds the golden file from `arm-linux-gnueabihf-as`
+(`-march=armv7ve`, Linaro binutils 2.27) + objdump, so the reference words never come from the encoder under test.
+Runs in `check_series.sh`. 242/242 match (box gcc and macOS clang).
+
+### 7.3 J1-S2: JIT in the bare-metal firmware (`jit/0119`)
+
+`make -C sw/g3cpu/platform/baremetal PP=<tree with jit/> jit` builds `out/{le,be8}/g3cpu_fw_jit.bin`
+(cpu_jitc_armv7 + `jitc_mmu.S`, glue with `-DMACG3_JITC`; translation cache = the G3_JIT carve-out at
+0x26000000). The Makefile now tracks header dependencies (`-MMD`). Fixes found on the way (`jit/0119`):
+
+| Symptom on core #1 | Cause | Fix |
+|---|---|---|
+| does not compile with GCC 10 | `PPC_CPU_State` was `PACKED`; GCC 10 refuses to bind a packed `uint64 fpr[]` element to `uint64&` | not packed (nothing depends on the layout; `static_assert` keeps it below 4 KB) |
+| core stays in BOOTING | `JITC::init` made ~33,000 small mallocs; the firmware's first-fit heap took longer than the loader's boot timeout | descriptors and client pages in one allocation each |
+| prefetch abort at 0x2800986c, lr in the cache | `asmCALL` checked BL range as ±2²⁴ words; BL reaches ±2²³ (±32 MB). Firmware text is just over 32 MB below the cache | correct range (else movw/movt + blx) |
+| (latent) | `asmResolveFixup` patched a byte-swapped word on BE8 | patch in instruction order |
+
+Results (board, NeXT core, core #1, `g3core`):
+
+| Run | LE | BE8 |
+|---|---|---|
+| `run-tests` (11 ELFs) | 11/11 | 11/11 |
+| instruction counts | equal to the interpreter on all 11 (222, 1431, 4375, 889, 933, 852, 1947, 267, 356, 311, 58) | same |
+| `test_bench` | PASS, 1,036,179,152, 159.8 s, **6.48 MIPS** | PASS, 1,036,179,152, 154.4 s, **6.71 MIPS** |
+
+The same JIT is 2.2× faster bare-metal than as a Linux process (2.91 MIPS): no `cacheflush` syscall per
+translation and no page faults. Still slower than the bare-metal interpreter (7.54/7.79): every load/store
+leaves the block (J2).
+
+**J1 exit met:** J1-S1 (11 ELFs under the JIT), J1-S2 (bare-metal LE + BE8, counts equal), J1-S3 (lock-step
+≥ 10⁹ clean), J1-U (encoder golden), J1-D (37 differential ELFs), OE=1 forms.
+
+Found, not fixed in J1: the JIT never invalidates translations on guest writes (no SMC handling at all);
+fixed in J2 (`jit/0120`).

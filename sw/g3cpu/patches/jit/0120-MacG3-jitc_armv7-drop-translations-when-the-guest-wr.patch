@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 18:38:30 +0000
+Subject: [PATCH 120/121] MacG3: jitc_armv7: drop translations when the guest
+ writes their page (SMC)
+
+The JIT never invalidated anything on guest writes: code that was
+translated, then overwritten (loaders, the 68k emulator's patching,
+self-modifying code) kept running the old translation.
+
+Translations are keyed by physical page. gJitcCodePage[] has one byte per
+guest RAM page, set while the page has a ClientPage; every guest RAM
+write (ppc_write_physical_{byte,half,word,dword}, ppc_dma_write) checks it
+and jitcInvalidatePA() destroys the page's translations. All stores are
+load/store fallbacks, which leave or re-check the block after the helper,
+and freed fragments are reused only when the dispatcher translates, so a
+store into the running page is safe.
+
+11/11 ELFs generic, JIT, lock-step; 37/37 differential.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 18 ++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h     |  4 ++++
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 16 ++++++++++++++++
+ 3 files changed, 38 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index bde87f2..5593b5f 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -54,6 +54,8 @@
+ #include "armv7asm.h"
+ #include "cpu/ppc_liveness.h"
+ 
++extern PPC_CPU_State *gCPU;
++
+ /* --------------------------------------------------------------------------
+  * Forward declarations
+  * -------------------------------------------------------------------------- */
+@@ -95,8 +97,12 @@ static void jitcDestroyFragments(JITC &jitc, TranslationCacheFragment *tcf)
+ 	}
+ }
+ 
++byte *gJitcCodePage = NULL;
++uint64 gJitcSmcInvalidations = 0;
++
+ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp)
+ {
++	gJitcCodePage[cp->baseaddress >> 12] = 0;
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+ 	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+ 	cp->tcf_current = NULL;
+@@ -134,6 +140,15 @@ extern "C" void jitcDestroyAndFreeClientPage(JITC &jitc, ClientPage *cp)
+ 
+ static void jitcDestroyAndTouchClientPage(JITC &jitc, ClientPage *cp);
+ 
++extern "C" void jitcInvalidatePA(uint32 pa)
++{
++	JITC &jitc = *gCPU->jitc;
++	ClientPage *cp = jitc.clientPages[pa >> 12];
++	if (!cp) { gJitcCodePage[pa >> 12] = 0; return; }
++	gJitcSmcInvalidations++;
++	jitcDestroyAndFreeClientPage(jitc, cp);
++}
++
+ static TranslationCacheFragment *jitcGetFragment(JITC &jitc)
+ {
+ 	TranslationCacheFragment *tcf = jitc.freeFragmentsList;
+@@ -202,6 +217,7 @@ static ClientPage *jitcCreateClientPage(JITC &jitc, uint32 baseaddr)
+ 	}
+ 	jitc.clientPages[baseaddr >> 12] = cp;
+ 	cp->baseaddress = baseaddr;
++	gJitcCodePage[baseaddr >> 12] = 1;
+ 	return cp;
+ }
+ 
+@@ -373,6 +389,8 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	int maxPages = gMemorySize / 4096;
+ 	clientPages = (ClientPage **)jitcAlloc(maxPages * sizeof(ClientPage *));
+ 	memset(clientPages, 0, maxPages * sizeof(ClientPage *));
++	gJitcCodePage = (byte *)jitcAlloc(maxPages);
++	memset(gJitcCodePage, 0, maxPages);
+ 
+ 	/* Build fragment free list: slice TC into FRAGMENT_SIZE chunks.
+ 	 * jit/0119: descriptors and client pages come from one allocation
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 116d72c..b7d5877 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -365,5 +365,9 @@ public:
+ 
+ extern "C" void jitcDestroyAndFreeClientPage(JITC &aJITC, ClientPage *cp);
+ extern "C" NativeAddress jitcNewPC(JITC &aJITC, uint32 entry);
++/* jit/0120: SMC. One byte per guest RAM page, non-zero while the page has
++ * translated code; jitcInvalidatePA() drops the page's translations. */
++extern byte *gJitcCodePage;
++extern "C" void jitcInvalidatePA(uint32 pa);
+ 
+ #endif /* __JITC_H__ */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 9cea2eb..b7007d4 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -135,6 +135,17 @@ extern "C" uint32 ppc_effective_to_physical_code_c(PPC_CPU_State *cpu, uint32 ea
+     return 0;
+ }
+ 
++/*
++ * jit/0120: self-modifying code. Translations are keyed by physical page;
++ * every guest RAM write (all stores go through ppc_write_physical_* or DMA)
++ * checks whether the page has translated code and if so throws the page's
++ * translations away. A store into the page that is executing is safe: the
++ * load/store fallbacks leave the block right after the helper, and freed
++ * fragments are reused only when the dispatcher translates.
++ */
++#define JITC_SMC_CHECK(pa) \
++    do { if (__builtin_expect(gJitcCodePage[(pa) >> 12] != 0, 0)) jitcInvalidatePA(pa); } while (0)
++
+ byte *gMemory = NULL;
+ uint32 gMemorySize;
+ 
+@@ -744,6 +755,7 @@ int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
+ {
+     if (addr < gMemorySize - 7) {
+         JITC_LS_WRITE(addr, 8);
++        JITC_SMC_CHECK(addr);
+         *((uint64 *)&gMemory[addr]) = ppc_dword_to_BE(data);
+         return PPC_MMU_OK;
+     }
+@@ -759,6 +771,7 @@ int FASTCALL ppc_write_physical_word(uint32 addr, uint32 data)
+ {
+     if (addr < gMemorySize) {
+         JITC_LS_WRITE(addr, 4);
++        JITC_SMC_CHECK(addr);
+         *((uint32 *)(gMemory + addr)) = ppc_word_to_BE(data);
+         return PPC_MMU_OK;
+     }
+@@ -770,6 +783,7 @@ int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
+ {
+     if (addr < gMemorySize) {
+         JITC_LS_WRITE(addr, 2);
++        JITC_SMC_CHECK(addr);
+         *((uint16 *)(gMemory + addr)) = ppc_half_to_BE(data);
+         return PPC_MMU_OK;
+     }
+@@ -781,6 +795,7 @@ int FASTCALL ppc_write_physical_byte(uint32 addr, uint8 data)
+ {
+     if (addr < gMemorySize) {
+         JITC_LS_WRITE(addr, 1);
++        JITC_SMC_CHECK(addr);
+         gMemory[addr] = data;
+         return PPC_MMU_OK;
+     }
+@@ -904,6 +919,7 @@ bool ppc_dma_write(uint32 dest, const void *src, uint32 size)
+     }
+     byte *ptr;
+     ppc_direct_physical_memory_handle(dest, ptr);
++    for (uint32 p = dest & ~0xfffu; p < dest + size; p += 4096) jitcInvalidatePA(p);
+     memcpy(ptr, src, size);
+     return true;
+ }

@@ -3,7 +3,7 @@
 # /media/fat/macg3, never /tmp): J1-D-style differential run of the ELFs made
 # by gen_jit_diff_elf.py.
 #
-# For each <dir>/jd_*.cfg: run the generic interpreter, the JIT and the JIT
+# For each <dir>/jd_*.cfg and jm_*.cfg (loads/stores): run the generic interpreter, the JIT and the JIT
 # lock-step build; PASS when all three exit 0, the lock-step run reports
 # "0 mismatches", the REGS lines (every GPR, CR, XER, LR, CTR at the end) of
 # the JIT equal the interpreter's and the instruction counts are equal.
@@ -16,7 +16,7 @@
 cd /media/fat/macg3
 GEN="$1"; JIT="$2"; LS="$3"; DIR="$4"; T="${5:-600}"
 p=0; f=0
-for cfg in "$DIR"/jd_*.cfg "$DIR"/jl_*.cfg; do
+for cfg in "$DIR"/jd_*.cfg "$DIR"/jm_*.cfg "$DIR"/jl_*.cfg; do
 	[ -e "$cfg" ] || continue
 	n=$(basename "$cfg" .cfg)
 	if [ "${n#jl_}" != "$n" ]; then

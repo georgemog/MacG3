@@ -14,14 +14,17 @@ Two oracles:
   * output diff: the "REGS" lines of the generic interpreter and the JIT
     must be identical (sw/g3cpu/tests/run_jit_diff.sh).
 
-OE is always 0: neither core implements the OE=1 forms (addo, subfeo., ...;
-the generic core stops with "...o unimplemented", the JIT core's decoder
-treats them as invalid opcodes). The generic core also warns and single-steps
-on divide by zero, so divw/divwu are left out unless --div is given; such
-ELFs are for the lock-step oracle only, name them jl_*.
+OE=1 forms (addo, subfeo., mullwo, ...; jit/0118 in the JIT core,
+phase2/0021 in the generic core) are chosen for one XO op in four. The choice
+comes from its own random stream, so with --no-oe a seed gives exactly the
+pre-0118 ELF (OE = 0 everywhere). The generic core warns and single-steps on
+divide by zero in divw/divwu, so those are left out unless --div is given;
+such ELFs are for the lock-step oracle only, name them jl_*. The OE forms
+divwo/divwuo define the divide-by-zero result, so they are safe for both
+oracles: they are not in the default mix but can be named with --only.
 
 Usage: gen_jit_diff_elf.py <out.elf> [--seed N] [--ops N] [--iters N]
-                           [--only OPNAME[,OPNAME...]] [--div]
+                           [--only OPNAME[,OPNAME...]] [--div] [--no-oe] [--mem]
 """
 import argparse
 import random
@@ -95,6 +98,18 @@ OTHER = ['cmp', 'cmpl', 'cmpi', 'cmpli', 'rlwinm', 'rlwnm', 'rlwimi', 'srawi',
          'mcrf', 'mcrxr', 'mfcr', 'mtcrf', 'mtxer', 'mfxer', 'mtlr', 'mflr', 'mtctr',
          'mfctr', 'bc', 'li32']
 ALL = list(XO_OPS) + list(X_LOGIC) + list(X_UNARY) + list(D_OPS) + list(CR_OPS) + OTHER
+# jit/0122: loads/stores (D, X and update forms) on DATA+0x300..0x3ff, base
+# r28 = DATA; aligned, sometimes misaligned (slow path). Only with --mem, so
+# the default mix (and every existing seed) is unchanged.
+MEM_D = {'lwz': (32, 4), 'lwzu': (33, 4), 'lbz': (34, 1), 'lbzu': (35, 1), 'lhz': (40, 2),
+         'lhzu': (41, 2), 'lha': (42, 2), 'stw': (36, 4), 'stwu': (37, 4), 'stb': (38, 1),
+         'stbu': (39, 1), 'sth': (44, 2), 'sthu': (45, 2)}
+MEM_X = {'lwzx': (23, 4), 'lbzx': (87, 1), 'lhzx': (279, 2), 'lhax': (343, 2),
+         'stwx': (151, 4), 'stbx': (215, 1), 'sthx': (407, 2)}
+MEM = list(MEM_D) + list(MEM_X)
+# always OE=1, divide by zero defined: only by name (--only), not in ALL, so
+# the default mix (and every existing seed) is unchanged
+OE_ONLY = {'divwo': 491, 'divwuo': 459}
 
 
 def rnd_imm(r):
@@ -102,6 +117,9 @@ def rnd_imm(r):
 
 
 DIV = False
+MEMOPS = False
+OE = True
+OE_RNG = random.Random(0)
 
 
 def gen_op(r, name):
@@ -109,8 +127,23 @@ def gen_op(r, name):
     rd, ra, rb = r.choice(REGS), r.choice(SRC), r.choice(SRC)
     if name in XO_OPS:
         x, has_rb, oe_ok = XO_OPS[name]
-        oe = 0  # no OE=1 forms in either core (see module doc)
+        # OE from its own stream: the main stream is the same as with --no-oe
+        oe = 1 if (OE and oe_ok and OE_RNG.randrange(4) == 0) else 0
         return [xo(rd, ra if ra else r.choice(REGS), rb if has_rb else 0, oe, x, r.randint(0, 1))]
+    if name in MEM_D or name in MEM_X:
+        size = (MEM_D.get(name) or MEM_X.get(name))[1]
+        off = r.randrange(0, 0xf0) & ~(size - 1)
+        if size > 1 and r.randrange(6) == 0:
+            off |= 1                                          # misaligned: slow path
+        st = name.startswith('st')
+        reg = r.choice(SRC) if st else rd
+        if name in MEM_X:
+            return [d_form(14, 29, 0, 0x300 + off), xf(reg, 28, 29, MEM_X[name][0])]
+        if name.endswith('u'):                                # r30 = base, updated
+            return [d_form(14, 30, 28, 0x300), d_form(MEM_D[name][0], reg, 30, off)]
+        return [d_form(MEM_D[name][0], reg, 28, 0x300 + off)]
+    if name in OE_ONLY:
+        return [xo(rd, ra if ra else r.choice(REGS), rb, 1, OE_ONLY[name], r.randint(0, 1))]
     if name in X_LOGIC:
         return [xf(r.choice(SRC), rd, rb, X_LOGIC[name], r.randint(0, 1))]
     if name in X_UNARY:
@@ -203,9 +236,11 @@ def hexdump_code(nwords):
 
 
 def build(seed, nops, iters, only):
+    global OE_RNG
     r = random.Random(seed)
-    names = only or [n for n in ALL if DIV or n not in ('divw', 'divwu')]
-    code = []
+    OE_RNG = random.Random(seed * 7919 + 0x0e)
+    names = only or [n for n in ALL if DIV or n not in ('divw', 'divwu')] + (MEM * 2 if MEMOPS else [])
+    code = li32(28, DATA) if (MEMOPS or any(n in MEM for n in names)) else []
     # initial register values
     for reg in REGS:
         code += li32(reg, r.choice(EDGE + [r.getrandbits(32)] * 3))
@@ -255,13 +290,17 @@ def main():
     ap.add_argument('--iters', type=int, default=2000, help='loop iterations')
     ap.add_argument('--only', default='', help='comma-separated op names (default: all)')
     ap.add_argument('--div', action='store_true', help='add divw/divwu (lock-step oracle only)')
+    ap.add_argument('--no-oe', action='store_true', help='OE = 0 everywhere (the pre-jit/0118 ELFs)')
+    ap.add_argument('--mem', action='store_true', help='add loads/stores (jit/0122 soft-TLB)')
     a = ap.parse_args()
-    global DIV
+    global DIV, OE, MEMOPS
     DIV = a.div
+    MEMOPS = a.mem
+    OE = not a.no_oe
     only = [x for x in a.only.split(',') if x]
     for x in only:
-        if x not in ALL:
-            sys.exit('unknown op %s (known: %s)' % (x, ' '.join(ALL)))
+        if x not in ALL and x not in OE_ONLY and x not in MEM:
+            sys.exit('unknown op %s (known: %s)' % (x, ' '.join(ALL + list(OE_ONLY) + MEM)))
     text, data = build(a.seed, a.ops, a.iters, only)
     with open(a.out, 'wb') as f:
         f.write(elf(text, data))

@@ -1,0 +1,514 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 19 Nov 2026 17:47:01 +0000
+Subject: [PATCH] MacG3: jitc_armv7: OE=1 XO-form arithmetic through the
+ interpreter fallback
+
+phase2/0021 implemented the OE=1 (overflow-enable) forms in the generic
+core. The JIT core still had upstream's stubs (stop with "...o
+unimplemented") and no decode-table entries, so every OE=1 form compiled
+to an invalid-opcode call: addo., which the Beige ROM's 68k emulator uses
+for the 68k V flag, would have failed under the JIT as it did in the
+generic core before 0021.
+
+- ppc_alu.cc: addo, addco, addeo, addmeo, addzeo, subfo, subfco, subfeo,
+  subfmeo, subfzeo, nego, mullwo, divwo, divwuo, as in phase2/0021: the
+  non-OE function gives the result and XER[CA], then XER[OV] = signed
+  overflow, XER[SO] |= OV, and with Rc=1 CR0 is recomputed so CR0[SO] is
+  the new SO. Inputs are read first (rD may alias rA/rB). divwo/divwuo
+  do not divide on overflow and give the generic core's rD (0 or -1 by
+  the dividend's sign / 0). mullwx loses its "mullwox unimplemented"
+  branch (OE=1 no longer reaches it).
+- ppc_dec.cc: interpreter and gen tables at XO + 512 (same indices as the
+  generic core). The gen functions are GEN_INTERPRET (fallback with the
+  post-call npc check); the lock-step oracle uses the same functions.
+
+Tested with the extended J1-D generator (OE=1 for one XO op in four, plus
+divwo/divwuo by name): 37/37 differential ELFs (generic vs JIT vs
+lock-step), 11/11 ELFs generic, JIT and lock-step. The 0117 JIT runs the
+new jd_oe ELF into [INVALID] opcodes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 245 ++++++++++++++++--------------
+ src/cpu/cpu_jitc_armv7/ppc_alu.h  |  31 ++++
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  31 ++++
+ 3 files changed, 196 insertions(+), 111 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 5f90255..add0656 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1349,6 +1349,30 @@ static inline void ppc_opc_batl_helper(PPC_CPU_State &aCPU, bool dbat, int idx)
+     }
+ }
+ 
++
++/*
++ * jit/0118: OE=1 (overflow-enable) forms of the XO-form arithmetic, as
++ * phase2/0021 added them to the generic core (upstream had stubs that
++ * stopped with "... unimplemented" and no decode-table entries). The
++ * result and XER[CA] come from the non-OE function; then XER[OV] = signed
++ * overflow, XER[SO] |= OV, and with Rc=1 CR0 is recomputed so CR0[SO] is
++ * the new SO. Inputs are read first since rD may alias rA/rB.
++ */
++static inline bool ppc_add_ov(uint32 x, uint32 y, uint32 r)
++{
++    return ((~(x ^ y)) & (x ^ r)) >> 31;
++}
++
++static inline void ppc_xo_finish(PPC_CPU_State &aCPU, int rD, bool ov)
++{
++    if (ov) {
++        aCPU.xer |= XER_SO | XER_OV;
++    } else {
++        aCPU.xer &= ~XER_OV;
++    }
++    if (aCPU.current_opc & PPC_OPC_Rc) ppc_update_cr0(aCPU, aCPU.gpr[rD]);
++}
++
+ static uint32 ppc_cmp_and_mask[8] = {
+     0xfffffff0, 0xffffff0f, 0xfffff0ff, 0xffff0fff, 0xfff0ffff, 0xff0fffff, 0xf0ffffff, 0x0fffffff,
+ };
+@@ -1374,14 +1398,15 @@ int ppc_opc_addx(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_addox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    aCPU.gpr[rD] = aCPU.gpr[rA] + aCPU.gpr[rB];
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("addox unimplemented\n");
++    uint32 a = aCPU.gpr[rA];
++    uint32 b = aCPU.gpr[rB];
++    (void)b;
++    ppc_opc_addx(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(a, b, r));
+     return 0;
+ }
+ 
+@@ -1408,16 +1433,15 @@ int ppc_opc_addcx(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_addcox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+     uint32 a = aCPU.gpr[rA];
+-    aCPU.gpr[rD] = a + aCPU.gpr[rB];
+-    aCPU.xer_ca = (aCPU.gpr[rD] < a);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("addcox unimplemented\n");
++    uint32 b = aCPU.gpr[rB];
++    (void)b;
++    ppc_opc_addcx(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(a, b, r));
+     return 0;
+ }
+ 
+@@ -1446,18 +1470,15 @@ int ppc_opc_addex(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_addeox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+     uint32 a = aCPU.gpr[rA];
+     uint32 b = aCPU.gpr[rB];
+-    uint32 ca = aCPU.xer_ca;
+-    aCPU.gpr[rD] = a + b + ca;
+-    aCPU.xer_ca = ppc_carry_3(a, b, ca);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("addeox unimplemented\n");
++    (void)b;
++    ppc_opc_addex(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(a, b, r));
+     return 0;
+ }
+ 
+@@ -1543,18 +1564,15 @@ int ppc_opc_addmex(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_addmeox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    PPC_OPC_ASSERT(rB == 0);
+     uint32 a = aCPU.gpr[rA];
+-    uint32 ca = (aCPU.xer_ca);
+-    aCPU.gpr[rD] = a + ca + 0xffffffff;
+-    aCPU.xer_ca = (a || ca);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("addmeox unimplemented\n");
++    uint32 b = aCPU.gpr[rB];
++    (void)b;
++    ppc_opc_addmex(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(a, 0xffffffff, r));
+     return 0;
+ }
+ 
+@@ -1583,18 +1601,15 @@ int ppc_opc_addzex(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_addzeox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    PPC_OPC_ASSERT(rB == 0);
+     uint32 a = aCPU.gpr[rA];
+-    uint32 ca = aCPU.xer_ca;
+-    aCPU.gpr[rD] = a + ca;
+-    aCPU.xer_ca = ((a == 0xffffffff) && ca);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("addzeox unimplemented\n");
++    uint32 b = aCPU.gpr[rB];
++    (void)b;
++    ppc_opc_addzex(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(a, 0, r));
+     return 0;
+ }
+ 
+@@ -2080,20 +2095,15 @@ int ppc_opc_divwx(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_divwox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: as phase2/0021; rD undefined on overflow (PEM),
++     * 0 or -1 by the dividend's sign like the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    if (!aCPU.gpr[rB]) {
+-        PPC_ALU_WARN("division by zero\n");
+-    } else {
+-        sint32 a = aCPU.gpr[rA];
+-        sint32 b = aCPU.gpr[rB];
+-        aCPU.gpr[rD] = a / b;
+-    }
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("divwox unimplemented\n");
++    sint32 a = (sint32)aCPU.gpr[rA];
++    sint32 b = (sint32)aCPU.gpr[rB];
++    bool ov = (b == 0) || (a == (sint32)0x80000000 && b == -1);
++    aCPU.gpr[rD] = ov ? (a < 0 ? 0xffffffff : 0) : (uint32)(a / b);
++    ppc_xo_finish(aCPU, rD, ov);
+     return 0;
+ }
+ 
+@@ -2123,18 +2133,13 @@ int ppc_opc_divwux(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_divwuox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: as phase2/0021; rD undefined on overflow (PEM) */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    if (!aCPU.gpr[rB]) {
+-        PPC_ALU_WARN("division by zero @%08x\n", aCPU.pc);
+-    } else {
+-        aCPU.gpr[rD] = aCPU.gpr[rA] / aCPU.gpr[rB];
+-    }
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("divwuox unimplemented\n");
++    uint32 a = aCPU.gpr[rA];
++    uint32 b = aCPU.gpr[rB];
++    aCPU.gpr[rD] = b ? a / b : 0;
++    ppc_xo_finish(aCPU, rD, b == 0);
+     return 0;
+ }
+ 
+@@ -2257,10 +2262,21 @@ int ppc_opc_mullwx(PPC_CPU_State &aCPU)
+     if (aCPU.current_opc & PPC_OPC_Rc) {
+         ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+     }
+-    if (aCPU.current_opc & PPC_OPC_OE) {
+-        // update XER flags
+-        PPC_ALU_ERR("mullwox unimplemented\n");
+-    }
++    return 0;
++}
++
++/*
++ *	mullwox		Multiply Low Word with Overflow
++ *	.499
++ */
++int ppc_opc_mullwox(PPC_CPU_State &aCPU)
++{
++    /* jit/0118: as phase2/0021 */
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
++    sint64 p = (sint64)(sint32)aCPU.gpr[rA] * (sint64)(sint32)aCPU.gpr[rB];
++    ppc_opc_mullwx(aCPU);
++    ppc_xo_finish(aCPU, rD, p != (sint64)(sint32)p);
+     return 0;
+ }
+ 
+@@ -2301,15 +2317,15 @@ int ppc_opc_negx(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_negox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    PPC_OPC_ASSERT(rB == 0);
+-    aCPU.gpr[rD] = -aCPU.gpr[rA];
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("negox unimplemented\n");
++    uint32 a = aCPU.gpr[rA];
++    uint32 b = aCPU.gpr[rB];
++    (void)b;
++    ppc_opc_negx(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, a == 0x80000000);
+     return 0;
+ }
+ 
+@@ -2565,14 +2581,15 @@ int ppc_opc_subfx(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_subfox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    aCPU.gpr[rD] = ~aCPU.gpr[rA] + aCPU.gpr[rB] + 1;
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("subfox unimplemented\n");
++    uint32 a = aCPU.gpr[rA];
++    uint32 b = aCPU.gpr[rB];
++    (void)b;
++    ppc_opc_subfx(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(~a, b, r));
+     return 0;
+ }
+ 
+@@ -2600,17 +2617,15 @@ int ppc_opc_subfcx(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_subfcox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+     uint32 a = aCPU.gpr[rA];
+     uint32 b = aCPU.gpr[rB];
+-    aCPU.gpr[rD] = ~a + b + 1;
+-    aCPU.xer_ca = ppc_carry_3(~a, b, 1);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("subfcox unimplemented\n");
++    (void)b;
++    ppc_opc_subfcx(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(~a, b, r));
+     return 0;
+ }
+ 
+@@ -2639,18 +2654,15 @@ int ppc_opc_subfex(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_subfeox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+     uint32 a = aCPU.gpr[rA];
+     uint32 b = aCPU.gpr[rB];
+-    uint32 ca = aCPU.xer_ca;
+-    aCPU.gpr[rD] = ~a + b + ca;
+-    aCPU.xer_ca = (ppc_carry_3(~a, b, ca));
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("subfeox unimplemented\n");
++    (void)b;
++    ppc_opc_subfex(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(~a, b, r));
+     return 0;
+ }
+ 
+@@ -2694,18 +2706,15 @@ int ppc_opc_subfmex(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_subfmeox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    PPC_OPC_ASSERT(rB == 0);
+     uint32 a = aCPU.gpr[rA];
+-    uint32 ca = aCPU.xer_ca;
+-    aCPU.gpr[rD] = ~a + ca + 0xffffffff;
+-    aCPU.xer_ca = ((a != 0xffffffff) || ca);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("subfmeox unimplemented\n");
++    uint32 b = aCPU.gpr[rB];
++    (void)b;
++    ppc_opc_subfmex(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(~a, 0xffffffff, r));
+     return 0;
+ }
+ 
+@@ -2757,18 +2766,15 @@ int ppc_opc_subfzex(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_subfzeox(PPC_CPU_State &aCPU)
+ {
++    /* jit/0118: OE=1 form, as phase2/0021 in the generic core */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    PPC_OPC_ASSERT(rB == 0);
+     uint32 a = aCPU.gpr[rA];
+-    uint32 ca = aCPU.xer_ca;
+-    aCPU.gpr[rD] = ~a + ca;
+-    aCPU.xer_ca = (!a && ca);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+-    }
+-    // update XER flags
+-    PPC_ALU_ERR("subfzeox unimplemented\n");
++    uint32 b = aCPU.gpr[rB];
++    (void)b;
++    ppc_opc_subfzex(aCPU);
++    uint32 r = aCPU.gpr[rD];
++    ppc_xo_finish(aCPU, rD, ppc_add_ov(~a, 0, r));
+     return 0;
+ }
+ 
+@@ -3797,3 +3803,20 @@ GEN_INTERPRET(twi)
+ /*      dcba	    Data Cache Block Allocate
+  *      .???
+  */
++
++/* jit/0118: OE=1 forms run through the interpreter fallback (rare in Mac
++ * OS code; the 68k emulator's addo. is the main user). */
++GEN_INTERPRET(addox)
++GEN_INTERPRET(addcox)
++GEN_INTERPRET(addeox)
++GEN_INTERPRET(addmeox)
++GEN_INTERPRET(addzeox)
++GEN_INTERPRET(subfox)
++GEN_INTERPRET(subfcox)
++GEN_INTERPRET(subfeox)
++GEN_INTERPRET(subfmeox)
++GEN_INTERPRET(subfzeox)
++GEN_INTERPRET(negox)
++GEN_INTERPRET(mullwox)
++GEN_INTERPRET(divwox)
++GEN_INTERPRET(divwuox)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.h b/src/cpu/cpu_jitc_armv7/ppc_alu.h
+index 362b7df..b3c900a 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.h
+@@ -175,4 +175,35 @@ JITCFlow ppc_opc_gen_xorx(JITC &aJITC);
+ JITCFlow ppc_opc_gen_xori(JITC &aJITC);
+ JITCFlow ppc_opc_gen_xoris(JITC &aJITC);
+ 
++
++/* jit/0118: OE=1 forms (decode table index = XO + 512) */
++int ppc_opc_addox(PPC_CPU_State &aCPU);
++int ppc_opc_addcox(PPC_CPU_State &aCPU);
++int ppc_opc_addeox(PPC_CPU_State &aCPU);
++int ppc_opc_addmeox(PPC_CPU_State &aCPU);
++int ppc_opc_addzeox(PPC_CPU_State &aCPU);
++int ppc_opc_subfox(PPC_CPU_State &aCPU);
++int ppc_opc_subfcox(PPC_CPU_State &aCPU);
++int ppc_opc_subfeox(PPC_CPU_State &aCPU);
++int ppc_opc_subfmeox(PPC_CPU_State &aCPU);
++int ppc_opc_subfzeox(PPC_CPU_State &aCPU);
++int ppc_opc_negox(PPC_CPU_State &aCPU);
++int ppc_opc_mullwox(PPC_CPU_State &aCPU);
++int ppc_opc_divwox(PPC_CPU_State &aCPU);
++int ppc_opc_divwuox(PPC_CPU_State &aCPU);
++JITCFlow ppc_opc_gen_addox(JITC &aJITC);
++JITCFlow ppc_opc_gen_addcox(JITC &aJITC);
++JITCFlow ppc_opc_gen_addeox(JITC &aJITC);
++JITCFlow ppc_opc_gen_addmeox(JITC &aJITC);
++JITCFlow ppc_opc_gen_addzeox(JITC &aJITC);
++JITCFlow ppc_opc_gen_subfox(JITC &aJITC);
++JITCFlow ppc_opc_gen_subfcox(JITC &aJITC);
++JITCFlow ppc_opc_gen_subfeox(JITC &aJITC);
++JITCFlow ppc_opc_gen_subfmeox(JITC &aJITC);
++JITCFlow ppc_opc_gen_subfzeox(JITC &aJITC);
++JITCFlow ppc_opc_gen_negox(JITC &aJITC);
++JITCFlow ppc_opc_gen_mullwox(JITC &aJITC);
++JITCFlow ppc_opc_gen_divwox(JITC &aJITC);
++JITCFlow ppc_opc_gen_divwuox(JITC &aJITC);
++
+ #endif
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index cf2993f..7f5c301 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -608,6 +608,37 @@ static void ppc_opc_init_group2()
+     ppc_opc_table_gen_group2[983] = ppc_opc_gen_stfiwx;
+     ppc_opc_table_gen_group2[1014] = ppc_opc_gen_dcbz;
+ 
++    /* jit/0118: OE=1 forms of the XO-form arithmetic (XO + 512), as
++     * phase2/0021 in the generic core; interpreter fallback in the JIT */
++    ppc_opc_table_group2[520] = ppc_opc_subfcox;
++    ppc_opc_table_gen_group2[520] = ppc_opc_gen_subfcox;
++    ppc_opc_table_group2[522] = ppc_opc_addcox;
++    ppc_opc_table_gen_group2[522] = ppc_opc_gen_addcox;
++    ppc_opc_table_group2[552] = ppc_opc_subfox;
++    ppc_opc_table_gen_group2[552] = ppc_opc_gen_subfox;
++    ppc_opc_table_group2[616] = ppc_opc_negox;
++    ppc_opc_table_gen_group2[616] = ppc_opc_gen_negox;
++    ppc_opc_table_group2[648] = ppc_opc_subfeox;
++    ppc_opc_table_gen_group2[648] = ppc_opc_gen_subfeox;
++    ppc_opc_table_group2[650] = ppc_opc_addeox;
++    ppc_opc_table_gen_group2[650] = ppc_opc_gen_addeox;
++    ppc_opc_table_group2[712] = ppc_opc_subfzeox;
++    ppc_opc_table_gen_group2[712] = ppc_opc_gen_subfzeox;
++    ppc_opc_table_group2[714] = ppc_opc_addzeox;
++    ppc_opc_table_gen_group2[714] = ppc_opc_gen_addzeox;
++    ppc_opc_table_group2[744] = ppc_opc_subfmeox;
++    ppc_opc_table_gen_group2[744] = ppc_opc_gen_subfmeox;
++    ppc_opc_table_group2[746] = ppc_opc_addmeox;
++    ppc_opc_table_gen_group2[746] = ppc_opc_gen_addmeox;
++    ppc_opc_table_group2[747] = ppc_opc_mullwox;
++    ppc_opc_table_gen_group2[747] = ppc_opc_gen_mullwox;
++    ppc_opc_table_group2[778] = ppc_opc_addox;
++    ppc_opc_table_gen_group2[778] = ppc_opc_gen_addox;
++    ppc_opc_table_group2[971] = ppc_opc_divwuox;
++    ppc_opc_table_gen_group2[971] = ppc_opc_gen_divwuox;
++    ppc_opc_table_group2[1003] = ppc_opc_divwox;
++    ppc_opc_table_gen_group2[1003] = ppc_opc_gen_divwox;
++
+     /* AltiVec load/store (primary opcode 31) */
+     if ((ppc_cpu_get_pvr(0) & 0xffff0000) == 0x000c0000) {
+         ppc_opc_table_group2[6] = ppc_opc_lvsl;

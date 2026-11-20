@@ -8,7 +8,14 @@
 #include "system/types.h"
 #include "cpu/cpu.h"
 #include "cpu/cpu_platform.h"
+#ifdef MACG3_JITC
+#include "cpu/cpu_jitc_armv7/ppc_cpu.h"
+extern PPC_CPU_State *gCPU;
+#define GCPU (*gCPU)		/* the JIT core's state is a pointer */
+#else
 #include "cpu/cpu_generic/ppc_cpu.h"
+#define GCPU gCPU
+#endif
 
 static uint64_t gRunStart;
 
@@ -35,17 +42,17 @@ void cpu_unlock() { __asm__ volatile("" ::: "memory"); }
 
 void guest_snapshot()
 {
-	mb_write(G3MB_GUEST_PC, gCPU.pc);
-	mb_write(G3MB_GUEST_MSR, gCPU.msr);
-	for (int i = 0; i < 32; i++) mb_write(G3MB_GUEST_GPR + 4 * i, gCPU.gpr[i]);
-	mb_write(G3MB_GUEST_LR, gCPU.lr);
-	mb_write(G3MB_GUEST_CTR, gCPU.ctr);
-	mb_write(G3MB_GUEST_CR, gCPU.cr);
-	mb_write(G3MB_GUEST_XER, gCPU.xer);
-	mb_write(G3MB_GUEST_SRR0, gCPU.srr[0]);
-	mb_write(G3MB_GUEST_SRR1, gCPU.srr[1]);
-	mb_write(G3MB_GUEST_DAR, gCPU.dar);
-	mb_write(G3MB_GUEST_DSISR, gCPU.dsisr);
+	mb_write(G3MB_GUEST_PC, GCPU.pc);
+	mb_write(G3MB_GUEST_MSR, GCPU.msr);
+	for (int i = 0; i < 32; i++) mb_write(G3MB_GUEST_GPR + 4 * i, GCPU.gpr[i]);
+	mb_write(G3MB_GUEST_LR, GCPU.lr);
+	mb_write(G3MB_GUEST_CTR, GCPU.ctr);
+	mb_write(G3MB_GUEST_CR, GCPU.cr);
+	mb_write(G3MB_GUEST_XER, GCPU.xer);
+	mb_write(G3MB_GUEST_SRR0, GCPU.srr[0]);
+	mb_write(G3MB_GUEST_SRR1, GCPU.srr[1]);
+	mb_write(G3MB_GUEST_DAR, GCPU.dar);
+	mb_write(G3MB_GUEST_DSISR, GCPU.dsisr);
 }
 
 static void write_results(int code)
@@ -95,7 +102,7 @@ void cpu_platform_poll(uint32 ops)
 	switch (db) {
 	case G3DB_STOP:
 		write_results(-1);
-		fw_printf("[MacG3] STOP at pc=%08x\n", gCPU.pc);
+		fw_printf("[MacG3] STOP at pc=%08x\n", GCPU.pc);
 		fw_stop(G3ST_STOPPED);
 	case G3DB_DUMP_STATE:
 		guest_snapshot();
@@ -125,7 +132,7 @@ void cpu_platform_trace_tick() {}
 void cpu_platform_debug_enter()
 {
 	guest_snapshot();
-	fw_panic("guest singlestep/breakpoint at pc=%08x", gCPU.pc);
+	fw_panic("guest singlestep/breakpoint at pc=%08x", GCPU.pc);
 }
 
 void cpu_platform_console_write(const char *s, uint32 len) { fw_log_write(s, len); }
