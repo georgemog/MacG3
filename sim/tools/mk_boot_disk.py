@@ -20,6 +20,12 @@ donor image at run time. Never commit the images.
     sim/tools/mk_boot_disk.py --donor boot.vhd --volume Mac-OS-8.6.iso --out macos86.img
 
 Then: MACG3_SIM_SCSI=macos86.img (docs/phase2.md section 9).
+
+--strip-xboo: an install-CD System (e.g. the Mac OS 8.6 CD) carries an 'xboo'
+resource and its boot code then refuses (SysError 118) any boot volume that is
+not hardware-locked, i.e. anything but a CD. This renames the resource type in
+the System file's resource map of the output image (to 'xbo_') so the volume
+boots from a writable disk. HFS (standard) volumes only.
 """
 import argparse
 import struct
@@ -43,6 +49,70 @@ def pm_entries(img):
     return out
 
 
+def hfs_files(img, part):
+    """(parent, name, file record) for every file of the HFS volume at block part,
+    plus the directory map and a function from allocation block to image block."""
+    def rd(lba, n=1):
+        img.seek(lba * BS)
+        return img.read(BS * n)
+    mdb = rd(part + 2)
+    if mdb[:2] != b'BD':
+        sys.exit('strip-xboo: not an HFS (standard) volume')
+    absz = struct.unpack('>I', mdb[0x14:0x18])[0]
+    alst = struct.unpack('>H', mdb[0x1c:0x1e])[0]
+    spb = absz // BS
+    ab2lba = lambda ab: part + alst + ab * spb
+    cat = b''.join(rd(ab2lba(st), c * spb)
+                   for st, c in (struct.unpack('>HH', mdb[0x96 + 4 * i:0x9a + 4 * i]) for i in range(3)) if c)
+    dirs, files = {}, []
+    for n in range(len(cat) // BS):
+        nd = cat[n * BS:(n + 1) * BS]
+        if nd[8] != 0xff:                      # leaf nodes only
+            continue
+        for i in range(struct.unpack('>H', nd[10:12])[0]):
+            o = struct.unpack('>H', nd[510 - 2 * i:512 - 2 * i])[0]
+            kl, par = nd[o], struct.unpack('>I', nd[o + 2:o + 6])[0]
+            name = nd[o + 7:o + 7 + nd[o + 6]].decode('mac_roman')
+            r = o + 1 + kl
+            r += r & 1
+            if nd[r] == 1:
+                dirs[struct.unpack('>I', nd[r + 6:r + 10])[0]] = (par, name)
+            elif nd[r] == 2:
+                files.append((par, name, nd[r:r + 102]))
+    return dirs, files, ab2lba, spb
+
+
+def strip_xboo(path, part):
+    with open(path, 'r+b') as img:
+        dirs, files, ab2lba, spb = hfs_files(img, part)
+        hits = 0
+        for par, name, r in files:
+            if name != 'System' or r[4:8] != b'zsys':
+                continue
+            rex = [struct.unpack('>HH', r[0x56 + 4 * i:0x5a + 4 * i]) for i in range(3)]
+            lbas = [l for st, c in rex if c for l in range(ab2lba(st), ab2lba(st + c))]
+            rlen = struct.unpack('>I', r[0x24:0x28])[0]
+            def fork_rd(off, n):
+                out = b''
+                while n > 0:
+                    img.seek(lbas[off // BS] * BS + off % BS)
+                    k = min(n, BS - off % BS)
+                    out += img.read(k); off += k; n -= k
+                return out
+            dofs, mofs, dlen, mlen = struct.unpack('>IIII', fork_rd(0, 16))
+            if mofs + mlen > rlen:
+                continue
+            mp = fork_rd(mofs, mlen)
+            tofs = struct.unpack('>H', mp[24:26])[0]
+            for t in range(struct.unpack('>H', mp[tofs:tofs + 2])[0] + 1):
+                to = mofs + tofs + 2 + 8 * t
+                if mp[tofs + 2 + 8 * t:tofs + 6 + 8 * t] == b'xboo':
+                    img.seek(lbas[to // BS] * BS + to % BS)
+                    img.write(b'xbo_')
+                    hits += 1
+        print(f"strip-xboo: {hits} 'xboo' type entr{'y' if hits == 1 else 'ies'} renamed")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--donor', required=True, help='bootable Apple-partitioned disk image (driver source)')
@@ -50,6 +120,7 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--name', default='MacOS', help='partition name of the HFS partition')
     ap.add_argument('--pad', type=int, default=32, help='free blocks at the end')
+    ap.add_argument('--strip-xboo', action='store_true', help="rename the System's 'xboo' resource type")
     a = ap.parse_args()
 
     don = open(a.donor, 'rb')
@@ -118,6 +189,8 @@ def main():
                 break
             o.write(chunk)
         o.truncate(total * BS)
+    if a.strip_xboo:
+        strip_xboo(a.out, start)
     print(f'{a.out}: {total} blocks ({total * BS >> 20} MB); drivers from {a.donor}: '
           + ', '.join(f"{d[48:80].split(b'\0')[0].decode()}@{struct.unpack('>I', d[8:12])[0]}" for d in drivers)
           + f'; HFS "{a.name}" at {start}, {vblocks} blocks')
