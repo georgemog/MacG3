@@ -47,8 +47,7 @@ void mmu_enable(void)
 	 * read-only, through a 4 KB-page table. Core #1 only reads the global
 	 * timer (plan section 1.6); everything Linux owns - reset and system
 	 * manager, UARTs, PL310, GIC distributor - stays unmapped so a wild
-	 * core #1 cannot reset or reconfigure the board. FPGA bridges come in
-	 * Phase 3.
+	 * core #1 cannot reset or reconfigure the board.
 	 */
 	uint32_t *l2 = (uint32_t *)(G3_PT_BASE + 0x4000);	/* 1 KB aligned */
 	for (int i = 0; i < 256; i++) l2[i] = 0;
@@ -57,6 +56,16 @@ void mmu_enable(void)
 		(1u << 2) |			/* B, TEX 000: shareable device */
 		0x2 | 0x1;			/* small page, XN */
 	l1[A9_PERIPH_BASE >> 20] = (uint32_t)l2 | 0x1;		/* page table, domain 0 */
+
+	/*
+	 * Phase 3: FPGA bridges, strongly ordered, never executable. H2F
+	 * (0xC0000000, 960 MB) carries guest MMIO, the LW-H2F section holds the
+	 * seam registers. Only touched by the mister bus backend, which checks
+	 * the seam ID first; g3core starts it only with the MacG3 core loaded
+	 * (an access with no slave behind the bridge would hang core #1).
+	 */
+	map(l1, G3_H2F_BASE, G3_H2F_SIZE, MEM_SO);
+	map(l1, G3_DEV_LWH2F_BASE, 0x100000, MEM_SO);
 
 	dsb();
 	uint32_t zero = 0;

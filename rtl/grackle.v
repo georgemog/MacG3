@@ -164,17 +164,21 @@ always @(posedge clk or negedge rst_n) begin
                 if (we) cfg_addr = {wdata[7:0], wdata[15:8], wdata[23:16], wdata[31:24]};
                 if (re) rdata <= {cfg_addr[7:0], cfg_addr[15:8], cfg_addr[23:16], cfg_addr[31:24]};
             end else if (is_cd) begin
+                /* loop over the four byte lanes of the dword (constant low
+                   address bits per lane: one 64-entry decode per lane);
+                   an access never crosses the dword (PCI config) */
                 if (re) begin
                     acc = 32'h0;
                     for (i = 0; i < 4; i = i + 1)
-                        if (i < nbyte) acc = {acc[23:0], rd_byte(sel, cfg_reg + {6'd0, boff} + i[7:0])};
+                        if (i >= boff && i < boff + nbyte)
+                            acc = {acc[23:0], rd_byte(sel, {cfg_reg[7:2], i[1:0]})};
                     rdata <= acc;
                 end
                 if (we) begin
                     for (i = 0; i < 4; i = i + 1)
-                        if (i < nbyte) begin
-                            o = cfg_reg + {6'd0, boff} + i[7:0];
-                            b = wdata >> (8 * (nbyte - 1 - i));
+                        if (i >= boff && i < boff + nbyte) begin
+                            o = {cfg_reg[7:2], i[1:0]};
+                            b = wdata >> (8 * (boff + nbyte - 1 - i));
                             case (sel)
                                 D_G: if (!ro_byte(o)) g[o] = b;
                                 D_H: if (o < 8'd64 && !ro_byte(o)) h[o[5:0]] = b & h_mask(o[5:0]);

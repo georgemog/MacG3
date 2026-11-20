@@ -1,0 +1,260 @@
+/*
+ * macg3_seam.v -- LW-H2F AXI3 slave: seam control/status registers
+ *
+ * Register map (byte offsets, 32-bit little-endian words; docs/phase3.md):
+ *   0x00 ID        0x4D473353            0x04 VERSION
+ *   0x08 CTRL      bit0 chipset reset, bit1 DMA enable, bit2 IRQ mirror
+ *   0x0C STATUS    bit0 irq, bit1 ESCC RX ready, bit2 UART TX FIFO empty
+ *   0x10 RAM_BASE  0x14 RAM_SIZE  0x18 ROM_BASE  0x1C ROM_SIZE
+ *   0x20 IRQ_ADDR
+ *   0x24 MMIO_CNT  0x28 MMIO_TMO  0x2C DMA_CNT  0x30 DMA_ERR
+ *   0x34 AUDIO_CNT 0x38 IRQ_WR    0x3C LAST_PA
+ *   0x40 CON_TX    read pops: bit8 valid, [7:0] byte (console tap FIFO)
+ *   0x44 CON_RX    write [7:0]: byte to ESCC ch A RX; read bit0 = ready
+ *   0x48 CYCLES    free-running clk counter
+ *   0x4C SCRATCH
+ * Counters clear on any write. Single beats; bursts answered beat for beat.
+ */
+module macg3_seam #(
+    parameter [31:0] VERSION = 32'h00030001
+) (
+    input  wire        clk,
+    input  wire        rst_n,
+
+    input  wire [11:0] awid,
+    input  wire [20:0] awaddr,
+    input  wire [3:0]  awlen,
+    input  wire        awvalid,
+    output reg         awready,
+    input  wire [31:0] wdata,
+    input  wire [3:0]  wstrb,
+    input  wire        wlast,
+    input  wire        wvalid,
+    output reg         wready,
+    output reg  [11:0] bid,
+    output wire [1:0]  bresp,
+    output reg         bvalid,
+    input  wire        bready,
+    input  wire [11:0] arid,
+    input  wire [20:0] araddr,
+    input  wire [3:0]  arlen,
+    input  wire        arvalid,
+    output reg         arready,
+    output reg  [11:0] rid,
+    output reg  [31:0] rdata,
+    output wire [1:0]  rresp,
+    output reg         rlast,
+    output reg         rvalid,
+    input  wire        rready,
+
+    output reg         chip_reset,
+    output reg         dma_en,
+    output reg         irq_en,
+    output reg  [31:0] ram_base,
+    output reg  [31:0] ram_size,
+    output reg  [31:0] rom_base,
+    output reg  [31:0] rom_size,
+    output reg  [31:0] irq_addr,
+
+    input  wire        irq,
+    input  wire        escc_rx_ready,
+    input  wire        uart_tx_empty,
+
+    input  wire        mmio_stb,
+    input  wire        mmio_tmo_stb,
+    input  wire [31:0] mmio_pa,
+    input  wire        dma_stb,
+    input  wire        dma_err_stb,
+    input  wire        audio_stb,
+    input  wire        irqwr_stb,
+
+    /* console tap (ESCC ch A TX copy) */
+    input  wire [7:0]  con_char,
+    input  wire        con_stb,
+    /* console input to the ESCC */
+    output reg  [7:0]  rx_char,
+    output reg         rx_stb
+);
+
+assign bresp = 2'b00;
+assign rresp = 2'b00;
+
+/* ---- console tap FIFO, 1 KB, drops when full ---- */
+reg  [7:0] con_mem [0:1023];
+reg  [9:0] con_wp, con_rp;
+wire       con_empty = (con_wp == con_rp);
+wire       con_full  = (con_wp + 10'd1 == con_rp);
+reg  [7:0] con_q;
+reg        con_pop;
+always @(posedge clk) begin
+    if (con_stb && !con_full) con_mem[con_wp] <= con_char;
+    con_q <= con_mem[con_rp];
+end
+
+/* ---- counters ---- */
+reg [31:0] c_mmio, c_tmo, c_dma, c_derr, c_audio, c_irqwr, last_pa, cycles, scratch;
+reg        clr;
+
+/* ---- AXI ---- */
+localparam [2:0] S_IDLE = 3'd0, S_W = 3'd1, S_B = 3'd2, S_RW0 = 3'd3, S_RWAIT = 3'd4, S_R = 3'd5;
+reg [2:0] st;
+reg [5:0] reg_a;       /* word index */
+reg [3:0] beats;
+
+wire       rx_ready = escc_rx_ready && !rx_stb;
+
+function [31:0] rd(input [5:0] a);
+    case (a)
+        6'h00: rd = 32'h4D473353;
+        6'h01: rd = VERSION;
+        6'h02: rd = {29'h0, irq_en, dma_en, chip_reset};
+        6'h03: rd = {29'h0, uart_tx_empty, escc_rx_ready, irq};
+        6'h04: rd = ram_base;
+        6'h05: rd = ram_size;
+        6'h06: rd = rom_base;
+        6'h07: rd = rom_size;
+        6'h08: rd = irq_addr;
+        6'h09: rd = c_mmio;
+        6'h0A: rd = c_tmo;
+        6'h0B: rd = c_dma;
+        6'h0C: rd = c_derr;
+        6'h0D: rd = c_audio;
+        6'h0E: rd = c_irqwr;
+        6'h0F: rd = last_pa;
+        6'h11: rd = {31'h0, rx_ready};
+        6'h12: rd = cycles;
+        6'h13: rd = scratch;
+        default: rd = 32'h0;
+    endcase
+endfunction
+
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        st         <= S_IDLE;
+        awready    <= 1'b0;
+        wready     <= 1'b0;
+        bvalid     <= 1'b0;
+        bid        <= 12'h0;
+        arready    <= 1'b0;
+        rvalid     <= 1'b0;
+        rlast      <= 1'b0;
+        rid        <= 12'h0;
+        rdata      <= 32'h0;
+        reg_a      <= 6'h0;
+        beats      <= 4'h0;
+        chip_reset <= 1'b0;
+        dma_en     <= 1'b0;
+        irq_en     <= 1'b0;
+        ram_base   <= 32'h28000000;
+        ram_size   <= 32'h04000000;
+        rom_base   <= 32'h27000000;
+        rom_size   <= 32'h00400000;
+        irq_addr   <= 32'h27800000;
+        con_wp     <= 10'h0;
+        con_rp     <= 10'h0;
+        con_pop    <= 1'b0;
+        rx_char    <= 8'h0;
+        rx_stb     <= 1'b0;
+        clr        <= 1'b0;
+        scratch    <= 32'h0;
+    end else begin
+        awready <= 1'b0;
+        arready <= 1'b0;
+        con_pop <= 1'b0;
+        clr     <= 1'b0;
+        if (rx_stb && escc_rx_ready) rx_stb <= 1'b0;   /* held until taken */
+        if (con_stb && !con_full) con_wp <= con_wp + 10'd1;
+
+        case (st)
+        S_IDLE: begin
+            if (arvalid) begin
+                arready <= 1'b1;
+                rid     <= arid;
+                reg_a   <= araddr[7:2];
+                beats   <= arlen;
+                st      <= S_RW0;
+            end else if (awvalid) begin
+                awready <= 1'b1;
+                bid     <= awid;
+                reg_a   <= awaddr[7:2];
+                beats   <= awlen;
+                wready  <= 1'b1;
+                st      <= S_W;
+            end
+        end
+
+        S_W: if (wvalid) begin
+            if (beats == 4'h0 || wlast) begin
+                wready <= 1'b0;
+                bvalid <= 1'b1;
+                st     <= S_B;
+            end
+            beats <= beats - 4'h1;
+            if (wstrb != 4'h0) begin
+                case (reg_a)
+                    6'h02: begin chip_reset <= wdata[0]; dma_en <= wdata[1]; irq_en <= wdata[2]; end
+                    6'h04: ram_base <= wdata;
+                    6'h05: ram_size <= wdata;
+                    6'h06: rom_base <= wdata;
+                    6'h07: rom_size <= wdata;
+                    6'h08: irq_addr <= wdata;
+                    6'h09, 6'h0A, 6'h0B, 6'h0C, 6'h0D, 6'h0E: clr <= 1'b1;
+                    6'h11: if (!rx_stb) begin rx_char <= wdata[7:0]; rx_stb <= 1'b1; end
+                    6'h13: scratch <= wdata;
+                    default: ;
+                endcase
+            end
+        end
+
+        S_B: if (bready) begin
+            bvalid <= 1'b0;
+            st     <= S_IDLE;
+        end
+
+        /* two clocks: a byte written while the FIFO was empty is in con_q */
+        S_RW0: st <= S_RWAIT;
+        S_RWAIT: begin
+            rdata  <= (reg_a == 6'h10) ? {23'h0, !con_empty, con_q} : rd(reg_a);
+            if (reg_a == 6'h10 && !con_empty) con_rp <= con_rp + 10'd1;
+            rvalid <= 1'b1;
+            rlast  <= (beats == 4'h0);
+            st     <= S_R;
+        end
+
+        S_R: if (rready) begin
+            if (beats == 4'h0) begin
+                rvalid <= 1'b0;
+                rlast  <= 1'b0;
+                st     <= S_IDLE;
+            end else begin
+                beats <= beats - 4'h1;
+                rlast <= (beats == 4'h1);
+            end
+        end
+
+        default: st <= S_IDLE;
+        endcase
+    end
+end
+
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        c_mmio <= 0; c_tmo <= 0; c_dma <= 0; c_derr <= 0; c_audio <= 0; c_irqwr <= 0;
+        last_pa <= 0; cycles <= 0;
+    end else begin
+        cycles <= cycles + 32'd1;
+        if (mmio_stb) last_pa <= mmio_pa;
+        if (clr) begin
+            c_mmio <= 0; c_tmo <= 0; c_dma <= 0; c_derr <= 0; c_audio <= 0; c_irqwr <= 0;
+        end else begin
+            if (mmio_stb)     c_mmio  <= c_mmio  + 32'd1;
+            if (mmio_tmo_stb) c_tmo   <= c_tmo   + 32'd1;
+            if (dma_stb)      c_dma   <= c_dma   + 32'd1;
+            if (dma_err_stb)  c_derr  <= c_derr  + 32'd1;
+            if (audio_stb)    c_audio <= c_audio + 32'd1;
+            if (irqwr_stb)    c_irqwr <= c_irqwr + 32'd1;
+        end
+    end
+end
+
+endmodule

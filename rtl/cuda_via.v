@@ -331,21 +331,50 @@ task append(input [7:0] b);
     end
 endtask
 
-/* I2C write of in_buf[first..in_count-1] to the current device */
+/*
+ * Writes of in_buf[first..in_count-1] (PRAM, I2C) run one byte per clock
+ * in the write engine below instead of a 28-way loop in one clock (FPGA
+ * size: 28 write ports into the 256-byte PRAM). They finish within 32
+ * clocks, long before the host can see the reply or send the next packet.
+ */
+reg       wq_on;
+reg       wq_i2c;          /* 0: PRAM, 1: I2C */
+reg [5:0] wq_k, wq_end, wq_first;
+reg [7:0] wq_base;         /* PRAM: address of in_buf[4] */
+
 task i2c_write_bytes(input [5:0] first);
-    integer k;
     begin
-        for (k = 0; k < 32; k = k + 1)
-            if (k >= first && k < in_count) begin
-                if (i2c_dev == 7'h28) athens[i2c_pos[2:0]] = in_buf[k];
+        wq_on = 1'b1; wq_i2c = 1'b1; wq_k = first; wq_first = first; wq_end = in_count;
+    end
+endtask
+
+task pram_write_bytes(input [7:0] base);
+    begin
+        wq_on = 1'b1; wq_i2c = 1'b0; wq_k = 6'd4; wq_first = 6'd4; wq_end = in_count; wq_base = base;
+    end
+endtask
+
+/* one byte of the write engine */
+task wq_step;
+    reg [7:0] b;
+    begin
+        if (wq_k < wq_end && wq_k < 6'd32) begin
+            b = in_buf[wq_k[4:0]];
+            if (!wq_i2c)
+                pram[wq_base + {2'b00, wq_k} - 8'd4] = b;
+            else begin
+                if (i2c_dev == 7'h28) athens[i2c_pos[2:0]] = b;
                 if (i2c_dev == 7'h45) begin
                     /* first byte = sub-address (bit 4 = auto-increment) */
-                    if (k == first) i2c_pos = {4'h0, in_buf[k][3:0]};
-                    else if (i2c_pos[3:0] <= 4'd6) tda[i2c_pos[2:0]] = in_buf[k];
-                    if (k == first) i2c_pos = i2c_pos - 8'd1;
+                    if (wq_k == wq_first) i2c_pos = {4'h0, b[3:0]};
+                    else if (i2c_pos[3:0] <= 4'd6) tda[i2c_pos[2:0]] = b;
+                    if (wq_k == wq_first) i2c_pos = i2c_pos - 8'd1;
                 end
                 i2c_pos = i2c_pos + 8'd1;
             end
+            wq_k = wq_k + 6'd1;
+        end else
+            wq_on = 1'b0;
     end
 endtask
 
@@ -516,8 +545,7 @@ task process_packet;
                 end
                 8'h08: begin /* WRITE_MCU_MEM */
                     if (a16 >= 16'h0100 && a16 <= 16'h01FF)
-                        for (k = 4; k < 32; k = k + 1)
-                            if (k < in_count) pram[a16[7:0] + k[7:0] - 8'd4] = in_buf[k];
+                        pram_write_bytes(a16[7:0]);
                     resp_header(PKT_PSEUDO, 8'd0);
                 end
                 8'h09: begin /* SET_REAL_TIME */
@@ -527,8 +555,7 @@ task process_packet;
                 end
                 8'h0C: begin /* WRITE_PRAM */
                     if (a16 <= 16'h00FF) begin
-                        for (k = 4; k < 32; k = k + 1)
-                            if (k < in_count) pram[a16[7:0] + k[7:0] - 8'd4] = in_buf[k];
+                        pram_write_bytes(a16[7:0]);
                         resp_header(PKT_PSEUDO, 8'd0);
                     end else resp_error(8'd4);
                 end
@@ -631,6 +658,7 @@ always @(posedge clk or negedge rst_n) begin
         in_count = 6'd0; out_count = 5'd0; out_pos = 5'd0;
         open_ended = 1'b0; tail = TAIL_ZERO; pram_ptr = 8'd0;
         process_pending = 1'b0;
+        wq_on = 1'b0; wq_i2c = 1'b0; wq_k = 6'd0; wq_end = 6'd0; wq_first = 6'd0; wq_base = 8'd0;
         sr_timer <= 8'd0; treq_timer <= 8'd0;
         rtc = 32'hBA000000;          /* 2002-12-05, overwritten by restore */
         rtc_div = 20'd0;
@@ -727,6 +755,9 @@ always @(posedge clk or negedge rst_n) begin
             if (adb_mouse_btn != ms_btn) ms_changed = 1'b1;
             ms_btn = adb_mouse_btn;
         end
+
+        /* ---------------- PRAM / I2C write engine ---------------- */
+        if (wq_on) wq_step;
 
         /* ---------------- packet processing ---------------- */
         if (process_pending) begin

@@ -464,6 +464,16 @@ port on macg3_top; Grackle forwards dev 0x12; sim_top serves it from the model. 
 Decision: keep physical GP_IO sense read-back where DingusPPC differs. Left: clean ref diff, OF screen output,
 legacy patch 0022 unbuilt. Usage limit reached mid-task.
 
+## 2026-11-19 — Phase 3 start (claude/phase3-bringup-5bd60c)
+- Plan in `docs/phase3.md` (M3-1..M3-6). Design: H2F 32-bit for guest MMIO at PA-0x04000000 (PA >= 0xC4000000), LW-H2F seam regs at 0xFF200000, F2H->ACP for DBDMA + IRQ-word mirror to G3_CTRL_BASE, ESCC ch A -> 115200 UART -> /dev/ttyS1 + seam console FIFO; one 66.67 MHz clock.
+- `fpga/`: Template_MiSTer e901a9f sys/ (sysmem.sv: bridge atoms left out under MACG3_HPS_BRIDGES; the core instantiates them), MacG3.qpf/qsf/sdc/sv, rtl/macg3_{fpga,h2f,seam,acp,uart}.v, pll 66.67/25 MHz.
+- RTL: new `escc_tx_ready` port (RR0 Tx empty back-pressure), nvram.v RAM without reset (M10K). Sim bench still 158/158.
+- Firmware: `mister` backend in bus_bm.cc, H2F/LW mapped SO in mmu.c, seam.h, CFG_NVRAM/CFG_IRQ_MODE. g3core: --bus mister, --nvram, --irq-poll, `seam`, `console`. Not yet compiled (firmware/CLI) — box was busy with Quartus.
+- First Quartus compile failed in synthesis (nvram loop limit) -> fixed; second compile started on the box (~/Development/MacG3-p3/fpga, build_*.log), result not read yet. Board untouched.
+- 2026-11-19 later: compile 2 synthesised but did not fit (5241/4191 LABs): cuda_via 38.5k LUTs, grackle 10.6k — sim RTL did multi-byte array writes in one clock. Fixed (serial PRAM/I2C write engine, Grackle per-lane loops), bench 158/158, commit d7f7e42. Lesson: Phase 2 RTL is sim-style; check per-entity LUTs (map.rpt) before full fits. Box gotcha: `rsync --delete` removes the generated `fpga/build_id.v`; run `quartus_sh -t sys/build_id.tcl compile MacG3 MacG3` before a bare quartus_map. Synthesis re-run + Mac ROM sim regression in progress.
+- 2026-11-19 ~19:00: M3-1 met (16 070 ALMs 38 %, all slack positive, clk_sys +1.108 ns). First light on hardware: OF 2.0f1 `ok` on /dev/ttyS1, 1494 traced MMIO accesses identical to Verilator, chime 51 928 frames over ACP, 5.31 MIPS, 0 H2F timeouts. Learned: LW bridge works without writing the L3 remap reg; board core was MacPPC7300 (restored after each run); firmware PP must be an absolute path ($HOME, not ~ under sh -c); log ring overruns with bus-trace at start (first 6 lost). Open: 7 DMA_ERR accesses, chime not yet heard. Running M3-5 (bye → boot-device search).
+- 2026-11-19 ~19:20: M3-5 partial (bye accepted on ttyS1; Toolbox touches xPRAM, MESH, Cuda; ATA not sampled). M3-6 done: _Computer/MacG3.rbf = this core (NeXT copy backed up in /media/fat/macg3/p3/), MacG3.txt untouched; OSD product boot not run (reboots board, ask user). Open items in docs/phase3.md §5.
+
 ## 2026-11-20 — Coordinator: four tracks reported (all pushed, none merged)
 
 - JIT `claude/jit-j1-exit-6a0034` c3a0537: J1 exit met (0118 OE=1 + J1-U, 0119 bare-metal LE/BE8); J2 0120 SMC,

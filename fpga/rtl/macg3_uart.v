@@ -1,0 +1,124 @@
+/*
+ * macg3_uart.v -- ESCC channel A console as 8N1 serial on the MiSTer UART
+ *
+ * MiSTer's sys_top wires emu UART_TXD/UART_RXD to the HPS UART1, so the
+ * console shows up on Linux as /dev/ttyS1 (stty -F /dev/ttyS1 115200 raw).
+ * TX: 2 KB FIFO; tx_ready (FIFO not full) back-pressures the ESCC's RR0
+ * Tx-empty bit. RX: one byte per stop bit, handed to the ESCC receiver
+ * (rx_stb held until rx_ack).
+ */
+module macg3_uart #(
+    parameter integer CLK_HZ = 66666667,
+    parameter integer BAUD   = 115200
+) (
+    input  wire       clk,
+    input  wire       rst_n,
+
+    input  wire [7:0] tx_char,
+    input  wire       tx_stb,
+    output wire       tx_ready,
+    output wire       tx_empty,
+    output reg        txd,
+
+    input  wire       rxd,
+    output reg  [7:0] rx_char,
+    output reg        rx_stb,
+    input  wire       rx_ack
+);
+
+localparam integer DIV = (CLK_HZ + BAUD / 2) / BAUD;
+
+/* ---- TX FIFO ---- */
+reg  [7:0]  fifo [0:2047];
+reg  [10:0] wp, rp;
+wire        empty = (wp == rp);
+wire        full  = (wp + 11'd1 == rp);
+assign tx_ready = !full;
+assign tx_empty = empty;
+reg  [7:0]  q;
+always @(posedge clk) begin
+    if (tx_stb && !full) fifo[wp] <= tx_char;
+    q <= fifo[rp];
+end
+
+reg [15:0] tdiv;
+reg [3:0]  tbit;       /* 0 idle, 1 = start, 2..9 data, 10 stop */
+reg [7:0]  tsh;
+reg [1:0]  tpre;       /* FIFO read latency */
+
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        wp <= 0; rp <= 0; txd <= 1'b1; tdiv <= 0; tbit <= 0; tsh <= 0; tpre <= 0;
+    end else begin
+        if (tx_stb && !full) wp <= wp + 11'd1;
+        if (tbit == 4'd0) begin
+            txd <= 1'b1;
+            if (!empty) begin
+                if (tpre == 2'd2) begin
+                    tsh  <= q;
+                    rp   <= rp + 11'd1;
+                    tbit <= 4'd1;
+                    tdiv <= DIV[15:0] - 16'd1;
+                    txd  <= 1'b0;
+                    tpre <= 2'd0;
+                end else
+                    tpre <= tpre + 2'd1;
+            end
+        end else if (tdiv != 16'd0)
+            tdiv <= tdiv - 16'd1;
+        else begin
+            tdiv <= DIV[15:0] - 16'd1;
+            if (tbit == 4'd10) begin
+                tbit <= 4'd0;
+                txd  <= 1'b1;
+            end else if (tbit == 4'd9) begin
+                tbit <= 4'd10;
+                txd  <= 1'b1;            /* stop bit */
+            end else begin
+                txd  <= tsh[0];
+                tsh  <= {1'b0, tsh[7:1]};
+                tbit <= tbit + 4'd1;
+            end
+        end
+    end
+end
+
+/* ---- RX ---- */
+reg [2:0]  rsync;
+reg [15:0] rdiv;
+reg [3:0]  rbit;
+reg [7:0]  rsh;
+wire       rin = rsync[2];
+
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        rsync <= 3'b111; rdiv <= 0; rbit <= 0; rsh <= 0; rx_char <= 0; rx_stb <= 0;
+    end else begin
+        rsync <= {rsync[1:0], rxd};
+        if (rx_stb && rx_ack) rx_stb <= 1'b0;
+        if (rbit == 4'd0) begin
+            if (!rin) begin                       /* start edge: sample mid-bit */
+                rbit <= 4'd1;
+                rdiv <= DIV[15:0] / 16'd2;
+            end
+        end else if (rdiv != 16'd0)
+            rdiv <= rdiv - 16'd1;
+        else begin
+            rdiv <= DIV[15:0] - 16'd1;
+            if (rbit == 4'd1) begin
+                rbit <= rin ? 4'd0 : 4'd2;        /* false start */
+            end else if (rbit == 4'd10) begin
+                rbit <= 4'd0;
+                if (rin && !rx_stb) begin
+                    rx_char <= rsh;
+                    rx_stb  <= 1'b1;
+                end
+            end else begin
+                rsh  <= {rin, rsh[7:1]};
+                rbit <= rbit + 4'd1;
+            end
+        end
+    end
+end
+
+endmodule
