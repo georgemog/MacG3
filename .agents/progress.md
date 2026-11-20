@@ -420,3 +420,10 @@ Built macos86_scsi.img from Mac-OS-8.6.iso (bare HFS) + boot.vhd's driver with n
 MODE SENSE so SCSI_RO doesn't help). 8.6 boots through System, Mac OS ROM, extensions (218 requests), then
 NanoKernel 2 debugger: jump to stale pointer 0x30800 (device-tree data). Diagnosed with scratch exception logger
 (not committed) + new MACG3_SIM_TRACE_DISK. Next: find why (no display? PearPC CPU gap?).
+2026-11-20 Mac OS 9.2.2: user's sw/disks/macos922.vhd is a dynamic VHD (qemu-img 'vpc'); converted with
+qemu-img convert -O raw -> macos922.img (4 GB sparse). Drive Setup layout with Apple_Driver43 AND Apple_Driver_ATA,
+HFS+ in an HFS wrapper. Booted on both MESH (SCSI) and IDE0 (ATA, DBDMA ch 11): ~2330/2400 block requests each
+(System, Mac OS ROM, all Extensions + Text Encodings), then PearPC halted on "unknown mtspr: 16:29" (SPR 944, 7400
+MMCR2). New CPU patch phase2/0022: mtspr to SPR 944-951 ignored (mfspr already read 0). check_series last running
+on the box from an rsync'd tree (~/Development/MacG3-bootdisk, box has no git checkouts). Rerun with 0022 in progress.
+New HFS+ file mapper (scratch) used to name the files read.
