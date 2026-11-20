@@ -457,6 +457,13 @@ phase3 vs ragepro in `macg3_top`/Grackle/sim. None merge to main without the use
 - 2026-11-19 J2 step 2: jit/0122 inline soft-TLB (gJitcTlb 1024x16 B, r10, invalid tag 0xff0; fill in ppc_read/write_effective_*; tag_w never for code pages / under lock-step; flush also on mtsr/mtsrin/BAT, MSR flush only on IR/DR/PR change) for lwz/lbz/lhz/lha/stw/stb/sth (+u, x). Decided one table for all contexts (flush on change) over jit_abi's four, simpler. test_bench exact: Linux 27.89, core #1 66.86 LE / 66.94 BE8 MIPS (gate 2.7x, above J5 target 60). New gen --mem op set + jm_201..210: 47/47. check_series green, J1-U 249/249. Lock-step slice pending, then commit.
 - jit/0122 lock-step slice: 1e8 instructions clean, 0 mismatches. Committed.
 
+## 2026-11-19 — Phase 5a Rage Pro integration (branch claude/ragepro-integration-3b8495)
+Model cherry-picked onto main, reworked (byte lanes, 0x4750 identity, monitor sense, VLINE). New `pci_*` target
+port on macg3_top; Grackle forwards dev 0x12; sim_top serves it from the model. Real ROM: OF node
+`ATY,mach64_3DUPro @12`, grey desktop + "?" disk after bye (docs/phase5a.md). Unit 30/30, bench 170/170.
+Decision: keep physical GP_IO sense read-back where DingusPPC differs. Left: clean ref diff, OF screen output,
+legacy patch 0022 unbuilt. Usage limit reached mid-task.
+
 ## 2026-11-20 — Coordinator: four tracks reported (all pushed, none merged)
 
 - JIT `claude/jit-j1-exit-6a0034` c3a0537: J1 exit met (0118 OE=1 + J1-U, 0119 bare-metal LE/BE8); J2 0120 SMC,

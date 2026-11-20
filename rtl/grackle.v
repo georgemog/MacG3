@@ -17,9 +17,12 @@
  *   dev 0x10  Heathrow (Mac I/O): vendor 0x106B, device 0x0010, class
  *             0xFF0000, BAR0 = 512 KB memory window (0xFFF80000 mask).
  *             BAR0 drives heathrow_bar for the top-level decoder.
- *   dev 0x12  ATI Rage Pro (PCI): only with RAGEPRO_PRESENT=1 (Phase 5);
- *             vendor 0x1002, device 0x4750, class 0x030000, BAR0 16 MB
- *             memory, BAR1 256 B I/O, BAR2 4 KB memory, no expansion ROM.
+ *   dev 0x12  ATI Rage Pro: with RAGEPRO_PRESENT=1 the config cycle goes
+ *             out on the ext_cfg_* port (the PCI target outside this
+ *             module: the C++ model in the sim, the Rage Pro RTL later);
+ *             ext_cfg_off = register byte offset, data in the same bus
+ *             format as below; the target answers with ext_cfg_ack and
+ *             ext_cfg_devsel (0 = no device: all ones).
  *   others    master abort: reads all ones, writes ignored.
  *
  * Config space is stored as bytes in PCI (little-endian) order. Bus data
@@ -45,7 +48,17 @@ module grackle #(
     output reg         err,
 
     output wire [31:0] heathrow_bar,
-    output wire        rom_space
+    output wire        rom_space,
+
+    /* external config target (dev 0x12) */
+    output reg         ext_cfg_req,       /* held until ext_cfg_ack */
+    output reg         ext_cfg_we,
+    output reg  [7:0]  ext_cfg_off,
+    output reg  [1:0]  ext_cfg_size,
+    output reg  [31:0] ext_cfg_wdata,
+    input  wire [31:0] ext_cfg_rdata,
+    input  wire        ext_cfg_ack,
+    input  wire        ext_cfg_devsel
 );
 
 assign rom_space = (addr >= 32'hFFC00000);
@@ -55,7 +68,6 @@ assign rom_space = (addr >= 32'hFFC00000);
 /* ------------------------------------------------------------------ */
 reg [7:0] g  [0:255];     /* MPC106 */
 reg [7:0] h  [0:63];      /* Heathrow */
-reg [7:0] a  [0:63];      /* Rage Pro */
 reg [31:0] cfg_addr;      /* CONFIG_ADDR, as a little-endian value */
 
 wire        cfg_en  = cfg_addr[31];
@@ -76,7 +88,6 @@ function [7:0] rd_byte(input [1:0] d, input [7:0] o);
     case (d)
         D_G:     rd_byte = g[o];
         D_H:     rd_byte = (o < 8'd64) ? h[o[5:0]] : 8'h00;
-        D_A:     rd_byte = (o < 8'd64) ? a[o[5:0]] : 8'h00;
         default: rd_byte = 8'hFF;
     endcase
 endfunction
@@ -96,19 +107,6 @@ function [7:0] h_mask(input [5:0] o);
     endcase
 endfunction
 
-function [7:0] a_mask(input [5:0] o);
-    case (o)
-        6'h10: a_mask = 8'h00; 6'h11: a_mask = 8'h00;    /* BAR0 16 MB mem */
-        6'h12: a_mask = 8'h00; 6'h13: a_mask = 8'hFF;
-        6'h14: a_mask = 8'h00; 6'h15: a_mask = 8'hFF;    /* BAR1 256 B I/O */
-        6'h16: a_mask = 8'hFF; 6'h17: a_mask = 8'hFF;
-        6'h18: a_mask = 8'h00; 6'h19: a_mask = 8'hF0;    /* BAR2 4 KB mem */
-        6'h1A: a_mask = 8'hFF; 6'h1B: a_mask = 8'hFF;
-        6'h30, 6'h31, 6'h32, 6'h33: a_mask = 8'h00;      /* no expansion ROM */
-        default: a_mask = 8'hFF;
-    endcase
-endfunction
-
 /* Access geometry */
 wire [1:0] boff  = addr[1:0];
 wire [2:0] nbyte = (size == 2'd0) ? 3'd1 : (size == 2'd1) ? 3'd2 : 3'd4;
@@ -123,7 +121,7 @@ reg [7:0]  b;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         for (i = 0; i < 256; i = i + 1) g[i] = 8'h00;
-        for (i = 0; i < 64; i = i + 1) begin h[i] = 8'h00; a[i] = 8'h00; end
+        for (i = 0; i < 64; i = i + 1) h[i] = 8'h00;
         /* MPC106 */
         g[8'h00] = 8'h57; g[8'h01] = 8'h10; g[8'h02] = 8'h02; g[8'h03] = 8'h00;
         g[8'h04] = 8'h06; g[8'h06] = 8'h80;
@@ -137,17 +135,30 @@ always @(posedge clk or negedge rst_n) begin
         h[8'h00] = 8'h6B; h[8'h01] = 8'h10; h[8'h02] = 8'h10; h[8'h03] = 8'h00;
         h[8'h08] = 8'h01; h[8'h0B] = 8'hFF;
         h[8'h13] = 8'hF3;
-        /* Rage Pro */
-        a[8'h00] = 8'h02; a[8'h01] = 8'h10; a[8'h02] = 8'h50; a[8'h03] = 8'h47;
-        a[8'h08] = 8'h5C; a[8'h0B] = 8'h03; a[8'h14] = 8'h01; a[8'h3D] = 8'h01;
         cfg_addr = 32'h0;
         rdata <= 32'h0;
         ack   <= 1'b0;
         err   <= 1'b0;
+        ext_cfg_req   <= 1'b0;
+        ext_cfg_we    <= 1'b0;
+        ext_cfg_off   <= 8'h0;
+        ext_cfg_size  <= 2'd0;
+        ext_cfg_wdata <= 32'h0;
     end else begin
         ack <= 1'b0;
         err <= 1'b0;
-        if (we || re) begin
+        if (ext_cfg_req && ext_cfg_ack) begin
+            ext_cfg_req <= 1'b0;
+            ack   <= 1'b1;
+            rdata <= ext_cfg_devsel ? ext_cfg_rdata : 32'hFFFFFFFF;
+        end
+        if ((we || re) && is_cd && sel == D_A) begin
+            ext_cfg_req   <= 1'b1;
+            ext_cfg_we    <= we;
+            ext_cfg_off   <= cfg_reg + {6'd0, boff};
+            ext_cfg_size  <= size;
+            ext_cfg_wdata <= wdata;
+        end else if (we || re) begin
             ack <= 1'b1;
             if (is_ca) begin
                 if (we) cfg_addr = {wdata[7:0], wdata[15:8], wdata[23:16], wdata[31:24]};
@@ -167,9 +178,6 @@ always @(posedge clk or negedge rst_n) begin
                             case (sel)
                                 D_G: if (!ro_byte(o)) g[o] = b;
                                 D_H: if (o < 8'd64 && !ro_byte(o)) h[o[5:0]] = b & h_mask(o[5:0]);
-                                D_A: if (o < 8'd64 && !ro_byte(o))
-                                        a[o[5:0]] = (b & a_mask(o[5:0])) |
-                                                    ((o == 8'h14) ? 8'h01 : 8'h00);
                                 default: ;
                             endcase
                         end

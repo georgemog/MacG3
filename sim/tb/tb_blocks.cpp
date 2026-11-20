@@ -187,7 +187,31 @@ int main()
     CHECK(cfg_rd(0x00, 0x08) == 0x06000040, "MPC106 class %08x", cfg_rd(0x00, 0x08));
     CHECK(cfg_rd(0x10, 0x00) == 0x0010106B, "Heathrow id %08x", cfg_rd(0x10, 0x00));
     CHECK(cfg_rd(0x01, 0x00) == 0xFFFFFFFF, "dev 1 must be absent");
-    CHECK(cfg_rd(0x12, 0x00) == 0xFFFFFFFF, "Rage Pro absent in Phase 2");
+    /* ---- Rage Pro (dev 0x12, the C++ model behind macg3_top's pci_* port) ---- */
+    CHECK(cfg_rd(0x12, 0x00) == 0x47501002, "Rage Pro id %08x", cfg_rd(0x12, 0x00));
+    CHECK(cfg_rd(0x12, 0x08) == 0x0300005C, "Rage Pro class/rev %08x", cfg_rd(0x12, 0x08));
+    CHECK(cfg_rd(0x12, 0x2C) == 0x69871002, "Rage Pro subsystem %08x", cfg_rd(0x12, 0x2C));
+    cfg_wr(0x12, 0x10, 0xFFFFFFFF);
+    CHECK(cfg_rd(0x12, 0x10) == 0xFF000000, "Rage Pro BAR0 sizing %08x", cfg_rd(0x12, 0x10));
+    cfg_wr(0x12, 0x14, 0xFFFFFFFF);
+    CHECK(cfg_rd(0x12, 0x14) == 0xFFFFFF01, "Rage Pro BAR1 (I/O) sizing %08x", cfg_rd(0x12, 0x14));
+    cfg_wr(0x12, 0x30, 0xFFFFF800);
+    CHECK(cfg_rd(0x12, 0x30) == 0, "Rage Pro: no expansion ROM");
+    cfg_sel(0x12, 0x00);
+    CHECK(rd(0xFEE00002, 2) == 0x5047, "Rage Pro device id sub-word %04x", rd(0xFEE00002, 2));
+    CHECK(rd(0x82000000, 4) == 0xFFFFFFFF, "Rage Pro memory decode off before BAR/command");
+    cfg_wr(0x12, 0x10, 0x82000000);
+    cfg_wr(0x12, 0x14, 0x00000400);
+    cfg_wr(0x12, 0x04, 0x00000003);                     /* I/O + memory */
+    CHECK(rd(0xFE0004E0, 4) == 0x5047005C, "Rage Pro CONFIG_CHIP_ID via I/O BAR %08x", rd(0xFE0004E0, 4));
+    CHECK(rd(0x827FFCE0, 4) == 0x5047005C, "Rage Pro CONFIG_CHIP_ID via BAR0 block 0 %08x", rd(0x827FFCE0, 4));
+    wr(0x82000010, 0xA1B2C3D4, 4);
+    CHECK(rd(0x82800010, 4) == 0xA1B2C3D4 && rd(0x82000013, 1) == 0xD4, "Rage Pro VRAM through both apertures");
+    CHECK(rd(0xFE000479, 1) == 0x30, "Rage Pro monitor sense (13in RGB, code 6) %02x", rd(0xFE000479, 1));
+    CHECK(rd(0x83000000, 4) == 0xFFFFFFFF, "unclaimed PCI memory: master abort");
+    cfg_wr(0x12, 0x04, 0x00000000);
+    cfg_wr(0x12, 0x10, 0x00000000);
+    cfg_wr(0x12, 0x14, 0x00000000);
     cfg_wr(0x00, 0xA0, 0x00000001);
     CHECK(cfg_rd(0x00, 0xA0) == 0x00000001, "MBER %08x", cfg_rd(0x00, 0xA0));
     cfg_wr(0x00, 0x80, 0x00FFFFFF);

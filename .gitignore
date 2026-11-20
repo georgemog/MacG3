@@ -13,3 +13,7 @@ sw/ROM/
 # Mac OS disk images for the sim (never commit)
 sw/disks/
 *.hda
+# sim/ragepro standalone build
+sim/ragepro/*.o
+sim/ragepro/test_ragepro
+sim/ragepro/*.ppm
