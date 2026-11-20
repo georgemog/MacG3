@@ -17,7 +17,8 @@
 #   HOST=native      build for the build machine instead (fast test runs)
 #
 # Copies the pinned submodule to <build-dir>/src, applies patches/phase0/*,
-# patches/phase1/*, patches/phase1b/*, patches/phase2/* then patches/jit/* (in order),
+# patches/phase1/*, patches/phase1b/*, patches/phase2/*, patches/phase5/* then patches/jit/*
+# (in order),
 # configures with --enable-cpu=$CPU --enable-ui=none --enable-macg3=<flavour> and
 # builds src/ppc. The binary logs "[MacG3] CPU core: ..." at startup.
 set -euo pipefail
@@ -43,7 +44,7 @@ cp -a "$HERE/pearpc" "$OUT/src"
 rm -rf "$OUT/src/.git"
 cd "$OUT/src"
 for p in "$HERE"/patches/phase0/*.patch "$HERE"/patches/phase1/*.patch \
-	 "$HERE"/patches/phase1b/*.patch "$HERE"/patches/phase2/*.patch; do
+	 "$HERE"/patches/phase1b/*.patch "$HERE"/patches/phase2/*.patch "$HERE"/patches/phase5/*.patch; do
 	[ -e "$p" ] || continue
 	echo "applying $(basename "$p")"
 	patch -p1 -s --no-backup-if-mismatch < "$p"

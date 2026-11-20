@@ -3,11 +3,11 @@
 # build must stay at 11/11 test ELFs after every patch).
 #
 # Usage: sw/g3cpu/tests/check_series.sh <work-dir> [all|last]
-#   last (default): apply the whole series (phase0, phase1, phase1b, phase2, jit),
+#   last (default): apply the whole series (phase0, phase1, phase1b, phase2, phase5, jit),
 #                   build native testelf + rom and armhf testelf (all
 #                   --enable-cpu=generic), run the 11 test ELFs natively.
-#   all:            the same after each phase1b patch in turn (slow); phase2/*
-#                   and jit/* are applied only on top of the complete phase1b series.
+#   all:            the same after each phase1b patch in turn (slow); phase2/*,
+#                   phase5/* and jit/* are applied only on top of the complete phase1b series.
 #   With jit/* applied, the J1-U encoder golden test runs too
 #   (jit_encoder_test.sh, host g++).
 #   JIT=1 (default) with jit/* applied: also cross-build the armhf testelf
@@ -34,7 +34,8 @@ build_and_test() {   # $1 = number of phase1b patches to apply
 		echo "  + $(basename "$p")"
 		patch -p1 -s --no-backup-if-mismatch < "$p"; i=$((i+1)); done
 	  if [ "$n" -eq "$N" ]; then
-		for p in "$HERE"/patches/phase2/*.patch "$HERE"/patches/jit/*.patch; do
+		for p in "$HERE"/patches/phase2/*.patch "$HERE"/patches/phase5/*.patch \
+				 "$HERE"/patches/jit/*.patch; do
 			[ -e "$p" ] || continue
 			echo "  + $(basename "$p")"
 			patch -p1 -s --no-backup-if-mismatch < "$p"; done

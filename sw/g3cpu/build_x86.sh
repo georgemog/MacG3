@@ -14,7 +14,7 @@
 #   SIM=<dir>     the sim/ directory (default: ../../sim from this script);
 #                 built here with "make" if needed.
 #
-# Applies patches phase0 -> phase1 -> phase1b -> phase2 (jit/ is not applied:
+# Applies patches phase0 -> phase1 -> phase1b -> phase2 -> phase5 (jit/ is not applied:
 # this is a --enable-cpu=generic build), configures with
 #   --enable-cpu=generic --enable-ui=none --enable-macg3=rom
 # and CPPFLAGS=-DMACG3_VERILATOR, which turns bus_verilator.cc from a stub
