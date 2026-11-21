@@ -532,3 +532,24 @@ a 128 MB machine; failure path leaks kernel r29/r31 to the emulator. Testing a b
 2026-11-20 end of session: VM-off boot (Command via MACG3_SIM_ADB, KeyMap $178=00008000) skips VMInit but still
 fails in the "Protecting the nanokernel" call -> VM is not the cause. Handover written: docs/handover_boot_disk.md
 (state, images, repro, open problem with next step, follow-ups, housekeeping). All my sim runs stopped.
+
+## 2026-11-21 — Phase 3: Linux-process mister backend, bridge latency, merged core on the board
+
+Branch `claude/phase3-mister-backend-fd7be8`. Found at start: the bare-metal `mister` backend, the H2F/LW/ACP bridge
+RTL and first light (OF `ok` on ttyS1) already existed from 2026-11-19 (pre-merge core); the task's "nothing has run
+CPU-on-HPS against RTL" was out of date. Did the remaining items instead:
+- `phase2/0025`: `bus_mister.cc` for the Linux process (was a stub): g3mem region `phys=0x27000000 size=0x9000000`
+  holding ROM (+0) / IRQ word (+8 MB) / guest RAM (+16 MB) = the carve-out addresses; H2F via `/dev/mem` (SO, lazy
+  1 MB maps); seam set-up; chipset held in reset on exit/signals; NVRAM preload; console thread (seam FIFO <->
+  stdio); per-MacIO-page MMIO counters at exit. Series applies phase0→jit with zero offset/fuzz.
+- Board (MiSTer1, both CPUs, g3cpu on CPU0): ROM → OF `ok` + `printenv` on ttyS1 and seam console; first 1494 MMIO
+  accesses identical to the bare-metal trace (so to Verilator); chime frames 51 928, DMA 103 880, 7 DMA errors (same
+  as bare metal); 4.0 MIPS. `bye`: MESH scan + ATA probes on IDE0/IDE1 (142 each) counted -> M3-5 met.
+- Latency (`sw/g3cpu/bench/p3lat.c`): H2F read 205 ns / write 230 ns, LW 332 / 340 ns, master abort 1.2 us; SO stores
+  are not posted. In docs/phase3.md + baseline.md.
+- Fresh fit of the merged RTL (box `~/Development/MacG3-p3b`): 16 115 ALMs, clk_sys +1.243 ns, hold >= +0.237 ns
+  (same as 11-20). First run of the merged core: identical 6000-access trace, printenv, bye; bare-metal BE8 firmware
+  on core #1 (hotplug) 5.31 MIPS + printenv over ttyS1. Board left on MacQuadra800, cpu1 online, g3mem unloaded.
+- Found: firmware seam-STATUS IRQ fallback is broken (STATUS bits 1/2 make the word non-zero); ESCC RX holds one
+  byte, so pasted ttyS1 input drops chars. Not fixed (open items in docs/phase3.md §5). Chime by ear still needs
+  the user. Product `_Computer/MacG3.rbf` not replaced with the merged core (user's call).

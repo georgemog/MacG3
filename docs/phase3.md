@@ -17,7 +17,7 @@ slack ≥ 0 on all clocks** (TEST_PLAN §4 row "3 HW bring-up").
 | **M3-4** | First light: Beige ROM on core #1 + fabric: POST (MMIO trace vs. the Verilator trace, first N accesses), chime on MiSTer audio out, OF `ok` on `/dev/ttyS1` with `auto-boot? false`, `printenv` | trace diff explained; console log; chime heard (user) |
 | **M3-5** | Boot-device search after `bye` on hardware (MESH scan + ATA probes, as P2-5) | trace shows the repeating search |
 | **M3-6** | Replace `/media/fat/_Computer/MacG3.rbf` (NeXT copy) with this core; keep `MacG3.txt` (`maxcpus=1`) | product boot from the OSD runs the firmware against the new core |
-| later | H2F/ACP latency + throughput numbers (Phase 0 carry-over), Linux-process `mister` backend (dev path through `/dev/mem` + g3mem), Main_MiSTer launcher, ADB from MiSTer input, Rage Pro + VRAM (Phase 5) | — |
+| later | ~~H2F latency (Phase 0 carry-over)~~, ~~Linux-process `mister` backend~~ (both done 2026-11-21, §4), ACP throughput, Main_MiSTer launcher, ADB from MiSTer input, Rage Pro + VRAM (Phase 5) | — |
 
 Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage Pro RTL, Phase 5), JIT switch-in
 (J4).
@@ -121,8 +121,8 @@ firmware on core #1 (`g3core run g3cpu_fw_rom_be8.bin --flavour rom --rom beige.
 `ok` 7 s after start; `bye` typed over `/dev/ttyS1` is echoed and accepted. Seam `LAST_PA` sampled every 3 s for
 180 s afterwards: NVRAM xPRAM block (`F3073xxx`, the Toolbox reads xPRAM), MESH (`F3010xxx`: SCSI Manager bus
 scan), Cuda/VIA (`F3016/7xxx`), PIC (`F30000xx`); 3.7 M MMIO accesses in the window, guest still running at the
-end. ATA (`F302xxxx`) was not caught by the coarse sampling: **partial** — the sim's boot-device search is
-consistent with this, a counted/trace check (per-block MMIO counters or a late trace window) is still to do.
+end. ATA (`F302xxxx`) was not caught by the coarse sampling: **partial**. Completed 2026-11-21 with the per-page MMIO
+counters of the Linux-process backend: ATA probes on both channels (§4, "Linux-process `mister` backend").
 
 ### M3-6: product core
 
@@ -131,14 +131,135 @@ consistent with this, a counted/trace check (per-block MMIO counters or a late t
 alone until the firmware enables DMA (CTRL = 0 after reset). Not yet done: a boot from the OSD (it reboots the
 board, needs the user), and nothing starts the firmware automatically (Main_MiSTer launcher, later).
 
+### Linux-process `mister` backend (2026-11-21, `phase2/0025`)
+
+`src/io/bus/bus_mister.cc` (was a stub) drives the core from a Linux process with the same host layout and bridge
+contract as the firmware's backend, so the RTL sees the same transactions on both paths:
+
+- one g3mem region, `insmod g3mem.ko phys=0x27000000 size=0x9000000`, write-back cacheable: ROM copy at +0
+  (`0x27000000` = `G3_ROM_BASE`), IRQ word at +8 MB (`0x27800000` = `G3_CTRL_BASE`, written by the IRQ mirror over
+  the ACP), guest RAM at +16 MB (`0x28000000` = `G3_RAM_BASE`, `memory_size`, default 128 MB);
+- guest MMIO PA ≥ `0xC4000000` → `/dev/mem` at PA − `0x04000000` (strongly ordered, mapped lazily per MB), plain
+  sized LE loads/stores (the lane contract of §2 needs no swap on an LE host); 8-byte and misaligned accesses split
+  as in `bus_bm.cc`; PCI memory below `0xC4000000` reads all-ones;
+- seam: ID check, reset pulse, RAM/ROM/IRQ windows, then DMA + IRQ mirror on; at exit and on SIGINT/SIGTERM/SIGHUP
+  CTRL = reset (chipset held, DMA and mirror off), so the core leaves DDR alone when g3cpu is not running;
+- `--mister-nvram-file=<8 KB>` preloads the Heathrow NVRAM (not written back); `--mister-console=1` (default)
+  copies the seam console FIFO to stdout and stdin to ESCC ch A RX from a helper thread; `--mister-stats=1` prints
+  the seam counters and the MMIO accesses per MacIO 4 KB page at exit.
+
+Run (`sw/g3cpu/tests/p3b_run.sh`, files in `/media/fat/macg3/p3b/`; build `build_armhf.sh <dir> rom`):
+
+```sh
+insmod ./g3mem.ko phys=0x27000000 size=0x9000000
+taskset -c 0 ./ppc --headless --bus-backend=mister --rom-file=../p1/beige.rom \
+    --mister-nvram-file=nvram_ab_false.bin [--bus-trace=N]
+```
+
+Results on MiSTer1 (both CPUs online, Main_MiSTer on CPU1, g3cpu pinned to CPU0, interpreter):
+
+| Check | Result |
+|---|---|
+| POST → OF | `Open Firmware, 2.0f1` banner, ` ok`, `0 >` on `/dev/ttyS1` **and** on the seam console; `printenv` typed in: full table, `auto-boot? false`, `input-device`/`output-device ttya` (log below) |
+| MMIO trace | first 6000 accesses traced; the 1494 traced in the bare-metal first-light run (accesses 7–1500) are **identical** (address, size, data, PC) — hence identical to the Verilator run |
+| DBDMA / chime | 103 880 DMA accesses, **51 928 AWACS frames** (= sim chime), 7 DMA accesses outside RAM/ROM: the same three numbers as bare metal |
+| H2F | ~2.0 M MMIO in 30 s, **0 timeouts** to the prompt |
+| Speed | 120.6 M instructions in 30 s = **4.0 MIPS** (bare-metal BE8: 5.31; the Linux interpreter is 10–14 % slower than bare metal without I/O, the rest is tick/scheduler noise on CPU0) |
+| `bye` (M3-5) | 150 s run, `bye` typed after `ok`; MMIO per window: MESH `F3010xxx` 845 163 (SCSI bus scan), **ATA IDE0 `F3020xxx` 142, IDE1 `F3021xxx` 142** (the probes of both channels), xPRAM `F3073xxx` 1 772, OF NVRAM block `F3078–F307F` ~6 900, Cuda/VIA `F3016/7xxx` 282 k, PIC `F3000xxx` 772 k, DBDMA `F3008xxx` 1.79 M; 3 H2F timeouts (master aborts, as the sim's) — **M3-5 met** |
+
+```
+Open Firmware, 2.0f1
+To continue booting the MacOS type:
+BYE<return>
+To continue booting from the default boot device type:
+BOOT<return>
+For Open Firmware serial I/O type:
+TTYA IO<return>
+ ok
+0 > printenv
+VARIABLE            CURRENT             DEFAULT
+little-endian?      false               false
+real-mode?          false               false
+auto-boot?          false               true
+diag-switch?        false               false
+...
+boot-device         /AAPL,ROM           /AAPL,ROM
+input-device        ttya                kbd
+output-device       ttya                screen
+boot-command        boot                boot
+ ok
+0 >
+```
+
+(ttyS1 capture; the line editor's escape sequences around the typed `printenv` removed.) The seam console copy also
+carries PearPC's `@pc (N ops)` progress lines, which go to stdout.
+
+### Bridge latency (2026-11-21, `sw/g3cpu/bench/p3lat.c`)
+
+Phase 0 carry-over. Linux on CPU0 (`taskset -c 0 ./p3lat`), both bridges through `/dev/mem` = strongly-ordered
+memory (the type the firmware uses), best batch of 1000 out of 200 000; clk_sys from the seam CYCLES counter over the
+same batch (the two CYCLES reads add a small bias). Chipset out of reset, DMA/mirror off.
+
+| Access | ns | clk_sys (15 ns) |
+|---|---|---|
+| LW-H2F read (seam ID / SCRATCH) | **332** | 22.2 |
+| LW-H2F write, back-to-back | 340 | 22.7 |
+| LW-H2F write + `dmb` / + `dsb` | 340 / 355 | 22.8 / 23.7 |
+| LW-H2F write + read | 663 | 44.3 |
+| H2F read16 machine ID `FF000004` (→ `macg3_top`) | **205** | 13.7 |
+| H2F read32 Grackle CONFIG_ADDR | 207 | 13.9 |
+| H2F write32 CONFIG_ADDR, back-to-back | **230** | 15.4 |
+| H2F write32 + `dsb` | 249 | 16.7 |
+| H2F write32 + read32 | 433 | 28.9 |
+| H2F read8 ESCC RR0 `F3013020` | 220 | 14.7 |
+| H2F read32 unmapped `C8000000` (64-clock timeout) | 1 200 | 80.1 |
+
+Reading: (1) a strongly-ordered store is **not posted** from the CPU's side: back-to-back stores cost the same as a
+load (the A9 waits for the B response; `macg3_h2f` answers B only after `cpu_ack`), so there is no cheap write
+path through SO memory; a Device-type mapping (posted) is the experiment for the JIT (J4). (2) H2F is ~205 ns per
+access, of which the fabric (`macg3_h2f` + chipset decode, a few clocks) is a small part: it is the HPS L3
+interconnect + bridge round trip. ~165 A9 cycles per guest MMIO. (3) The LW bridge is **slower** (332 ns) than the
+H2F bridge — it sits behind the L4/L3 slave path — so the IRQ word over the ACP (a cached load) is the right
+design, and the seam-STATUS fallback would cost 332 ns per 64-instruction poll. (4) A master abort costs 1.2 µs
+(64 clocks of timeout + the round trip). MMIO_CNT matched the access count exactly (1 400 003), 0 timeouts outside
+the abort test.
+
+Same numbers on the merged core: see "Merged core on the board" below.
+
+### Merged core on the board (2026-11-21)
+
+Fresh Quartus 17.0 compile of this branch (= `main` RTL after the 2026-11-20 merges) on the box: **16 115 / 41 910
+ALMs (38 %)**, 22 947 registers, 71 M10K, 34 DSP; worst setup slack (slow 1100 mV 85 °C) `clk_sys` **+1.243 ns**,
+HDMI PLL +0.602, `h2f_user0_clk` +3.294, `clk_vid` +28.95; hold ≥ **+0.237 ns** on all clocks; 0 errors, 89
+warnings — the same numbers as the 2026-11-20 re-fit. RBF md5 `d9221a7a…`, on the board as
+`/media/fat/macg3/p3b/MacG3.rbf` (not installed as the product core). First time this core ran:
+
+| Run | Result |
+|---|---|
+| `p3lat` | identical to the pre-merge core within 0.5 ns (H2F 204.7 / 230.1 ns, LW 332.1 / 339.5 ns) |
+| Linux process, `printenv` | OF `ok` + full `printenv` on ttyS1; **6000-access MMIO trace byte-identical** to the pre-merge core's; DMA 103 880 / audio 51 928 / DMA errors 7; 0 timeouts |
+| Linux process, `bye`, 120 s | MESH 550 k, ATA IDE0/IDE1 142/142, xPRAM 1 293, 3 timeouts: same picture as pre-merge |
+| Bare-metal BE8 firmware on core #1 (`sw/g3cpu/tests/p3b_bm.sh`, cpu1 hot-unplugged and given back) | `ok` 7 s after start, `printenv` typed over ttyS1 works, **5.31 MIPS**, DMA/audio/errors as above, 0 timeouts |
+
+Typing note: a burst written to `/dev/ttyS1` loses characters (the UART RX has no flow control and `rtl/escc.v`
+holds one received byte — a real Z85C30 has a 3-byte FIFO — while OF echoes each key with a ~10-byte line-editor
+sequence at 115200); one character per 100 ms works.
+The seam CON_RX path (Linux backend console) is paced by its "can accept" bit and does not lose characters.
+
 ## 5. Open items
 
-- 7 DBDMA accesses outside guest RAM/ROM in the first-light run: find the channel/address (seam could latch the first bad PA).
+- 7 DBDMA accesses outside guest RAM/ROM in the first-light run (same 7 from the Linux process): find the channel/address (seam could latch the first bad PA).
 - Chime by ear on the MiSTer audio out (user).
-- M3-5 evidence for the ATA probes (add per-window MMIO counters or a trace that starts after N accesses).
 - Log ring overrun at start with `--bus-trace` (first 6 accesses lost): drain faster or trace into a RAM buffer.
-- H2F/LW/ACP latency and throughput numbers (Phase 0 carry-over): 5.31 MIPS with ~29 k MMIO/s during POST vs 7.8 MIPS without I/O.
-- Linux-process `mister` backend (dev path via `/dev/mem` + g3mem), Main_MiSTer launcher, ADB from MiSTer input.
+- Firmware IRQ fallback mode (`G3MB_CFG_IRQ_MODE` = 1) is broken: it points `gBusIrqWord` at seam STATUS, whose
+  bit 2 (UART TX FIFO empty) and bit 1 (RX ready) make the word non-zero without an interrupt. Fix: an IRQ-only seam
+  register (needs a re-fit) or drop the mode. The default ACP-mirror mode is unaffected.
+- ACP / F2H DMA throughput (only counted so far), Device-type (posted) H2F mapping for the JIT MMIO path.
+- `rtl/escc.v` receive buffer is one byte (Z85C30: 3-byte FIFO); with no UART RX flow control, pasted input to
+  `/dev/ttyS1` drops characters. A 3-deep RX FIFO in the ESCC and/or a small FIFO in `macg3_uart` RX.
+- Product core: `/media/fat/_Computer/MacG3.rbf` is still the pre-merge first-light core (`35636d8f…`); the merged
+  core (`/media/fat/macg3/p3b/MacG3.rbf`, `d9221a7a…`) works for both paths and can replace it (user's call).
+- Main_MiSTer launcher, ADB from MiSTer input.
 - Merged to `main` 2026-11-20 with the boot-disk and Rage Pro tracks: `macg3_fpga.v` ties off the new `disk_*`/`scsi_*`/`cd_*`
   block-device ports and the `pci_*` target port (`RAGEPRO_PRESENT=0`: no Rage Pro on the board yet); `files.qip` adds
   `ata.v`/`scsi_disk.v`. Re-fit after the merge (2026-11-20): **16 115 ALMs (38 %)**, setup `clk_sys` +1.243 ns, HDMI PLL +0.602,
