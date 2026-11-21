@@ -279,6 +279,15 @@ Final fit: **16 370 ALMs (39 %)**, 71 M10K, setup clk_sys **+1.102 ns**, HDMI PL
   sim, whose console output is not paced, keeps the whole line. Paced typing (100 ms per character) works;
   re-check with the JIT. No RTL change is needed for this.
 
+### Boards without `g3mem.ko` (2026-11-21)
+
+`--mister-ram=devmem[:<PA>]` maps the same region (default `0x27000000`) through `/dev/mem`: uncached, for a kernel
+the module was not built for (MiSTer2 runs 6.18.38, `g3mem.ko` is built for 5.15.1). It requires `--mister-irq=seam`
+(ACP writes can sit in the L2, where uncached loads do not look). Checked on MiSTer1: OF `ok`, 51 928 chime frames,
+0 DMA errors, 0 timeouts. `sw/g3cpu/tests/p3b_chime.sh` loads `_Computer/MacG3.rbf` and runs the ROM this way;
+installed on MiSTer2 (`/media/fat/_Computer/MacG3.rbf` = `eba3c566…`, files in `/media/fat/macg3/p3b/`) for the
+chime check by ear.
+
 ## 5. Open items
 
 - ~~7 DBDMA accesses outside guest RAM/ROM~~: chime descriptor status write-backs into ROM (2026-11-21, above).

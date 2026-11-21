@@ -24,23 +24,25 @@ sees the same transactions on both paths:
 - mister_nvram_file preloads the Heathrow NVRAM; mister_console copies
   the seam console FIFO to stdout and stdin to ESCC ch A RX from a
   helper thread; mister_irq=seam polls the seam IRQ register (seam
-  v3.2+) instead of the ACP-mirrored word; mister_stats prints the seam
-  counters (incl. dropped DBDMA writes to ROM and the first DMA error)
-  and the MMIO accesses per MacIO 4 KB page at exit.
+  v3.2+) instead of the ACP-mirrored word; mister_ram=devmem[:<PA>]
+  maps the region through /dev/mem (uncached) for kernels without
+  g3mem.ko; mister_stats prints the seam counters (incl. dropped DBDMA
+  writes to ROM and the first DMA error) and the MMIO accesses per
+  MacIO 4 KB page at exit.
 
 Other hosts keep a stub that fails loudly.
 
 Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/io/bus/bus_mister.cc | 531 ++++++++++++++++++++++++++++++++++++---
- 1 file changed, 495 insertions(+), 36 deletions(-)
+ src/io/bus/bus_mister.cc | 578 ++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 542 insertions(+), 36 deletions(-)
 
 diff --git a/src/io/bus/bus_mister.cc b/src/io/bus/bus_mister.cc
-index 9b536fd..3475790 100644
+index 9b536fd..a303765 100644
 --- a/src/io/bus/bus_mister.cc
 +++ b/src/io/bus/bus_mister.cc
-@@ -1,32 +1,48 @@
+@@ -1,32 +1,51 @@
  /*
   *	PearPC / MacG3
 - *	bus_mister.cc - BusBackend for the real MiSTer core (STUB).
@@ -109,12 +111,15 @@ index 9b536fd..3475790 100644
 + *	  mister_irq        = acp (default): IRQ word mirrored by the FPGA
 + *	                      over the ACP (a cached load per poll); seam:
 + *	                      poll the seam IRQ register instead (seam v3.2+)
++ *	  mister_ram        = g3mem (default) | devmem[:<PA>]: the region
++ *	                      through /dev/mem, uncached, for kernels without
++ *	                      g3mem.ko (needs mister_irq = seam)
 + *	  mister_stats      = 1  print the seam counters and the MMIO
 + *	                      accesses per MacIO 4 KB page at exit
   *
   *	This program is free software; you can redistribute it and/or modify
   *	it under the terms of the GNU General Public License version 2 as
-@@ -34,22 +50,464 @@
+@@ -34,22 +53,508 @@
   */
  
  #include <cstdio>
@@ -298,6 +303,7 @@ index 9b536fd..3475790 100644
 +	gConfig->acceptConfigEntryStringDef("mister_nvram_file", "");
 +	gConfig->acceptConfigEntryIntDef("mister_console", 1);
 +	gConfig->acceptConfigEntryStringDef("mister_irq", "acp");
++	gConfig->acceptConfigEntryStringDef("mister_ram", "g3mem");
 +	gConfig->acceptConfigEntryIntDef("mister_stats", 1);
 +}
 +
@@ -305,8 +311,48 @@ index 9b536fd..3475790 100644
 + *	Guest RAM: the g3mem region from REG_RAM_OFF on. The whole region is
 + *	mapped here because the ROM copy and the IRQ word live in it too.
 + */
++static bool gRamDevmem = false;
++
++/*
++ *	mister_ram = devmem[:<PA>]: the same region through /dev/mem (default
++ *	PA 0x27000000), for a kernel without g3mem.ko. ARM Linux maps it
++ *	uncached (~2.7 MIPS instead of ~4), and ACP writes may sit in the L2
++ *	where uncached loads do not look, so it needs mister_irq = seam.
++ */
++static byte *mister_alloc_devmem(const char *spec, uint32 size, uint64 &ram_pa)
++{
++	unsigned long base = spec[6] == ':' ? strtoul(spec + 7, NULL, 0) : 0x27000000UL;
++	int fd = open("/dev/mem", O_RDWR | O_SYNC);
++	if (fd < 0) {
++		perror("[MacG3] mister: open /dev/mem");
++		return NULL;
++	}
++	void *p = mmap(NULL, REG_RAM_OFF + size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)base);
++	close(fd);
++	if (p == MAP_FAILED) {
++		perror("[MacG3] mister: mmap /dev/mem region");
++		return NULL;
++	}
++	gRamDevmem = true;
++	gRegion = (byte *)p;
++	gRegionPA = base;
++	gRegionSize = REG_RAM_OFF + size;
++	ram_pa = gRegionPA + REG_RAM_OFF;
++	memset(gRegion + REG_RAM_OFF, 0, size);
++	fprintf(stderr, "[MacG3] mister: /dev/mem PA %08lx (UNCACHED): ROM %08lx, %u MiB guest RAM %08llx\n",
++		base, base + REG_ROM_OFF, size >> 20, (unsigned long long)ram_pa);
++	return gRegion + REG_RAM_OFF;
++}
++
 +static byte *mister_alloc_ram(uint32 size, uint64 &ram_pa)
 +{
++	String rs;
++	gConfig->getConfigString("mister_ram", rs);
++	if (strncmp(rs.contentChar(), "devmem", 6) == 0) return mister_alloc_devmem(rs.contentChar(), size, ram_pa);
++	if (strcmp(rs.contentChar(), "g3mem") != 0) {
++		fprintf(stderr, "[MacG3] mister: mister_ram must be g3mem or devmem[:<PA>]\n");
++		return NULL;
++	}
 +	int fd = open(G3MEM_DEVICE, O_RDWR);
 +	if (fd < 0) {
 +		fprintf(stderr, "[MacG3] mister: open %s: %s (insmod g3mem.ko phys=0x27000000 size=0x9000000)\n",
@@ -515,6 +561,9 @@ index 9b536fd..3475790 100644
 +		gMisterIrq = &gSeam[SEAM_IRQ / 4];
 +		seam_wr(SEAM_CTRL, CTRL_DMA);
 +		fprintf(stderr, "[MacG3] mister: IRQ: polled seam IRQ register\n");
++	} else if (irqmode == "acp" && gRamDevmem) {
++		fprintf(stderr, "[MacG3] mister: mister_ram=devmem needs mister_irq=seam (uncached IRQ word)\n");
++		return false;
 +	} else if (irqmode == "acp") {
 +		gMisterIrq = mirror;
 +		seam_wr(SEAM_CTRL, CTRL_DMA | CTRL_IRQ);
@@ -581,7 +630,7 @@ index 9b536fd..3475790 100644
  	return BUS_FATAL;
  }
  
-@@ -60,31 +518,32 @@ static int mister_write_burst(uint32 pa, const byte *src, uint32 len)
+@@ -60,31 +565,32 @@ static int mister_write_burst(uint32 pa, const byte *src, uint32 len)
  
  static uint32 mister_poll_irq()
  {
