@@ -17,3 +17,8 @@ sw/disks/
 sim/ragepro/*.o
 sim/ragepro/test_ragepro
 sim/ragepro/*.ppm
+
+# Pristine PearPC submodule: kept out of the CodeGraph index, which reads the generated
+# sw/g3cpu/patched/ tree instead (sw/g3cpu/tools/mk_patched_tree.sh). Still tracked; to bump
+# the pin use: git add -f sw/g3cpu/pearpc
+sw/g3cpu/pearpc/

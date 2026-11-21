@@ -167,6 +167,13 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 ## 5. Rules for every session
 
+- **Code search over the patched CPU code:** the CPU/JIT/BusBackend code exists only as patches, so the
+  CodeGraph index (`.codegraph/`, main checkout) reads a generated, read-only copy of the fully patched PearPC
+  tree at `sw/g3cpu/patched/` (untracked nested repo; the pristine `sw/g3cpu/pearpc/` is `.gitignore`d for the
+  index only). After changing any patch, re-run `sw/g3cpu/tools/mk_patched_tree.sh` in the main checkout
+  (`--check` says whether it is stale). **Never edit `sw/g3cpu/patched/`** and never commit it; bumping the
+  PearPC pin needs `git add -f sw/g3cpu/pearpc`. Verilog/SystemVerilog is not indexed — use grep for `rtl/`, `fpga/`.
+
 - **Never commit the ROM** (`beige.rom`, `79D68D63`) or any Apple binary. It lives on the board in
   `/media/fat/macg3/p1/` and locally, untracked, at `sw/ROM/` in the main checkout.
 - **Board** (`root@mister`): put every file under `/media/fat/macg3/…`, **never `/tmp`**. Phase 1b files are in
