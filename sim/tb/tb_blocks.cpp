@@ -318,6 +318,54 @@ int main()
         CHECK(rd(LA, 1) == 0x44, "SCC Rx available clears after read");
         wr(0xF3000028, bswap(1u << 15), 4);
         CHECK(sim_top_poll_irq(4) == 0, "SCC irq drops after data read");
+
+        /* LocalTalk on an empty port (Mac OS 9.2.2 "SCC LocalTalk B", docs/debug_922_crash.md section 12):
+           SDLC + hunt + Rx on, ext/status IE with Break/Abort only -> the idle line gives an abort and an
+           external/status interrupt on channel B (PIC source 16); then the Tx underrun/EOM latch */
+        wr(0xF3000024, bswap(1u << 16), 4);            /* mask1: SCC B */
+        wr(LB, 0x09, 1); wr(LB, 0x40, 1);              /* WR9: reset ch B (MIE off) */
+        wr(LB, 0x04, 1); wr(LB, 0x20, 1);              /* WR4: SDLC */
+        wr(LB, 0x03, 1); wr(LB, 0xDD, 1);              /* WR3: Rx on, hunt, CRC, address search */
+        wr(LB, 0x10, 1); wr(LB, 0x10, 1);              /* reset ext/status x2 */
+        wr(LB, 0x01, 1); wr(LB, 0x09, 1);              /* WR1: ext/status IE */
+        wr(LB, 0x0F, 1); wr(LB, 0x80, 1);              /* WR15: Break/Abort IE only */
+        wr(LB, 0x09, 1); wr(LB, 0x08, 1);              /* WR9: MIE, status low */
+        CHECK(rd(LB, 1) == 0x54, "SCC B SDLC: Sync/Hunt, EOM, Tx empty, no abort yet (%02x)", rd(LB, 1));
+        CHECK(sim_top_poll_irq(4) == 0, "SCC B no ext IP before the abort is seen");
+        clocks(5000);
+        CHECK(rd(LB, 1) == 0xD4, "SCC B idle line -> Break/Abort (%02x)", rd(LB, 1));
+        wr(LA, 0x03, 1);
+        CHECK(rd(LA, 1) == 0x01, "SCC RR3 ext IP B");
+        wr(LB, 0x02, 1);
+        CHECK(rd(LB, 1) == 0x02, "SCC RR2 ch B: B ext code 001");
+        CHECK(sim_top_poll_irq(4) == 1, "SCC B ext IP -> PIC -> irq_out");
+        CHECK(bswap(rd(0xF300002C, 4)) & (1u << 16), "PIC levels1 bit 16 (SCC B)");
+        CHECK(rd(LA, 1) == 0x44, "SCC A RR0 unchanged (async) %02x", rd(LA, 1));
+        wr(LB, 0x10, 1);                               /* reset ext/status */
+        wr(LA, 0x03, 1);
+        CHECK(rd(LA, 1) == 0x00, "SCC reset ext/status clears RR3");
+        wr(0xF3000028, bswap(1u << 16), 4);
+        CHECK(sim_top_poll_irq(4) == 0, "SCC B irq drops");
+        clocks(2000);
+        CHECK(sim_top_poll_irq(4) == 0, "SCC B abort persists without a new IP");
+        wr(LB, 0x0F, 1); wr(LB, 0x40, 1);              /* WR15: EOM IE only */
+        wr(LB, 0xC0, 1);                               /* reset Tx underrun/EOM latch */
+        CHECK(rd(LB, 1) == 0x94, "SCC B EOM latch reset (%02x)", rd(LB, 1));
+        clocks(100);
+        CHECK(sim_top_poll_irq(4) == 0, "SCC B no IP for the latch reset itself");
+        wr(LBD, 0x55, 1);                              /* one byte, then nothing: underrun */
+        clocks(1000);
+        CHECK(rd(LB, 1) == 0x94, "SCC B EOM still 0 within the character time");
+        clocks(2000);
+        CHECK(rd(LB, 1) == 0xD4, "SCC B Tx underrun/EOM after the last byte (%02x)", rd(LB, 1));
+        CHECK(sim_top_poll_irq(4) == 1, "SCC B EOM ext IP -> irq_out");
+        wr(LB, 0x10, 1);
+        wr(0xF3000028, bswap(1u << 16), 4);
+        CHECK(sim_top_poll_irq(4) == 0, "SCC B irq drops after reset ext/status");
+        wr(LB, 0x09, 1); wr(LB, 0x40, 1);              /* reset ch B */
+        CHECK(rd(LB, 1) == 0x44, "SCC B back to async idle 44 after reset (%02x)", rd(LB, 1));
+        wr(LB, 0x09, 1); wr(LB, 0x18, 1);              /* WR9 back to MIE + status high, as before */
+        wr(0xF3000024, 0, 4);
         /* RR8 through the control port */
         sim_top_escc_rx('q');
         wr(MA, 0x08, 1);

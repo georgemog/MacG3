@@ -20,20 +20,22 @@
  *     the pointer at 0 is WR0: bits 2:0 select the next register, command
  *     001 (bits 5:3) adds 8. The next control access (read or write) uses
  *     the pointer, which then returns to 0.
- *   - WR0 commands: 001 point high, 101 reset Tx interrupt pending; the
- *     others are accepted and ignored.
+ *   - WR0 commands: 001 point high, 010 reset external/status interrupts,
+ *     101 reset Tx interrupt pending; CRC code 11 (bits 7:6) resets the Tx
+ *     underrun/EOM latch; the others are accepted and ignored.
  *   - WR2 (interrupt vector) and WR9 (master interrupt control) are shared.
  *     WR9 bits 7:6: 01 channel B reset, 10 channel A reset, 11 hardware
  *     reset. Other write registers are stored per channel; WR1 (interrupt
  *     enables) is the only one with an effect besides WR9.
  *   - WR8 (control pointer 8) or a data-port write transmits.
  *   - Read registers:
- *       RR0  {0, Tx underrun 1, CTS 0, 0, DCD 0, Tx empty 1, 0, Rx avail}
- *            (= 44 idle, nothing attached; DingusPPC with no backend)
+ *       RR0  {Break/Abort, Tx underrun/EOM, CTS 0, Sync/Hunt, DCD 0,
+ *            Tx empty, 0, Rx avail} (= 44 idle in async mode, nothing
+ *            attached; DingusPPC with no backend). See "External/status".
  *       RR1  07 (all sent, residue 011)
  *       RR2  ch A: WR2; ch B: WR2 with the status bits of the highest
  *            pending interrupt (WR9 bit 4 picks bits 6:4 or 3:1)
- *       RR3  ch A: interrupt pending bits; ch B: 0
+ *       RR3  ch A: interrupt pending bits (A Rx/Tx/ext, B Rx/Tx/ext); ch B: 0
  *       RR8  receive data (same as the data port)
  *       RR10 0; RR12/RR13/RR15 read back WR12/WR13/WR15
  *       RR4-7 = RR0-3, RR9 = RR13, RR11 = RR15, RR14 = RR10 (Z85C30
@@ -49,8 +51,26 @@
  * not 00; Tx pending is set when a byte is sent with WR1 bit 1 on (the
  * buffer empties at once) and cleared by WR0 "reset Tx int pending", a
  * channel reset or WR1 bit 1 going off. irq_x = WR9 bit 3 (MIE) and a
- * pending interrupt of that channel. No external/status or special
- * receive interrupts, no DMA.
+ * pending interrupt of that channel. No special receive interrupts, no DMA.
+ *
+ * External/status (per channel), for LocalTalk on an empty port (Mac OS
+ * 9.2.2's "SCC LocalTalk B" waits for the Break/Abort interrupt before it
+ * claims a node address, docs/debug_922_crash.md section 12):
+ *   - Break/Abort (RR0 b7): in SDLC mode (WR4 = sync modes, SDLC) with the
+ *     receiver on, the idle line (continuous 1s) is an abort sequence: the
+ *     bit goes to 1 ABORT_CLKS after the receiver is enabled (the chip needs
+ *     7+ bit times) and stays while that holds.
+ *   - Tx underrun/EOM (RR0 b6): 1 after reset; WR0 CRC code 11 clears it;
+ *     it sets again CHAR_CLKS after the last byte written (the transmitter
+ *     underruns when no next byte follows; transmission is still instant
+ *     for the data itself). In async mode it is never cleared by software
+ *     in practice, so RR0 stays 44.
+ *   - Sync/Hunt (RR0 b4): 1 in synchronous modes (WR4 bits 3:2 = 00): the
+ *     receiver hunts for ever, nothing is received. 0 in async mode.
+ *   - IP: a change of a status bit enabled in WR15 (EOM: only 0 -> 1) (b7 Break/Abort, b6 EOM,
+ *     b5 CTS, b4 Sync/Hunt, b3 DCD, b1 zero count) while WR1 bit 0 is set;
+ *     WR0 "reset ext/status interrupts" clears it. RR3 bits 3 (A) / 0 (B),
+ *     RR2 vector code 101 (A) / 001 (B), irq_a/irq_b.
  */
 `include "macg3_bus.vh"
 
@@ -118,27 +138,40 @@ reg [7:0] rx_buf;
 reg       rx_full;
 reg       txip_a, txip_b;
 
+/* external/status state, see the header */
+localparam [12:0] ABORT_CLKS = 13'd4096;   /* ~16 bit times at 230.4 kbit/s */
+localparam [12:0] CHAR_CLKS  = 13'd2320;   /* one 8-bit character at 230.4 kbit/s */
+reg        abort_a, abort_b, eom_a, eom_b, eip_a, eip_b;
+reg [12:0] abt_cnt_a, abt_cnt_b, txc_a, txc_b;
+reg [7:0]  snap_a, snap_b;
+wire sync_a = (wr_a[4][3:2] == 2'b00);
+wire sync_b = (wr_b[4][3:2] == 2'b00);
+wire sdlc_rx_a = sync_a && (wr_a[4][5:4] == 2'b10) && wr_a[3][0];
+wire sdlc_rx_b = sync_b && (wr_b[4][5:4] == 2'b10) && wr_b[3][0];
+wire [7:0] es_a = {abort_a, eom_a, 1'b0, sync_a, 4'b0000};
+wire [7:0] es_b = {abort_b, eom_b, 1'b0, sync_b, 4'b0000};
+
 assign rx_ready = !rx_full;
 
 wire rxip_a = rx_full && (wr_a[1][4:3] != 2'b00);
 wire rxip_b = 1'b0;
 wire mie    = wr9[3];
-assign irq_a = mie && (rxip_a || txip_a);
-assign irq_b = mie && (rxip_b || txip_b);
+assign irq_a = mie && (rxip_a || txip_a || eip_a);
+assign irq_b = mie && (rxip_b || txip_b || eip_b);
 
-wire [7:0] rr3 = {2'b00, rxip_a, txip_a, 1'b0, rxip_b, txip_b, 1'b0};
+wire [7:0] rr3 = {2'b00, rxip_a, txip_a, eip_a, rxip_b, txip_b, eip_b};
 
 /* RR2 status code of the highest-priority pending interrupt
    (A Rx > A Tx > A ext > B Rx > B Tx > B ext; none = 011) */
-wire [2:0] vcode = rxip_a ? 3'b110 : txip_a ? 3'b100 :
-                   rxip_b ? 3'b010 : txip_b ? 3'b000 : 3'b011;
+wire [2:0] vcode = rxip_a ? 3'b110 : txip_a ? 3'b100 : eip_a ? 3'b101 :
+                   rxip_b ? 3'b010 : txip_b ? 3'b000 : eip_b ? 3'b001 : 3'b011;
 wire [7:0] rr2_b = wr9[4] ? {wr2[7], vcode[0], vcode[1], vcode[2], wr2[3:0]}
                           : {wr2[7:4], vcode, wr2[0]};
 
-function [7:0] rr(input [3:0] n, input a, input full, input txe,
+function [7:0] rr(input [3:0] n, input a, input full, input txe, input [7:0] es,
                   input [7:0] w12, input [7:0] w13, input [7:0] w15);
     case (n)
-        4'd0, 4'd4:   rr = {5'b01000, txe, 1'b0, full};
+        4'd0, 4'd4:   rr = {es[7:3], txe, 1'b0, full};
         4'd1, 4'd5:   rr = 8'h07;
         4'd2, 4'd6:   rr = a ? wr2 : rr2_b;
         4'd3, 4'd7:   rr = a ? rr3 : 8'h00;
@@ -158,6 +191,9 @@ task ch_reset_a;
         wr_a[5]  <= wr_a[5] & 8'h61;
         wr_a[15] <= 8'hF8;
         txip_a   <= 1'b0;
+        eip_a    <= 1'b0;
+        eom_a    <= 1'b1;
+        txc_a    <= 13'd0;
     end
 endtask
 task ch_reset_b;
@@ -168,6 +204,9 @@ task ch_reset_b;
         wr_b[5]  <= wr_b[5] & 8'h61;
         wr_b[15] <= 8'hF8;
         txip_b   <= 1'b0;
+        eip_b    <= 1'b0;
+        eom_b    <= 1'b1;
+        txc_b    <= 13'd0;
     end
 endtask
 
@@ -180,8 +219,11 @@ task send(input a, input [7:0] b);
                 tx_valid <= 1'b1;
             end
             if (wr_a[1][1]) txip_a <= 1'b1;
-        end else if (wr_b[1][1])
-            txip_b <= 1'b1;
+            txc_a <= CHAR_CLKS;
+        end else begin
+            if (wr_b[1][1]) txip_b <= 1'b1;
+            txc_b <= CHAR_CLKS;
+        end
     end
 endtask
 
@@ -208,6 +250,12 @@ always @(posedge clk or negedge rst_n) begin
         rx_full   <= 1'b0;
         txip_a    <= 1'b0;
         txip_b    <= 1'b0;
+        abort_a   <= 1'b0; abort_b   <= 1'b0;
+        eom_a     <= 1'b1; eom_b     <= 1'b1;
+        eip_a     <= 1'b0; eip_b     <= 1'b0;
+        abt_cnt_a <= ABORT_CLKS; abt_cnt_b <= ABORT_CLKS;
+        txc_a     <= 13'd0; txc_b     <= 13'd0;
+        snap_a    <= 8'h40; snap_b    <= 8'h40;   /* = es at reset (async, EOM 1) */
         for (i = 0; i < 16; i = i + 1) begin wr_a[i] <= 8'h0; wr_b[i] <= 8'h0; end
         wr_a[4]  <= 8'h04; wr_b[4]  <= 8'h04;
         wr_a[11] <= 8'h08; wr_b[11] <= 8'h08;
@@ -216,6 +264,21 @@ always @(posedge clk or negedge rst_n) begin
     end else begin
         ack      <= 1'b0;
         tx_valid <= 1'b0;
+
+        /* external/status: Break/Abort timing, Tx underrun/EOM, IP on change */
+        if (!sdlc_rx_a) begin abort_a <= 1'b0; abt_cnt_a <= ABORT_CLKS; end
+        else if (abt_cnt_a != 13'd0) abt_cnt_a <= abt_cnt_a - 13'd1;
+        else abort_a <= 1'b1;
+        if (!sdlc_rx_b) begin abort_b <= 1'b0; abt_cnt_b <= ABORT_CLKS; end
+        else if (abt_cnt_b != 13'd0) abt_cnt_b <= abt_cnt_b - 13'd1;
+        else abort_b <= 1'b1;
+        if (txc_a != 13'd0) begin txc_a <= txc_a - 13'd1; if (txc_a == 13'd1) eom_a <= 1'b1; end
+        if (txc_b != 13'd0) begin txc_b <= txc_b - 13'd1; if (txc_b == 13'd1) eom_b <= 1'b1; end
+        snap_a <= es_a;
+        snap_b <= es_b;
+        /* (EOM interrupts only when the latch sets, not when software resets it) */
+        if (((es_a ^ snap_a) & ~(8'h40 & ~es_a) & wr_a[15] & 8'hFA) != 8'h00 && wr_a[1][0]) eip_a <= 1'b1;
+        if (((es_b ^ snap_b) & ~(8'h40 & ~es_b) & wr_b[15] & 8'hFA) != 8'h00 && wr_b[1][0]) eip_b <= 1'b1;
 
         if (rx_valid && !rx_full) begin
             rx_buf  <= rx_char;
@@ -241,14 +304,20 @@ always @(posedge clk or negedge rst_n) begin
                             rx_full <= 1'b0;
                         end
                     end else
-                        rdata <= {24'h0, chn_a ? rr(rd_ptr, 1'b1, rx_full, tx_ready, wr_a[12], wr_a[13], wr_a[15])
-                                               : rr(rd_ptr, 1'b0, 1'b0,    1'b1,     wr_b[12], wr_b[13], wr_b[15])};
+                        rdata <= {24'h0, chn_a ? rr(rd_ptr, 1'b1, rx_full, tx_ready, es_a, wr_a[12], wr_a[13], wr_a[15])
+                                               : rr(rd_ptr, 1'b0, 1'b0,    1'b1,     es_b, wr_b[12], wr_b[13], wr_b[15])};
                     ptr <= 4'h0;
                 end else if (ptr == 4'h0) begin
                     /* WR0 */
                     ptr <= {wb[5:3] == 3'b001, wb[2:0]};
                     if (wb[5:3] == 3'b101) begin
                         if (chn_a) txip_a <= 1'b0; else txip_b <= 1'b0;
+                    end
+                    if (wb[5:3] == 3'b010) begin           /* reset ext/status interrupts */
+                        if (chn_a) eip_a <= 1'b0; else eip_b <= 1'b0;
+                    end
+                    if (wb[7:6] == 2'b11) begin            /* reset Tx underrun/EOM latch */
+                        if (chn_a) eom_a <= 1'b0; else eom_b <= 1'b0;
                     end
                 end else begin
                     ptr <= 4'h0;
