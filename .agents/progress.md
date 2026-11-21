@@ -533,3 +533,7 @@ test_bcl, J1-U 249/249, 147 JIT warnings; board diff set 48/48; old binaries fai
 "Protecting the nanokernel: 001a4000 001e8000", no blue-task termination, 9092 block requests (was ~3000), screen
 shows the "did not shut down properly / Disk First Aid" alert with Done (stripe artefacts, no menu bar yet).
 Next: click Done via MACG3_SIM_ADB; re-test 8.6's stale-pointer stop with this fix.
+2026-11-21 9.2.2 Done click: live ADB (MACG3_SIM_ADB=- from a FIFO), tap 0x24 after disk idle at 9092 requests.
+Alert closes, clean "Mac OS 9.2 Starting Up" splash, boot reads on to 10059 requests + 18 writes in 17 min, NK log
+clean, no restart. Run was killed externally (session teardown) before it finished; Finder not yet seen. Rerun
+needed with a longer window.

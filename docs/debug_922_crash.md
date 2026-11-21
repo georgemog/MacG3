@@ -310,3 +310,10 @@ dialog is drawn with vertical stripe artefacts and no menu bar is visible yet: a
 Rage Pro model (`docs/phase5a.md`), not a CPU one. Next: click Done (ADB script, `MACG3_SIM_ADB`) and see whether
 the Finder comes up; re-check Mac OS 8.6's stale-pointer NK debugger stop (§9 of `docs/phase2.md`) with this fix,
 since a stale LR after a not-taken `bcl` is a plausible source of a stale native routine pointer.
+
+**Dismissing the alert (2026-11-21):** live ADB from a FIFO (`MACG3_SIM_ADB=-`); once the disk had been idle
+for 2 minutes after request 9 092, `tap 0x24` (Return = the default Done button). The alert closes and the
+"Mac OS 9.2 / Starting Up…" screen is drawn cleanly (no stripes; progress bar at its start), and the boot reads
+on: 10 059 block requests (100 699 sectors) and 18 writes (55 sectors) in the next 17 minutes, still one NK log
+(no restart), no blue-task termination. That run was then stopped from outside (SIGTERM when the driving session
+ended), not by the guest, so whether the boot reaches the Finder is still open.
