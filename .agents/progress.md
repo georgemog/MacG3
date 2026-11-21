@@ -695,3 +695,9 @@ wrap, linear source, packed/byte-aligned mono host, mono 8x8 + colour 8x1/4x2 pa
 plus aperture byte swap. ENGINE2 bit layout inferred from the RRG field order/widths and checked against the
 driver's values. Not modelled: DP_SET_GUI_ENGINE (field positions unreadable in the PDF), lines, tiles side
 effects, colour compare.
+2026-11-21 ragepro-pattern-fill: 64-bit MMIO (stfd) lost its second dword in sim_top_read/write (only the low
+word went out): desktop tile source and HOST_DATA blits half empty. Now two dword cycles (mister backend already
+split). Result: 9.2.2 Finder in the sim with menu bar + Mac OS 9 desktop pattern, correct colours
+(docs/phase5a/finder-922.png). RTL fit 4,228 ALMs (was 3,544), 66.67 MHz met (setup +4.339, hold +0.054 ns).
+RTL+model lock-step boot: identical frames/VRAM, only transient GUI_STAT busy; stopped later on a guest divw by
+zero (PearPC ppc_alu.cc:312 enters its debugger) - CPU follow-up. All sim runs stopped.

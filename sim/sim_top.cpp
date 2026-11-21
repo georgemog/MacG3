@@ -821,6 +821,17 @@ static int size_enc(int size)
 int sim_top_read(uint32_t pa, uint64_t *data, int size)
 {
     if (!top) return BUS_FATAL;
+    if (size == 8) {
+        /* 64-bit access (lfd/stfd to MMIO, e.g. the ATI driver's
+         * HOST_DATA and off-screen stores): two dword cycles, the word at
+         * pa first and most significant, as the 60x bus beats */
+        uint64_t hi, lo;
+        int r = sim_top_read(pa, &hi, 4);
+        if (r != BUS_OK) return r;
+        r = sim_top_read(pa + 4, &lo, 4);
+        *data = (hi & 0xFFFFFFFFu) << 32 | (lo & 0xFFFFFFFFu);
+        return r;
+    }
 
     top->cpu_addr = pa;
     top->cpu_wdata= 0;
@@ -853,6 +864,10 @@ int sim_top_read(uint32_t pa, uint64_t *data, int size)
 int sim_top_write(uint32_t pa, uint64_t data, int size)
 {
     if (!top) return BUS_FATAL;
+    if (size == 8) {                    /* two dword cycles, see sim_top_read */
+        int r = sim_top_write(pa, data >> 32, 4);
+        return r != BUS_OK ? r : sim_top_write(pa + 4, data & 0xFFFFFFFFu, 4);
+    }
 
     top->cpu_addr = pa;
     top->cpu_wdata= (uint32_t)(data & 0xFFFFFFFF);

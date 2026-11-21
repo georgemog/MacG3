@@ -10,7 +10,7 @@ C++ model (`sim/ragepro/`, the golden reference) in Verilator. Scope 5a: registe
 |---|---|
 | `rtl/ragepro.v` | Card top: PCI target on the `macg3_top` `pci_*` protocol, config space, decode of BAR0 (LE/BE apertures, register blocks 0/1), BAR1 I/O, BAR2; 512-dword register file in RAM + shadows; write FIFO + consumer (PLL, DAC, 2D triggers, host data); `FIFO_STAT`/`GUI_STAT`; `CRTC_INT_CNTL` VBLANK/VLINE interrupt; VRAM arbiter |
 | `rtl/ragepro_crtc.v` | CRTC timing, scanout (frame parameters latched at VBLANK, burst fetcher, FIFO, byte unpacker for 8/15/16/24/32 bpp), palette/DAC (6/8-bit), hardware cursor, pixel stream |
-| `rtl/ragepro_2d.v` | 2D engine: fill (+ write mask), blit (4 directions), host mono/colour expand, 16 mixes, scissors; write-back dst word cache + src read cache |
+| `rtl/ragepro_2d.v` | 2D engine: mach64 pixel data path (mono source 1 / 8x8 pattern / host; colour sources bkgd / frgd / host / blit / colour pattern), 16 mixes, write mask, scissors, start-corner directions, source pattern wrap and linear source; write-back dst word cache + src read cache (see § 2D engine for 9.2.2) |
 | `rtl/ragepro_ram.v` | RAM with byte enables, FWFT FIFO |
 | `rtl/fit/` | Standalone Quartus project (estimate only, registered ports on virtual pins) |
 | `sim/ragepro/ragepro_rtl.{h,cc}` | `RageProRTL`: Verilated card + VRAM memory model (configurable ack latency) + frame capture |
@@ -111,7 +111,12 @@ Correct but slow: one pixel through a sequential FSM (full-screen 8 bpp fill ≈
 
 ## Fit (standalone, Quartus 17.0, 5CSEBA6U23I7, 6 MB VRAM, clk 15 ns)
 
-Full compile on the build box (`rtl/fit/`, ~4 min), after the RAM fix in 72bce19:
+After the 9.2.2 2D-engine rework (below): **4,228 ALMs (10 %)**, 5,388 registers, 16 M10K, 4 DSP; 15 ns met,
+worst setup +4.339 ns (slow −40 °C), worst hold +0.054 ns (fast −40 °C), recovery/removal/pulse width met
+(build box `~/Development/MacG3-ragepro-pat/rtl/fit`, ~4 min). +684 ALMs over the first version:
+the C_UP unpack sequencer, the pattern and source-trajectory registers, the wider pixel mux.
+
+First version, full compile on the build box (`rtl/fit/`, ~4 min), after the RAM fix in 72bce19:
 
 | | |
 |---|---|
@@ -126,6 +131,62 @@ wrote one wide array through a byte-enable loop, which Quartus 17 does not infer
 The PLL table (64×8, asynchronous read for `CLOCK_CNTL`) stays in flops on purpose (~250 ALMs).
 Estimate for the merged core: 16,115 + 3,544 ≈ 19.7k ALMs (47 %), plus an SDRAM controller for the VRAM port
 (not written; typically < 1k ALMs) — inside the PLAN §6 budget of 7–10k for the card.
+
+## 2D engine for the Mac OS 9.2.2 ATI driver (2026-11-21)
+
+9.2.2 boots to the Finder in the sim, but the desktop was striped and the menu bar missing. Every Rage Pro
+register write of a full boot was logged (`MACG3_RAGEPRO_LOG=<file>`, model). The driver **never** writes
+`PAT_REG0/1`, `PAT_CNTL` or `DP_SET_GUI_ENGINE` and never uses mono host data, so pattern fills were not the
+gap. Against the 3D RAGE LT PRO Register Reference (RRG-G03300, ch. 5) the model was wrong in its basics:
+
+- composite registers were stored but not unpacked (`DST_Y_X` Y low / X high, `SRC_Y_X`, `SRC_HEIGHT1_WIDTH1`,
+  `SRC_Y_X_START`, `SRC_HEIGHT2_WIDTH2`, `SC_LEFT_RIGHT`, `SC_TOP_BOTTOM`, `GUI_TRAJ_CNTL`), and
+  `DST_HEIGHT_WIDTH` is **height low, width high** (the model had it swapped; same for `DST_X_WIDTH`,
+  `DST_WIDTH_HEIGHT`);
+- `DP_SET_GUI_ENGINE2` (3,621 writes) sets up mix, sources, directions, pixel width, pitch and SRC = DST
+  offset/pitch in one write — the model drew a rectangle on it; `DST_WIDTH` is a trigger (bit 31 = no draw);
+- `DP_PIX_WIDTH` was ignored: the Finder runs at thousands of colours (`CRTC_GEN_CNTL` 0x03000300);
+- the desktop is a **128×128 source-pattern tile blit** (`SRC_PATT_EN` + `SRC_PATT_ROT_EN`, spans
+  `SRC_WIDTH1/HEIGHT1` then `SRC_WIDTH2/HEIGHT2` from `SRC_X/Y_START`) from off-screen VRAM;
+- the menu bar is a 15 bpp **colour host blit** (648×20) with `HOST_BIG_ENDIAN_EN`;
+- at the 15 bpp switch the driver writes `MEM_CNTL` = 0x04651a73: `UPPER_APER_ENDIAN` [27:26] = 1, 16 bpp
+  byte swapping in the BE aperture (QuickDraw draws there). Neither side swapped.
+
+`DP_SET_GUI_ENGINE2` layout (RRG field order and widths; checked against the driver's values, e.g. a5430877 =
+copy, foreground colour, 8 bpp, pitch 640, src = dst): [3:0] bkgd mix, [7:4] frgd mix, [10:8] bkgd source,
+[13:11] frgd source, [15:14] mono source, 16/17 DST_X/Y_DIR, 18 PAT_MONO_EN, 19 SRC_PATT_EN+ROT_EN,
+22 write mask := ~0, [25:23] dst pixel width, 26 src width = dst, [30:27] pitch code (RRG table), 31 SRC_OFF_PITCH
+:= DST_OFF_PITCH. Side effects (RRG table 5-13): DST_X/Y/WIDTH/HEIGHT, SRC_X/Y, CLR_CMP_CNTL := 0.
+`DP_SET_GUI_ENGINE` (0xBF) is stored only: its field positions are not readable from the PDF and the driver
+does not use it.
+
+The engine (model `ragepro_2d.cc` documents it; RTL pixel for pixel) is now the mach64 pixel data path: mono
+bit from 1 / 8×8 pattern (screen aligned, MSB first unless `DP_BYTE_PIX_ORDER`) / host bit stream (packed, or
+byte-aligned rows with `HOST_BYTE_ALIGN`); colour from bkgd / frgd / host pixel / blit source / colour pattern
+(8×1, 4×2); mix by the mono bit; write mask on every op; DST_X/Y = first pixel, `DST_CNTL` directions; source
+unbounded, pattern-wrapped or linear. Pixel size from `DP_DST_PIX_WIDTH` (else the display's). The RTL writes
+composite components into the register file one per clock (`C_UP`), so reads match. Not modelled: lines,
+trapezoids, polygons, `DST_X/Y_TILE` side effects, colour compare, mono blit source, 4 bpp/mono
+destinations; a negative source coordinate is unspecified (model and RTL differ).
+
+Also found: `sim_top_read/write` passed only the low word of 64-bit MMIO accesses (`stfd`, which the driver
+uses for `HOST_DATA` and off-screen stores): half of every host blit and every other dword of the desktop tile
+were lost, and the RTL then sat in host-data wait (`GUI_STAT` busy) so the driver polled forever. Now two dword
+cycles (the mister backend already split them).
+
+**Result:** 9.2.2 in the sim (C++ model, SCSI, `bye`, Return on the Disk First Aid alert) reaches the Finder with
+the menu bar (Apple, File, Edit, View, Window, Special, Help, clock, application menu) and the Mac OS 9 desktop
+pattern, correct colours, icons and Control Strip: `docs/phase5a/finder-922.png` (frame at +10 min, 16,971 block
+requests). With `MACG3_RAGEPRO_IMPL=both` (RTL + model in lock step) the same boot drew the desktop with identical
+frames and VRAM; the only read differences were `GUI_STAT` busy while the RTL was still drawing (the model is
+instant). That run then stopped on a guest `divw` by zero — PearPC's generic core enters its single-step debugger
+there (`ppc_alu.cc:312`) where a 750 just leaves the result undefined; a CPU-side follow-up, timing-dependent
+(not hit in the model run).
+
+Checks: model unit test 70/70; `tb_ragepro` both seeds 0 mismatches with new vectors (pattern fills, tiles,
+ENGINE2 set-ups like the driver's, `DST_WIDTH` triggers, composites, packed/aligned/BE host data, random
+aperture swap); seeds 3–12 at 20k ops clean; mutations of the RTL (pattern bit order, tile rotation, host byte
+alignment) are caught. `tb` 287/287.
 
 ## Left / next
 
