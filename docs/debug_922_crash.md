@@ -1,13 +1,58 @@
 # Mac OS 9.2.2 "Blue task terminated" Crash — Root Cause Analysis
 
-**Date:** 2026-11-20  
-**Branch:** `claude/priceless-pasteur-90306f`  
-**Symptom:** Mac OS 9.2.2 crashes with "Blue task terminated" after extensions load  
-**Root cause:** PearPC `bcl` instruction bug → wrong NK physical base → `$FE06` selector 2 fails
+**Date:** 2026-11-20 (analysis), 2026-11-21 (review, fix, verification)
+**Branches:** `claude/priceless-pasteur-90306f` (analysis), `claude/fix-922-crash-03b82c` (fix)
+**Symptom:** Mac OS 9.2.2 crashes with "Blue task terminated" after extensions load
+**Root cause:** PearPC's `bc`/`bclr`/`bcctr` with LK=1 wrote LR only when the branch was taken
+**Fix:** `sw/g3cpu/patches/phase2/0024` (generic core), `jit/0123` (the JIT core's interpreter copies);
+regression test `sw/g3cpu/tests/gen_bcl_elf.py`
+
+---
+
+## 0. Review (2026-11-21) — what holds, what does not
+
+Sections 1–9 below are the original analysis. They were checked against the architecture, the patched PearPC
+source, a fresh reproduction and a direct trace. Summary:
+
+| Claim | Verdict |
+|---|---|
+| Architecture: `bcl`/`beql` (LK=1) sets LR = CIA+4 even when not taken | **Correct** (Book I, `bc`: "if LK then LR ← CIA + 4" is outside the branch condition; same for `bclr` — target is the *old* LR — and `bcctr`) |
+| PearPC `ppc_opc_bcx` writes LR only on a taken branch | **Correct, and incomplete**: `ppc_opc_bclrx` and `ppc_opc_bcctrx` had the same bug |
+| The JIT is fine | **No**: `cpu_jitc_armv7/ppc_alu.cc` carries its own interpreter `ppc_opc_bcx/bclrx/bcctrx` with the same bug, and jit/0108 sends every conditional branch with LK=1 to them. The native paths are right (LK=1 is native only for always-taken forms, which write LR first). Fixed in `jit/0123` |
+| Which core failed | The generic interpreter: the sim is `build_x86.sh` (`--enable-cpu=generic`; jit/0114 refuses `jitc_armv7` on non-ARM) |
+| NK entry: `rlwinm. r0,msr,0,27,27; beql …; mflr r9; addi r9,r9,-0x1c` | **Correct**. MSR bit 27 (IBM numbering) is DR (0x10): EQ ⇔ DR=0, so the second entry (MMU on) falls through. `stw r9,0x5a4(r1)` follows |
+| "LR = 0 (PearPC initial CPU state)" | **Value correct, reason not**: traced LR = 0 at the not-taken `beql` (whatever the caller left), see below |
+| Addresses (`0x195000`, KDP `0x1b9000`) | Build-dependent. With the current main (Rage Pro `phase5/0500`) the replacement NK loads at `0x1a4000`, new KDP `0x1c8000`; offsets are the same (`beql` at NK+0x18, `stw r9,0x5a4(r1)` at NK+0xa4, selector 2 at NK+0x8804) |
+| §5: `protect_page` returns -1, the error path skips `lmw r29`, r29–r31 leak into the 68k emulator | **Not supported.** Selector 2 (`0x1ac804` here) loads r31 = KDP+0x5a4, clears KDP+0x5a4, prints, and loops page by page; **both** the loop end and the lookup-failure exit (`bge cr4,0x1ac8b0`) go to `0x1ac8b0`, which reaches `lmw r29,0x74(r8)`. The log never says "error number -1"; it ends with `Blue task terminated - no exception handler registered - srr1/0 0002d072 6806d3a4 lr 6806e740` (the 68k emulator double exception of `docs/phase2.md` §9). KDP+0x7c = `ffffffe4` in the dump is just r31 saved by the `stmw` |
+| The `Protecting …: ffffffe4` line is the crash | **It is a symptom of the bug, not the proven crash site.** The NK executes not-taken `bcl`s constantly (scratch trace over NK space: `bnel` at NK+0x2cb8 61 421×, `beql` at NK+0x897c 32 606×, `bltl cr5`/`bgel cr5` inside selector 2 itself, …); every one left a stale LR. Which of them derails the blue task was not isolated — not needed: the fix removes the whole class, and the boot then gets far past the old stop |
+
+### Reproduction and trace (2026-11-21)
+
+Unfixed build (`build_x86.sh`, current tree), `MACG3_SIM_SCSI=macos922.img`, `bye`: the run stops in the NK
+debugger polling SCC A (RR0/RR1 at `f3012002`, pc `0x1ba3a0`); `sim/tools/nklog.py` ends with
+
+```
+Protecting the nanokernel: ffffffe4 00043fe4
+Blue task terminated - no exception handler registered - srr1/0 0002d072 6806d3a4 lr 6806e740
+```
+
+A scratch build with a log line in `ppc_opc_bcx` for LK=1 branches in `0x190000–0x1fffff` (not committed) shows
+the entry directly:
+
+```
+[dbg] bcl pc=001a4018 opc=41820491 cr=40000000 lr=00000000 msr=00001072 taken=0
+```
+
+`beql` (BO=12, BI=2), CR0 = GT (EQ clear), MSR IR|DR set → not taken; LR stays 0 → r9 = `0 - 0x1c` = `ffffffe4`
+→ KDP+0x5a4. Nothing else produces the value: `old_KDP+0x5a4` is not read on this path (r9 comes from LR), and
+translation is not involved (the `stw` goes through r1 = new KDP, the value is wrong before it is stored).
 
 ---
 
 ## 1. Crash Symptom
+
+> **Review:** the reproduced log ends `Blue task terminated - no exception handler registered - srr1/0 0002d072
+> 6806d3a4 lr 6806e740`, not "error number -1" (§0).
 
 The NanoKernel log (extracted with `sim/tools/nklog.py` from a RAM dump) shows:
 
@@ -130,6 +175,9 @@ if (branch_taken) {
 
 ## 5. Failure Chain
 
+> **Review:** the first half (to `stw r9,0x5a4(r1)`) is confirmed by trace. The selector-2 half is not: both exits of
+> the protect loop reach the `lmw` restore, and no -1 appears in the log (§0).
+
 ```
 Phase 2 NK entry (MSR[27]=1):
   0x195018: beql 0x1954a8        → NOT taken
@@ -176,6 +224,8 @@ The NK correctly prints "Kernel code base at 0x00195000" using this field.
 
 ## 7. Secondary Consequence (Not the Direct Crash Path)
 
+> **Review:** not checked; moot with the fix (KDP+0x5a4 is now the real base).
+
 The `rfi` at `0x1976e4` in the phase-1 long init also uses `KDP+0x5a4`:
 ```
   001976d0  lwz  r8, 0x5a4(r1)
@@ -192,7 +242,7 @@ second crash. This has not been observed in practice because the crash at select
 
 ---
 
-## 8. Fix (Not Applied — Diagnosis Only)
+## 8. Fix (original proposal; applied, extended, see §10)
 
 Move the LR update outside the branch-taken block in `ppc_opc_bcx()`:
 
@@ -224,3 +274,39 @@ After this fix, `beql` at `0x195018` will set `LR = 0x0019501c` even when not ta
 | `sw/g3cpu/pearpc/src/cpu/ppc_concrete_sem.h` | `ConcreteSemantics::write_lr()` implementation |
 | `sim/tools/nklog.py` | Extract NK log from RAM dump |
 | `sim/tools/romdis.py` | Disassemble ROM or RAM images |
+
+---
+
+## 10. Fix and verification (2026-11-21)
+
+**Patches** (pinned submodule untouched):
+
+- `phase2/0024-MacG3-generic-bc-bclr-bcctr-set-LR-when-not-taken.patch`: in `cpu_generic/ppc_opc.cc`, `bcx`,
+  `bclrx` and `bcctrx` write LR = CIA+4 whenever LK=1; `bclrx` takes its target from the old LR first.
+- `jit/0123-MacG3-jitc_armv7-bc-bclr-bcctr-set-LR-when-not-taken.patch`: the same in the JIT core's interpreter
+  functions (`cpu_jitc_armv7/ppc_alu.cc`).
+
+**Regression test:** `sw/g3cpu/tests/gen_bcl_elf.py` makes a self-checking ELF (no PPC toolchain): 168 cases,
+`bc`/`bclr`/`bcctr` × LK 0/1 × BO forms (CR true/false/always, every CTR-decrement form for `bc`/`bclr`) × CR
+bit set/clear × CTR 1/2, each checking taken/not taken, LR and CTR against values computed from the architecture.
+Exit code = failed cases. The J1-D register diff could not catch this — `gen_jit_diff_elf.py` already emits
+random `bcl`, but both cores had the same bug. Wired in as `test_bcl` in `check_series.sh` (after the 11 ELFs,
+once phase2 is applied) and as `jd_bcl` in `mk_jit_diff_set.sh`.
+
+| Run | Result |
+|---|---|
+| `test_bcl`, native generic, unfixed (macOS host build) | exit 44 — exactly the 44 LK=1 not-taken cases |
+| `test_bcl`, native generic, with 0024 | exit 0 |
+| Box `check_series.sh … last` (whole series, phase0 → jit/0123) | 11/11 + `test_bcl` PASS, J1-U 249/249, armhf generic + `jitc_armv7` link, 147 JIT warnings (unchanged) |
+| Board J1-D set, `run_jit_diff.sh` generic / `jitc_armv7` / lock-step, built with 0024 + 0123 (`/media/fat/macg3/922/`) | **48/48** (30 `jd_<s>`, `jd_srawi/mcrxr/oe`, new `jd_bcl`, 10 `jm_`, 4 `jl_`) |
+| `jd_bcl` with the old board binaries (`ls/ppc-jitp`, `ls/ppc-gen`, pre-fix) | exit 44 each — the test catches the bug in both cores |
+| 9.2.2 boot in the sim (SCSI, `bye`) | see below |
+
+**9.2.2 boot with the fix:** the NK log now reads `Protecting the nanokernel: 001a4000 001e8000` and has no
+"Blue task terminated". The boot goes on to **9 092 block requests** (was ~3 000), then disk I/O stops and the
+screen (`MACG3_SIM_FBDUMP`, SIGUSR1) shows the Mac OS "your computer did not shut down properly … Disk First Aid"
+alert with its **Done** button, waiting for a click — the system is up to the point of user interaction. The
+dialog is drawn with vertical stripe artefacts and no menu bar is visible yet: a display-side question for the
+Rage Pro model (`docs/phase5a.md`), not a CPU one. Next: click Done (ADB script, `MACG3_SIM_ADB`) and see whether
+the Finder comes up; re-check Mac OS 8.6's stale-pointer NK debugger stop (§9 of `docs/phase2.md`) with this fix,
+since a stale LR after a not-taken `bcl` is a plausible source of a stale native routine pointer.

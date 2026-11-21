@@ -521,3 +521,15 @@ System Error 102 as on real HW; 8.6 "Welcome to Mac OS" then NanoKernel stale-po
 2), and that boot-disk d07d0e5 (3 docs commits) is still unmerged. Not pushed.
 
 2026-11-20 (922-crash debug, complete, branch claude/priceless-pasteur-90306f): Root cause of Mac OS 9.2.2 "Blue task terminated" crash fully identified. Bug: PearPC `ppc_opc_bcx()` in `sw/g3cpu/pearpc/src/cpu/cpu_generic/ppc_opc.cc` only sets `gCPU.lr = gCPU.pc + 4` inside the branch-taken block, violating PPC spec which requires `bcl` to ALWAYS set LR. The NK init at 0x195018 uses `beql` (bcl) as a PIC anchor: on phase-2 entry the branch is NOT taken, so PearPC never sets LR → LR=0 → `mflr r9; addi r9, r9, -0x1c` = 0xffffffe4 → new_KDP+0x5a4 = 0xffffffe4 instead of 0x195000. Selector 2 (ProtectNanoKernel, 0x19d804) loads KDP+0x5a4 into r31, computes nonsense page number 0xfffff, page-protect call returns -1, error path skips `lmw r29, 0x74(r8)` restore → r29/r31 leaked → 68k emulator context corrupted → crash. Full analysis in docs/debug_922_crash.md.
+2026-11-21 (fix-922-crash, branch claude/fix-922-crash-03b82c): reviewed docs/debug_922_crash.md. Root cause class
+confirmed by direct trace (scratch log: beql at NK+0x18 = 001a4018, not taken, LR=0, MSR=0x1072 -> KDP+0x5a4 =
+ffffffe4). Bug wider than the doc said: bcx, bclrx AND bcctrx in the generic core, and the same three in the JIT
+core's interpreter copies (jit/0108 sends conditional LK=1 branches there). Doc's selector-2 "-1 / lmw skipped /
+r29-r31 leak" chain is wrong (both loop exits reach lmw; log ends with the 68k double exception); NK uses
+not-taken bcl constantly, exact derailing site not isolated. Fix: phase2/0024 + jit/0123 (next free 0025 / 0124,
+HANDOFF updated). Test: sw/g3cpu/tests/gen_bcl_elf.py (168 self-checking cases; register diff could not catch a
+bug both cores share) -> test_bcl in check_series.sh, jd_bcl in mk_jit_diff_set.sh. Box check_series last 11/11 +
+test_bcl, J1-U 249/249, 147 JIT warnings; board diff set 48/48; old binaries fail jd_bcl with 44. 9.2.2 sim boot:
+"Protecting the nanokernel: 001a4000 001e8000", no blue-task termination, 9092 block requests (was ~3000), screen
+shows the "did not shut down properly / Disk First Aid" alert with Done (stripe artefacts, no menu bar yet).
+Next: click Done via MACG3_SIM_ADB; re-test 8.6's stale-pointer stop with this fix.

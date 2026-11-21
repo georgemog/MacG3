@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000123 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 21 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0123] MacG3: jitc_armv7: bc/bclr/bcctr with LK=1 set LR when
+ not taken
+
+Same bug as phase2/0024 in the JIT core's interpreter functions
+(ppc_opc_bcx, ppc_opc_bcctrx, ppc_opc_bclrx), which the translator
+calls for every conditional branch with LK=1 (jit/0108 fallback): LR
+was written only on a taken branch. The native paths were already right
+(LK=1 is native only for always-taken forms). Test: jd_bcl in the J1-D
+set (sw/g3cpu/tests/gen_bcl_elf.py, self-checking: the register diff
+alone cannot see a bug both cores share).
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 25 +++++++++++++++----------
+ 1 file changed, 15 insertions(+), 10 deletions(-)
+
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc	2026-11-21 10:23:58
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc	2026-11-21 10:23:58
+@@ -2874,12 +2874,14 @@
+     bool bo8 = (BO & 8); // branch condition true
+     bool cr = (aCPU.cr & (1 << (31 - BI)));
+     bool taken = ((BO & 4) || ((aCPU.ctr != 0) ^ bo2)) && ((BO & 16) || (!(cr ^ bo8)));
++    // MacG3: LK=1 sets LR = CIA + 4 whether or not the branch is taken
++    // (PowerPC Book I, bc; phase2/0024 in the generic core)
++    if (aCPU.current_opc & PPC_OPC_LK) {
++        aCPU.lr = aCPU.pc + 4;
++    }
+     if (taken) {
+         if (!(aCPU.current_opc & PPC_OPC_AA)) {
+             BD += aCPU.pc;
+-        }
+-        if (aCPU.current_opc & PPC_OPC_LK) {
+-            aCPU.lr = aCPU.pc + 4;
+         }
+         aCPU.npc = BD;
+     }
+@@ -2898,10 +2900,11 @@
+     PPC_OPC_ASSERT(!(BO & 2));
+     bool bo8 = (BO & 8);
+     bool cr = (aCPU.cr & (1 << (31 - BI)));
++    // MacG3: LR is written whenever LK=1, taken or not
++    if (aCPU.current_opc & PPC_OPC_LK) {
++        aCPU.lr = aCPU.pc + 4;
++    }
+     if ((BO & 16) || (!(cr ^ bo8))) {
+-        if (aCPU.current_opc & PPC_OPC_LK) {
+-            aCPU.lr = aCPU.pc + 4;
+-        }
+         aCPU.npc = aCPU.ctr & 0xfffffffc;
+     }
+     return 0;
+@@ -2922,11 +2925,13 @@
+     bool bo2 = (BO & 2);
+     bool bo8 = (BO & 8);
+     bool cr = (aCPU.cr & (1 << (31 - BI)));
++    // MacG3: the target is the old LR; LK=1 then sets LR even when the
++    // branch is not taken
++    BD = aCPU.lr & 0xfffffffc;
++    if (aCPU.current_opc & PPC_OPC_LK) {
++        aCPU.lr = aCPU.pc + 4;
++    }
+     if (((BO & 4) || ((aCPU.ctr != 0) ^ bo2)) && ((BO & 16) || (!(cr ^ bo8)))) {
+-        BD = aCPU.lr & 0xfffffffc;
+-        if (aCPU.current_opc & PPC_OPC_LK) {
+-            aCPU.lr = aCPU.pc + 4;
+-        }
+         aCPU.npc = BD;
+         if (aCPU.lr & 3) {
+             cpu_log(CPU_LOG_WARN, "[BCLRX-ALIGN] LR=%08x not aligned! pc=%08x npc=%08x\n", aCPU.lr, aCPU.pc, BD);

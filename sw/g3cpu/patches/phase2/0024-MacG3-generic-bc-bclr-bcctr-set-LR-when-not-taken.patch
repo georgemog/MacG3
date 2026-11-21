@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000024 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 21 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0024] MacG3: generic: bc/bclr/bcctr with LK=1 set LR when
+ not taken
+
+The architecture sets LR = CIA + 4 for every branch with LK=1, whether
+or not the branch is taken (for bclrl the target is the LR value from
+before the instruction). PearPC's bcx, bclrx and bcctrx only wrote LR on
+a taken branch. Mac OS 9.2.2's replacement NanoKernel (v0227) computes
+its own physical base with "beql 0x1954a8; mflr r9; addi r9,r9,-0x1c" at
+0x195018, where the beql is not taken on its second entry: LR kept its
+old value, KDP+0x5a4 became 0xffffffe4, "Protecting the nanokernel:
+ffffffe4 00043fe4", $FE06 selector 2 returned -1 and the blue task was
+terminated. Regression test: sw/g3cpu/tests/gen_bcl_elf.py (test_bcl in
+check_series.sh, jd_bcl in the J1-D set). The JIT core's interpreter
+copies get the same fix in jit/0123.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_generic/ppc_opc.cc | 26 ++++++++++++++++----------
+ 1 file changed, 16 insertions(+), 10 deletions(-)
+
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -88,13 +88,16 @@
+     bool bo2 = (BO & 2);
+     bool bo8 = (BO & 8); // branch condition true
+     bool cr = (gCPU.cr & (1 << (31 - BI)));
++    // MacG3: LK=1 sets LR = CIA + 4 whether or not the branch is taken
++    // (PowerPC Book I, bc). Mac OS 9's NanoKernel finds its own address
++    // with a not-taken "beql" followed by "mflr".
++    if (gCPU.current_opc & PPC_OPC_LK) {
++        gCPU.lr = gCPU.pc + 4;
++    }
+     if (((BO & 4) || ((gCPU.ctr != 0) ^ bo2)) && ((BO & 16) || (!(cr ^ bo8)))) {
+         if (!(gCPU.current_opc & PPC_OPC_AA)) {
+             BD += gCPU.pc;
+         }
+-        if (gCPU.current_opc & PPC_OPC_LK) {
+-            gCPU.lr = gCPU.pc + 4;
+-        }
+         gCPU.npc = BD;
+     }
+ }
+@@ -111,10 +114,11 @@
+     PPC_OPC_ASSERT(!(BO & 2));
+     bool bo8 = (BO & 8);
+     bool cr = (gCPU.cr & (1 << (31 - BI)));
++    // MacG3: LR is written whenever LK=1, taken or not
++    if (gCPU.current_opc & PPC_OPC_LK) {
++        gCPU.lr = gCPU.pc + 4;
++    }
+     if ((BO & 16) || (!(cr ^ bo8))) {
+-        if (gCPU.current_opc & PPC_OPC_LK) {
+-            gCPU.lr = gCPU.pc + 4;
+-        }
+         gCPU.npc = gCPU.ctr & 0xfffffffc;
+     }
+ }
+@@ -133,11 +137,13 @@
+     bool bo2 = (BO & 2);
+     bool bo8 = (BO & 8);
+     bool cr = (gCPU.cr & (1 << (31 - BI)));
++    // MacG3: the target is the old LR; LK=1 then sets LR even when the
++    // branch is not taken
++    BD = gCPU.lr & 0xfffffffc;
++    if (gCPU.current_opc & PPC_OPC_LK) {
++        gCPU.lr = gCPU.pc + 4;
++    }
+     if (((BO & 4) || ((gCPU.ctr != 0) ^ bo2)) && ((BO & 16) || (!(cr ^ bo8)))) {
+-        BD = gCPU.lr & 0xfffffffc;
+-        if (gCPU.current_opc & PPC_OPC_LK) {
+-            gCPU.lr = gCPU.pc + 4;
+-        }
+         gCPU.npc = BD;
+     }
+ }

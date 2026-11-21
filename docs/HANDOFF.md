@@ -42,7 +42,7 @@ this page); tests and pass criteria for every open step are in [`docs/TEST_PLAN.
 | Phase 1b task plan (mechanism, carve-out map, mailbox protocol; plan deltas folded in) | [`docs/phase1b_plan.md`](phase1b_plan.md) |
 | Phase 1b results, board facts, decisions 4/5, reproduce steps | [`docs/phase1b.md`](phase1b.md) |
 | PearPC fork (pinned upstream submodule `2e27a1f`, never modified) | `sw/g3cpu/pearpc` |
-| MacG3 changes to PearPC, as a patch series | `sw/g3cpu/patches/phase0/0001–0004`, `phase1/0005–0011`, `phase1b/0012–0017`, `phase2/0018–0020`, `jit/0100–0117` (apply in that order) |
+| MacG3 changes to PearPC, as a patch series | `sw/g3cpu/patches/phase0/0001–0004`, `phase1/0005–0011`, `phase1b/0012–0017`, `phase2/0018–0024`, `phase5/0500`, `jit/0100–0123` (apply in that order) |
 | Test plan for all open steps (gates, where each test runs, tests still to build) | [`docs/TEST_PLAN.md`](TEST_PLAN.md) |
 | How the patch series works, build | [`sw/g3cpu/README.md`](../sw/g3cpu/README.md), `sw/g3cpu/build_armhf.sh` (phase0/1/1b only, `--enable-cpu=generic`) |
 | CPU-core platform hooks (logging, lock, config, exit, console, poll) | `src/cpu/cpu_platform.h` in the patched tree; Linux: `cpu_generic/cpu_platform_linux.cc` |
@@ -54,7 +54,7 @@ this page); tests and pass criteria for every open step are in [`docs/TEST_PLAN.
 | Benchmarks, ROM generators | `sw/g3cpu/bench`, `sw/g3cpu/tools` |
 | Persistent requirements memory | `~/.claude/projects/-Volumes-Home-nigelshearman-Development-MacG3/memory/` |
 
-Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0020` (verilator backend, generic `mcrxr`, SPR 959). **Next free: 0021.** The JIT series is `jit/0100–0117`; it continues at 0118.
+Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0024` (verilator backend, generic `mcrxr`, SPR 959, OE=1, SPR 944–951, FP record forms, `bc`/`bclr`/`bcctr` LR when not taken). **Next free: 0025.** The JIT series is `jit/0100–0123`; it continues at 0124.
 
 ## 3. Status
 
