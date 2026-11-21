@@ -24,25 +24,28 @@ module ragepro_ram_be #(
     input  wire [NB-1:0]     wbe,
     input  wire              re,
     input  wire [AW-1:0]     raddr,
-    output reg  [NB*8-1:0]   rdata
+    output wire [NB*8-1:0]   rdata
 );
 
-reg [NB*8-1:0] mem [0:(1<<AW)-1];
-
-integer i;
-initial begin
-    for (i = 0; i < (1 << AW); i = i + 1) mem[i] = {NB*8{1'b0}};
-    rdata = {NB*8{1'b0}};
-end
-
-integer k;
-always @(posedge clk) begin
-    if (we)
-        for (k = 0; k < NB; k = k + 1)
-            if (wbe[k]) mem[waddr][k*8 +: 8] <= wdata[k*8 +: 8];
-    if (re)
-        rdata <= mem[raddr];
-end
+/* one plain 8-bit simple dual-port RAM per byte lane (the template Quartus
+   infers as M10K; a byte-enable loop over one wide array is not inferred) */
+genvar g;
+generate
+    for (g = 0; g < NB; g = g + 1) begin : lane
+        reg [7:0] mem [0:(1<<AW)-1];
+        reg [7:0] q;
+        integer i;
+        initial begin
+            for (i = 0; i < (1 << AW); i = i + 1) mem[i] = 8'd0;
+            q = 8'd0;
+        end
+        always @(posedge clk) begin
+            if (we && wbe[g]) mem[waddr] <= wdata[g*8 +: 8];
+            if (re) q <= mem[raddr];
+        end
+        assign rdata[g*8 +: 8] = q;
+    end
+endgenerate
 
 endmodule
 

@@ -202,14 +202,15 @@ static bool read_ppm(const char *path, uint32_t &w, uint32_t &h, std::vector<uin
 static void frame_compare(const char *why)
 {
     run_until_quiet(false);
-    /* two full frames after the last change */
     uint64_t f0 = R->frames();
-    for (long n = 0; R->frames() < f0 + 1; ++n) {
+    /* the scanout prefetches during the vertical blank before a frame: the
+       frame after next is the first one fetched entirely after the change */
+    for (long n = 0; R->frames() < f0 + 2; ++n) {
         R->clock();
         if (n > 400000000L) { fprintf(stderr, "tb: no frames\n"); exit(2); }
     }
     uint64_t u0 = R->underflows();
-    while (R->frames() < f0 + 2) R->clock();
+    while (R->frames() < f0 + 3) R->clock();
     if (R->underflows() != u0) {
         ++n_fbad;
         fprintf(stderr, "UNDERFLOW %s: %llu pixels in a steady frame\n", why, (unsigned long long)(R->underflows() - u0));
@@ -229,12 +230,25 @@ static void frame_compare(const char *why)
     long nd = 0, first = -1;
     for (size_t i = 0; i < px.size(); ++i)
         if (px[i] != rf[i]) { if (first < 0) first = (long)i; ++nd; }
+    if (nd && getenv("TB_RETRY")) {
+        uint64_t f1 = R->frames();
+        while (R->frames() < f1 + 3) R->clock();
+        const std::vector<uint8_t> &r2 = R->frame();
+        long n2 = 0;
+        for (size_t i = 0; i < px.size(); ++i) n2 += px[i] != r2[i];
+        fprintf(stderr, "  retry after 3 frames: %ld bytes differ\n", n2);
+    }
     if (nd) {
         ++n_fbad;
         long p = first / 3;
         fprintf(stderr, "FRAME DIFF %s: %ld bytes, first at x=%ld y=%ld model %02x%02x%02x rtl %02x%02x%02x\n",
                 why, nd, p % w, p / w, px[p * 3], px[p * 3 + 1], px[p * 3 + 2], rf[p * 3], rf[p * 3 + 1], rf[p * 3 + 2]);
         R->dump_ppm("tb_ragepro_rtl_diff.ppm");
+        { FILE *f = fopen("tb_vram_model.bin", "wb"); fwrite(M->vram(), 1, M->vram_size(), f); fclose(f);
+          f = fopen("tb_vram_rtl.bin", "wb"); fwrite(R->vram(), 1, R->vram_size(), f); fclose(f);
+          fprintf(stderr, "  CRTC_OFF_PITCH %08x GEN_CNTL %08x GEN_TEST %08x CUR %08x %08x %08x\n",
+                  M->reg_read(R_CRTC_OFF_PITCH), M->reg_read(R_CRTC_GEN_CNTL), M->reg_read(R_GEN_TEST_CNTL),
+                  M->reg_read(R_CUR_OFFSET), M->reg_read(R_CUR_HORZ_VERT_POSN), M->reg_read(R_CUR_HORZ_VERT_OFF)); }
         rename(tmp, "tb_ragepro_model_diff.ppm");
     } else if (!quiet_mode)
         printf("  frame %s: %ux%u identical\n", why, w, h);
