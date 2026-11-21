@@ -298,8 +298,9 @@ chime check by ear. **Result 2026-11-21: the user heard the startup chime** (run
 - ACP / F2H DMA throughput (only counted so far), Device-type (posted) H2F mapping for the JIT MMIO path.
 - Pasted OF input over ttyS1 still loses characters inside OF (the hardware path delivers every byte, see the fixes
   above): re-check under the JIT. `rtl/escc.v` keeps a one-byte receiver (Z85C30: 3); not the cause here.
-- Product core: `/media/fat/_Computer/MacG3.rbf` is still the pre-merge first-light core (`35636d8f…`); the merged
-  core (`/media/fat/macg3/p3b/MacG3.rbf`, `d9221a7a…`) works for both paths and can replace it (user's call).
+- ~~Product core~~: 2026-11-21 (user asked) MiSTer1 `/media/fat/_Computer/MacG3.rbf` = the v3.2 core `eba3c566…`
+  (same file as `macg3/p3b/MacG3_v32b.rbf`); the pre-merge core is kept as
+  `macg3/p3/MacG3_product_premerge_35636d8f.rbf`. `MacG3.txt` unchanged. MiSTer2 has the same core.
 - Main_MiSTer launcher, ADB from MiSTer input.
 - Merged to `main` 2026-11-20 with the boot-disk and Rage Pro tracks: `macg3_fpga.v` ties off the new `disk_*`/`scsi_*`/`cd_*`
   block-device ports and the `pci_*` target port (`RAGEPRO_PRESENT=0`: no Rage Pro on the board yet); `files.qip` adds
