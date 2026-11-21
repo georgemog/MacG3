@@ -124,7 +124,7 @@ firmware on core #1 (`g3core run g3cpu_fw_rom_be8.bin --flavour rom --rom beige.
 | IRQ mirror | 90 054 ACP writes (≈ 1 ms refresh + edges); interrupts reached the guest (OF runs on them) |
 | Console | `/dev/ttyS1` 115200: `Open Firmware, 2.0f1` banner, `ok`, `0 >` prompt |
 | Speed | 478 M instructions in 90 s = **5.31 MIPS** (interpreter, MMIO over H2F; 7.8 MIPS without I/O) |
-| Chime on the MiSTer audio out | frames reached `AUDIO_L/R`; not yet confirmed by ear (user) |
+| Chime on the MiSTer audio out | frames reached `AUDIO_L/R`; **heard by the user 2026-11-21** (MiSTer2, v3.2 core, `p3b_chime.sh`) |
 
 ### M3-5: `bye` on hardware (`sw/g3cpu/tests/p3_bye.sh`)
 
@@ -286,12 +286,13 @@ the module was not built for (MiSTer2 runs 6.18.38, `g3mem.ko` is built for 5.15
 (ACP writes can sit in the L2, where uncached loads do not look). Checked on MiSTer1: OF `ok`, 51 928 chime frames,
 0 DMA errors, 0 timeouts. `sw/g3cpu/tests/p3b_chime.sh` loads `_Computer/MacG3.rbf` and runs the ROM this way;
 installed on MiSTer2 (`/media/fat/_Computer/MacG3.rbf` = `eba3c566…`, files in `/media/fat/macg3/p3b/`) for the
-chime check by ear.
+chime check by ear. **Result 2026-11-21: the user heard the startup chime** (run: 51 928 frames, OF `ok` on ttyS1,
+0 DMA errors, 0 timeouts).
 
 ## 5. Open items
 
 - ~~7 DBDMA accesses outside guest RAM/ROM~~: chime descriptor status write-backs into ROM (2026-11-21, above).
-- Chime by ear on the MiSTer audio out (user).
+- ~~Chime by ear~~: heard by the user on MiSTer2, 2026-11-21 (51 928 frames, OF `ok`, 0 DMA errors).
 - Log ring overrun at start with `--bus-trace` (first 6 accesses lost): drain faster or trace into a RAM buffer.
 - ~~Firmware IRQ fallback mode broken~~: fixed with the seam IRQ register (2026-11-21, above).
 - ACP / F2H DMA throughput (only counted so far), Device-type (posted) H2F mapping for the JIT MMIO path.
