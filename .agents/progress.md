@@ -532,3 +532,10 @@ a 128 MB machine; failure path leaks kernel r29/r31 to the emulator. Testing a b
 2026-11-20 end of session: VM-off boot (Command via MACG3_SIM_ADB, KeyMap $178=00008000) skips VMInit but still
 fails in the "Protecting the nanokernel" call -> VM is not the cause. Handover written: docs/handover_boot_disk.md
 (state, images, repro, open problem with next step, follow-ups, housekeeping). All my sim runs stopped.
+2026-11-21 Phase 5a RTL (branch claude/ragepro-rtl-cdd585): rtl/ragepro.v + _crtc.v + _2d.v + _ram.v (regs/PCI,
+write FIFO ordering, display/cursor/DAC, VBLANK IRQ -> Heathrow src 22, 2D fill/blit/host expand/clip), lock-step
+bench sim/tb/tb_ragepro.cpp, MACG3_RAGEPRO_IMPL=model|rtl|both. Model bugs fixed (dst reads with src pitch,
+host-data word counts, 32bpp mask, H_DISP mask). Clean: 24 synth seeds, OF + 8.6 traces, whole runs in "both"
+to OF and to "Welcome to Mac OS" (0 mismatches, frames identical), make tb 263/263, unit 30/30. No 2D ops are
+issued by the ROM/OS before 8.6's stop, so OS 2D paths are untraced. Fit standalone: 10,956 ALMs (palette/cfg RAMs
+not inferred -> flops; fix next), timing met +4.66 ns. Engine slow (~8-25 clk/px). Details docs/phase5.md.
