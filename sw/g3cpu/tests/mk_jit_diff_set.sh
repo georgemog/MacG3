@@ -9,6 +9,10 @@
 #     cd /media/fat/macg3 && sh ls/run_jit_diff.sh <generic> <jit> <jit-lockstep> ls/diff
 #
 # Set:
+#   jd_bcl    bc/bclr/bcctr x LK 0/1, taken and not taken, self-checking
+#             (gen_bcl_elf.py, exit code = failed cases): phase2/0024 +
+#             jit/0123, LR set by a not-taken bcl (both cores had the bug,
+#             so the register diff alone could not see it)
 #   jd_srawi  srawi./cmpi/mfcr only: regression for the jit/0117 srawi. CR0
 #             bug (SH >= 9 left CR0 = GT)
 #   jd_mcrxr  mtxer/mcrxr/mfcr/mfxer with carry ops: regression for the
@@ -29,8 +33,12 @@ mkdir -p "$OUT"
 mk() {
 	local n="$1"; shift
 	python3 "$HERE/gen_jit_diff_elf.py" "$OUT/$n.elf" "$@"
+	cfg "$n" "gen_jit_diff_elf.py $*"
+}
+cfg() {
+	local n="$1"
 	cat > "$OUT/$n.cfg" <<EOF
-## MacG3 J1-D differential test $n (gen_jit_diff_elf.py $*)
+## MacG3 J1-D differential test $n ($2)
 prom_bootmethod = "force"
 prom_loadfile = "$BDIR/$n.elf"
 prom_driver_graphic = "video.x"
@@ -43,6 +51,7 @@ pci_serial_installed = 0
 nvram_file = "test/nvram_test"
 EOF
 }
+python3 "$HERE/gen_bcl_elf.py" "$OUT/jd_bcl.elf" >/dev/null; cfg jd_bcl gen_bcl_elf.py
 mk jd_srawi --seed 11 --ops 300 --iters 300 --only srawi,li32,cmpi,mfcr
 mk jd_mcrxr --seed 12 --ops 300 --iters 300 --only mcrxr,mtxer,li32,addc,srawi,mfcr,mfxer
 mk jd_oe --seed 13 --ops 400 --iters 300 --only add,addc,adde,subf,subfc,subfe,mullw,neg,addme,addze,subfme,subfze,divwo,divwuo,li32,mtxer,mfxer,mfcr,mcrxr

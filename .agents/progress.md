@@ -628,3 +628,56 @@ CPU-on-HPS against RTL" was out of date. Did the remaining items instead:
   rtl/escc.v. Its verification run (drive.sh, pid 33391) was started detached — reparented to launchd, so no session
   would be woken when it ends. Learned: sessions that nohup long runs then end their turn don't get notified.
   Added a background watch in this session to catch the exit and forward the result.
+
+2026-11-20 (922-crash debug, complete, branch claude/priceless-pasteur-90306f): Root cause of Mac OS 9.2.2 "Blue task terminated" crash fully identified. Bug: PearPC `ppc_opc_bcx()` in `sw/g3cpu/pearpc/src/cpu/cpu_generic/ppc_opc.cc` only sets `gCPU.lr = gCPU.pc + 4` inside the branch-taken block, violating PPC spec which requires `bcl` to ALWAYS set LR. The NK init at 0x195018 uses `beql` (bcl) as a PIC anchor: on phase-2 entry the branch is NOT taken, so PearPC never sets LR → LR=0 → `mflr r9; addi r9, r9, -0x1c` = 0xffffffe4 → new_KDP+0x5a4 = 0xffffffe4 instead of 0x195000. Selector 2 (ProtectNanoKernel, 0x19d804) loads KDP+0x5a4 into r31, computes nonsense page number 0xfffff, page-protect call returns -1, error path skips `lmw r29, 0x74(r8)` restore → r29/r31 leaked → 68k emulator context corrupted → crash. Full analysis in docs/debug_922_crash.md.
+2026-11-21 (fix-922-crash, branch claude/fix-922-crash-03b82c): reviewed docs/debug_922_crash.md. Root cause class
+confirmed by direct trace (scratch log: beql at NK+0x18 = 001a4018, not taken, LR=0, MSR=0x1072 -> KDP+0x5a4 =
+ffffffe4). Bug wider than the doc said: bcx, bclrx AND bcctrx in the generic core, and the same three in the JIT
+core's interpreter copies (jit/0108 sends conditional LK=1 branches there). Doc's selector-2 "-1 / lmw skipped /
+r29-r31 leak" chain is wrong (both loop exits reach lmw; log ends with the 68k double exception); NK uses
+not-taken bcl constantly, exact derailing site not isolated. Fix: phase2/0024 + jit/0123 (next free 0025 / 0124,
+HANDOFF updated). Test: sw/g3cpu/tests/gen_bcl_elf.py (168 self-checking cases; register diff could not catch a
+bug both cores share) -> test_bcl in check_series.sh, jd_bcl in mk_jit_diff_set.sh. Box check_series last 11/11 +
+test_bcl, J1-U 249/249, 147 JIT warnings; board diff set 48/48; old binaries fail jd_bcl with 44. 9.2.2 sim boot:
+"Protecting the nanokernel: 001a4000 001e8000", no blue-task termination, 9092 block requests (was ~3000), screen
+shows the "did not shut down properly / Disk First Aid" alert with Done (stripe artefacts, no menu bar yet).
+Next: click Done via MACG3_SIM_ADB; re-test 8.6's stale-pointer stop with this fix.
+2026-11-21 9.2.2 Done click: live ADB (MACG3_SIM_ADB=- from a FIFO), tap 0x24 after disk idle at 9092 requests.
+Alert closes, clean "Mac OS 9.2 Starting Up" splash, boot reads on to 10059 requests + 18 writes in 17 min, NK log
+clean, no restart. Run was killed externally (session teardown) before it finished; Finder not yet seen. Rerun
+needed with a longer window.
+2026-11-21 9.2.2 long rerun (Return on Done, screenshots every 5 min): deterministic stall, not a kill artefact.
+Disk reads stop at exactly 10059 requests (same as the earlier run) ~5 min after Done; screen frozen on "Mac OS 9.2
+Starting Up" with the progress bar barely started; CPU alive, looping 0x0048a3a8 <-> ROM 0xffe7c33c (earlier run's
+stop pc ffe7c354, same area). NK log clean. New stop, later than the bcl fix's; cause not yet investigated.
+2026-11-21 9.2.2 stall at 10059 diagnosed: sound-input driver ('ndrv') sets S0 on DBDMA ch 9 (0xf3008900, AWACS
+in) and spins on ChannelStatus ACTIVE; its INPUT_MORE never completes because heathrow_top ties dev_ready[9] to 0
+and awacs.v has no capture side, so the branch-on-S0 never runs. RTL gap, not CPU. Fix: AWACS capture path
+(silence at the sample rate) on ch 9. docs/debug_922_crash.md section 11.
+2026-11-21 AWACS capture path: awacs.v owes 4 bytes of silence per sample frame (max 8 banked) on in_ready/in_stb;
+heathrow_top wires it to DBDMA ch 9 (dev_ready[9], dev_rdata[9] = 0). Bench 263/263 unchanged (no ch 9 check
+added yet). NOT yet done: bench check for an INPUT_MORE on ch 9 completing + branch-on-S0 stop; sim rebuild and
+9.2.2 rerun past the 10059-request stall (usage limit reached).
+2026-11-21 ch 9 bench check added (8e56541): driver-style INPUT_MORE ring with branch-if-S0 -> STOP completes on
+AWACS silence and stops on S0; with dev_ready[9] tied low it fails with status 01840000 (the guest's hang). Bench
+269/269. Old "input without device stays ACTIVE" check reworded (still valid: 64 bytes = 16 frames > 500 clocks).
+Sim rebuilt (build-fix2) and 9.2.2 rerun with Return on Done in progress.
+2026-11-21 9.2.2 with bcl fix + AWACS capture: past the 10059 stall to 11221 requests + 23 writes, first extension
+icon drawn on the splash, then frozen (15 min identical screens), NK log clean. Stop: 68k emulator pc 68067f40,
+68k PC 0x787642 in RAM (an extension's 68k init, unidentified). CPU verification of section 10 unchanged (RTL-only
+change). Next: identify the extension and what it waits on.
+2026-11-21 9.2.2 stop at 11221 diagnosed: "SCC LocalTalk B v58.6.4" (AppleTalk LLAP, SCC ch B) sets SDLC mode, hunt,
+WR1 ext IE + WR15 Break/Abort IE, then waits (async op, busy flag $3a6) for the Break/Abort ext/status interrupt
+an idle line gives on real hardware; escc.v has no ext/status interrupts and RR0 fixed 0x44, so it re-inits
+forever. Evidence: m68k disasm of 0x7876xx, MMIO trace (MACG3_SIM_TRACE_DISK=11150). Fix to make: ext/status
+interrupts (Break/Abort, Tx underrun/EOM, Sync/Hunt) in escc.v + bench. docs/debug_922_crash.md section 12.
+2026-11-21 escc.v ext/status interrupts (b93d32e, bench 287/287): 9.2.2 now gets past LocalTalk and reaches the
+Finder desktop in the sim: 16975 block requests + 108 writes, desktop icons + full extension strip, then disk idle
+(idle Finder). Fixes on this branch that got it there: phase2/0024 + jit/0123 (bcl LR), AWACS capture silence on
+DBDMA ch 9, SCC ext/status interrupts. Open: garbled desktop drawing / no menu bar (Rage Pro model), Finder input
+response not yet tested.
+2026-11-21 9.2.2 Finder state analysed (run-scc files): idle, not stopped. 98% of PC samples in the NK idle task
+after the last disk read, only VIA timer/PIC traffic, CurApName "DVD AutoLauncher", MBarHeight 20, MenuList set,
+ScrnBase 0x82800700 (BE aperture). Missing menu bar / leftover extension strip = drawing that never reaches the
+frame (suspect Rage Pro 2D engine pattern fills or BE aperture; ragepro_2d.cc has no pattern sources and no
+logging). Rage Pro follow-up, not CPU/boot.

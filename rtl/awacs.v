@@ -36,6 +36,14 @@
  * endian stereo, left first; a complete frame appears on audio_l/audio_r
  * with a one-clock audio_stb. No data in time = the previous frame repeats
  * on the output (underrun), nothing is caught up.
+ *
+ * Input DMA (DBDMA channel 9): no capture source is modelled, but the codec
+ * still delivers one 4-byte frame of silence per sample period, as the real
+ * chip does with nothing plugged in. in_ready holds while frame bytes are
+ * owed (at most two frames banked); each in_stb takes in_nbytes of them.
+ * Without this an INPUT_MORE never completes, so a channel program that
+ * stops on a branch-on-S0 never stops (Mac OS 9.2.2's sound input driver
+ * spins on ACTIVE, docs/debug_922_crash.md section 11).
  */
 module awacs (
     input  wire        clk,
@@ -54,6 +62,12 @@ module awacs (
     input  wire        dma_stb,
     input  wire [31:0] dma_data,
     input  wire [2:0]  dma_nbytes,
+
+    /* input DMA (DBDMA channel 9): silence */
+    output wire        in_ready,
+    input  wire        in_stb,
+    input  wire [2:0]  in_nbytes,
+    output wire [31:0] in_data,
 
     /* audio out */
     output reg  [15:0] audio_l,
@@ -116,6 +130,22 @@ always @(posedge clk or negedge rst_n) begin
                 acc_n <= acc_tot[2:0];
             end
         end
+    end
+end
+
+/* capture side: 4 bytes of silence owed per frame, at most 8 banked */
+reg [3:0] in_owed;
+assign in_ready = (in_owed != 4'd0);
+assign in_data  = 32'h0;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n)
+        in_owed <= 4'd0;
+    else begin : cap
+        reg [4:0] o;
+        o = {1'b0, in_owed};
+        if (in_stb) o = (o > {2'b0, in_nbytes}) ? o - {2'b0, in_nbytes} : 5'd0;
+        if (frame_cnt == 14'd0) o = (o + 5'd4 > 5'd8) ? 5'd8 : o + 5'd4;
+        in_owed <= o[3:0];
     end
 end
 
