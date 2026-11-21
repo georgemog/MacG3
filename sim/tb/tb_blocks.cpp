@@ -493,15 +493,41 @@ int main()
         wr(D0, 0x000000F0, 4);
         CHECK(rd(D0 + 4, 4) == 0, "RUN off clears DEAD");
 
-        /* channel 9 (audio in, no device): INPUT_LAST stays ACTIVE, RUN off aborts with the interrupt */
+        /* channel 9 (audio in, AWACS silence at the sample rate): a 64-byte INPUT_LAST (16 frames) is
+           still ACTIVE after 500 clocks; RUN off aborts it with the interrupt */
         desc(0x1300, 0x3030, 64, 0x4000, 0);
         wr(D9 + 0x0C, bswap(0x1300), 4);
         wr(D9, 0x008000F0, 4);
         clocks(500);
-        CHECK(rd(D9 + 4, 4) == 0x00840000 && rd(D9 + 0x0C, 4) == bswap(0x1300), "input without device stays ACTIVE");
+        CHECK(rd(D9 + 4, 4) == 0x00840000 && rd(D9 + 0x0C, 4) == bswap(0x1300), "ch9 input in progress stays ACTIVE");
         wr(D9, 0x000000F0, 4);
         CHECK(rd(D9 + 4, 4) == 0, "ch9 RUN off");
         CHECK(bswap(rd(0xF300002C, 4)) & (1u << 9), "abort raised DMA interrupt 9");
+        wr(0xF3000028, bswap(1u << 9), 4);
+
+        /* channel 9 as Mac OS 9.2.2's sound input driver runs it (docs/debug_922_crash.md section 11): a ring
+           of INPUT_MORE, branch if S0 -> STOP; the driver sets S0 and waits for ACTIVE to clear */
+        for (int k = 0; k < 16; ++k) tb_ram[0x4100 + k] = 0xAA;
+        desc(0x1340, 0x2004, 16, 0x4100, 0x1360);      /* INPUT_MORE 16 (4 frames), b=1 -> 0x1360 */
+        desc(0x1350, 0x600C, 0, 0, 0x1340);            /* NOP, branch always -> 0x1340 */
+        desc(0x1360, 0x7000, 0, 0, 0);                 /* STOP */
+        wr(D9 + 0x14, bswap(0x00010001), 4);           /* BranchSelect: S0 */
+        wr(D9 + 0x0C, bswap(0x1340), 4);
+        wr(D9, 0x008000F0, 4);
+        clocks(12 * 3030);                             /* ~3 descriptors' worth at 22050 Hz */
+        CHECK(rd(D9 + 4, 4) == 0x00840000, "ch9 ring running %08x", rd(D9 + 4, 4));
+        CHECK(gle16(0x134E) == 0x8400 && gle16(0x134C) == 0, "ch9 INPUT_MORE completed (xferStatus %04x resCount %04x)",
+              gle16(0x134E), gle16(0x134C));
+        bool zero = true;
+        for (int k = 0; k < 16; ++k) zero = zero && tb_ram[0x4100 + k] == 0;
+        CHECK(zero, "ch9 buffer filled with silence");
+        wr(D9, 0x01000100, 4);                         /* S0 = 1 (LE 00010001): the driver's stop request */
+        clocks(6 * 3030);
+        CHECK(rd(D9 + 4, 4) == 0x01800000, "ch9 stopped on S0: RUN|S0, not ACTIVE (%08x)", rd(D9 + 4, 4));
+        CHECK(rd(D9 + 0x0C, 4) == bswap(0x1360), "ch9 on the STOP descriptor (%08x)", bswap(rd(D9 + 0x0C, 4)));
+        wr(D9, 0x00000180, 4);                         /* RUN off, S0 = 0 (LE mask 8001, value 0) */
+        CHECK(rd(D9 + 4, 4) == 0, "ch9 RUN off after stop %08x", rd(D9 + 4, 4));
+        wr(D9 + 0x14, 0, 4);
         wr(0xF3000028, bswap(1u << 9), 4);
     }
 
