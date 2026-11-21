@@ -549,3 +549,7 @@ and awacs.v has no capture side, so the branch-on-S0 never runs. RTL gap, not CP
 heathrow_top wires it to DBDMA ch 9 (dev_ready[9], dev_rdata[9] = 0). Bench 263/263 unchanged (no ch 9 check
 added yet). NOT yet done: bench check for an INPUT_MORE on ch 9 completing + branch-on-S0 stop; sim rebuild and
 9.2.2 rerun past the 10059-request stall (usage limit reached).
+2026-11-21 ch 9 bench check added (8e56541): driver-style INPUT_MORE ring with branch-if-S0 -> STOP completes on
+AWACS silence and stops on S0; with dev_ready[9] tied low it fails with status 01840000 (the guest's hang). Bench
+269/269. Old "input without device stays ACTIVE" check reworded (still valid: 64 bytes = 16 frames > 500 clocks).
+Sim rebuilt (build-fix2) and 9.2.2 rerun with Return on Done in progress.
