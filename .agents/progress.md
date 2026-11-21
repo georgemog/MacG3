@@ -681,3 +681,17 @@ after the last disk read, only VIA timer/PIC traffic, CurApName "DVD AutoLaunche
 ScrnBase 0x82800700 (BE aperture). Missing menu bar / leftover extension strip = drawing that never reaches the
 frame (suspect Rage Pro 2D engine pattern fills or BE aperture; ragepro_2d.cc has no pattern sources and no
 logging). Rage Pro follow-up, not CPU/boot.
+2026-11-21 ragepro-pattern-fill session: logged every Rage Pro register write of a full 9.2.2 boot
+(MACG3_RAGEPRO_LOG, new in ragepro.cc). The ATI driver never touches PAT_REG0/1/PAT_CNTL, DP_SET_GUI_ENGINE
+or mono host data: pattern fills were not the gap. Real gaps, all against the 3D RAGE LT PRO RRG (bitsavers
+RRG-G03300): composites mis-decoded (DST_Y_X / SRC_Y_X / SC_LEFT_RIGHT / SC_TOP_BOTTOM / SRC_HEIGHT1_WIDTH1...
+never unpacked; DST_HEIGHT_WIDTH is H low / W high, model had it swapped); DP_SET_GUI_ENGINE2 (3621 writes,
+configures mix/src/dirs/pix width/pitch) treated as a trigger; DST_WIDTH not a trigger; DP_PIX_WIDTH ignored
+(Finder draws at 15 bpp); desktop = 128x128 tile blit with SRC_PATT_EN+ROT (source wrap) from off-screen;
+menu bar = 15 bpp colour host blit with HOST_BIG_ENDIAN_EN; MEM_CNTL 0x04651a73 at the 15 bpp switch sets
+UPPER_APER_ENDIAN = 16 bpp swap (BE aperture). Decision: rework the 2D engine (model + RTL) to the RRG data
+path (mono src 1/pattern/host, colour src bkgd/frgd/host/blit/pattern, start-corner directions, source pattern
+wrap, linear source, packed/byte-aligned mono host, mono 8x8 + colour 8x1/4x2 patterns, write mask on all ops)
+plus aperture byte swap. ENGINE2 bit layout inferred from the RRG field order/widths and checked against the
+driver's values. Not modelled: DP_SET_GUI_ENGINE (field positions unreadable in the PDF), lines, tiles side
+effects, colour compare.

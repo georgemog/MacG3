@@ -92,6 +92,7 @@ static void driver_init(RagePro &rp)
     rp.reg_write(R_DP_PIX_WIDTH,  0x00000002u);  /* 8bpp dst+src */
     rp.reg_write(R_DP_MIX,        0x00070007u);  /* src copy */
     rp.reg_write(R_DP_WRITE_MASK, 0xFFFFFFFFu);
+    rp.reg_write(R_DST_CNTL,      3u);           /* left to right, top to bottom */
 
     /* DAC: set up a simple greyscale palette */
     rp.reg_write(R_DAC_W_INDEX, 0u);  /* start at entry 0 */
@@ -115,31 +116,149 @@ static void paint_screen(RagePro &rp)
     rp.reg_write(R_DP_FRGD_CLR, 0x00000000u);  /* black */
     rp.reg_write(R_DST_X,       0u);
     rp.reg_write(R_DST_Y,       0u);
-    rp.reg_write(R_DST_HEIGHT_WIDTH, (768u << 16) | 1024u);  /* triggers engine */
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (1024u << 16) | 768u);  /* W << 16 | H, triggers */
 
     /* Grey rectangle: simulates the happy Mac screen border */
     rp.reg_write(R_DP_FRGD_CLR, 0x000000C0u);  /* light grey index */
     rp.reg_write(R_DST_X,       192u);
     rp.reg_write(R_DST_Y,       144u);
-    rp.reg_write(R_DST_HEIGHT_WIDTH, (480u << 16) | 640u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (640u << 16) | 480u);
 
     /* Darker inner box */
     rp.reg_write(R_DP_FRGD_CLR, 0x00000080u);
     rp.reg_write(R_DST_X,       200u);
     rp.reg_write(R_DST_Y,       152u);
-    rp.reg_write(R_DST_HEIGHT_WIDTH, (464u << 16) | 624u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (624u << 16) | 464u);
 
     /* White center area */
     rp.reg_write(R_DP_FRGD_CLR, 0x000000FFu);  /* white index */
     rp.reg_write(R_DST_X,       204u);
     rp.reg_write(R_DST_Y,       156u);
-    rp.reg_write(R_DST_HEIGHT_WIDTH, (456u << 16) | 616u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (616u << 16) | 456u);
 
     /* Small icon region (dark) */
     rp.reg_write(R_DP_FRGD_CLR, 0x00000040u);
     rp.reg_write(R_DST_X,       496u);
     rp.reg_write(R_DST_Y,       352u);
     rp.reg_write(R_DST_HEIGHT_WIDTH, (32u << 16) | 32u);
+}
+
+
+/* 2D engine checks beyond solid fills (8 bpp, pitch 1024) */
+static uint8_t px(RagePro &rp, uint32_t x, uint32_t y) { return rp.vram()[y * 1024u + x]; }
+
+static void engine_checks(RagePro &rp)
+{
+    printf("\n2D engine, pattern and source paths:\n");
+    /* composites: DST_Y_X = Y | X << 16, DST_HEIGHT_WIDTH = H | W << 16 */
+    rp.reg_write(R_DP_SRC, 0x100);  rp.reg_write(R_DP_MIX, 0x00070007);
+    rp.reg_write(R_DP_FRGD_CLR, 0x11);
+    rp.reg_write(R_DST_CNTL, 3);
+    rp.reg_write(R_DST_Y_X, (10u << 16) | 20u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (4u << 16) | 2u);
+    check("DST_Y_X unpacked (DST_X)", rp.reg_read(R_DST_X), 10u);
+    check("DST_Y_X unpacked (DST_Y)", rp.reg_read(R_DST_Y), 20u);
+    check("fill 4x2 at (10,20): last pixel", px(rp, 13, 21), 0x11u);
+    check("fill 4x2: right of it untouched", px(rp, 14, 21), 0x00u);
+    check("fill 4x2: below it untouched", px(rp, 13, 22), 0x00u);
+    /* DST_WIDTH triggers with DST_HEIGHT; bit 31 only stores */
+    rp.reg_write(R_DP_FRGD_CLR, 0x22);
+    rp.reg_write(R_DST_HEIGHT, 1); rp.reg_write(R_DST_Y_X, (30u << 16) | 30u);
+    rp.reg_write(R_DST_WIDTH, 0x80000003u);
+    check("DST_WIDTH with FILL_DIS draws nothing", px(rp, 30, 30), 0x00u);
+    rp.reg_write(R_DST_WIDTH, 3);
+    check("DST_WIDTH trigger", px(rp, 32, 30), 0x22u);
+
+    /* mono 8x8 pattern: checkerboard rows 0x55/0xAA, frgd 0xF0 / bkgd 0x0F,
+     * screen aligned, xor background mix, scissored at x = 45 */
+    rp.reg_write(R_PAT_REG0, 0xAA55AA55u); rp.reg_write(R_PAT_REG1, 0xAA55AA55u);
+    rp.reg_write(R_PAT_CNTL, 1);
+    rp.reg_write(R_DP_SRC, (1u << 16) | (DP_SRC_FRGD_CLR << 8) | DP_SRC_BKGD_CLR);
+    rp.reg_write(R_DP_FRGD_CLR, 0xF0); rp.reg_write(R_DP_BKGD_CLR, 0x0F);
+    rp.reg_write(R_DP_MIX, 0x00070005);        /* frgd copy, bkgd xor */
+    rp.reg_write(R_SC_LEFT_RIGHT, (45u << 16) | 0u);
+    rp.reg_write(R_DST_Y_X, (40u << 16) | 40u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (8u << 16) | 2u);
+    /* row 40: 40&3 = 0 -> byte 0x55 = 01010101, x=40 -> bit 7 = 0 */
+    check("mono pattern (40,40) bkgd xor 0", px(rp, 40, 40), 0x0Fu);
+    check("mono pattern (41,40) frgd", px(rp, 41, 40), 0xF0u);
+    check("mono pattern (40,41) frgd (row 0xAA)", px(rp, 40, 41), 0xF0u);
+    check("mono pattern clipped at x=46", px(rp, 46, 40), 0x00u);
+    rp.reg_write(R_SC_LEFT_RIGHT, (1023u << 16) | 0u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (8u << 16) | 2u);   /* again: xor the bkgd pixels back */
+    check("mono pattern xor twice -> 0", px(rp, 40, 40), 0x00u);
+    check("mono pattern frgd copy stays", px(rp, 41, 40), 0xF0u);
+
+    /* colour 8x1 pattern: bytes 0..7 of PAT_REG0/1 by x & 7 */
+    rp.reg_write(R_PAT_REG0, 0x03020100u); rp.reg_write(R_PAT_REG1, 0x07060504u);
+    rp.reg_write(R_PAT_CNTL, 4);
+    rp.reg_write(R_DP_SRC, DP_SRC_PAT << 8); rp.reg_write(R_DP_MIX, 0x00070007);
+    rp.reg_write(R_DST_Y_X, (60u << 16) | 50u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (16u << 16) | 1u);
+    check("colour 8x1 pattern x=63", px(rp, 63, 50), 7u);
+    check("colour 8x1 pattern x=66", px(rp, 66, 50), 2u);
+
+    /* source pattern: a 4x4 tile at (100,100) of values 16*y+x, tiled into
+     * (200,100) starting at tile (1,2), with rotation back to (0,0) */
+    for (uint32_t y = 0; y < 4; ++y) for (uint32_t x = 0; x < 4; ++x)
+        rp.vram()[(100 + y) * 1024u + 100 + x] = (uint8_t)(16 * y + x);
+    rp.reg_write(R_DP_SRC, DP_SRC_BLIT << 8);
+    rp.reg_write(R_SRC_CNTL, 3);
+    rp.reg_write(R_SRC_Y_X, (101u << 16) | 102u);
+    rp.reg_write(R_SRC_HEIGHT1_WIDTH1, (3u << 16) | 2u);
+    rp.reg_write(R_SRC_Y_X_START, (100u << 16) | 100u);
+    rp.reg_write(R_SRC_HEIGHT2_WIDTH2, (4u << 16) | 4u);
+    rp.reg_write(R_DST_Y_X, (200u << 16) | 100u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (9u << 16) | 6u);
+    check("tile (200,100) = tile(1,2)", px(rp, 200, 100), 0x21u);
+    check("tile (203,100) wraps to x 0", px(rp, 203, 100), 0x20u);
+    check("tile (202,102) wraps to y 0", px(rp, 202, 102), 0x03u);
+    check("tile (208,105) = tile(1,3)", px(rp, 208, 105), 0x31u);
+    rp.reg_write(R_SRC_CNTL, 0);
+
+    /* right-to-left, bottom-to-top blit: DST/SRC are the first pixel */
+    rp.vram()[300 * 1024u + 310] = 0x5A;
+    rp.reg_write(R_DST_CNTL, 0);
+    rp.reg_write(R_SRC_Y_X, (310u << 16) | 300u);
+    rp.reg_write(R_DST_Y_X, (320u << 16) | 302u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (11u << 16) | 3u);
+    check("R-L/B-T blit: corner pixel moved", px(rp, 320, 302), 0x5Au);
+    rp.reg_write(R_DST_CNTL, 3);
+
+    /* DP_SET_GUI_ENGINE2 0xa5cb1877: copy, frgd blit, dirs, patt+rot,
+     * wmask, 8 bpp (pw 2 here: 0xa54b1877), pitch 640, src = dst */
+    rp.reg_write(R_DP_SET_GUI_ENGINE2, 0xa54b1877u);
+    check("ENGINE2: DP_SRC", rp.reg_read(R_DP_SRC), 0x300u);
+    check("ENGINE2: DP_MIX", rp.reg_read(R_DP_MIX), 0x00070007u);
+    check("ENGINE2: SRC_CNTL", rp.reg_read(R_SRC_CNTL), 3u);
+    check("ENGINE2: DST_CNTL", rp.reg_read(R_DST_CNTL), 3u);
+    check("ENGINE2: DP_PIX_WIDTH", rp.reg_read(R_DP_PIX_WIDTH), 0x202u);
+    check("ENGINE2: pitch 640", rp.reg_read(R_DST_OFF_PITCH) >> 22, 80u);
+    check("ENGINE2: SRC_OFF_PITCH copy", rp.reg_read(R_SRC_OFF_PITCH), rp.reg_read(R_DST_OFF_PITCH));
+    rp.reg_write(R_DP_SET_GUI_ENGINE2, 0xc5430877u);  /* pitch 1024 back, src pitch 0 */
+    check("ENGINE2: pitch 1024", rp.reg_read(R_DST_OFF_PITCH) >> 22, 128u);
+    check("ENGINE2: no trigger, DST_X cleared", rp.reg_read(R_DST_X), 0u);
+    rp.reg_write(R_SRC_OFF_PITCH, rp.reg_read(R_DST_OFF_PITCH));
+
+    /* mono host data: 10 pixels a row, packed then byte-aligned rows */
+    rp.reg_write(R_DP_SRC, (2u << 16) | (DP_SRC_FRGD_CLR << 8) | DP_SRC_BKGD_CLR);
+    rp.reg_write(R_DP_FRGD_CLR, 0x77); rp.reg_write(R_DP_BKGD_CLR, 0x44);
+    rp.reg_write(R_HOST_CNTL, 0);
+    rp.reg_write(R_DST_Y_X, (400u << 16) | 400u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (10u << 16) | 2u);
+    rp.reg_write(R_HOST_DATA0, 0x000040C0u);   /* bytes c0 40: 1100 0000 0100 0000 */
+    check("mono host packed: (400,400) frgd", px(rp, 400, 400), 0x77u);
+    check("mono host packed: (402,400) bkgd", px(rp, 402, 400), 0x44u);
+    check("mono host packed: bit 9 -> (409,400)", px(rp, 409, 400), 0x77u);
+    check("mono host packed: row 1 from bit 10 -> bkgd", px(rp, 400, 401), 0x44u);
+    rp.reg_write(R_HOST_CNTL, 1);
+    rp.reg_write(R_DST_Y_X, (420u << 16) | 400u);
+    rp.reg_write(R_DST_HEIGHT_WIDTH, (10u << 16) | 2u);
+    rp.reg_write(R_HOST_DATA0, 0x00800080u);   /* row 0 byte 0 bit 7, row 1 byte 2 bit 7 */
+    check("mono host aligned: (420,400)", px(rp, 420, 400), 0x77u);
+    check("mono host aligned: (420,401)", px(rp, 420, 401), 0x77u);
+    check("mono host aligned: (421,401)", px(rp, 421, 401), 0x44u);
+    rp.reg_write(R_HOST_CNTL, 0);
 }
 
 int main(void)
@@ -202,6 +321,8 @@ int main(void)
     uint32_t pixel_black = 10u * 1024u + 10u;
     check("vram[10*1024+10] == 0x00 (black)",  fb[pixel_black], 0x00u);
 
+    engine_checks(rp);
+
     /* ---- Framebuffer dump ---- */
     printf("\nFramebuffer dump:\n");
     if (rp.dump_ppm("ragepro_fb.ppm"))
@@ -222,6 +343,18 @@ int main(void)
     check("BE aperture = same VRAM bytes", rp.vram()[0x10] << 24 | rp.vram()[0x13], 0x11000044u);
     rp.bus_read(false, 0x81000000u + 0x10, 4, v);
     check("LE aperture reads them back", v, 0x11223344u);
+    /* aperture byte order (MEM_CNTL[27:26] upper, [25:24] lower) */
+    uint32_t mc = rp.reg_read(R_MEM_CNTL);
+    rp.reg_write(R_MEM_CNTL, (mc & ~0x0F000000u) | 0x04000000u);     /* upper: 16 bpp swap */
+    rp.bus_write(false, 0x81800000u + 0x20, 0x7C001F00u, 4);       /* two BE 15-bpp pixels */
+    check("BE aperture 16 bpp swap: pixel 0 LE", rp.vram()[0x20] | rp.vram()[0x21] << 8, 0x7C00u);
+    check("BE aperture 16 bpp swap: pixel 1 LE", rp.vram()[0x22] | rp.vram()[0x23] << 8, 0x1F00u);
+    rp.bus_read(false, 0x81800000u + 0x22, 2, v);
+    check("BE aperture 16 bpp swap: read back", v, 0x1F00u);
+    rp.reg_write(R_MEM_CNTL, (mc & ~0x0F000000u) | 0x02000000u);     /* lower: 32 bpp swap */
+    rp.bus_write(false, 0x81000000u + 0x24, 0x11223344u, 4);
+    check("LE aperture 32 bpp swap", rp.vram()[0x24] << 24 | rp.vram()[0x27], 0x44000011u);
+    rp.reg_write(R_MEM_CNTL, mc);
     /* DAC by byte lanes: W index 5, R,G,B, then read back through R index */
     rp.bus_write(true, 0x1000 + R_DAC_W_INDEX, 5, 1);
     rp.bus_write(true, 0x1000 + R_DAC_DATA, 0x3F, 1);

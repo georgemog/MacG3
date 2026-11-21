@@ -182,8 +182,9 @@ void RagePro::engine_init()
 enum Hit { HIT_NONE, HIT_REG, HIT_VRAM };
 
 static Hit decode(const RagePro &rp, const uint8_t *cfg, bool io, uint32_t a, uint32_t &off,
-                  uint32_t vram_sz)
+                  uint32_t vram_sz, bool *upper = nullptr)
 {
+    if (upper) *upper = false;
     uint16_t cmd = le16(cfg + PCI_COMMAND);
     if (io) {
         uint32_t b1 = rp.bar1_base();
@@ -199,6 +200,7 @@ static Hit decode(const RagePro &rp, const uint8_t *cfg, bool io, uint32_t a, ui
             o -= RAGEPRO_BAR0_HALF;
             if (o >= vram_sz) return HIT_NONE;
             off = o;
+            if (upper) *upper = true;
             return HIT_VRAM;
         }
         if (o >= RAGEPRO_BAR0_BLK0_OFF) { off = o & 0x3FF;           return HIT_REG; }
@@ -220,15 +222,30 @@ bool RagePro::reg_offset(bool io, uint32_t addr, uint32_t &off) const
     return decode(*this, m_pci_cfg, io, addr, off, m_vram_sz) == HIT_REG;
 }
 
+/* MEM_CNTL aperture byte order: [25:24] lower (LE) aperture, [27:26] upper
+ * (BE) aperture; 1 = 16 bpp swapping, 2 = 32 bpp swapping (RRG 4-17).
+ * Byte k of an access goes to VRAM byte (offset + k) ^ 1 / ^ 3. The Mac
+ * ATI driver sets the upper one to 1 in thousands of colours. */
+static uint32_t aper_xor(uint32_t mem_cntl, bool upper)
+{
+    switch ((mem_cntl >> (upper ? 26 : 24)) & 3u) {
+    case 1:  return 1;
+    case 2:  return 3;
+    default: return 0;
+    }
+}
+
 bool RagePro::bus_read(bool io, uint32_t addr, int size, uint32_t &val)
 {
     uint32_t off;
-    Hit h = decode(*this, m_pci_cfg, io, addr, off, m_vram_sz);
+    bool upper;
+    Hit h = decode(*this, m_pci_cfg, io, addr, off, m_vram_sz, &upper);
     if (h == HIT_NONE) return false;
     val = 0;
     if (h == HIT_VRAM) {
+        uint32_t x = aper_xor(m_reg[R_MEM_CNTL >> 2], upper);
         for (int i = 0; i < size; ++i)
-            val = (val << 8) | (off + i < m_vram_sz ? m_vram[off + i] : 0xFF);
+            val = (val << 8) | (off + i < m_vram_sz ? m_vram[(off + i) ^ x] : 0xFF);
         return true;
     }
     /* registers: lanes of one dword (an access never crosses a dword here) */
@@ -242,11 +259,13 @@ bool RagePro::bus_read(bool io, uint32_t addr, int size, uint32_t &val)
 bool RagePro::bus_write(bool io, uint32_t addr, uint32_t val, int size)
 {
     uint32_t off;
-    Hit h = decode(*this, m_pci_cfg, io, addr, off, m_vram_sz);
+    bool upper;
+    Hit h = decode(*this, m_pci_cfg, io, addr, off, m_vram_sz, &upper);
     if (h == HIT_NONE) return false;
     if (h == HIT_VRAM) {
+        uint32_t x = aper_xor(m_reg[R_MEM_CNTL >> 2], upper);
         for (int i = 0; i < size; ++i)
-            if (off + i < m_vram_sz) m_vram[off + i] = (uint8_t)(val >> (8 * (size - 1 - i)));
+            if (off + i < m_vram_sz) m_vram[(off + i) ^ x] = (uint8_t)(val >> (8 * (size - 1 - i)));
         return true;
     }
     uint32_t d = 0, be = 0;
@@ -407,6 +426,22 @@ void RagePro::reg_write_be(uint32_t off, uint32_t val, uint32_t be)
     uint32_t old = m_reg[off >> 2];
     uint32_t nv  = (old & ~mask) | (val & mask);
 
+    /* MACG3_RAGEPRO_LOG=<file>: every register write except host data
+     * (offset, byte enables, merged value) - for driver bring-up */
+    static FILE *s_log = nullptr;
+    static bool  s_log_init = false;
+    if (!s_log_init) {
+        s_log_init = true;
+        if (const char *p = getenv("MACG3_RAGEPRO_LOG")) s_log = fopen(p, "w");
+    }
+    if (s_log) {
+        if (off >= R_HOST_DATA0 && off <= R_HOST_DATAF) {
+            static uint32_t s_hd = 0;
+            if ((s_hd++ & 0xFFFu) == 0) fprintf(s_log, "HD %u\n", s_hd);
+        } else
+            fprintf(s_log, "W %03x %x %08x\n", off, be, nv);
+    }
+
     switch (off) {
     case R_CNFG_CHIP_ID:
     case R_CNFG_STAT0:
@@ -446,43 +481,84 @@ void RagePro::reg_write_be(uint32_t off, uint32_t val, uint32_t be)
 
 void RagePro::on_reg_write(uint32_t off, uint32_t val)
 {
+    /* Composite registers (full-dword writes only) store their halves in the
+     * component registers; DST_WIDTH and the composites holding a width start
+     * a rectangle (3D RAGE LT PRO RRG ch. 5). Low half / high half:
+     *   DST_Y_X Y/X, DST_X_Y X/Y, DST_HEIGHT_WIDTH H/W*, DST_WIDTH_HEIGHT W/H*,
+     *   DST_X_WIDTH X/W*, SRC_Y_X Y/X, SRC_HEIGHT1_WIDTH1 H1/W1,
+     *   SRC_Y_X_START YS/XS, SRC_HEIGHT2_WIDTH2 H2/W2, SC_LEFT_RIGHT L/R,
+     *   SC_TOP_BOTTOM T/B (* = starts the engine)                          */
+    auto set = [this](uint32_t o, uint32_t v) { m_reg[o >> 2] = v; };
+    uint32_t lo = val & 0xFFFFu, hi = val >> 16;
     switch (off) {
-    case R_DST_HEIGHT_WIDTH: {
-        /* packed: bits[31:16] = dst_height, bits[15:0] = dst_width */
-        uint32_t h = (val >> 16) & 0xFFFFu;
-        uint32_t w = val & 0xFFFFu;
-        engine_trigger(w, h);
+    case R_DST_Y_X:            set(R_DST_Y, lo); set(R_DST_X, hi); break;
+    case R_DST_X_Y:            set(R_DST_X, lo); set(R_DST_Y, hi); break;
+    case R_SRC_Y_X:            set(R_SRC_Y, lo); set(R_SRC_X, hi); break;
+    case R_SRC_HEIGHT1_WIDTH1: set(R_SRC_HEIGHT1, lo); set(R_SRC_WIDTH1, hi); break;
+    case R_SRC_Y_X_START:      set(R_SRC_Y_START, lo); set(R_SRC_X_START, hi); break;
+    case R_SRC_HEIGHT2_WIDTH2: set(R_SRC_HEIGHT2, lo); set(R_SRC_WIDTH2, hi); break;
+    case R_SC_LEFT_RIGHT:      set(R_SC_LEFT, lo); set(R_SC_RIGHT, hi); break;
+    case R_SC_TOP_BOTTOM:      set(R_SC_TOP, lo); set(R_SC_BOTTOM, hi); break;
+    case R_DST_HEIGHT_WIDTH:   set(R_DST_HEIGHT, lo); set(R_DST_WIDTH, hi); engine_trigger(hi, lo); break;
+    case R_DST_WIDTH_HEIGHT:   set(R_DST_WIDTH, lo); set(R_DST_HEIGHT, hi); engine_trigger(lo, hi); break;
+    case R_DST_X_WIDTH:        set(R_DST_X, lo); set(R_DST_WIDTH, hi);
+                               engine_trigger(hi, m_reg[R_DST_HEIGHT >> 2]); break;
+    case R_DST_WIDTH:          /* bit 31 = DST_WIDTH_FILL_DIS (not stored) */
+        set(R_DST_WIDTH, val & 0x7FFFFFFFu);
+        if (!(val & 0x80000000u)) engine_trigger(lo, m_reg[R_DST_HEIGHT >> 2]);
         break;
-    }
-    case R_DST_X_WIDTH: {
-        /* packed: bits[31:16] = dst_x, bits[15:0] = dst_width */
-        uint32_t x = (val >> 16) & 0xFFFFu;
-        uint32_t w = val & 0xFFFFu;
-        m_reg[R_DST_X >> 2] = x;
-        engine_trigger(w, (uint32_t)(int32_t)m_reg[R_DST_HEIGHT >> 2]);
+    case R_GUI_TRAJ_CNTL:      /* DST_CNTL | SRC_CNTL << 16 | PAT_CNTL << 24 | HOST_CNTL << 28 */
+        set(R_DST_CNTL, val & 0xFFFFu);
+        set(R_SRC_CNTL, (val >> 16) & 0xFFu);
+        set(R_PAT_CNTL, (val >> 24) & 0x7u);
+        set(R_HOST_CNTL, (val >> 28) & 0x3u);
         break;
-    }
-    case R_DST_WIDTH_HEIGHT: {
-        uint32_t w = (val >> 16) & 0xFFFFu;
-        uint32_t h = val & 0xFFFFu;
-        engine_trigger(w, h);
-        break;
-    }
-    case R_DST_X_Y: {
-        /* packed: bits[31:16] = dst_y, bits[15:0] = dst_x */
-        m_reg[R_DST_X >> 2] = val & 0xFFFFu;
-        m_reg[R_DST_Y >> 2] = (val >> 16) & 0xFFFFu;
-        break;
-    }
-    case R_DP_SET_GUI_ENGINE:
     case R_DP_SET_GUI_ENGINE2:
-        engine_trigger(m_reg[R_DST_WIDTH >> 2], m_reg[R_DST_HEIGHT >> 2]);
+        set_gui_engine2(val);
         break;
+    /* DP_SET_GUI_ENGINE (0x2FC): field positions not known from the
+     * reference text; stored only (the 9.2.2 ATI driver uses ENGINE2). */
     default:
         if (off >= R_HOST_DATA0 && off <= R_HOST_DATAF)
             engine_do_hostdata_word(val);
         break;
     }
+}
+
+/* DP_SET_GUI_ENGINE2 (MM 0xBE): one write sets up the data path.
+ *   [3:0] DP_BKGD_MIX, [7:4] DP_FRGD_MIX, [10:8] DP_BKGD_SRC, [13:11] DP_FRGD_SRC,
+ *   [15:14] DP_MONO_SRC, 16 DST_X_DIR, 17 DST_Y_DIR, 18 PAT_MONO_EN,
+ *   19 SRC_PATT_EN + SRC_PATT_ROT_EN, 22 DP_WRITE_MASK := all ones,
+ *   [25:23] DP_DST_PIX_WIDTH, 26 DP_SRC_PIX_WIDTH := dst (else mono),
+ *   [30:27] DST_PITCH (0 = unchanged, else the pitch table),
+ *   31 SRC_OFF_PITCH := DST_OFF_PITCH (else 0).
+ * Side effects (RRG table 5-13): DST_X/Y/WIDTH/HEIGHT, SRC_X/Y and
+ * CLR_CMP_CNTL := 0; DP_PIX_WIDTH host width and byte order := 0. Bits
+ * 20/21 (fast fill / block write) do not change the result. The bit
+ * positions follow the field order and widths of the reference and were
+ * checked against the 9.2.2 driver's values (e.g. a5430877 = copy, frgd
+ * colour, 8 bpp, pitch 640, src = dst). */
+void RagePro::set_gui_engine2(uint32_t v)
+{
+    static const uint16_t pitch_tab[16] = { 0, 320, 352, 384, 640, 800, 896, 512,
+                                            1024, 1152, 1280, 400, 832, 1600, 448, 2048 };
+    auto set = [this](uint32_t o, uint32_t x) { m_reg[o >> 2] = x; };
+    set(R_DP_MIX, ((v >> 4) & 0xFu) << 16 | (v & 0xFu));
+    set(R_DP_SRC, ((v >> 14) & 0x3u) << 16 | ((v >> 11) & 0x7u) << 8 | ((v >> 8) & 0x7u));
+    set(R_DST_CNTL, (v >> 16) & 0x3u);
+    set(R_PAT_CNTL, (v >> 18) & 0x1u);
+    set(R_SRC_CNTL, (v & (1u << 19)) ? 0x3u : 0x0u);
+    if (v & (1u << 22)) set(R_DP_WRITE_MASK, 0xFFFFFFFFu);
+    uint32_t pw = (v >> 23) & 0x7u;
+    set(R_DP_PIX_WIDTH, ((v & (1u << 26)) ? pw << 8 : 0) | pw);
+    uint32_t dop = m_reg[R_DST_OFF_PITCH >> 2];
+    uint32_t p = pitch_tab[(v >> 27) & 0xFu];
+    if (p) dop = (dop & 0x003FFFFFu) | ((p / 8u) << 22);
+    set(R_DST_OFF_PITCH, dop);
+    set(R_SRC_OFF_PITCH, (v & 0x80000000u) ? dop : 0);
+    set(R_DST_X, 0); set(R_DST_Y, 0); set(R_DST_WIDTH, 0); set(R_DST_HEIGHT, 0);
+    set(R_SRC_X, 0); set(R_SRC_Y, 0);
+    set(R_CLR_CMP_CNTL, 0);
 }
 
 /* ======================================================================

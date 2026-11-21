@@ -15,7 +15,8 @@
  * Identity and decode (as the model): 0x1002:0x4750 rev 0x5C, class 030000,
  * subsystem 0x1002:0x6987, INTA, min-grant 8. BAR0 16 MB memory: LE
  * framebuffer [0, 0x7FF800), register block 1 at 0x7FF800, block 0 at
- * 0x7FFC00, BE framebuffer at 0x800000 (same bytes, no swapping). BAR1
+ * 0x7FFC00, BE framebuffer at 0x800000 (same bytes; MEM_CNTL[25:24] /
+ * [27:26] swap the bytes of 16 / 32 bpp pixels in the lower / upper one). BAR1
  * 256 B I/O = register bytes 0x00-0xFF. BAR2 4 KB memory, wraps at 2 KB:
  * [0x400, 0x7FF] block 0, [0, 0x3FF] block 1. VRAM beyond VRAM_SIZE and
  * BAR hits with the command bit off are not claimed (master abort).
@@ -107,19 +108,24 @@ localparam [8:0] I_H_TOTAL = 9'h000, I_H_SYNC = 9'h001, I_V_TOTAL = 9'h002, I_V_
                  I_VLINE   = 9'h004, I_OFF_PITCH = 9'h005, I_INT_CNTL = 9'h006, I_GEN_CNTL = 9'h007,
                  I_CUR_CLR0 = 9'h018, I_CUR_CLR1 = 9'h019, I_CUR_OFFSET = 9'h01A,
                  I_CUR_POSN = 9'h01B, I_CUR_OFF = 9'h01C, I_GP_IO = 9'h01E,
-                 I_CLOCK_CNTL = 9'h024, I_DAC_REGS = 9'h030, I_DAC_CNTL = 9'h031,
+                 I_CLOCK_CNTL = 9'h024, I_MEM_CNTL = 9'h02C, I_DAC_REGS = 9'h030, I_DAC_CNTL = 9'h031,
                  I_GEN_TEST = 9'h034, I_CHIP_ID = 9'h038, I_STAT0 = 9'h039,
-                 I_DST_OFF_PITCH = 9'h040, I_DST_X = 9'h041, I_DST_Y = 9'h042,
+                 I_DST_OFF_PITCH = 9'h040, I_DST_X = 9'h041, I_DST_Y = 9'h042, I_DST_Y_X = 9'h043,
                  I_DST_WIDTH = 9'h044, I_DST_HEIGHT = 9'h045, I_DST_HEIGHT_WIDTH = 9'h046,
                  I_DST_X_WIDTH = 9'h047, I_DST_CNTL = 9'h04C,
-                 I_SRC_OFF_PITCH = 9'h060, I_SRC_X = 9'h061, I_SRC_Y = 9'h062,
-                 I_HOST_DATA0 = 9'h080, I_HOST_DATAF = 9'h08F,
-                 I_SC_LEFT = 9'h0A8, I_SC_RIGHT = 9'h0A9, I_SC_TOP = 9'h0AB, I_SC_BOTTOM = 9'h0AC,
+                 I_SRC_OFF_PITCH = 9'h060, I_SRC_X = 9'h061, I_SRC_Y = 9'h062, I_SRC_Y_X = 9'h063,
+                 I_SRC_W1 = 9'h064, I_SRC_H1 = 9'h065, I_SRC_H1W1 = 9'h066,
+                 I_SRC_XS = 9'h067, I_SRC_YS = 9'h068, I_SRC_YXS = 9'h069,
+                 I_SRC_W2 = 9'h06A, I_SRC_H2 = 9'h06B, I_SRC_H2W2 = 9'h06C, I_SRC_CNTL = 9'h06D,
+                 I_HOST_DATA0 = 9'h080, I_HOST_DATAF = 9'h08F, I_HOST_CNTL = 9'h090,
+                 I_PAT0 = 9'h0A0, I_PAT1 = 9'h0A1, I_PAT_CNTL = 9'h0A2,
+                 I_SC_LEFT = 9'h0A8, I_SC_RIGHT = 9'h0A9, I_SC_LR = 9'h0AA,
+                 I_SC_TOP = 9'h0AB, I_SC_BOTTOM = 9'h0AC, I_SC_TB = 9'h0AD,
                  I_BKGD_CLR = 9'h0B0, I_FRGD_CLR = 9'h0B1, I_WRITE_MASK = 9'h0B2,
-                 I_DP_MIX = 9'h0B5, I_DP_SRC = 9'h0B6,
+                 I_PIX_WIDTH = 9'h0B4, I_DP_MIX = 9'h0B5, I_DP_SRC = 9'h0B6,
                  I_DST_X_Y = 9'h0BA, I_DST_WIDTH_HEIGHT = 9'h0BB,
-                 I_SET_GUI2 = 9'h0BE, I_SET_GUI = 9'h0BF,
-                 I_FIFO_STAT = 9'h0C4, I_GUI_STAT = 9'h0CE;
+                 I_SET_GUI2 = 9'h0BE, I_CLR_CMP_CNTL = 9'h0C2,
+                 I_FIFO_STAT = 9'h0C4, I_TRAJ = 9'h0CC, I_GUI_STAT = 9'h0CE;
 
 localparam [31:0] CHIP_ID = 32'h5C004750;
 localparam [31:0] STAT0   = 32'h00000005;
@@ -235,6 +241,13 @@ reg [31:0] s_gp_io, s_clock_cntl;
 reg        s_dac_8bit, s_cur_en;
 reg [31:0] s_dst_off_pitch, s_src_off_pitch;
 reg [15:0] s_dst_x, s_dst_y, s_dst_w, s_dst_h, s_src_x, s_src_y;
+reg [15:0] s_src_w1, s_src_h1, s_src_xs, s_src_ys, s_src_w2, s_src_h2;
+reg [2:0]  s_src_cntl, s_pat_cntl;
+reg [1:0]  s_host_cntl, s_src_m;
+reg [31:0] s_pat0, s_pat1;
+reg [3:0]  s_pix_dst;
+reg [3:0]  s_aper;              /* MEM_CNTL[27:24]: aperture byte order */
+reg        s_pix_order;
 reg [1:0]  s_dst_cntl;
 reg [15:0] s_sc_l, s_sc_r, s_sc_t, s_sc_b;
 reg [31:0] s_bkgd, s_frgd, s_wmask;
@@ -271,15 +284,19 @@ ragepro_fifo #(.AW(4), .W(45)) u_wf (
 /* 2D engine                                                            */
 /* ------------------------------------------------------------------ */
 reg         e_start;
-reg  [1:0]  e_mode;
 wire        e_busy, e_hd_wait;
 reg         e_hd_stb;
 reg  [31:0] e_hd_word;
 reg         e_abort;
 
-wire [2:0]  g_bpb = (s_gen_cntl[10:8] == 3'd3 || s_gen_cntl[10:8] == 3'd4) ? 3'd2 :
-                    (s_gen_cntl[10:8] == 3'd5) ? 3'd3 :
-                    (s_gen_cntl[10:8] == 3'd6) ? 3'd4 : 3'd1;
+/* pixel size: DP_DST_PIX_WIDTH, else the display depth */
+wire [2:0]  g_crtc_bpb = (s_gen_cntl[10:8] == 3'd3 || s_gen_cntl[10:8] == 3'd4) ? 3'd2 :
+                         (s_gen_cntl[10:8] == 3'd5) ? 3'd3 :
+                         (s_gen_cntl[10:8] == 3'd6) ? 3'd4 : 3'd1;
+wire [2:0]  g_bpb = (s_pix_dst == 4'd2) ? 3'd1 :
+                    (s_pix_dst == 4'd3 || s_pix_dst == 4'd4) ? 3'd2 :
+                    (s_pix_dst == 4'd5) ? 3'd3 :
+                    (s_pix_dst == 4'd6) ? 3'd4 : g_crtc_bpb;
 wire [12:0] g_disp_w  = ({5'b0, s_h_total[23:16]} + 13'd1) << 3;
 wire [12:0] g_dpitch  = (s_dst_off_pitch[31:22] == 10'd0) ? g_disp_w : {s_dst_off_pitch[31:22], 3'b0};
 wire [12:0] g_spitch  = (s_src_off_pitch[31:22] == 10'd0) ? g_dpitch : {s_src_off_pitch[31:22], 3'b0};
@@ -292,16 +309,20 @@ reg         e_vr_done, e_vr_rvalid;
 
 ragepro_2d #(.VRAM_SIZE(VRAM_SIZE)) u_2d (
     .clk(clk), .rst_n(rst_n),
-    .start(e_start), .abort(e_abort), .mode(e_mode),
-    .bpb(g_bpb),
+    .start(e_start), .abort(e_abort), .bpb(g_bpb),
     .dst_x(s_dst_x), .dst_y(s_dst_y), .w(e_w), .h(e_h),
-    .src_x(s_src_x), .src_y(s_src_y),
+    .x_inc(s_dst_cntl[0]), .y_inc(s_dst_cntl[1]),
+    .src_x(s_src_x), .src_y(s_src_y), .src_xs(s_src_xs), .src_ys(s_src_ys),
+    .src_w1(s_src_w1), .src_h1(s_src_h1), .src_w2(s_src_w2), .src_h2(s_src_h2),
+    .src_patt(s_src_cntl[0]), .src_rot(s_src_cntl[1]), .src_lin(s_src_cntl[2]),
     .dst_base({9'b0, s_dst_off_pitch[19:0], 3'b0}), .dst_pitch_px(g_dpitch),
     .src_base({9'b0, s_src_off_pitch[19:0], 3'b0}), .src_pitch_px(g_spitch),
     .sc_l(s_sc_l), .sc_r(s_sc_r), .sc_t(s_sc_t), .sc_b(s_sc_b),
+    .fsel(s_src_f), .bsel(s_src_b), .msel(s_src_m),
     .mix_f(s_mix_f), .mix_b(s_mix_b),
-    .frgd(s_frgd), .bkgd(s_bkgd), .fill_clr(s_src_f == 3'd1 ? s_frgd : s_bkgd),
-    .wmask(s_wmask), .x_right(s_dst_cntl[0]), .y_down(s_dst_cntl[1]),
+    .frgd(s_frgd), .bkgd(s_bkgd), .wmask(s_wmask),
+    .pat0(s_pat0), .pat1(s_pat1), .pat_cntl(s_pat_cntl),
+    .msb_first(!s_pix_order), .host_align(s_host_cntl[0]), .host_be(s_host_cntl[1]),
     .busy(e_busy), .hd_wait(e_hd_wait), .hd_stb(e_hd_stb), .hd_word(e_hd_word),
     .m_req(e_vr_req), .m_we(e_vr_we), .m_addr(e_vr_addr), .m_wdata(e_vr_wdata), .m_be(e_vr_be),
     .m_done(e_vr_done), .m_rvalid(e_vr_rvalid), .m_rdata(vr_rdata)
@@ -310,19 +331,98 @@ ragepro_2d #(.VRAM_SIZE(VRAM_SIZE)) u_2d (
 /* ------------------------------------------------------------------ */
 /* Write consumer                                                       */
 /* ------------------------------------------------------------------ */
-localparam C_IDLE = 3'd0, C_RD = 3'd1, C_MERGE = 3'd2, C_X = 3'd3, C_Y = 3'd4,
+localparam C_IDLE = 3'd0, C_RD = 3'd1, C_MERGE = 3'd2, C_UP = 3'd3,
            C_TRIG = 3'd5, C_WAIT = 3'd6, C_HD = 3'd7;
 reg [2:0]  c_st;
+reg [3:0]  c_k;                 /* C_UP: component number */
+reg        c_go;                /* C_UP: start the engine afterwards */
 reg [8:0]  c_idx;
 reg [31:0] c_d;
 reg [3:0]  c_be;
 reg [31:0] c_nv;
 reg [15:0] c_tw, c_th;          /* trigger size */
-reg        c_trig_x;            /* DST_X_WIDTH: DST_X before the trigger */
-reg        c_xy;                /* DST_X_Y: DST_X then DST_Y */
 
 wire [31:0] c_mask = {{8{c_be[3]}}, {8{c_be[2]}}, {8{c_be[1]}}, {8{c_be[0]}}};
 wire [31:0] c_merged = (reg_q & ~c_mask) | (c_d & c_mask);
+
+/* Composite registers (full-dword writes): their halves / fields go to
+ * the component registers, one per clock in C_UP (the model's
+ * RagePro::on_reg_write / set_gui_engine2). */
+function c_comp(input [8:0] i);
+    c_comp = (i == I_DST_Y_X) || (i == I_DST_X_Y) || (i == I_SRC_Y_X) || (i == I_SRC_H1W1) ||
+             (i == I_SRC_YXS) || (i == I_SRC_H2W2) || (i == I_SC_LR) || (i == I_SC_TB) ||
+             (i == I_DST_HEIGHT_WIDTH) || (i == I_DST_WIDTH_HEIGHT) || (i == I_DST_X_WIDTH) ||
+             (i == I_TRAJ) || (i == I_SET_GUI2);
+endfunction
+function [9:0] pitch8(input [3:0] k);      /* DST_PITCH / 8 of the ENGINE2 table */
+    case (k)
+    4'd1: pitch8 = 10'd40;   4'd2: pitch8 = 10'd44;   4'd3: pitch8 = 10'd48;   4'd4: pitch8 = 10'd80;
+    4'd5: pitch8 = 10'd100;  4'd6: pitch8 = 10'd112;  4'd7: pitch8 = 10'd64;   4'd8: pitch8 = 10'd128;
+    4'd9: pitch8 = 10'd144;  4'd10: pitch8 = 10'd160; 4'd11: pitch8 = 10'd50;  4'd12: pitch8 = 10'd104;
+    4'd13: pitch8 = 10'd200; 4'd14: pitch8 = 10'd56;  4'd15: pitch8 = 10'd256; default: pitch8 = 10'd0;
+    endcase
+endfunction
+reg [8:0]  u_idx;
+reg [31:0] u_val;
+reg        u_last;
+always @(*) begin : unpack
+    reg [31:0] lo, hi, v;
+    v  = c_nv;
+    lo = {16'b0, c_nv[15:0]};
+    hi = {16'b0, c_nv[31:16]};
+    u_last = (c_k == 4'd1);
+    u_idx = c_idx; u_val = 32'd0;
+    case (c_idx)
+    I_DST_Y_X:          begin u_idx = c_k[0] ? I_DST_X : I_DST_Y;       u_val = c_k[0] ? hi : lo; end
+    I_DST_X_Y:          begin u_idx = c_k[0] ? I_DST_Y : I_DST_X;       u_val = c_k[0] ? hi : lo; end
+    I_SRC_Y_X:          begin u_idx = c_k[0] ? I_SRC_X : I_SRC_Y;       u_val = c_k[0] ? hi : lo; end
+    I_SRC_H1W1:         begin u_idx = c_k[0] ? I_SRC_W1 : I_SRC_H1;     u_val = c_k[0] ? hi : lo; end
+    I_SRC_YXS:          begin u_idx = c_k[0] ? I_SRC_XS : I_SRC_YS;     u_val = c_k[0] ? hi : lo; end
+    I_SRC_H2W2:         begin u_idx = c_k[0] ? I_SRC_W2 : I_SRC_H2;     u_val = c_k[0] ? hi : lo; end
+    I_SC_LR:            begin u_idx = c_k[0] ? I_SC_RIGHT : I_SC_LEFT;  u_val = c_k[0] ? hi : lo; end
+    I_SC_TB:            begin u_idx = c_k[0] ? I_SC_BOTTOM : I_SC_TOP;  u_val = c_k[0] ? hi : lo; end
+    I_DST_HEIGHT_WIDTH: begin u_idx = c_k[0] ? I_DST_WIDTH : I_DST_HEIGHT; u_val = c_k[0] ? hi : lo; end
+    I_DST_WIDTH_HEIGHT: begin u_idx = c_k[0] ? I_DST_HEIGHT : I_DST_WIDTH; u_val = c_k[0] ? hi : lo; end
+    I_DST_X_WIDTH:      begin u_idx = c_k[0] ? I_DST_WIDTH : I_DST_X;   u_val = c_k[0] ? hi : lo; end
+    I_TRAJ: begin                   /* DST_CNTL | SRC_CNTL << 16 | PAT_CNTL << 24 | HOST_CNTL << 28 */
+        u_last = (c_k == 4'd3);
+        case (c_k[1:0])
+        2'd0: begin u_idx = I_DST_CNTL;  u_val = lo; end
+        2'd1: begin u_idx = I_SRC_CNTL;  u_val = {24'b0, v[23:16]}; end
+        2'd2: begin u_idx = I_PAT_CNTL;  u_val = {29'b0, v[26:24]}; end
+        default: begin u_idx = I_HOST_CNTL; u_val = {30'b0, v[29:28]}; end
+        endcase
+    end
+    I_SET_GUI2: begin
+        u_last = (c_k == 4'd15);
+        case (c_k)
+        4'd0:  begin u_idx = I_DP_MIX;   u_val = {12'b0, v[7:4], 12'b0, v[3:0]}; end
+        4'd1:  begin u_idx = I_DP_SRC;   u_val = {14'b0, v[15:14], 5'b0, v[13:11], 5'b0, v[10:8]}; end
+        4'd2:  begin u_idx = I_DST_CNTL; u_val = {30'b0, v[17:16]}; end
+        4'd3:  begin u_idx = I_PAT_CNTL; u_val = {31'b0, v[18]}; end
+        4'd4:  begin u_idx = I_SRC_CNTL; u_val = v[19] ? 32'd3 : 32'd0; end
+        4'd5:  begin u_idx = I_WRITE_MASK; u_val = v[22] ? 32'hFFFFFFFF : s_wmask; end
+        4'd6:  begin u_idx = I_PIX_WIDTH; u_val = {21'b0, v[26] ? v[25:23] : 3'd0, 5'b0, v[25:23]}; end
+        4'd7:  begin u_idx = I_DST_OFF_PITCH;
+                     u_val = (v[30:27] == 4'd0) ? s_dst_off_pitch : {pitch8(v[30:27]), s_dst_off_pitch[21:0]}; end
+        4'd8:  begin u_idx = I_SRC_OFF_PITCH; u_val = v[31] ? s_dst_off_pitch : 32'd0; end
+        4'd9:  u_idx = I_DST_X;
+        4'd10: u_idx = I_DST_Y;
+        4'd11: u_idx = I_DST_WIDTH;
+        4'd12: u_idx = I_DST_HEIGHT;
+        4'd13: u_idx = I_SRC_X;
+        4'd14: u_idx = I_SRC_Y;
+        default: u_idx = I_CLR_CMP_CNTL;
+        endcase
+    end
+    default: ;
+    endcase
+end
+
+/* shadow / register RAM update: the written dword (C_MERGE) or a component (C_UP) */
+wire        sh_en  = (c_st == C_MERGE && !c_ro) || (c_st == C_UP);
+wire [8:0]  sh_idx = (c_st == C_UP) ? u_idx : c_idx;
+wire [31:0] sh_val = (c_st == C_UP) ? u_val : c_merged;
 wire        c_hd_reg = (c_idx >= I_HOST_DATA0) && (c_idx <= I_HOST_DATAF);
 wire        c_ro = (c_idx == I_CHIP_ID) || (c_idx == I_STAT0) || (c_idx == I_FIFO_STAT) || (c_idx == I_GUI_STAT);
 
@@ -343,9 +443,9 @@ wire ev_vblank, ev_vline;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         c_st <= C_IDLE; c_idx <= 9'd0; c_d <= 32'd0; c_be <= 4'd0; c_nv <= 32'd0;
-        c_tw <= 16'd0; c_th <= 16'd0; c_trig_x <= 1'b0; c_xy <= 1'b0;
+        c_tw <= 16'd0; c_th <= 16'd0; c_k <= 4'd0; c_go <= 1'b0;
         wf_rd <= 1'b0; rf_we <= 1'b0; rf_waddr <= 9'd0; rf_wdata <= 32'd0;
-        e_start <= 1'b0; e_mode <= 2'd0; e_w <= 16'd0; e_h <= 16'd0; e_abort <= 1'b0;
+        e_start <= 1'b0; e_w <= 16'd0; e_h <= 16'd0; e_abort <= 1'b0;
         e_hd_stb <= 1'b0; e_hd_word <= 32'd0;
         s_h_total <= 32'd0; s_h_sync <= 32'd0; s_v_total <= 32'd0; s_v_sync <= 32'd0;
         s_off_pitch <= 32'd0; s_gen_cntl <= 32'h40; s_vline <= 11'd0;
@@ -355,6 +455,10 @@ always @(posedge clk or negedge rst_n) begin
         s_dst_off_pitch <= 32'd0; s_src_off_pitch <= 32'd0;
         s_dst_x <= 16'd0; s_dst_y <= 16'd0; s_dst_w <= 16'd0; s_dst_h <= 16'd0;
         s_src_x <= 16'd0; s_src_y <= 16'd0; s_dst_cntl <= 2'd0;
+        s_src_w1 <= 16'd0; s_src_h1 <= 16'd0; s_src_xs <= 16'd0; s_src_ys <= 16'd0;
+        s_src_w2 <= 16'd0; s_src_h2 <= 16'd0; s_src_cntl <= 3'd0; s_pat_cntl <= 3'd0;
+        s_host_cntl <= 2'd0; s_src_m <= 2'd0; s_pat0 <= 32'd0; s_pat1 <= 32'd0;
+        s_pix_dst <= 4'd0; s_pix_order <= 1'b0; s_aper <= 4'd0;
         s_sc_l <= 16'd0; s_sc_r <= 16'd4095; s_sc_t <= 16'd0; s_sc_b <= 16'd16383;
         s_bkgd <= 32'd0; s_frgd <= 32'd0; s_wmask <= 32'd0;
         s_mix_f <= 4'd0; s_mix_b <= 4'd0; s_src_f <= 3'd0; s_src_b <= 3'd0;
@@ -384,42 +488,10 @@ always @(posedge clk or negedge rst_n) begin
                 if (c_idx != I_INT_CNTL) begin
                     rf_we    <= 1'b1;
                     rf_waddr <= c_idx;
-                    rf_wdata <= (c_idx == I_CLOCK_CNTL) ? (c_merged & ~32'h40) : c_merged;
+                    rf_wdata <= (c_idx == I_CLOCK_CNTL) ? (c_merged & ~32'h40) :
+                                (c_idx == I_DST_WIDTH && c_be == 4'hF) ? (c_merged & 32'h7FFFFFFF) : c_merged;
                 end
                 case (c_idx)
-                I_H_TOTAL:       s_h_total   <= c_merged;
-                I_H_SYNC:        s_h_sync    <= c_merged;
-                I_V_TOTAL:       s_v_total   <= c_merged;
-                I_V_SYNC:        s_v_sync    <= c_merged;
-                I_VLINE:         s_vline     <= c_merged[10:0];
-                I_OFF_PITCH:     s_off_pitch <= c_merged;
-                I_GEN_CNTL:      s_gen_cntl  <= c_merged;
-                I_CUR_CLR0:      s_cur_clr0  <= c_merged;
-                I_CUR_CLR1:      s_cur_clr1  <= c_merged;
-                I_CUR_OFFSET:    s_cur_offset <= c_merged[19:0];
-                I_CUR_POSN:      s_cur_posn  <= c_merged;
-                I_CUR_OFF:       s_cur_off   <= c_merged;
-                I_GP_IO:         s_gp_io     <= c_merged;
-                I_DAC_CNTL:      s_dac_8bit  <= c_merged[8];
-                I_GEN_TEST:      s_cur_en    <= c_merged[7];
-                I_DST_OFF_PITCH: s_dst_off_pitch <= c_merged;
-                I_SRC_OFF_PITCH: s_src_off_pitch <= c_merged;
-                I_DST_X:         s_dst_x     <= c_merged[15:0];
-                I_DST_Y:         s_dst_y     <= c_merged[15:0];
-                I_DST_WIDTH:     s_dst_w     <= c_merged[15:0];
-                I_DST_HEIGHT:    s_dst_h     <= c_merged[15:0];
-                I_DST_CNTL:      s_dst_cntl  <= c_merged[1:0];
-                I_SRC_X:         s_src_x     <= c_merged[15:0];
-                I_SRC_Y:         s_src_y     <= c_merged[15:0];
-                I_SC_LEFT:       s_sc_l      <= c_merged[15:0];
-                I_SC_RIGHT:      s_sc_r      <= c_merged[15:0];
-                I_SC_TOP:        s_sc_t      <= c_merged[15:0];
-                I_SC_BOTTOM:     s_sc_b      <= c_merged[15:0];
-                I_BKGD_CLR:      s_bkgd      <= c_merged;
-                I_FRGD_CLR:      s_frgd      <= c_merged;
-                I_WRITE_MASK:    s_wmask     <= c_merged;
-                I_DP_MIX:        begin s_mix_f <= c_merged[19:16]; s_mix_b <= c_merged[3:0]; end
-                I_DP_SRC:        begin s_src_f <= c_merged[10:8];  s_src_b <= c_merged[2:0]; end
                 I_CLOCK_CNTL: begin
                     s_clock_cntl <= c_merged & ~32'h40;
                     if (c_be[2] && c_merged[9]) pll[c_merged[15:10]] <= c_merged[23:16];
@@ -444,19 +516,19 @@ always @(posedge clk or negedge rst_n) begin
                 default: ;
                 endcase
 
-                /* triggers (full-dword writes) and host data */
+                /* composites and triggers (full-dword writes), host data */
                 if (c_be == 4'hF) begin
-                    case (c_idx)
-                    I_DST_HEIGHT_WIDTH: begin c_tw <= c_merged[15:0]; c_th <= c_merged[31:16]; c_st <= C_TRIG; end
-                    I_DST_X_WIDTH: begin
-                        c_tw <= c_merged[15:0]; c_th <= s_dst_h;
-                        c_trig_x <= 1'b1; c_st <= C_X;
+                    if (c_comp(c_idx)) begin
+                        c_k  <= 4'd0;
+                        c_go <= (c_idx == I_DST_HEIGHT_WIDTH) || (c_idx == I_DST_WIDTH_HEIGHT) ||
+                                (c_idx == I_DST_X_WIDTH);
+                        c_tw <= (c_idx == I_DST_WIDTH_HEIGHT) ? c_merged[15:0] : c_merged[31:16];
+                        c_th <= (c_idx == I_DST_HEIGHT_WIDTH) ? c_merged[15:0] :
+                                (c_idx == I_DST_WIDTH_HEIGHT) ? c_merged[31:16] : s_dst_h;
+                        c_st <= C_UP;
+                    end else if (c_idx == I_DST_WIDTH && !c_merged[31]) begin
+                        c_tw <= c_merged[15:0]; c_th <= s_dst_h; c_st <= C_TRIG;
                     end
-                    I_DST_WIDTH_HEIGHT: begin c_tw <= c_merged[31:16]; c_th <= c_merged[15:0]; c_st <= C_TRIG; end
-                    I_DST_X_Y: begin c_xy <= 1'b1; c_st <= C_X; end
-                    I_SET_GUI, I_SET_GUI2: begin c_tw <= s_dst_w; c_th <= s_dst_h; c_st <= C_TRIG; end
-                    default: ;
-                    endcase
                 end
                 if (c_hd_reg && e_hd_wait) begin
                     e_hd_stb  <= 1'b1;
@@ -465,29 +537,18 @@ always @(posedge clk or negedge rst_n) begin
                 end
             end
         end
-        C_X: begin                       /* DST_X := packed x */
+        C_UP: begin                      /* one component register a clock */
             rf_we    <= 1'b1;
-            rf_waddr <= I_DST_X;
-            rf_wdata <= c_trig_x ? {16'b0, c_nv[31:16]} : {16'b0, c_nv[15:0]};
-            s_dst_x  <= c_trig_x ? c_nv[31:16] : c_nv[15:0];
-            if (c_trig_x) begin c_trig_x <= 1'b0; c_st <= C_TRIG; end
-            else c_st <= C_Y;
-        end
-        C_Y: begin
-            rf_we    <= 1'b1;
-            rf_waddr <= I_DST_Y;
-            rf_wdata <= {16'b0, c_nv[31:16]};
-            s_dst_y  <= c_nv[31:16];
-            c_xy     <= 1'b0;
-            c_st     <= C_IDLE;
+            rf_waddr <= u_idx;
+            rf_wdata <= u_val;
+            c_k      <= c_k + 4'd1;
+            if (u_last) c_st <= c_go ? C_TRIG : C_IDLE;
         end
         C_TRIG: begin
             if (c_tw == 16'd0 || c_th == 16'd0) c_st <= C_IDLE;
             else if (e_hd_wait) e_abort <= 1'b1;      /* new op abandons an open host-data op */
             else begin
                 e_w <= c_tw; e_h <= c_th;
-                e_mode <= (s_src_f == 3'd2) ? ((s_src_b != 3'd2) ? 2'd2 : 2'd3) :
-                          (s_src_f == 3'd3) ? 2'd1 : 2'd0;
                 e_start <= 1'b1;
                 c_st <= C_WAIT;
             end
@@ -496,6 +557,59 @@ always @(posedge clk or negedge rst_n) begin
         C_HD:   if (!e_hd_stb && !e_busy) c_st <= C_IDLE;
         default: c_st <= C_IDLE;
         endcase
+
+        /* shadows of the registers the hardware uses */
+        if (sh_en) begin
+            case (sh_idx)
+            I_H_TOTAL:       s_h_total   <= sh_val;
+            I_H_SYNC:        s_h_sync    <= sh_val;
+            I_V_TOTAL:       s_v_total   <= sh_val;
+            I_V_SYNC:        s_v_sync    <= sh_val;
+            I_VLINE:         s_vline     <= sh_val[10:0];
+            I_OFF_PITCH:     s_off_pitch <= sh_val;
+            I_GEN_CNTL:      s_gen_cntl  <= sh_val;
+            I_CUR_CLR0:      s_cur_clr0  <= sh_val;
+            I_CUR_CLR1:      s_cur_clr1  <= sh_val;
+            I_CUR_OFFSET:    s_cur_offset <= sh_val[19:0];
+            I_CUR_POSN:      s_cur_posn  <= sh_val;
+            I_CUR_OFF:       s_cur_off   <= sh_val;
+            I_GP_IO:         s_gp_io     <= sh_val;
+            I_DAC_CNTL:      s_dac_8bit  <= sh_val[8];
+            I_GEN_TEST:      s_cur_en    <= sh_val[7];
+            I_DST_OFF_PITCH: s_dst_off_pitch <= sh_val;
+            I_SRC_OFF_PITCH: s_src_off_pitch <= sh_val;
+            I_DST_X:         s_dst_x     <= sh_val[15:0];
+            I_DST_Y:         s_dst_y     <= sh_val[15:0];
+            I_DST_WIDTH:     s_dst_w     <= sh_val[15:0];
+            I_DST_HEIGHT:    s_dst_h     <= sh_val[15:0];
+            I_DST_CNTL:      s_dst_cntl  <= sh_val[1:0];
+            I_SRC_X:         s_src_x     <= sh_val[15:0];
+            I_SRC_Y:         s_src_y     <= sh_val[15:0];
+            I_SRC_W1:        s_src_w1    <= sh_val[15:0];
+            I_SRC_H1:        s_src_h1    <= sh_val[15:0];
+            I_SRC_XS:        s_src_xs    <= sh_val[15:0];
+            I_SRC_YS:        s_src_ys    <= sh_val[15:0];
+            I_SRC_W2:        s_src_w2    <= sh_val[15:0];
+            I_SRC_H2:        s_src_h2    <= sh_val[15:0];
+            I_SRC_CNTL:      s_src_cntl  <= sh_val[2:0];
+            I_HOST_CNTL:     s_host_cntl <= sh_val[1:0];
+            I_PAT0:          s_pat0      <= sh_val;
+            I_PAT1:          s_pat1      <= sh_val;
+            I_PAT_CNTL:      s_pat_cntl  <= sh_val[2:0];
+            I_SC_LEFT:       s_sc_l      <= sh_val[15:0];
+            I_SC_RIGHT:      s_sc_r      <= sh_val[15:0];
+            I_SC_TOP:        s_sc_t      <= sh_val[15:0];
+            I_SC_BOTTOM:     s_sc_b      <= sh_val[15:0];
+            I_BKGD_CLR:      s_bkgd      <= sh_val;
+            I_FRGD_CLR:      s_frgd      <= sh_val;
+            I_WRITE_MASK:    s_wmask     <= sh_val;
+            I_MEM_CNTL:      s_aper      <= sh_val[27:24];
+            I_PIX_WIDTH:     begin s_pix_dst <= sh_val[3:0]; s_pix_order <= sh_val[24]; end
+            I_DP_MIX:        begin s_mix_f <= sh_val[19:16]; s_mix_b <= sh_val[3:0]; end
+            I_DP_SRC:        begin s_src_f <= sh_val[10:8];  s_src_b <= sh_val[2:0]; s_src_m <= sh_val[17:16]; end
+            default: ;
+            endcase
+        end
 
         /* CRTC_INT_CNTL: write-1-to-clear status bits, hardware events */
         begin : intc
@@ -602,6 +716,7 @@ reg [2:0]  r_n;                 /* bytes */
 reg [31:0] r_wdata, r_val;
 reg [10:0] r_roff;
 reg [22:0] r_voff;
+reg        r_upper;            /* VRAM access through the upper (BE) aperture */
 reg [7:0]  r_coff;              /* config byte pointer */
 reg [2:0]  r_i;                 /* byte counter */
 reg [31:0] r_w0;                /* first VRAM word read */
@@ -689,23 +804,35 @@ wire [20:0] v_wa1 = r_voff[22:2] + 21'd1;
 wire        v_span = ({1'b0, r_voff[1:0]} + r_n) > 4'd4;
 wire        v_ok0 = ({11'b0, v_wa0} < VRAM_WORDS);
 wire        v_ok1 = ({11'b0, v_wa1} < VRAM_WORDS);
+/* MEM_CNTL aperture byte order ([25:24] lower, [27:26] upper; 1 = 16 bpp,
+ * 2 = 32 bpp swapping): byte k of an access is VRAM byte (offset + k) ^ v_x */
+wire [1:0]  v_mode = r_upper ? s_aper[3:2] : s_aper[1:0];
+wire [1:0]  v_x = (v_mode == 2'd1) ? 2'd1 : (v_mode == 2'd2) ? 2'd3 : 2'd0;
 reg  [63:0] v_wd;               /* write window */
 reg  [7:0]  v_wbe;
 integer B;
-always @(*) begin
+always @(*) begin : wwin
+    reg [2:0] p;
     v_wd = 64'd0; v_wbe = 8'd0;
     for (B = 0; B < 4; B = B + 1)
         if (B < r_n) begin
-            v_wd[(r_voff[1:0] + B) * 8 +: 8] = r_wdata >> (8 * (r_n - 1 - B));
-            v_wbe[r_voff[1:0] + B] = 1'b1;
+            p = {1'b0, r_voff[1:0]} + B[2:0];
+            p = {p[2], p[1:0] ^ v_x};
+            v_wd[p * 8 +: 8] = r_wdata >> (8 * (r_n - 1 - B));
+            v_wbe[p] = 1'b1;
         end
 end
-function [31:0] vbytes(input [63:0] win, input [1:0] l0, input [2:0] n);
+function [31:0] vbytes(input [63:0] win, input [1:0] l0, input [2:0] n, input [1:0] x);
     integer k;
+    reg [2:0] p;
     begin
         vbytes = 32'd0;
         for (k = 0; k < 4; k = k + 1)
-            if (k < n) vbytes = (vbytes << 8) | {24'b0, win[(l0 + k) * 8 +: 8]};
+            if (k < n) begin
+                p = {1'b0, l0} + k[2:0];
+                p = {p[2], p[1:0] ^ x};
+                vbytes = (vbytes << 8) | {24'b0, win[p * 8 +: 8]};
+            end
     end
 endfunction
 
@@ -715,7 +842,7 @@ always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         b_st <= B_IDLE; pci_ack <= 1'b0; pci_devsel <= 1'b0; pci_rdata <= 32'd0;
         r_cfg <= 1'b0; r_we <= 1'b0; r_reg <= 1'b0; r_n <= 3'd4; r_wdata <= 32'd0; r_val <= 32'd0;
-        r_roff <= 11'd0; r_voff <= 23'd0; r_coff <= 8'd0; r_i <= 3'd0; r_w0 <= 32'd0; r_hit <= 1'b0;
+        r_roff <= 11'd0; r_voff <= 23'd0; r_upper <= 1'b0; r_coff <= 8'd0; r_i <= 3'd0; r_w0 <= 32'd0; r_hit <= 1'b0;
         wf_wr <= 1'b0; wf_din <= 45'd0;
         b_vr_req <= 1'b0; b_vr_we <= 1'b0; b_vr_addr <= 21'd0; b_vr_wdata <= 32'd0; b_vr_be <= 4'd0;
         cfg_cmd_lo <= 8'd0; cfg_cmd_hi <= 1'b0; cfg_cls <= 8'd0; cfg_lat <= 8'd0; cfg_irqline <= 8'd0;
@@ -746,6 +873,7 @@ always @(posedge clk or negedge rst_n) begin
             r_reg   <= d_reg;
             r_roff  <= d_roff;
             r_voff  <= d_voff;
+            r_upper <= pci_addr[23];
             if (pci_cfg) b_st <= B_CFG;
             else if (!d_hit) begin
                 pci_rdata <= 32'hFFFFFFFF; pci_devsel <= 1'b0; pci_ack <= 1'b1; b_st <= B_HOLD;
@@ -851,7 +979,7 @@ always @(posedge clk or negedge rst_n) begin
         end
         B_ACK: if (b_vr_done) begin
             b_vr_req <= 1'b0;
-            pci_rdata <= r_we ? 32'd0 : vbytes({vr_rdata, r_w0}, r_voff[1:0], r_n);
+            pci_rdata <= r_we ? 32'd0 : vbytes({vr_rdata, r_w0}, r_voff[1:0], r_n, v_x);
             pci_devsel <= 1'b1; pci_ack <= 1'b1; b_st <= B_HOLD;
         end
 
@@ -866,7 +994,7 @@ always @(posedge clk or negedge rst_n) begin
                 b_vr_req <= 1'b1; b_vr_we <= 1'b0; b_vr_addr <= v_wa1;
                 b_st <= B_ACK;
             end else begin
-                pci_rdata <= vbytes({32'hFFFFFFFF, r_w0}, r_voff[1:0], r_n);
+                pci_rdata <= vbytes({32'hFFFFFFFF, r_w0}, r_voff[1:0], r_n, v_x);
                 pci_devsel <= 1'b1; pci_ack <= 1'b1; b_st <= B_HOLD;
             end
         end

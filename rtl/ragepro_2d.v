@@ -1,22 +1,24 @@
 /*
- * ragepro_2d.v -- ATI Rage Pro 2D engine (Phase 5a), the operations of the
- * C++ model (sim/ragepro/ragepro_2d.cc), pixel for pixel:
+ * ragepro_2d.v -- ATI Rage Pro 2D engine: the rectangle operations of the
+ * C++ model (sim/ragepro/ragepro_2d.cc, which documents the semantics),
+ * pixel for pixel.
  *
- *   mode 0  solid fill: fill_clr, foreground mix, DP_WRITE_MASK (when it is
- *           neither 0 nor all ones), rows top-down, columns left-right
- *   mode 1  screen-to-screen blit: foreground mix; DST_CNTL bit 0 = left to
- *           right, bit 1 = top to bottom (0 = the other way)
- *   mode 2  host data, mono expand: one bit per pixel, MSB first, each row
- *           starts on a new word; 1 = DP_FRGD_CLR with the foreground mix,
- *           0 = DP_BKGD_CLR with the background mix
- *   mode 3  host data, colour: pixels packed LSB first, 4/bytes-per-pixel per
- *           word (one for 24 bpp), no row padding; foreground mix
- *
- * Mixes are the model's 16 codes (DP_MIX[19:16] foreground, [3:0]
- * background). Pixels outside SC_LEFT..SC_RIGHT x SC_TOP..SC_BOTTOM are
- * skipped (host data still consumed). A pixel at byte offset
- * base + y*pitch*bytes + x*bytes (32-bit arithmetic, as the model) that does
- * not fit in VRAM_SIZE reads as 0 and is not written. Pitch in pixels.
+ * Per pixel: mono bit m (msel 0 = 1, 1 = 8x8 pattern, 2 = host data,
+ * 3 = 1), colour from fsel (m = 1) / bsel (m = 0): 0 bkgd, 1 frgd,
+ * 2 colour host pixel, 3 blit source, 4 colour pattern, else 0; mix
+ * mix_f / mix_b (16 codes); write mask (0 = all ones); scissor
+ * SC_LEFT..SC_RIGHT x SC_TOP..SC_BOTTOM skips the write, sources still
+ * advance. DST_X/Y is the first pixel; x_inc / y_inc give the direction.
+ * Blit source from SRC_X/Y in the same directions; src_patt: each row
+ * restarts at SRC_X, spans of src_w1 then (src_rot) src_w2 pixels from
+ * src_xs (else src_w1 from SRC_X); y the same; a zero span is one pixel.
+ * src_lin: linear from src_base. Host data: mono (msel = 2) bit stream,
+ * byte k of a word, MSB first (msb_first) or LSB first, packed or
+ * byte-aligned rows (host_align); colour (fsel or bsel = 2) pixels packed
+ * LSB first (one a word at 3 bytes), host_be swaps 16-bit / reverses
+ * 32-bit pixels. A pixel at byte offset base + y*pitch*bytes + x*bytes
+ * (32-bit arithmetic, as the model) that does not fit in VRAM_SIZE reads
+ * as 0 and is not written. Pitch in pixels.
  *
  * Memory: one write-back word cache for the destination (dirty byte mask,
  * filled from VRAM only when a pixel needs the old value) and one read
@@ -26,9 +28,9 @@
  * direction. Both are written back and dropped at the end of an operation
  * and before waiting for host data.
  *
- * Host data: after start in mode 2/3 the engine waits (hd_wait) for
- * hd_stb/hd_word, processes the word (busy), and waits again until the
- * last pixel is done. abort drops an open host-data operation.
+ * Host data: the engine waits (hd_wait) for hd_stb/hd_word whenever a
+ * pixel needs a new word, and finishes with the last pixel. abort drops an
+ * open host-data operation.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
@@ -43,17 +45,23 @@ module ragepro_2d #(
 
     input  wire        start,
     input  wire        abort,
-    input  wire [1:0]  mode,
     input  wire [2:0]  bpb,
-    input  wire [15:0] dst_x, dst_y, w, h, src_x, src_y,
+    input  wire [15:0] dst_x, dst_y, w, h,
+    input  wire        x_inc, y_inc,
+    input  wire [15:0] src_x, src_y, src_xs, src_ys, src_w1, src_h1, src_w2, src_h2,
+    input  wire        src_patt, src_rot, src_lin,
     input  wire [31:0] dst_base,
     input  wire [12:0] dst_pitch_px,
     input  wire [31:0] src_base,
     input  wire [12:0] src_pitch_px,
     input  wire [15:0] sc_l, sc_r, sc_t, sc_b,
+    input  wire [2:0]  fsel, bsel,
+    input  wire [1:0]  msel,
     input  wire [3:0]  mix_f, mix_b,
-    input  wire [31:0] frgd, bkgd, fill_clr, wmask,
-    input  wire        x_right, y_down,
+    input  wire [31:0] frgd, bkgd, wmask,
+    input  wire [31:0] pat0, pat1,
+    input  wire [2:0]  pat_cntl,
+    input  wire        msb_first, host_align, host_be,
 
     output wire        busy,
     output wire        hd_wait,
@@ -104,21 +112,28 @@ function [31:0] times_bpb(input [17:0] x, input [2:0] b);
 endfunction
 
 /* ---- operation parameters (latched at start) ---- */
-reg [1:0]  o_mode;
 reg [2:0]  o_bpb;
 reg [15:0] o_w, o_h;
 reg [15:0] o_scl, o_scr, o_sct, o_scb;
 reg [3:0]  o_mf, o_mb;
-reg [31:0] o_frgd, o_bkgd, o_fill, o_wmask;
-reg        o_wm_on, o_xr;
+reg [31:0] o_frgd, o_bkgd, o_wmask;
+reg        o_wm_on, o_xr, o_yinc;
 reg [31:0] o_dpb, o_spb;          /* pitch in bytes */
-reg [17:0] o_x0, o_sx0;           /* first column of a row */
-reg        o_yinc;
+reg [17:0] o_x0, o_sx0, o_sy0, o_sxs, o_sys;
+reg [15:0] o_sw1, o_sh1, o_sw2, o_sh2;
+reg        o_spat, o_srot, o_slin;
+reg [2:0]  o_fsel, o_bsel;
+reg [1:0]  o_msel;
+reg [1:0]  o_hmode;               /* 0 none, 1 mono host, 2 colour host */
+reg [31:0] o_pat0, o_pat1;
+reg [2:0]  o_patc;
+reg        o_msb, o_halign, o_hbe;
 
 /* ---- iteration ---- */
 reg [15:0] r, c;
 reg [17:0] dx, dy, sx, sy;
-reg [31:0] drow, srow, daddr, saddr;
+reg [15:0] xcnt, ycnt;
+reg [31:0] drow, srow, daddr, saddr, slin;
 reg [31:0] hw;                    /* host word */
 reg [5:0]  hb;                    /* bits / pixels used of hw */
 reg [31:0] s_val, res;
@@ -138,7 +153,7 @@ reg [31:0] sc_d;
 localparam S_IDLE = 5'd0, S_INIT = 5'd1, S_ROW = 5'd2, S_PIX = 5'd3, S_GETS = 5'd4,
            S_GETD = 5'd5, S_CALC = 5'd6, S_PUT = 5'd7, S_NEXT = 5'd8, S_HWAIT = 5'd9,
            S_FLUSH = 5'd10, S_K = 5'd11, S_KWB = 5'd12, S_KFD = 5'd13, S_KFS = 5'd14,
-           S_FLUSH2 = 5'd15, S_SV = 5'd16;
+           S_FLUSH2 = 5'd15, S_SV = 5'd16, S_ROW2 = 5'd17;
 reg [4:0]  st, k_ret;
 reg        fl_wait;               /* flush: then wait for host data (1) or finish (0) */
 
@@ -192,11 +207,33 @@ endfunction
 wire [31:0] mk = {{8{dc_dirty[3]}}, {8{dc_dirty[2]}}, {8{dc_dirty[1]}}, {8{dc_dirty[0]}}};
 
 /* host pixel source */
-wire        h_bit   = hw[5'd31 - hb[4:0]];
-wire [31:0] h_cpix  = (o_bpb == 3'd1) ? {24'b0, hw[hb[1:0]*8 +: 8]} :
+wire [2:0]  h_bsel  = o_msb ? ~hb[2:0] : hb[2:0];
+wire        h_bit   = hw[{hb[4:3], h_bsel}];
+wire [31:0] h_raw   = (o_bpb == 3'd1) ? {24'b0, hw[hb[1:0]*8 +: 8]} :
                       (o_bpb == 3'd2) ? {16'b0, hw[hb[0]*16 +: 16]} :
                       (o_bpb == 3'd3) ? {8'b0, hw[23:0]} : hw;
+wire [31:0] h_cpix  = !o_hbe ? h_raw :
+                      (o_bpb == 3'd2) ? {16'b0, h_raw[7:0], h_raw[15:8]} :
+                      (o_bpb == 3'd4) ? {h_raw[7:0], h_raw[15:8], h_raw[23:16], h_raw[31:24]} : h_raw;
 wire [5:0]  h_ppw   = (o_bpb == 3'd1) ? 6'd4 : (o_bpb == 3'd2) ? 6'd2 : 6'd1;
+wire        h_need  = (o_hmode == 2'd1) ? (hb >= 6'd32) : (o_hmode == 2'd2) ? (hb >= h_ppw) : 1'b0;
+
+/* patterns (screen aligned) */
+wire [31:0] p_row   = dy[2] ? o_pat1 : o_pat0;
+wire [7:0]  p_byte  = p_row[dy[1:0]*8 +: 8];
+wire        p_bit   = p_byte[o_msb ? ~dx[2:0] : dx[2:0]];
+wire [31:0] p_c8    = dx[2] ? o_pat1 : o_pat0;
+wire [31:0] p_c4    = dy[0] ? o_pat1 : o_pat0;
+wire [31:0] p_col   = o_patc[2] ? {24'b0, p_c8[dx[1:0]*8 +: 8]} :
+                      o_patc[1] ? {24'b0, p_c4[dx[1:0]*8 +: 8]} : 32'd0;
+
+/* this pixel */
+wire        px_m    = (o_msel == 2'd1) ? p_bit : (o_msel == 2'd2) ? h_bit : 1'b1;
+wire [2:0]  px_sel  = px_m ? o_fsel : o_bsel;
+wire [31:0] px_val  = (px_sel == 3'd0) ? o_bkgd :
+                      (px_sel == 3'd1) ? o_frgd :
+                      (px_sel == 3'd2) ? ((o_hmode == 2'd2) ? h_cpix : 32'd0) :
+                      (px_sel == 3'd4) ? p_col : 32'd0;
 
 wire        clip_in = (dx >= {2'b0, o_scl}) && (dx <= {2'b0, o_scr}) &&
                       (dy >= {2'b0, o_sct}) && (dy <= {2'b0, o_scb});
@@ -207,13 +244,20 @@ always @(posedge clk or negedge rst_n) begin
         m_req <= 1'b0; m_we <= 1'b0; m_addr <= 21'd0; m_wdata <= 32'd0; m_be <= 4'd0;
         dc_v <= 1'b0; dc_rd <= 1'b0; dc_a <= 21'd0; dc_d <= 32'd0; dc_dirty <= 4'd0;
         sc_v <= 1'b0; sc_a <= 21'd0; sc_d <= 32'd0;
-        o_mode <= 2'd0; o_bpb <= 3'd1; o_w <= 16'd0; o_h <= 16'd0;
+        o_bpb <= 3'd1; o_w <= 16'd0; o_h <= 16'd0;
         o_scl <= 16'd0; o_scr <= 16'd0; o_sct <= 16'd0; o_scb <= 16'd0;
-        o_mf <= 4'd0; o_mb <= 4'd0; o_frgd <= 32'd0; o_bkgd <= 32'd0; o_fill <= 32'd0;
-        o_wmask <= 32'd0; o_wm_on <= 1'b0; o_xr <= 1'b0; o_dpb <= 32'd0; o_spb <= 32'd0;
-        o_x0 <= 18'd0; o_sx0 <= 18'd0; o_yinc <= 1'b1;
+        o_mf <= 4'd0; o_mb <= 4'd0; o_frgd <= 32'd0; o_bkgd <= 32'd0;
+        o_wmask <= 32'd0; o_wm_on <= 1'b0; o_xr <= 1'b1; o_yinc <= 1'b1;
+        o_dpb <= 32'd0; o_spb <= 32'd0;
+        o_x0 <= 18'd0; o_sx0 <= 18'd0; o_sy0 <= 18'd0; o_sxs <= 18'd0; o_sys <= 18'd0;
+        o_sw1 <= 16'd0; o_sh1 <= 16'd0; o_sw2 <= 16'd0; o_sh2 <= 16'd0;
+        o_spat <= 1'b0; o_srot <= 1'b0; o_slin <= 1'b0;
+        o_fsel <= 3'd0; o_bsel <= 3'd0; o_msel <= 2'd0; o_hmode <= 2'd0;
+        o_pat0 <= 32'd0; o_pat1 <= 32'd0; o_patc <= 3'd0;
+        o_msb <= 1'b1; o_halign <= 1'b0; o_hbe <= 1'b0;
         r <= 16'd0; c <= 16'd0; dx <= 18'd0; dy <= 18'd0; sx <= 18'd0; sy <= 18'd0;
-        drow <= 32'd0; srow <= 32'd0; daddr <= 32'd0; saddr <= 32'd0;
+        xcnt <= 16'd0; ycnt <= 16'd0;
+        drow <= 32'd0; srow <= 32'd0; daddr <= 32'd0; saddr <= 32'd0; slin <= 32'd0;
         hw <= 32'd0; hb <= 6'd0; s_val <= 32'd0; res <= 32'd0; p_mix <= 4'd0;
         k_op <= K_GETS; k_ch <= 1'b0; k_addr <= 32'd0; k_val <= 32'd0;
     end else if (abort && st == S_HWAIT) begin
@@ -221,62 +265,59 @@ always @(posedge clk or negedge rst_n) begin
     end else begin
         case (st)
         S_IDLE: if (start) begin
-            o_mode <= mode; o_bpb <= bpb; o_w <= w; o_h <= h;
+            o_bpb <= bpb; o_w <= w; o_h <= h;
             o_scl <= sc_l; o_scr <= sc_r; o_sct <= sc_t; o_scb <= sc_b;
-            o_mf <= mix_f; o_mb <= mix_b; o_frgd <= frgd; o_bkgd <= bkgd; o_fill <= fill_clr;
-            o_wmask <= wmask; o_wm_on <= (wmask != 32'hFFFFFFFF) && (wmask != 32'd0);
+            o_mf <= mix_f; o_mb <= mix_b; o_frgd <= frgd; o_bkgd <= bkgd;
+            o_wmask <= (wmask == 32'd0) ? 32'hFFFFFFFF : wmask;
+            o_wm_on <= (wmask != 32'hFFFFFFFF) && (wmask != 32'd0);
             o_dpb <= times_bpb({5'b0, dst_pitch_px}, bpb);
             o_spb <= times_bpb({5'b0, src_pitch_px}, bpb);
-            if (mode == 2'd1) begin
-                o_xr   <= x_right;
-                o_yinc <= y_down;
-                o_x0   <= x_right ? {2'b0, dst_x} : {2'b0, dst_x} + {2'b0, w} - 18'd1;
-                o_sx0  <= x_right ? {2'b0, src_x} : {2'b0, src_x} + {2'b0, w} - 18'd1;
-                dy     <= y_down  ? {2'b0, dst_y} : {2'b0, dst_y} + {2'b0, h} - 18'd1;
-                sy     <= y_down  ? {2'b0, src_y} : {2'b0, src_y} + {2'b0, h} - 18'd1;
-            end else begin
-                o_xr <= 1'b1; o_yinc <= 1'b1;
-                o_x0 <= {2'b0, dst_x}; o_sx0 <= {2'b0, src_x};
-                dy <= {2'b0, dst_y}; sy <= {2'b0, src_y};
-            end
+            o_xr <= x_inc; o_yinc <= y_inc;
+            o_x0 <= {2'b0, dst_x}; o_sx0 <= {2'b0, src_x}; o_sy0 <= {2'b0, src_y};
+            o_sxs <= {2'b0, src_xs}; o_sys <= {2'b0, src_ys};
+            o_sw1 <= src_w1; o_sh1 <= src_h1; o_sw2 <= src_w2; o_sh2 <= src_h2;
+            o_spat <= src_patt; o_srot <= src_rot; o_slin <= src_lin;
+            o_fsel <= fsel; o_bsel <= bsel; o_msel <= msel;
+            o_hmode <= (msel == 2'd2) ? 2'd1 : (fsel == 3'd2 || bsel == 3'd2) ? 2'd2 : 2'd0;
+            o_pat0 <= pat0; o_pat1 <= pat1; o_patc <= pat_cntl;
+            o_msb <= msb_first; o_halign <= host_align; o_hbe <= host_be;
+            dy <= {2'b0, dst_y}; sy <= {2'b0, src_y}; ycnt <= src_h1;
             r <= 16'd0;
+            hb <= 6'd32;                                  /* host data: first word needed */
             dc_v <= 1'b0; sc_v <= 1'b0;
             st <= S_INIT;
         end
 
         S_INIT: begin
             drow <= dst_base_q + mul18x16(dy, o_dpb[15:0]);
-            srow <= src_base_q + mul18x16(sy, o_spb[15:0]);
-            if (o_mode[1]) begin hb <= 6'd32; fl_wait <= 1'b1; st <= S_ROW; end
-            else st <= S_ROW;
+            slin <= src_base_q;
+            fl_wait <= 1'b1;
+            st <= S_ROW;
         end
 
-        S_ROW: begin
+        S_ROW: begin                                      /* source row (y may have wrapped) */
+            srow <= src_base_q + mul18x16(sy, o_spb[15:0]);
+            st <= S_ROW2;
+        end
+        S_ROW2: begin
             c     <= 16'd0;
             dx    <= o_x0;
             sx    <= o_sx0;
+            xcnt  <= o_sw1;
             daddr <= drow + times_bpb(o_x0, o_bpb);
-            saddr <= srow + times_bpb(o_sx0, o_bpb);
-            if (o_mode == 2'd2) hb <= 6'd32;              /* mono: rows start on a new word */
             st <= S_PIX;
         end
 
         S_PIX: begin
-            /* host data: need a word? */
-            if (o_mode[1] && ((o_mode == 2'd2) ? (hb >= 6'd32) : (hb >= h_ppw))) begin
+            if (h_need) begin                             /* host data: need a word */
                 fl_wait <= 1'b1;
                 st <= S_FLUSH;
             end else begin
-                case (o_mode)
-                2'd2: begin
-                    s_val <= h_bit ? o_frgd : o_bkgd;
-                    p_mix <= h_bit ? o_mf : o_mb;
-                end
-                2'd3: begin s_val <= h_cpix; p_mix <= o_mf; end
-                default: begin s_val <= o_fill; p_mix <= o_mf; end
-                endcase
+                s_val <= px_val;
+                p_mix <= px_m ? o_mf : o_mb;
+                saddr <= o_slin ? slin : srow + times_bpb(sx, o_bpb);
                 if (!clip_in) st <= S_NEXT;
-                else if (o_mode == 2'd1) st <= S_GETS;
+                else if (px_sel == 3'd3) st <= S_GETS;
                 else st <= S_GETD;
             end
         end
@@ -293,7 +334,7 @@ always @(posedge clk or negedge rst_n) begin
         S_SV: begin s_val <= k_val; st <= S_GETD; end
         S_GETD: begin
             k_op <= K_GETD;
-            if (pix_in(daddr, o_bpb) && (uses_dst(p_mix) || (o_mode == 2'd0 && o_wm_on))) begin
+            if (pix_in(daddr, o_bpb) && (uses_dst(p_mix) || o_wm_on)) begin
                 k_ch <= 1'b0; k_addr <= daddr; k_val <= 32'd0;
                 k_ret <= S_CALC; st <= S_K;
             end else begin
@@ -302,11 +343,8 @@ always @(posedge clk or negedge rst_n) begin
                 st <= S_CALC;
             end
         end
-        S_CALC: begin : calc
-            reg [31:0] v;
-            v = rop(p_mix, s_val, k_val);
-            if (o_mode == 2'd0 && o_wm_on) v = (v & o_wmask) | (k_val & ~o_wmask);
-            res <= v;
+        S_CALC: begin
+            res <= (rop(p_mix, s_val, k_val) & o_wmask) | (k_val & ~o_wmask);
             st <= S_PUT;
         end
         S_PUT: begin
@@ -317,25 +355,41 @@ always @(posedge clk or negedge rst_n) begin
                 st <= S_NEXT;
         end
 
-        S_NEXT: begin
-            if (o_mode[1]) hb <= hb + 6'd1;
+        S_NEXT: begin : nxt
+            reg [5:0] hn;
+            hn = (o_hmode != 2'd0) ? hb + 6'd1 : hb;
+            slin <= slin + {29'b0, o_bpb};
+            if (o_spat && xcnt <= 16'd1) begin
+                sx   <= o_srot ? o_sxs : o_sx0;
+                xcnt <= o_srot ? o_sw2 : o_sw1;
+            end else begin
+                sx   <= o_xr ? sx + 18'd1 : sx - 18'd1;
+                xcnt <= xcnt - 16'd1;
+            end
             if (c + 16'd1 < o_w) begin
+                hb    <= hn;
                 c     <= c + 16'd1;
                 dx    <= o_xr ? dx + 18'd1 : dx - 18'd1;
-                sx    <= o_xr ? sx + 18'd1 : sx - 18'd1;
                 daddr <= o_xr ? daddr + {29'b0, o_bpb} : daddr - {29'b0, o_bpb};
-                saddr <= o_xr ? saddr + {29'b0, o_bpb} : saddr - {29'b0, o_bpb};
                 st <= S_PIX;
-            end else if (r + 16'd1 < o_h) begin
-                r    <= r + 16'd1;
-                dy   <= o_yinc ? dy + 18'd1 : dy - 18'd1;
-                sy   <= o_yinc ? sy + 18'd1 : sy - 18'd1;
-                drow <= o_yinc ? drow + o_dpb : drow - o_dpb;
-                srow <= o_yinc ? srow + o_spb : srow - o_spb;
-                st <= S_ROW;
             end else begin
-                fl_wait <= 1'b0;
-                st <= S_FLUSH;
+                hb <= (o_hmode == 2'd1 && o_halign) ? ((hn + 6'd7) & 6'b111000) : hn;
+                if (o_spat && ycnt <= 16'd1) begin
+                    sy   <= o_srot ? o_sys : o_sy0;
+                    ycnt <= o_srot ? o_sh2 : o_sh1;
+                end else begin
+                    sy   <= o_yinc ? sy + 18'd1 : sy - 18'd1;
+                    ycnt <= ycnt - 16'd1;
+                end
+                if (r + 16'd1 < o_h) begin
+                    r    <= r + 16'd1;
+                    dy   <= o_yinc ? dy + 18'd1 : dy - 18'd1;
+                    drow <= o_yinc ? drow + o_dpb : drow - o_dpb;
+                    st <= S_ROW;
+                end else begin
+                    fl_wait <= 1'b0;
+                    st <= S_FLUSH;
+                end
             end
         end
 
