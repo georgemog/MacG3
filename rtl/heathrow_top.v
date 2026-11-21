@@ -186,14 +186,17 @@ heathrow_pic u_pic (
     .irq_out(irq_pic)
 );
 
-/* DBDMA sub-block. Device streams: MESH (channel 0), audio out (8) and
-   IDE0 (11); the other channels stay ACTIVE on a data descriptor. */
+/* DBDMA sub-block. Device streams: MESH (channel 0), audio out (8), audio
+   in (9, silence) and IDE0 (11); the other channels stay ACTIVE on a data
+   descriptor. */
 wire [31:0] dbdma_rdata;
 wire        dbdma_ack;
 wire [15:0] dma_dev_stb;
 wire [31:0] dma_dev_wdata;
 wire [2:0]  dma_dev_nbytes;
 wire        awacs_dma_ready;
+wire        awacs_in_ready;
+wire [31:0] awacs_in_data;
 wire        ata0_dma_ready;
 wire [31:0] ata0_dma_rdata;
 wire        mesh_dma_ready;
@@ -215,11 +218,11 @@ dbdma u_dbdma (
     .m_be      (dma_be),
     .m_rdata   (dma_rdata),
     .m_ack     (dma_ack),
-    .dev_ready ({4'h0, ata0_dma_ready, 2'h0, awacs_dma_ready, 7'h0, mesh_dma_ready}),
+    .dev_ready ({4'h0, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 7'h0, mesh_dma_ready}),
     .dev_stb   (dma_dev_stb),
     .dev_wdata (dma_dev_wdata),
     .dev_nbytes(dma_dev_nbytes),
-    .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, {10{32'h0}}, mesh_dma_rdata}),
+    .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, 32'h0, awacs_in_data, {8{32'h0}}, mesh_dma_rdata}),
     .irq       (dma_irq)
 );
 
@@ -265,6 +268,10 @@ awacs u_awacs (
     .dma_stb   (dma_dev_stb[8]),
     .dma_data  (dma_dev_wdata),
     .dma_nbytes(dma_dev_nbytes),
+    .in_ready  (awacs_in_ready),
+    .in_stb    (dma_dev_stb[9]),
+    .in_nbytes (dma_dev_nbytes),
+    .in_data   (awacs_in_data),
     .audio_l   (audio_l),
     .audio_r   (audio_r),
     .audio_stb (audio_stb),

@@ -545,3 +545,7 @@ stop pc ffe7c354, same area). NK log clean. New stop, later than the bcl fix's; 
 in) and spins on ChannelStatus ACTIVE; its INPUT_MORE never completes because heathrow_top ties dev_ready[9] to 0
 and awacs.v has no capture side, so the branch-on-S0 never runs. RTL gap, not CPU. Fix: AWACS capture path
 (silence at the sample rate) on ch 9. docs/debug_922_crash.md section 11.
+2026-11-21 AWACS capture path: awacs.v owes 4 bytes of silence per sample frame (max 8 banked) on in_ready/in_stb;
+heathrow_top wires it to DBDMA ch 9 (dev_ready[9], dev_rdata[9] = 0). Bench 263/263 unchanged (no ch 9 check
+added yet). NOT yet done: bench check for an INPUT_MORE on ch 9 completing + branch-on-S0 stop; sim rebuild and
+9.2.2 rerun past the 10059-request stall (usage limit reached).
