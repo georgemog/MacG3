@@ -198,6 +198,7 @@ macg3_top #(.RAGEPRO_PRESENT(0)) u_top (
 wire        dma_en, irq_en;
 wire [31:0] ram_base, ram_size, rom_base, rom_size, irq_addr;
 wire        dma_stb, dma_err, dma_romwr, irqwr_stb, uart_tx_empty;
+wire        uart_rx_byte, uart_rx_ovr;
 wire [7:0]  seam_rx_char, uart_rx_char;
 wire        seam_rx_stb, uart_rx_stb;
 
@@ -215,6 +216,7 @@ macg3_seam u_seam (
     .mmio_stb(mmio_stb), .mmio_tmo_stb(mmio_tmo), .mmio_pa(cpu_addr),
     .dma_stb(dma_stb), .dma_err_stb(dma_err), .audio_stb(audio_stb), .irqwr_stb(irqwr_stb),
     .dma_err_pa(dma_addr), .dma_err_we(dma_we), .dma_err_be(dma_be), .dma_romwr_stb(dma_romwr),
+    .uart_rx_stb(uart_rx_byte), .uart_ovr_stb(uart_rx_ovr), .escc_take_stb(esc_rx_valid && esc_rx_ready),
     .con_char(tx_char), .con_stb(tx_valid),
     .rx_char(seam_rx_char), .rx_stb(seam_rx_stb)
 );
@@ -249,7 +251,7 @@ macg3_uart u_uart (
     .tx_char(tx_char), .tx_stb(tx_valid), .tx_ready(tx_ready), .tx_empty(uart_tx_empty),
     .txd(uart_txd),
     .rxd(uart_rxd), .rx_char(uart_rx_char), .rx_stb(uart_rx_stb), .rx_ack(esc_rx_ready && !seam_rx_stb),
-    .rx_ovr()
+    .rx_ovr(uart_rx_ovr), .rx_byte_stb(uart_rx_byte)
 );
 
 /* seam input has priority; each source holds its byte until the ESCC is ready */

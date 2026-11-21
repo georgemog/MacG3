@@ -86,8 +86,11 @@ Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage
 | 0x54 | DMA_ERR_PA | guest PA of the first DMA_ERR access since the counters were cleared |
 | 0x58 | DMA_ERR_INFO | bit31 valid, bit8 write, [3:0] byte enables of that access |
 | 0x5C | DMA_ROMWR | DBDMA writes into the ROM window (dropped, as on real hardware; not errors) |
+| 0x60 | UART_RX | bytes received on `UART_RXD` (valid stop bit) |
+| 0x64 | UART_OVR | bytes dropped because the 63-byte UART RX FIFO was full |
+| 0x68 | ESCC_RX | bytes taken by the ESCC ch A receiver (UART + CON_RX) |
 
-Any write to a counter (0x24–0x38, 0x5C) clears all counters and re-arms the DMA_ERR latch.
+Any write to a counter (0x24–0x38, 0x5C–0x68) clears all counters and re-arms the DMA_ERR latch.
 
 ## 3. Board procedure (shared board)
 
@@ -253,32 +256,38 @@ holds one received byte — a real Z85C30 has a 3-byte FIFO — while OF echoes 
 sequence at 115200); one character per 100 ms works.
 The seam CON_RX path (Linux backend console) is paced by its "can accept" bit and does not lose characters.
 
-### Fixes 2026-11-21 (seam v3.2, core md5 `a0fa5376…`)
+### Fixes 2026-11-21 (seam v3.2, final core md5 `eba3c566…`, `/media/fat/macg3/p3b/MacG3_v32b.rbf`)
 
-Fit: **16 172 ALMs (39 %)**, 72 M10K, clk_sys setup **+0.894 ns**, hold ≥ +0.245 ns, 0 errors.
+Final fit: **16 370 ALMs (39 %)**, 71 M10K, setup clk_sys **+1.102 ns**, HDMI PLL +0.283 ns, hold ≥ +0.248 ns,
+0 errors (first v3.2 fit without the RX counters/`ramstyle`: 16 172 ALMs, clk_sys +0.894 ns).
 - **7 DMA errors found**: the POST chime's DBDMA command list lives in ROM (`FFE00020…`); the engine writes each
   descriptor's status word back (`FFE0002C`, stride 16, 7 descriptors), which is dropped, as on real hardware. Found with
   the new sim aid `MACG3_SIM_DMA_LOG=1`. `macg3_acp` now counts ROM-window writes in DMA_ROMWR (0x5C), not DMA_ERR;
   0x54/0x58 latch the first real error. Board: DMA_ERR 0, DMA_ROMWR 7 (Linux and bare metal).
 - **IRQ fallback fixed**: new seam IRQ register (0x50, bit0 only). Firmware `--irq-poll` and Linux `--mister-irq=seam`
   poll it: OF `ok` + `printenv` work with 0 mirror writes; 5.17 MIPS bare metal (ACP mode 5.32).
-- **UART RX FIFO** (63 bytes) in `macg3_uart`: verified in a Verilator bench (70 back-to-back bytes, slow consumer, in
-  order). **Still open**: a burst paste over ttyS1 on the board still loses characters (`1 2 + . …` arrives garbled),
-  so the loss is past the UART FIFO — next suspect the `rx_ack`/`escc_rx_ready` handshake into `rtl/escc.v` (one-byte
-  receiver; check what `escc_rx_ready` means and whether the ESCC takes the byte the clock it is offered). Paced
-  typing (100 ms/char) works.
+- **UART RX FIFO** (63 bytes, `ramstyle = "logic"`) in `macg3_uart`, plus seam counters UART_RX (0x60), UART_OVR
+  (0x64), ESCC_RX (0x68). Verilator bench: 70 back-to-back bytes with a slow consumer arrive in order; with a very slow
+  consumer 63 are kept and the overruns are counted.
+- **Pasted input: the hardware path is lossless; the remaining loss is in OF.** Burst of 70 bytes into `/dev/ttyS1`
+  (bare-metal firmware): UART_RX 70, UART_OVR 0, ESCC_RX 70. The same burst with the Linux backend and a filtered bus
+  trace (`sw/g3cpu/tests/p3b_esctrace.sh`): the guest reads the ESCC data register (`F3013030`) 69 times inside the
+  window, **every byte correct and in order** (`31 20 32 20 2b 20 2e …`), in a tight loop at `ff80c314/c320`
+  (RR0 then data). OF's line editor then shows only some of them; the seam CON_RX path (flow-controlled) shows the
+  same. So OF consumes the typeahead but drops it in software. The likely cause is speed: the interpreter runs at about
+  5 MIPS, roughly 1/50 of a real 750, so handling one key takes milliseconds instead of microseconds. The Verilator
+  sim, whose console output is not paced, keeps the whole line. Paced typing (100 ms per character) works;
+  re-check with the JIT. No RTL change is needed for this.
 
 ## 5. Open items
 
-- 7 DBDMA accesses outside guest RAM/ROM in the first-light run (same 7 from the Linux process): find the channel/address (seam could latch the first bad PA).
+- ~~7 DBDMA accesses outside guest RAM/ROM~~: chime descriptor status write-backs into ROM (2026-11-21, above).
 - Chime by ear on the MiSTer audio out (user).
 - Log ring overrun at start with `--bus-trace` (first 6 accesses lost): drain faster or trace into a RAM buffer.
-- Firmware IRQ fallback mode (`G3MB_CFG_IRQ_MODE` = 1) is broken: it points `gBusIrqWord` at seam STATUS, whose
-  bit 2 (UART TX FIFO empty) and bit 1 (RX ready) make the word non-zero without an interrupt. Fix: an IRQ-only seam
-  register (needs a re-fit) or drop the mode. The default ACP-mirror mode is unaffected.
+- ~~Firmware IRQ fallback mode broken~~: fixed with the seam IRQ register (2026-11-21, above).
 - ACP / F2H DMA throughput (only counted so far), Device-type (posted) H2F mapping for the JIT MMIO path.
-- `rtl/escc.v` receive buffer is one byte (Z85C30: 3-byte FIFO); with no UART RX flow control, pasted input to
-  `/dev/ttyS1` drops characters. A 3-deep RX FIFO in the ESCC and/or a small FIFO in `macg3_uart` RX.
+- Pasted OF input over ttyS1 still loses characters inside OF (the hardware path delivers every byte, see the fixes
+  above): re-check under the JIT. `rtl/escc.v` keeps a one-byte receiver (Z85C30: 3); not the cause here.
 - Product core: `/media/fat/_Computer/MacG3.rbf` is still the pre-merge first-light core (`35636d8f…`); the merged
   core (`/media/fat/macg3/p3b/MacG3.rbf`, `d9221a7a…`) works for both paths and can replace it (user's call).
 - Main_MiSTer launcher, ADB from MiSTer input.

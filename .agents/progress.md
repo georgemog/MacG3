@@ -555,3 +555,4 @@ CPU-on-HPS against RTL" was out of date. Did the remaining items instead:
   the user. Product `_Computer/MacG3.rbf` not replaced with the merged core (user's call).
 
 2026-11-21 fixes: seam v3.2 (IRQ reg 0x50, DMA_ROMWR, first-DMA-error latch), 7 DMA errors = ROM descriptor status write-backs (not a fault), firmware/Linux seam IRQ poll works, UART RX FIFO added (bench OK) but burst paste over ttyS1 still drops chars on the board (open: ESCC RX handshake). Fit 16 172 ALMs, clk_sys +0.894 ns.
+2026-11-21 paste follow-up: second v3.2 fit (RX FIFO forced to logic, UART_RX/UART_OVR/ESCC_RX counters; 16 370 ALMs, clk_sys +1.102 ns). Board: 70-byte burst -> UART_RX 70, OVR 0, ESCC_RX 70; Linux-backend trace shows the guest reads all bytes in order from F3013030, OF drops them in software (likely speed: 5 MIPS interpreter). Hardware path lossless; re-check under the JIT. Board back on MacQuadra800.

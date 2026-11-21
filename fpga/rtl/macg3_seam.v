@@ -19,6 +19,9 @@
  *   0x58 DMA_ERR_INFO  bit31 valid, bit8 write, [3:0] byte enables
  *                  (both latch the first error after a counter clear)
  *   0x5C DMA_ROMWR DBDMA writes into the ROM window (dropped; not errors)
+ *   0x60 UART_RX   bytes received on UART_RXD (valid stop bit)
+ *   0x64 UART_OVR  bytes dropped because the UART RX FIFO was full
+ *   0x68 ESCC_RX   bytes taken by the ESCC ch A receiver (UART + CON_RX)
  * Counters clear on any write. Single beats; bursts answered beat for beat.
  */
 module macg3_seam #(
@@ -72,6 +75,9 @@ module macg3_seam #(
     input  wire        dma_stb,
     input  wire        dma_err_stb,
     input  wire        dma_romwr_stb,
+    input  wire        uart_rx_stb,
+    input  wire        uart_ovr_stb,
+    input  wire        escc_take_stb,
     input  wire [31:0] dma_err_pa,
     input  wire        dma_err_we,
     input  wire [3:0]  dma_err_be,
@@ -103,7 +109,7 @@ end
 
 /* ---- counters ---- */
 reg [31:0] c_mmio, c_tmo, c_dma, c_derr, c_audio, c_irqwr, last_pa, cycles, scratch;
-reg [31:0] derr_pa, c_romwr;
+reg [31:0] derr_pa, c_romwr, c_urx, c_uovr, c_erx;
 reg        derr_valid, derr_we;
 reg [3:0]  derr_be;
 reg        clr;
@@ -141,6 +147,9 @@ function [31:0] rd(input [5:0] a);
         6'h15: rd = derr_pa;
         6'h16: rd = {derr_valid, 22'h0, derr_we, 4'h0, derr_be};
         6'h17: rd = c_romwr;
+        6'h18: rd = c_urx;
+        6'h19: rd = c_uovr;
+        6'h1A: rd = c_erx;
         default: rd = 32'h0;
     endcase
 endfunction
@@ -215,7 +224,7 @@ always @(posedge clk or negedge rst_n) begin
                     6'h06: rom_base <= wdata;
                     6'h07: rom_size <= wdata;
                     6'h08: irq_addr <= wdata;
-                    6'h09, 6'h0A, 6'h0B, 6'h0C, 6'h0D, 6'h0E, 6'h17: clr <= 1'b1;
+                    6'h09, 6'h0A, 6'h0B, 6'h0C, 6'h0D, 6'h0E, 6'h17, 6'h18, 6'h19, 6'h1A: clr <= 1'b1;
                     6'h11: if (!rx_stb) begin rx_char <= wdata[7:0]; rx_stb <= 1'b1; end
                     6'h13: scratch <= wdata;
                     default: ;
@@ -259,6 +268,7 @@ always @(posedge clk or negedge rst_n) begin
         c_mmio <= 0; c_tmo <= 0; c_dma <= 0; c_derr <= 0; c_audio <= 0; c_irqwr <= 0;
         last_pa <= 0; cycles <= 0;
         derr_pa <= 0; derr_valid <= 1'b0; derr_we <= 1'b0; derr_be <= 4'h0; c_romwr <= 0;
+        c_urx <= 0; c_uovr <= 0; c_erx <= 0;
     end else begin
         cycles <= cycles + 32'd1;
         if (mmio_stb) last_pa <= mmio_pa;
@@ -266,8 +276,12 @@ always @(posedge clk or negedge rst_n) begin
             c_mmio <= 0; c_tmo <= 0; c_dma <= 0; c_derr <= 0; c_audio <= 0; c_irqwr <= 0;
             derr_valid <= 1'b0;
             c_romwr    <= 0;
+            c_urx <= 0; c_uovr <= 0; c_erx <= 0;
         end else begin
             if (dma_romwr_stb) c_romwr <= c_romwr + 32'd1;
+            if (uart_rx_stb)   c_urx   <= c_urx + 32'd1;
+            if (uart_ovr_stb)  c_uovr  <= c_uovr + 32'd1;
+            if (escc_take_stb) c_erx   <= c_erx + 32'd1;
             if (dma_err_stb && !derr_valid) begin
                 derr_valid <= 1'b1;
                 derr_pa    <= dma_err_pa;

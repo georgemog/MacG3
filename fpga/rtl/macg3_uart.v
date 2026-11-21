@@ -28,7 +28,8 @@ module macg3_uart #(
     output wire [7:0] rx_char,
     output wire       rx_stb,
     input  wire       rx_ack,
-    output reg        rx_ovr
+    output reg        rx_ovr,
+    output reg        rx_byte_stb     /* a byte with a valid stop bit was received */
 );
 
 localparam integer DIV = (CLK_HZ + BAUD / 2) / BAUD;
@@ -96,7 +97,7 @@ reg [7:0]  rsh;
 wire       rin = rsync[2];
 
 /* RX FIFO: 64 x 8 in registers, combinational head (show-ahead) */
-reg  [7:0] rfifo [0:63];
+(* ramstyle = "logic" *) reg [7:0] rfifo [0:63];   /* async read: keep it out of block RAM */
 reg  [5:0] rwp, rrp;
 wire       rempty = (rwp == rrp);
 wire       rfull  = (rwp + 6'd1 == rrp);
@@ -110,11 +111,12 @@ always @(posedge clk) if (rpush && !rfull) rfifo[rwp] <= rbyte;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         rsync <= 3'b111; rdiv <= 0; rbit <= 0; rsh <= 0; rwp <= 0; rrp <= 0;
-        rpush <= 1'b0; rbyte <= 8'h0; rx_ovr <= 1'b0;
+        rpush <= 1'b0; rbyte <= 8'h0; rx_ovr <= 1'b0; rx_byte_stb <= 1'b0;
     end else begin
         rsync <= {rsync[1:0], rxd};
         rpush <= 1'b0;
         rx_ovr <= 1'b0;
+        rx_byte_stb <= 1'b0;
         if (rpush) begin
             if (!rfull) rwp <= rwp + 6'd1;
             else rx_ovr <= 1'b1;
@@ -136,6 +138,7 @@ always @(posedge clk or negedge rst_n) begin
                 if (rin) begin              /* valid stop bit */
                     rbyte <= rsh;
                     rpush <= 1'b1;
+                    rx_byte_stb <= 1'b1;
                 end
             end else begin
                 rsh  <= {rin, rsh[7:1]};
