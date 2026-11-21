@@ -617,3 +617,14 @@ CPU-on-HPS against RTL" was out of date. Did the remaining items instead:
 2026-11-21 chime setup (user asked): mister_ram=devmem option (MiSTer2 kernel 6.18.38, no g3mem.ko), verified on MiSTer1 (OF ok, 51928 frames); v3.2b core installed on MiSTer2 as _Computer/MacG3.rbf + /media/fat/macg3/p3b/chime.sh. mister1 briefly got Z386 from a script bug (empty CORENAME), restored to MacQuadra800; script fixed (no auto-restore).
 2026-11-21 chime heard by the user on MiSTer2 (v3.2 core, devmem/seam-IRQ Linux backend run: 51928 frames, OF ok). M3-4 chime check closed. MiSTer2 left on the MacG3 core.
 2026-11-21 product core replaced (user asked): MiSTer1 _Computer/MacG3.rbf = v3.2 core eba3c566 (old 35636d8f kept in macg3/p3/MacG3_product_premerge_35636d8f.rbf); MacG3.txt untouched.
+
+## 2026-11-21 — Phase 3 merged; 9.2.2 run unwatched
+
+- Rage Pro RTL was already ff'd onto main (6630edc) by another session; merged Phase 3
+  (`claude/phase3-mister-backend-fd7be8`) as df064a4 on local main after committing main's log (4dcd78e).
+  Checks: sim block bench 263/263, tb_ragepro both seeds 0 mismatches, 48 patches apply; patched tree regenerated.
+  Not pushed. `make -j6` in sim/ races on obj_dir/rp/ — build serially.
+- 9.2.2 (`claude/fix-922-crash-03b82c`, b93d32e): stop at 11,221 = LocalTalk waiting on SCC ext/status IRQ, now in
+  rtl/escc.v. Its verification run (drive.sh, pid 33391) was started detached — reparented to launchd, so no session
+  would be woken when it ends. Learned: sessions that nohup long runs then end their turn don't get notified.
+  Added a background watch in this session to catch the exit and forward the result.
