@@ -85,7 +85,7 @@ when the RTL is idle (bit 0 masked while a host-data op is open).
 
 | Check | Result |
 |---|---|
-| Synthetic, 24 seeds × 4,000 ops (5 pixel widths each, VRAM latency 1/4/7/10), 2 MB | all pass: ~150k accesses, ~2.5k reads, ~7k VRAM compares, 15–20 frames per seed, 0 differences |
+| Synthetic, 30 seeds × 4,000 ops (5 pixel widths each, VRAM latency 1/4/7/10), 2 MB | all pass: ~150k accesses, ~2.5k reads, ~7k VRAM compares, 15–20 frames per seed, 0 differences |
 | Synthetic, 3 seeds × 3,000 ops, 6 MB VRAM build | pass |
 | Planted bug (mix 0xD) | caught (47 VRAM diffs) |
 | Trace replay, ROM → OF | 47,553 accesses, 34,444 reads, 0 mismatches |
@@ -111,13 +111,21 @@ Correct but slow: one pixel through a sequential FSM (full-screen 8 bpp fill ≈
 
 ## Fit (standalone, Quartus 17.0, 5CSEBA6U23I7, 6 MB VRAM, clk 15 ns)
 
-Full compile on the build box (`rtl/fit/`, 10 min): **10,956 ALMs (26 %)**, 19,151 registers, 6 RAM blocks
-(34,000 bits), 4 DSP blocks. Timing at 66.67 MHz met: worst setup slack +4.660 ns, hold +0.249 ns.
-The ALM figure is inflated: only three RAMs were inferred (register file, write FIFO, scanout FIFO; Quartus
-reports one "uninferred RAM logic"); the two 256×24 palettes (byte enables of width 3) and the config RAM ended up
-in flops (~19k registers). Fix next (write the palettes as three 256×8 RAMs per copy, config RAM as plain
-256×8): expected well under 5k ALMs. With the current figure the merged core would be ≈27k ALMs (65 %); fits,
-but the planned budget (7–10k incl. SDRAM controller) needs the RAM fix.
+Full compile on the build box (`rtl/fit/`, ~4 min), after the RAM fix in 72bce19:
+
+| | |
+|---|---|
+| ALMs | **3,544 / 41,910 (8 %)** |
+| Registers | 4,522 |
+| Block memory | 48,336 bits, 16 M10K (register file, palettes ×2 copies ×3 lanes, config RAM, write FIFO, scanout FIFO) |
+| DSP | 4 (engine row-address multiplies) |
+| Timing, 15 ns (66.67 MHz clk_sys) | worst setup +4.340 ns (slow −40 °C), worst hold +0.072 ns (slow −40 °C); recovery/removal/pulse width met |
+
+The first fit (10,956 ALMs, 19,151 registers) had the palettes and the config RAM in flops: `ragepro_ram_be`
+wrote one wide array through a byte-enable loop, which Quartus 17 does not infer. One 8-bit RAM per lane fixed it.
+The PLL table (64×8, asynchronous read for `CLOCK_CNTL`) stays in flops on purpose (~250 ALMs).
+Estimate for the merged core: 16,115 + 3,544 ≈ 19.7k ALMs (47 %), plus an SDRAM controller for the VRAM port
+(not written; typically < 1k ALMs) — inside the PLAN §6 budget of 7–10k for the card.
 
 ## Left / next
 

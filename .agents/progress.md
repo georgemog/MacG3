@@ -539,3 +539,7 @@ host-data word counts, 32bpp mask, H_DISP mask). Clean: 24 synth seeds, OF + 8.6
 to OF and to "Welcome to Mac OS" (0 mismatches, frames identical), make tb 263/263, unit 30/30. No 2D ops are
 issued by the ROM/OS before 8.6's stop, so OS 2D paths are untraced. Fit standalone: 10,956 ALMs (palette/cfg RAMs
 not inferred -> flops; fix next), timing met +4.66 ns. Engine slow (~8-25 clk/px). Details docs/phase5.md.
+2026-11-21 Rage Pro RTL (cont.): fit 1 had palettes/config RAM as flops (byte-enable loop not inferred by Quartus 17);
+per-lane RAMs -> 3,544 ALMs (8 %), 16 M10K, 4 DSP, timing met at 66.67 MHz (setup +4.34, hold +0.072 ns). Bench
+frame compare now waits past the scanout's vblank prefetch (seed 4 lat 4 caught it). 30 seeds + traces pass, tb
+263/263. Note for Phase 3 in the shared notes (macg3_top pci_irq input). Branch not merged/pushed.
