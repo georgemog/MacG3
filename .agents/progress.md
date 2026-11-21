@@ -420,6 +420,16 @@ Built macos86_scsi.img from Mac-OS-8.6.iso (bare HFS) + boot.vhd's driver with n
 MODE SENSE so SCSI_RO doesn't help). 8.6 boots through System, Mac OS ROM, extensions (218 requests), then
 NanoKernel 2 debugger: jump to stale pointer 0x30800 (device-tree data). Diagnosed with scratch exception logger
 (not committed) + new MACG3_SIM_TRACE_DISK. Next: find why (no display? PearPC CPU gap?).
+
+## 2026-11-20 — Coordinator session: status review, tasks started
+
+Reviewed HANDOVER_2026-11-20.md and progress log. Local `main` (ad5613a) was 40+ commits ahead of origin/main.
+Actions taken:
+- Killed no stale `ppc` processes (none found on Mac or build box).
+- Started side session `push-main` (local_a74600c0): cherry-pick 3 unmerged docs commits from claude/boot-disk-4eee41 (14db398/ed92460/d07d0e5) onto main, then push origin/main. Completed: origin/main pushed to 6a91589, bench 263/263.
+- Started side session `debug-922` (local_79f7cf8b, branch claude/priceless-pasteur-90306f): debug Mac OS 9.2.2 crash to root cause. Result: root cause is a PearPC `ppc_opc_bcx()` bug — when a `bcl` instruction's branch is NOT taken, LR is not set (update is inside the branch-taken block). Mac OS 9.2.2's $FE06 selector-2 path uses `bcl` for its return address; gets garbage → corrupts r28/r29/r31 → crash. Fix: move `LR = CIA + 4` outside the `if (taken)` block in `ppc_opc.cc`. Documented in docs/debug_922_crash.md (commit ae4bb5b). Not merged.
+- Started top-level session `phase3-cont` (local_cb576713, detached): Phase 3 continued — ATA probe confirmation, HPS disk server, ADB wiring, board boot of Mac OS 8.6. Still running.
+
 2026-11-20 Mac OS 9.2.2: user's sw/disks/macos922.vhd is a dynamic VHD (qemu-img 'vpc'); converted with
 qemu-img convert -O raw -> macos922.img (4 GB sparse). Drive Setup layout with Apple_Driver43 AND Apple_Driver_ATA,
 HFS+ in an HFS wrapper. Booted on both MESH (SCSI) and IDE0 (ATA, DBDMA ch 11): ~2330/2400 block requests each
@@ -532,6 +542,44 @@ a 128 MB machine; failure path leaks kernel r29/r31 to the emulator. Testing a b
 2026-11-20 end of session: VM-off boot (Command via MACG3_SIM_ADB, KeyMap $178=00008000) skips VMInit but still
 fails in the "Protecting the nanokernel" call -> VM is not the cause. Handover written: docs/handover_boot_disk.md
 (state, images, repro, open problem with next step, follow-ups, housekeeping). All my sim runs stopped.
+
+## 2026-11-20 — docs-cherry-pick session: boot-disk docs commits merged and pushed
+
+Cherry-picked 3 docs-only commits from `claude/boot-disk-4eee41` (14db398, ed92460, d07d0e5) onto `main`:
+`docs/handover_boot_disk.md`, 9.2.2 findings (VMInit, VM-off ruled out), and virtual-memory-ruled-out note.
+Conflicts in `.agents/progress.md` (HEAD had later entries) and `docs/HANDOFF.md` (§6.2 description) resolved by
+keeping HEAD content and appending/integrating incoming material. Bench 263/263 on Mac (Verilator 5.050).
+Pushed: 86c1f49 → 6a91589 on origin/main.
+
+## 2026-11-21 — CodeGraph patched tree; Phase 3 bridge session started
+
+- CodeGraph: added `sw/g3cpu/tools/mk_patched_tree.sh` (8e7a7a0, local main, not pushed). Generates a read-only,
+  fully patched PearPC tree at `sw/g3cpu/patched/` (untracked nested repo) so JIT/patched-core symbols are indexed;
+  pristine `sw/g3cpu/pearpc/` .gitignore'd for the index (still tracked; bump pin with `git add -f`). Learned:
+  CodeGraph skips both .gitignore and .git/info/exclude, so the tree must stay untracked-not-ignored. No Verilog support.
+- 9.2.2 crash session (`claude/fix-922-crash-03b82c`): bcl-LR root cause confirmed; patches phase2/0024 + jit/0123
+  written, verification runs pending.
+- Next task chosen: Phase 3 CPU↔FPGA bridge (`mister` BusBackend, ROM to OF ok on hardware, H2F/LW latency) — the
+  biggest unproven risk; started on MiSTer1 (`mister` = 192.168.1.31, MacQuadra800 core, idle). SSH by raw IP fails
+  on a stale known_hosts entry; use the hostname.
+
+## 2026-11-21 — Sessions hit usage limits; resumed
+
+- Started Rage Pro RTL session (`claude/ragepro-rtl-cdd585`): RTL vs C++ model in Verilator, no board, waits for build box.
+- All three running sessions stopped on usage limits: 9.2.2 fix at 5c199ad (bcl-LR + AWACS audio-in silence, 9.2.2
+  re-boot not yet run); Phase 3 at 7f7253a (7 DMA "errors" = chime DBDMA status writes into ROM, not a fault; pasted
+  serial input still drops chars); Rage Pro hit the 5-h limit. Sent each a resume message (user asked). Nothing pushed.
+
+## 2026-11-21 — Session results after resume
+
+- Phase 3 (`claude/phase3-mister-backend-fd7be8`, f85920c): ROM → OF `ok` + printenv on MiSTer1 from Linux process
+  and bare-metal core #1; boot-device search with ATA probes on both channels; latency H2F 205/230 ns, LW 332/340 ns
+  (read/write, writes non-posted); fit 16,370 ALMs timing met. Serial paste: HW path lossless, OF drops chars at ~5 MIPS.
+  Waits on user: chime by ear, install as product core.
+- Rage Pro RTL (`claude/ragepro-rtl-cdd585`, 6630edc): matches C++ model (lock-step bench, OF, 8.6 Welcome);
+  3,544 ALMs at 66.67 MHz. 2D engine only checked on synthetic ops (OS issues none before 8.6 stops).
+- 9.2.2 fix: 11/11 + board JIT diff 48/48 pass; 9.2.2 re-boot still running.
+- None merged or pushed; asked user whether to merge Phase 3 + Rage Pro now or with 9.2.2.
 2026-11-21 Phase 5a RTL (branch claude/ragepro-rtl-cdd585): rtl/ragepro.v + _crtc.v + _2d.v + _ram.v (regs/PCI,
 write FIFO ordering, display/cursor/DAC, VBLANK IRQ -> Heathrow src 22, 2D fill/blit/host expand/clip), lock-step
 bench sim/tb/tb_ragepro.cpp, MACG3_RAGEPRO_IMPL=model|rtl|both. Model bugs fixed (dst reads with src pitch,
