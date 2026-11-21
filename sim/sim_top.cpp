@@ -33,7 +33,9 @@
  * "ADB input" below.
  * PCI target: macg3_top's pci_* port (config cycles to dev 0x12, PCI
  * memory and I/O space) is served on every clock by the ATI Rage Pro
- * model (sim/ragepro, ragepro_bus.h; MACG3_RAGEPRO=0 removes the card).
+ * (sim/ragepro, ragepro_bus.h; MACG3_RAGEPRO=0 removes the card): the C++
+ * model, or with MACG3_RAGEPRO_IMPL=rtl|both the Verilated rtl/ragepro.v
+ * (both = model in lock step). Its interrupt drives macg3_top pci_irq.
  * MACG3_SIM_FBDUMP=<prefix> writes the displayed image as a PPM at every
  * console prompt (<prefix>-promptN.ppm), on SIGUSR1 (<prefix>-usrN.ppm) and at a clean stop
  * (<prefix>-exit.ppm).
@@ -202,25 +204,18 @@ static void dma_serve(void)
 /* ------------------------------------------------------------------ */
 static void pci_serve(void)
 {
-    if (top->pci_ack) { top->pci_ack = 0; return; }
-    if (!top->pci_req) return;
     static const int nb[4] = { 1, 2, 4, 4 };
-    int n = nb[top->pci_size & 3];
     uint32_t d = 0xFFFFFFFFu;
-    int sel;
+    int sel = 0, irq = 0;
     /* bus clock 66.82 MHz nominal: ~15 ns per clock */
-    ragepro_set_time_ns(sim_time * 15u);
-    if (top->pci_cfg) {
-        uint8_t off = (uint8_t)top->pci_addr;
-        sel = top->pci_we ? ragepro_cfg_write(off, top->pci_wdata, n)
-                          : ragepro_cfg_read(off, n, &d);
-    } else {
-        sel = top->pci_we ? ragepro_bus_write(top->pci_io, top->pci_addr, top->pci_wdata, n)
-                          : ragepro_bus_read(top->pci_io, top->pci_addr, n, &d);
+    int ack = ragepro_bus_clock(sim_time * 15u, top->pci_req, top->pci_cfg, top->pci_io, top->pci_we,
+                                top->pci_addr, top->pci_wdata, nb[top->pci_size & 3], &d, &sel, &irq);
+    top->pci_ack = ack ? 1 : 0;
+    if (ack) {
+        top->pci_rdata  = d;
+        top->pci_devsel = sel ? 1 : 0;
     }
-    top->pci_rdata  = d;
-    top->pci_devsel = sel ? 1 : 0;
-    top->pci_ack    = 1;
+    top->pci_irq = irq ? 1 : 0;
 }
 
 /* ------------------------------------------------------------------ */

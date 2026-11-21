@@ -1,0 +1,18 @@
+# Standalone fit of the Rage Pro RTL (estimate only). Cyclone V of the DE10-Nano.
+set_global_assignment -name FAMILY "Cyclone V"
+set_global_assignment -name DEVICE 5CSEBA6U23I7
+set_global_assignment -name TOP_LEVEL_ENTITY ragepro_fit
+set_global_assignment -name VERILOG_FILE ragepro_fit.v
+set_global_assignment -name VERILOG_FILE ../ragepro.v
+set_global_assignment -name VERILOG_FILE ../ragepro_2d.v
+set_global_assignment -name VERILOG_FILE ../ragepro_crtc.v
+set_global_assignment -name VERILOG_FILE ../ragepro_ram.v
+set_global_assignment -name SDC_FILE ragepro_fit.sdc
+set_global_assignment -name OPTIMIZATION_MODE "HIGH PERFORMANCE EFFORT"
+set_global_assignment -name NUM_PARALLEL_PROCESSORS 2
+set_instance_assignment -name VIRTUAL_PIN ON -to pci_*
+set_instance_assignment -name VIRTUAL_PIN ON -to irq
+set_instance_assignment -name VIRTUAL_PIN ON -to sense_*
+set_instance_assignment -name VIRTUAL_PIN ON -to vr_*
+set_instance_assignment -name VIRTUAL_PIN ON -to pix_*
+set_instance_assignment -name VIRTUAL_PIN ON -to rst_n

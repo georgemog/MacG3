@@ -16,6 +16,13 @@
  *                             13" RGB 640x480); 7:3f = no monitor
  *   MACG3_RAGEPRO_FB=<file>   write a PPM of the displayed image at exit
  *   MACG3_RAGEPRO_TRACE=<f>   log every access the model claims
+ *   MACG3_RAGEPRO_IMPL=model  (default) the C++ model serves the bus
+ *                     =rtl    the RTL (rtl/ragepro*.v, Verilated) serves it
+ *                     =both   the RTL serves it; the model gets the same
+ *                             accesses and every read is compared (time-
+ *                             dependent bits masked), VRAM too (summary at exit)
+ *   MACG3_RAGEPRO_IRQ=1       model: drive the VBLANK interrupt (the RTL always does)
+ *   MACG3_RAGEPRO_VRAM_LAT=n  RTL: VRAM ack latency in clocks (default 1)
  */
 #pragma once
 #include <stdint.h>
@@ -38,6 +45,12 @@ int  ragepro_bus_write(int io, uint32_t addr, uint32_t data, int size);
 
 /* guest time for the CRTC line counter / VBLANK */
 void ragepro_set_time_ns(uint64_t ns);
+
+/* One bus clock of the PCI target port (macg3_top pci_*): the master's
+   signals after the clock edge in, the target's for the next edge out.
+   Returns pci_ack. Used by sim_top.cpp for all implementations. */
+int  ragepro_bus_clock(uint64_t time_ns, int req, int cfg, int io, int we, uint32_t addr,
+                       uint32_t wdata, int size, uint32_t *rdata, int *devsel, int *irq);
 
 /* PPM of the displayed image; 0 on success */
 int  ragepro_dump_ppm(const char *path);

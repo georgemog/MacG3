@@ -78,10 +78,24 @@ void RagePro::vram_put_pixel(int32_t x, int32_t y, uint32_t color, uint32_t bpp)
     }
 }
 
+static uint32_t get_px(const uint8_t *vram, uint32_t vram_sz, uint32_t base, uint32_t pitch,
+                       int32_t x, int32_t y, uint32_t bpp);
+
 uint32_t RagePro::vram_get_pixel(int32_t x, int32_t y, uint32_t bpp) const
 {
-    uint32_t pitch_bytes = m_eng.src_pitch * ((bpp + 7u) / 8u);
-    uint32_t off = m_eng.src_offset + (uint32_t)y * pitch_bytes + (uint32_t)x * ((bpp + 7u) / 8u);
+    return get_px(m_vram, m_vram_sz, m_eng.src_offset, m_eng.src_pitch, x, y, bpp);
+}
+
+uint32_t RagePro::vram_get_dst_pixel(int32_t x, int32_t y, uint32_t bpp) const
+{
+    return get_px(m_vram, m_vram_sz, m_eng.dst_offset, m_eng.dst_pitch, x, y, bpp);
+}
+
+static uint32_t get_px(const uint8_t *m_vram, uint32_t m_vram_sz, uint32_t base, uint32_t pitch,
+                       int32_t x, int32_t y, uint32_t bpp)
+{
+    uint32_t pitch_bytes = pitch * ((bpp + 7u) / 8u);
+    uint32_t off = base + (uint32_t)y * pitch_bytes + (uint32_t)x * ((bpp + 7u) / 8u);
     if (off + (bpp + 7u) / 8u > m_vram_sz) return 0;
     uint32_t v = 0;
     switch (bpp) {
@@ -103,8 +117,12 @@ uint32_t RagePro::vram_get_pixel(int32_t x, int32_t y, uint32_t bpp) const
 
 void RagePro::engine_trigger(uint32_t w, uint32_t h)
 {
-    /* Snapshot the registers we need */
+    /* Snapshot the registers we need (a zero-sized trigger does nothing) */
     Engine2D &e = m_eng;
+    if ((w & 0xFFFFu) == 0 || (h & 0xFFFFu) == 0) return;
+    /* a new operation abandons a host-data operation still waiting for words */
+    e.hd_active = false;
+    e.bpp = disp_bpp();
 
     e.dst_x     = (int32_t)(m_reg[R_DST_X     >> 2] & 0xFFFFu);
     e.dst_y     = (int32_t)(m_reg[R_DST_Y     >> 2] & 0xFFFFu);
@@ -150,17 +168,24 @@ void RagePro::engine_trigger(uint32_t w, uint32_t h)
     if (e.src_pitch == 0)
         e.src_pitch = e.dst_pitch;
 
-    if (e.dst_w <= 0 || e.dst_h <= 0) return;
-
     uint32_t frgd_src = DP_FRGD_SRC(e.dp_src);
 
     if (frgd_src == DP_SRC_HOST) {
-        /* Host-data blit: accumulate HOST_DATA writes */
-        uint32_t bpp = disp_bpp();
-        uint32_t total_pixels = (uint32_t)e.dst_w * (uint32_t)e.dst_h;
-        uint32_t bits_needed  = total_pixels * bpp;
-        e.hd_needed = (int)((bits_needed + 31u) / 32u);
+        /* Host-data blit: accumulate HOST_DATA writes. Words consumed:
+         * mono expand, each row starts on a new word: h * ceil(w / 32);
+         * colour, 4 / bytes-per-pixel pixels a word (one at 24 bpp), no
+         * row padding: ceil(w * h / pixels-per-word). */
+        uint32_t bpb = (e.bpp + 7u) / 8u;
+        bool mono = DP_BKGD_SRC(e.dp_src) != DP_SRC_HOST;
+        uint64_t need;
+        if (mono) need = (uint64_t)e.dst_h * (((uint32_t)e.dst_w + 31u) / 32u);
+        else {
+            uint32_t ppw = 4u / bpb;
+            need = ((uint64_t)e.dst_w * (uint64_t)e.dst_h + ppw - 1u) / ppw;
+        }
+        e.hd_needed = (int)need;
         e.hd_count  = 0;
+        e.hd_buf.clear();
         e.hd_active = true;
     } else if (frgd_src == DP_SRC_BLIT) {
         engine_do_blit();
@@ -177,7 +202,7 @@ void RagePro::engine_trigger(uint32_t w, uint32_t h)
 void RagePro::engine_do_fill()
 {
     Engine2D &e = m_eng;
-    uint32_t bpp = disp_bpp();
+    uint32_t bpp = e.bpp;
     uint32_t frgd_src = DP_FRGD_SRC(e.dp_src);
     uint32_t mix_frgd = (e.dp_mix >> 16) & 0xFu;  /* bits[19:16] */
 
@@ -188,7 +213,7 @@ void RagePro::engine_do_fill()
         for (int32_t col = 0; col < e.dst_w; col++) {
             int32_t x = e.dst_x + col;
             if (!clip_ok(x, y)) continue;
-            uint32_t dst = vram_get_pixel(x, y, bpp);
+            uint32_t dst = vram_get_dst_pixel(x, y, bpp);
             uint32_t pix = apply_rop(mix_frgd, fill_color, dst);
             /* Apply write mask */
             uint32_t wmask = m_reg[R_DP_WRITE_MASK >> 2];
@@ -206,7 +231,7 @@ void RagePro::engine_do_fill()
 void RagePro::engine_do_blit()
 {
     Engine2D &e = m_eng;
-    uint32_t bpp = disp_bpp();
+    uint32_t bpp = e.bpp;
     uint32_t mix_frgd = (e.dp_mix >> 16) & 0xFu;
 
     /* Direction bits from DST_CNTL */
@@ -222,7 +247,7 @@ void RagePro::engine_do_blit()
             int32_t sx = e.src_x + (x_right ? col : (e.dst_w - 1 - col));
             if (!clip_ok(dx, dy)) continue;
             uint32_t src = vram_get_pixel(sx, sy, bpp);
-            uint32_t dst = vram_get_pixel(dx, dy, bpp);
+            uint32_t dst = vram_get_dst_pixel(dx, dy, bpp);
             vram_put_pixel(dx, dy, apply_rop(mix_frgd, src, dst), bpp);
         }
     }
@@ -235,8 +260,7 @@ void RagePro::engine_do_blit()
 void RagePro::engine_do_hostdata_word(uint32_t word)
 {
     if (!m_eng.hd_active) return;
-    if (m_eng.hd_count < (int)(sizeof m_eng.hd_buf / sizeof m_eng.hd_buf[0]))
-        m_eng.hd_buf[m_eng.hd_count] = word;
+    m_eng.hd_buf.push_back(word);
     m_eng.hd_count++;
     if (m_eng.hd_count >= m_eng.hd_needed)
         engine_flush_hostdata();
@@ -248,7 +272,7 @@ void RagePro::engine_flush_hostdata()
     if (!e.hd_active) return;
     e.hd_active = false;
 
-    uint32_t bpp = disp_bpp();
+    uint32_t bpp = e.bpp;
     uint32_t frgd_clr = e.dp_frgd_clr;
     uint32_t bkgd_clr = e.dp_bkgd_clr;
     uint32_t mix_frgd = (e.dp_mix >> 16) & 0xFu;
@@ -272,7 +296,7 @@ void RagePro::engine_flush_hostdata()
                 bit++;
                 if (!clip_ok(x, y)) continue;
                 uint32_t src = pixel_bit ? frgd_clr : bkgd_clr;
-                uint32_t dst = vram_get_pixel(x, y, bpp);
+                uint32_t dst = vram_get_dst_pixel(x, y, bpp);
                 uint32_t mix = pixel_bit ? mix_frgd : mix_bkgd;
                 vram_put_pixel(x, y, apply_rop(mix, src, dst), bpp);
             }
@@ -292,7 +316,7 @@ void RagePro::engine_flush_hostdata()
             for (int32_t col = 0; col < e.dst_w; col++) {
                 int32_t x = e.dst_x + col;
                 uint32_t shift = pix_in_word * bytes_per_pix * 8u;
-                uint32_t mask  = (1u << (bytes_per_pix * 8u)) - 1u;
+                uint32_t mask  = bytes_per_pix >= 4u ? 0xFFFFFFFFu : (1u << (bytes_per_pix * 8u)) - 1u;
                 uint32_t src   = (cur_word >> shift) & mask;
                 pix_in_word++;
                 if (pix_in_word >= pix_per_word) {
@@ -301,7 +325,7 @@ void RagePro::engine_flush_hostdata()
                     cur_word = (widx < (uint32_t)e.hd_count) ? e.hd_buf[widx] : 0u;
                 }
                 if (!clip_ok(x, y)) continue;
-                uint32_t dst = vram_get_pixel(x, y, bpp);
+                uint32_t dst = vram_get_dst_pixel(x, y, bpp);
                 vram_put_pixel(x, y, apply_rop(mix_frgd, src, dst), bpp);
             }
         }

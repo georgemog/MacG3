@@ -47,6 +47,8 @@
  *                       Otherwise pci_addr = PCI memory address (pci_io=0)
  *                       or I/O port (pci_io=1, CPU address - 0xFE000000);
  *                       data in PPC significance (byte at pci_addr = MSB).
+ *   pci_irq             the card's interrupt line (VBLANK), into the
+ *                       Heathrow PIC as source 22.
  *   escc_tx_ready       sink can take a byte (ch A RR0 Tx empty)
  */
 `include "macg3_bus.vh"
@@ -154,7 +156,8 @@ module macg3_top #(
     output wire [1:0]  pci_size,
     input  wire [31:0] pci_rdata,
     input  wire        pci_ack,
-    input  wire        pci_devsel
+    input  wire        pci_devsel,
+    input  wire        pci_irq        /* Rage Pro interrupt (Heathrow source 22), active high */
 );
 
 /* ------------------------------------------------------------------ */
@@ -255,6 +258,7 @@ heathrow_top u_heathrow (
     .ack          (heathrow_ack),
     .err          (heathrow_err),
     .irq_out      (heathrow_irq),
+    .pci_irq      ((RAGEPRO_PRESENT != 0) && pci_irq),
     .escc_tx_char (escc_tx_char),
     .escc_tx_valid(escc_tx_valid),
     .escc_tx_ready(escc_tx_ready),

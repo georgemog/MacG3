@@ -49,7 +49,7 @@ static void set_le32(uint8_t *p, uint32_t v) { p[0]=v; p[1]=v>>8; p[2]=v>>16; p[
 
 RagePro::RagePro()
     : m_dac_w_idx(0), m_dac_r_idx(0), m_dac_w_comp(0), m_dac_r_comp(0),
-      m_dac_mask(0xFF), m_sense_std(6), m_sense_ext(0x2B), m_time_ns(0),
+      m_dac_mask(0xFF), m_sense_std(6), m_sense_ext(0x2B), m_time_ns(0), m_vb_seen(0),
       m_vram(nullptr), m_vram_sz(0), m_vram_owned(false)
 {
     memset(m_pci_cfg, 0, sizeof m_pci_cfg);
@@ -168,7 +168,8 @@ void RagePro::reg_init()
 
 void RagePro::engine_init()
 {
-    memset(&m_eng, 0, sizeof m_eng);
+    m_eng = Engine2D();
+    m_eng.hd_active = false;
     m_eng.sc_right  = 4095;
     m_eng.sc_bottom = 16383;
 }
@@ -212,6 +213,11 @@ static Hit decode(const RagePro &rp, const uint8_t *cfg, bool io, uint32_t a, ui
         return HIT_REG;
     }
     return HIT_NONE;
+}
+
+bool RagePro::reg_offset(bool io, uint32_t addr, uint32_t &off) const
+{
+    return decode(*this, m_pci_cfg, io, addr, off, m_vram_sz) == HIT_REG;
 }
 
 bool RagePro::bus_read(bool io, uint32_t addr, int size, uint32_t &val)
@@ -274,6 +280,31 @@ bool RagePro::in_vblank() const
     return crtc_vline() >= v_disp(m_reg);
 }
 
+/* number of vertical blanks started up to now */
+uint64_t RagePro::vblank_count() const
+{
+    uint32_t vt = v_total(m_reg);
+    if (vt < 2) vt = 525;
+    uint64_t line_ns = 1000000000ull / 67u / vt;
+    uint64_t line = m_time_ns / line_ns;
+    uint64_t vd = v_disp(m_reg);
+    if (vd >= vt) return 0;
+    /* blank of frame f starts at line f*vt + vd */
+    return line >= vd ? (line - vd) / vt + 1 : 0;
+}
+
+bool RagePro::poll_irq()
+{
+    uint64_t n = vblank_count();
+    if (n != m_vb_seen) {
+        if (n > m_vb_seen) m_reg[R_CRTC_INT_CNTL >> 2] |= CRTC_VBLANK_INT;
+        m_vb_seen = n;
+    }
+    uint32_t ic = m_reg[R_CRTC_INT_CNTL >> 2];
+    return ((ic & CRTC_VBLANK_INT) && (ic & CRTC_VBLANK_INT_EN)) ||
+           ((ic & CRTC_VLINE_INT) && (ic & CRTC_VLINE_INT_EN));
+}
+
 bool RagePro::crtc_enabled() const
 {
     return (m_reg[R_CRTC_GEN_CNTL >> 2] & CRTC_EN) != 0;
@@ -327,7 +358,8 @@ uint32_t RagePro::reg_read_be(uint32_t off, uint32_t be)
         v = (v & 0x7FF) | (crtc_vline() << 16);
         break;
     case R_CRTC_INT_CNTL:
-        v = (v & ~1u) | (in_vblank() ? 1u : 0u);
+        poll_irq();
+        v = (m_reg[off >> 2] & ~1u) | (in_vblank() ? 1u : 0u);
         break;
     case R_CLOCK_CNTL:
         v = (v & 0xFF00FFFFu) | ((uint32_t)m_pll[(v >> 10) & 0x3F] << 16);
@@ -472,9 +504,9 @@ uint32_t RagePro::disp_bpp() const
 
 uint32_t RagePro::disp_width() const
 {
-    /* CRTC_H_TOTAL_DISP bits[31:16] = (displayed_width/8)-1 */
+    /* CRTC_H_TOTAL_DISP bits[23:16] = (displayed_width/8)-1 */
     uint32_t v = m_reg[R_CRTC_H_TOTAL_DISP >> 2];
-    return (((v >> 16) & 0x7F) + 1u) * 8u;
+    return (((v >> 16) & 0xFF) + 1u) * 8u;
 }
 
 uint32_t RagePro::disp_height() const

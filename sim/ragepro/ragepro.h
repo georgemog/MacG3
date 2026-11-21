@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 /* ---- PCI identity ---- */
 #define RAGEPRO_PCI_VENDOR      0x1002u         /* ATI Technologies */
@@ -166,6 +167,14 @@
 #define R_CUR_HORZ_VERT_POSN    0x006C
 #define R_CUR_HORZ_VERT_OFF     0x0070
 
+/* ---- GEN_TEST_CNTL / CRTC_GEN_CNTL / CRTC_INT_CNTL bits ---- */
+#define GEN_CUR_EN              0x00000080u
+#define CRTC_DISPLAY_DIS        0x00000040u
+#define CRTC_VBLANK_INT_EN      0x00000002u
+#define CRTC_VBLANK_INT         0x00000004u
+#define CRTC_VLINE_INT_EN       0x00000008u
+#define CRTC_VLINE_INT          0x00000010u
+
 /* ---- CRTC_GEN_CNTL bits ---- */
 #define CRTC_PIX_WIDTH_MASK     0x00000700u
 #define CRTC_PIX_WIDTH_8BPP     0x00000200u
@@ -222,10 +231,16 @@ public:
      * bridge such as Grackle presents PCI byte lanes. Returns false if no
      * BAR claims the address (master abort). */
     bool bus_read(bool io, uint32_t addr, int size, uint32_t &val);
+    /* register byte offset (0-0x7FF) a cycle would hit; false if none */
+    bool reg_offset(bool io, uint32_t addr, uint32_t &off) const;
     bool bus_write(bool io, uint32_t addr, uint32_t val, int size);
 
     /* Time base for CRTC line counter / VBLANK, in nanoseconds. */
     void set_time_ns(uint64_t ns) { m_time_ns = ns; }
+
+    /* Latch CRTC_INT_CNTL VBLANK_INT when a vertical blank started since the
+     * last call (time base above); returns the interrupt line. */
+    bool poll_irq();
 
     /* Apple monitor sense: standard 3-bit code and 6-bit extended code
      * (default 6 / 0x2B: Apple 13" RGB / Hi-Res 12-14", 640x480). */
@@ -285,6 +300,8 @@ private:
     uint32_t gpio_pins() const;
     uint32_t crtc_vline() const;
     bool     in_vblank() const;
+    uint64_t vblank_count() const;
+    uint64_t m_vb_seen;
     uint32_t pci_bar_base(int n) const;
 
     uint8_t  *m_vram;
@@ -293,7 +310,8 @@ private:
 
     struct Engine2D {
         bool    hd_active;
-        uint32_t hd_buf[1024];
+        std::vector<uint32_t> hd_buf;
+        uint32_t bpp;
         int      hd_count;
         int      hd_needed;
         int32_t  dst_x, dst_y, dst_w, dst_h;
@@ -318,7 +336,8 @@ private:
 
     bool     clip_ok(int32_t x, int32_t y) const;
     void     vram_put_pixel(int32_t x, int32_t y, uint32_t color, uint32_t bpp);
-    uint32_t vram_get_pixel(int32_t x, int32_t y, uint32_t bpp) const;
+    uint32_t vram_get_pixel(int32_t x, int32_t y, uint32_t bpp) const;      /* source */
+    uint32_t vram_get_dst_pixel(int32_t x, int32_t y, uint32_t bpp) const;  /* destination */
     static uint32_t apply_rop(uint32_t mix, uint32_t src, uint32_t dst);
 
     static uint32_t bswap32(uint32_t v) {

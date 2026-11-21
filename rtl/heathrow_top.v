@@ -45,6 +45,7 @@ module heathrow_top (
 
     /* IRQ output (combined from all sub-blocks) */
     output wire        irq_out,
+    input  wire        pci_irq,      /* onboard Rage Pro (CRTC_INT_CNTL), PIC source 22 */
 
     /* ESCC channel A TX (console output in sim) */
     output wire [7:0]  escc_tx_char,
@@ -178,8 +179,9 @@ heathrow_pic u_pic (
     .we     (we && cs_pic && !cs_sys),
     .re     (re && cs_pic && !cs_sys),
     .ack    (pic_ack),
-    .src1   ({13'h0, via_irq, 1'b0, escc_irq_b, escc_irq_a, 1'b0, ata0_irq, mesh_irq, 12'h0}),
-                                     /* 18 = VIA/Cuda, 16/15 = SCC B/A, 13 = IDE0, 12 = MESH */
+    .src1   ({9'h0, pci_irq, 3'h0, via_irq, 1'b0, escc_irq_b, escc_irq_a, 1'b0, ata0_irq, mesh_irq, 12'h0}),
+                                     /* 22 = Rage Pro (OF AAPL,interrupts 0x16), 18 = VIA/Cuda,
+                                        16/15 = SCC B/A, 13 = IDE0, 12 = MESH */
     .src2   (32'h0),
     .dma1_set({1'b0, dma_irq[9:4], dma_irq[12:11], dma_irq[1:0]}),  /* 9..4 audio/ESCC, 3/2 IDE, 1 floppy, 0 MESH */
     .dma2_set(dma_irq[3:2]),                                   /* Ethernet rx/tx */

@@ -47,9 +47,18 @@ RTL_SRCS := \
 # (sim_top.cpp plus a minimal main that exercises the model)
 CPP_SRCS := sim_top.cpp
 
-.PHONY: all verilate clean sim tb
+# ATI Rage Pro RTL (rtl/ragepro*.v) as its own Verilated model (prefix
+# Vragepro). Its objects go into libsimtop.a, so the g3cpu link line does not
+# change; sim_top.cpp picks model or RTL at run time (MACG3_RAGEPRO_IMPL).
+RP_DIR   := $(VOBJ_DIR)/rp
+RP_VRAM  ?= 2097152
+RP_SRCS  := $(RTL_DIR)/ragepro.v $(RTL_DIR)/ragepro_2d.v $(RTL_DIR)/ragepro_crtc.v $(RTL_DIR)/ragepro_ram.v
+RP_VFLAGS := --cc --Mdir $(RP_DIR) --prefix Vragepro --top-module ragepro -I$(RTL_DIR) \
+             -GVRAM_SIZE=$(RP_VRAM) -O3 -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-INITIALDLY
 
-all: $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libsimtop.a
+.PHONY: all verilate clean sim tb tb_ragepro
+
+all: $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/tb_ragepro
 
 verilate: $(VOBJ_DIR)/Vmacg3_top.h
 
@@ -64,18 +73,37 @@ $(VOBJ_DIR)/libVmacg3_top.a: $(VOBJ_DIR)/Vmacg3_top.h
 
 # sim_top.cpp (the C API bus_verilator.cc calls) as its own archive
 VERILATOR_ROOT ?= $(shell $(VERILATOR) --getenv VERILATOR_ROOT)
+$(RP_DIR)/Vragepro.h: $(RP_SRCS)
+	$(VERILATOR) $(RP_VFLAGS) $(RP_SRCS)
+
+$(RP_DIR)/Vragepro__ALL.a: $(RP_DIR)/Vragepro.h
+	$(MAKE) -C $(RP_DIR) -f Vragepro.mk Vragepro__ALL.a
+
 $(VOBJ_DIR)/sim_top.o: sim_top.cpp sim_top.h ragepro/ragepro_bus.h $(VOBJ_DIR)/libVmacg3_top.a
 	$(CXX) -std=c++14 -O2 -Wall -I. -I$(VOBJ_DIR) -isystem $(VERILATOR_ROOT)/include \
 		-isystem $(VERILATOR_ROOT)/include/vltstd -c -o $@ sim_top.cpp
 
 # ATI Rage Pro C++ model (the PCI target behind macg3_top's pci_* port)
-RAGEPRO_SRCS := ragepro/ragepro.cc ragepro/ragepro_2d.cc ragepro/ragepro_fb.cc ragepro/ragepro_bus.cc
+RAGEPRO_SRCS := ragepro/ragepro.cc ragepro/ragepro_2d.cc ragepro/ragepro_fb.cc ragepro/ragepro_bus.cc \
+                ragepro/ragepro_rtl.cc
 RAGEPRO_OBJS := $(patsubst ragepro/%.cc,$(VOBJ_DIR)/rp_%.o,$(RAGEPRO_SRCS))
-$(VOBJ_DIR)/rp_%.o: ragepro/%.cc ragepro/ragepro.h ragepro/ragepro_bus.h $(VOBJ_DIR)/Vmacg3_top.h
-	$(CXX) -std=c++14 -O2 -Wall -c -o $@ $<
+$(VOBJ_DIR)/rp_%.o: ragepro/%.cc ragepro/ragepro.h ragepro/ragepro_bus.h ragepro/ragepro_rtl.h \
+                    $(VOBJ_DIR)/Vmacg3_top.h $(RP_DIR)/Vragepro.h
+	$(CXX) -std=c++14 -O2 -Wall -DRAGEPRO_RTL_VRAM=$(RP_VRAM) -I$(RP_DIR) -isystem $(VERILATOR_ROOT)/include \
+		-isystem $(VERILATOR_ROOT)/include/vltstd -c -o $@ $<
 
-$(VOBJ_DIR)/libsimtop.a: $(VOBJ_DIR)/sim_top.o $(RAGEPRO_OBJS)
-	rm -f $@ && ar rcs $@ $^
+$(VOBJ_DIR)/libsimtop.a: $(VOBJ_DIR)/sim_top.o $(RAGEPRO_OBJS) $(RP_DIR)/Vragepro__ALL.a
+	rm -rf $(RP_DIR)/x && mkdir -p $(RP_DIR)/x && cd $(RP_DIR)/x && ar x ../Vragepro__ALL.a
+	rm -f $@ && ar rcs $@ $(VOBJ_DIR)/sim_top.o $(RAGEPRO_OBJS) $(RP_DIR)/x/*.o
+
+# Rage Pro lock-step bench: RTL vs model on synthetic ops and recorded traces
+$(VOBJ_DIR)/tb_ragepro: tb/tb_ragepro.cpp $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libVmacg3_top.a
+	$(CXX) -std=c++14 -O2 -Wall -I. -I$(RP_DIR) -isystem $(VERILATOR_ROOT)/include \
+		-isystem $(VERILATOR_ROOT)/include/vltstd -o $@ tb/tb_ragepro.cpp \
+		$(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libverilated.a
+
+tb_ragepro: $(VOBJ_DIR)/tb_ragepro
+	cd $(VOBJ_DIR) && ./tb_ragepro -q synth 1 3000 && ./tb_ragepro -q -l 5 synth 2 3000
 
 # P2-1 block checks on the Verilated top (no g3cpu needed)
 $(VOBJ_DIR)/tb_blocks: tb/tb_blocks.cpp $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libVmacg3_top.a
