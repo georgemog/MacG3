@@ -349,5 +349,16 @@ The branch-on-S0 test runs only when an INPUT_MORE completes, and this one never
 are connected), and `rtl/awacs.v` has no capture side. Real AWACS delivers a capture frame every sample period
 (silence with no input), so the descriptor finishes, the S0 branch is taken and ACTIVE clears. Not a CPU bug.
 
-Fix (not done yet): an AWACS input path — `dev_ready[9]` once per sample frame at the selected rate, 4 bytes of
-silence per frame (16-bit stereo), like the output side — plus a bench check.
+Fix (`5c199ad`): `rtl/awacs.v` owes one 4-byte frame of silence per sample period (at most two banked) on
+`in_ready`/`in_stb`, wired to DBDMA `dev_ready[9]`/`dev_rdata[9]` in `rtl/heathrow_top.v`. Bench check
+(`8e56541`, `sim/tb/tb_blocks.cpp`): the driver's ring (INPUT_MORE, branch if S0 → STOP; NOP back) completes on
+silence, fills the buffer with zeros and leaves ACTIVE once S0 is set; with `dev_ready[9]` tied low the same check
+fails with status `01840000`, the guest's hang. Bench **269/269**. The CPU series is unchanged by this, so the
+generic 11/11 + `test_bcl` and the board J1-D 48/48 of §10 stand.
+
+**9.2.2 boot with both fixes** (sim rebuilt, SCSI, `bye`, Return on Done at 9 092 requests): the boot passes the
+old stop and reads on to **11 221 block requests** (109 006 sectors) and 23 writes, then disk I/O stops again. The
+"Starting Up…" splash now has the **first extension icon** at the bottom left; five screenshots over 15 minutes are
+identical. NK log clean (still `Protecting the nanokernel: 001a4000 001e8000`, no blue-task termination). Stop
+state: pc `0x68067f40` (68k emulator), r24 (68k PC) = `0x00787642` in RAM — an extension's 68k code, not yet
+identified. Next stop to investigate from here.

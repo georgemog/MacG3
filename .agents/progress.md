@@ -553,3 +553,7 @@ added yet). NOT yet done: bench check for an INPUT_MORE on ch 9 completing + bra
 AWACS silence and stops on S0; with dev_ready[9] tied low it fails with status 01840000 (the guest's hang). Bench
 269/269. Old "input without device stays ACTIVE" check reworded (still valid: 64 bytes = 16 frames > 500 clocks).
 Sim rebuilt (build-fix2) and 9.2.2 rerun with Return on Done in progress.
+2026-11-21 9.2.2 with bcl fix + AWACS capture: past the 10059 stall to 11221 requests + 23 writes, first extension
+icon drawn on the splash, then frozen (15 min identical screens), NK log clean. Stop: 68k emulator pc 68067f40,
+68k PC 0x787642 in RAM (an extension's 68k init, unidentified). CPU verification of section 10 unchanged (RTL-only
+change). Next: identify the extension and what it waits on.
