@@ -541,3 +541,7 @@ needed with a longer window.
 Disk reads stop at exactly 10059 requests (same as the earlier run) ~5 min after Done; screen frozen on "Mac OS 9.2
 Starting Up" with the progress bar barely started; CPU alive, looping 0x0048a3a8 <-> ROM 0xffe7c33c (earlier run's
 stop pc ffe7c354, same area). NK log clean. New stop, later than the bcl fix's; cause not yet investigated.
+2026-11-21 9.2.2 stall at 10059 diagnosed: sound-input driver ('ndrv') sets S0 on DBDMA ch 9 (0xf3008900, AWACS
+in) and spins on ChannelStatus ACTIVE; its INPUT_MORE never completes because heathrow_top ties dev_ready[9] to 0
+and awacs.v has no capture side, so the branch-on-S0 never runs. RTL gap, not CPU. Fix: AWACS capture path
+(silence at the sample rate) on ch 9. docs/debug_922_crash.md section 11.

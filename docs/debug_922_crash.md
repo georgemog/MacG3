@@ -317,3 +317,37 @@ for 2 minutes after request 9 092, `tap 0x24` (Return = the default Done button)
 on: 10 059 block requests (100 699 sectors) and 18 writes (55 sectors) in the next 17 minutes, still one NK log
 (no restart), no blue-task termination. That run was then stopped from outside (SIGTERM when the driving session
 ended), not by the guest, so whether the boot reaches the Finder is still open.
+
+## 11. Next stop: sound input DMA never completes (2026-11-21)
+
+Long rerun (Return on Done, screenshots every 5 min): the boot stops deterministically at **10 059 block
+requests**, ~5 minutes after Done, on the "Starting Up…" splash (progress bar barely started); screen frozen, NK log
+clean, CPU alive. Stop state: pc `0x0048a3b0`, r20 = `'ndrv'`, r26 = `'vm  '`.
+
+The loop (`0x48a398–0x48a3b0`, native driver code in RAM) is
+
+```
+lwz r4,0(r12); lwz r3,4(r4); bl <bswap32 = ROM 0xffe7c338>; rlwinm. r3,r3,0,21,21; bne loop
+```
+
+i.e. spin while bit 0x400 (**ACTIVE**) of ChannelStatus at `base+4` is set. `base` = `**r31` = **`0xf3008900`
+= Heathrow DBDMA channel 9, audio (AWACS) input** (the driver object also holds `0xf3008800`, audio out). Just
+before, the driver writes ChannelControl = `0x00010001` (set S0) — the stop request — and expects the channel
+program to branch out. The program it runs (at `0x5a2000`, little-endian descriptors in the RAM dump):
+
+| Addr | Command |
+|---|---|
+| `5a2000` | NOP (completed, xferStatus `0x8400` = RUN\|ACTIVE) |
+| `5a2010` | INPUT_MORE 0x4000 → `0x59a000`, b=1 (branch if S0) → `5a2060` — **xferStatus 0, never completed** |
+| `5a2020` | STORE_QUAD key 6, i=3 |
+| `5a2030` | INPUT_MORE 0x4000 → `0x59e000`, b=1 → `5a2060` |
+| `5a2040` | STORE_QUAD |
+| `5a2050` | NOP, branch always → `5a2000` |
+
+The branch-on-S0 test runs only when an INPUT_MORE completes, and this one never moves a byte: in
+`rtl/heathrow_top.v` the DBDMA `dev_ready` for channel 9 is tied to 0 (only MESH ch 0, AWACS out ch 8 and ATA ch 11
+are connected), and `rtl/awacs.v` has no capture side. Real AWACS delivers a capture frame every sample period
+(silence with no input), so the descriptor finishes, the S0 branch is taken and ACTIVE clears. Not a CPU bug.
+
+Fix (not done yet): an AWACS input path — `dev_ready[9]` once per sample frame at the selected rate, 4 bytes of
+silence per frame (16-bit stereo), like the output side — plus a bench check.
