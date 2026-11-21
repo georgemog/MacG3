@@ -155,9 +155,17 @@ static void mister_init(uint32 rom_base, uint32 rom_size)
 	*word = 0;
 	dsb();
 	if (mb_read(G3MB_CFG_IRQ_MODE) == 1) {
-		gIrqMister = (volatile uint32 *)(G3SEAM_BASE + G3SEAM_STATUS);	/* bit 0, any byte order: != 0 */
+		/*
+		 * Fallback: poll the seam's IRQ register (one strongly-ordered
+		 * LW load, ~330 ns, per poll). Not STATUS: its RX-ready and TX-
+		 * empty bits make that word non-zero without an interrupt.
+		 */
+		if (seam_rd(G3SEAM_VERSION) < G3SEAM_VERSION_IRQREG)
+			fw_panic("mister: IRQ poll mode needs seam v%08x (core has v%08x)",
+				 G3SEAM_VERSION_IRQREG, seam_rd(G3SEAM_VERSION));
+		gIrqMister = (volatile uint32 *)(G3SEAM_BASE + G3SEAM_IRQ);	/* bit 0 only, any byte order: != 0 */
 		seam_wr(G3SEAM_CTRL, G3SEAM_CTRL_DMA);
-		fw_printf("[MacG3] IRQ: polled seam STATUS\n");
+		fw_printf("[MacG3] IRQ: polled seam IRQ register\n");
 	} else {
 		gIrqMister = word;
 		seam_wr(G3SEAM_CTRL, G3SEAM_CTRL_DMA | G3SEAM_CTRL_IRQ);

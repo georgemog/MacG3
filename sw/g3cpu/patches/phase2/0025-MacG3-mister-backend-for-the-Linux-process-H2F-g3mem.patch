@@ -1,0 +1,677 @@
+From 0000000000000000000000000000000000000025 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 21 Nov 2026 10:47:07 +0000
+Subject: [PATCH 0025] MacG3: mister backend for the Linux process (H2F + g3mem)
+
+The mister BusBackend was a stub that failed every MMIO access. It now
+drives the MacG3 MiSTer core from a Linux process, with the same host
+layout and bridge contract as the bare-metal firmware's mister backend
+(sw/g3cpu/platform/baremetal/bus_bm.cc in the MacG3 repo), so the RTL
+sees the same transactions on both paths:
+
+- one g3mem region (insmod g3mem.ko phys=0x27000000 size=0x9000000),
+  write-back cacheable: ROM copy at +0, IRQ word at +8 MB (written by
+  the FPGA's IRQ mirror over the ACP), guest RAM at +16 MB
+  (= G3_ROM_BASE / G3_CTRL_BASE / G3_RAM_BASE of the carve-out);
+- guest MMIO PA >= 0xC4000000 through /dev/mem at PA - 0x04000000
+  (strongly ordered, mapped lazily per MB), values are the
+  little-endian integer in the access's byte lanes; 8-byte and
+  misaligned accesses split as on bare metal; PCI memory below
+  0xC4000000 reads all-ones;
+- seam (LW-H2F 0xFF200000): ID check, chipset reset pulse, RAM/ROM/IRQ
+  windows, DMA + IRQ mirror on; at exit and on SIGINT/SIGTERM/SIGHUP the
+  chipset is held in reset with DMA and the mirror off;
+- mister_nvram_file preloads the Heathrow NVRAM; mister_console copies
+  the seam console FIFO to stdout and stdin to ESCC ch A RX from a
+  helper thread; mister_irq=seam polls the seam IRQ register (seam
+  v3.2+) instead of the ACP-mirrored word; mister_ram=devmem[:<PA>]
+  maps the region through /dev/mem (uncached) for kernels without
+  g3mem.ko; mister_stats prints the seam counters (incl. dropped DBDMA
+  writes to ROM and the first DMA error) and the MMIO accesses per
+  MacIO 4 KB page at exit.
+
+Other hosts keep a stub that fails loudly.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/io/bus/bus_mister.cc | 578 ++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 542 insertions(+), 36 deletions(-)
+
+diff --git a/src/io/bus/bus_mister.cc b/src/io/bus/bus_mister.cc
+index 9b536fd..a303765 100644
+--- a/src/io/bus/bus_mister.cc
++++ b/src/io/bus/bus_mister.cc
+@@ -1,32 +1,51 @@
+ /*
+  *	PearPC / MacG3
+- *	bus_mister.cc - BusBackend for the real MiSTer core (STUB).
++ *	bus_mister.cc - BusBackend for the MacG3 MiSTer core, Linux process.
+  *
+- *	Phase 3 plan (PLAN.md section 3):
+- *	  - alloc_ram(): guest RAM from the g3mem driver (bus_ram = "g3mem"):
+- *	    FPGA-reserved DDR mapped write-back cacheable; ram_pa is handed
+- *	    to the FPGA (ACP DMA masters address guest RAM as ram_pa + gpa).
+- *	    Already works today (see bus_ram_alloc()).
+- *	  - ROM: Main_MiSTer loads the user's boot ROM into the g3mem region
+- *	    (top 1 MB) and the FPGA Grackle decodes 0xfff00000 to it; rom_ptr
+- *	    points into the same mapping, rom_host_pa is its PA.
+- *	  - irq_word: a 32-bit word in the g3mem region that the FPGA IRQ
+- *	    mirror writes (via ACP, so the A9's cached copy is coherent)
+- *	    whenever the Paddington PIC output / NMI changes. Bit 0 = INT,
+- *	    bit 1 = NMI (reserved), bits 31:16 = change counter.
+- *	  - read()/write(): volatile 1/2/4/8-byte loads/stores into the
+- *	    mmap'd H2F AXI bridge window (/dev/mem at 0xC0000000, strongly
+- *	    ordered device memory). A small table maps guest PA windows
+- *	    (0x80000000-0x80ffffff MacIO/PCI mem, 0xf0000000+ Rage 128/PCI,
+- *	    0xfec00000 / 0xfee00000 Grackle config) into the bridge window;
+- *	    the FPGA bridge presents PPC byte lanes, so values pass through
+- *	    unswapped. A bridge error status register turns master aborts
+- *	    into guest machine checks (BUS_EXC).
+- *	  - write_burst(): memcpy into the bridge window (posted AXI bursts),
+- *	    for the Rage 128 framebuffer aperture.
+- *	  - poll_irq(): return *irq_word (a cached load).
++ *	The development/test counterpart of the bare-metal firmware's
++ *	"mister" backend (sw/g3cpu/platform/baremetal/bus_bm.cc in the MacG3
++ *	repo): the same FPGA core (fpga/ in the MacG3 repo, docs/phase3.md),
++ *	the same host physical layout, so the RTL sees the same transactions
++ *	whether g3cpu runs on bare-metal core #1 or as this Linux process.
+  *
+- *	Until the bridge RTL exists every MMIO access fails loudly.
++ *	Host memory: one g3mem region (insmod g3mem.ko phys=0x27000000
++ *	size=0x9000000), mapped write-back cacheable, holds
++ *	  region + 0x0000000   boot ROM copy (rom_file, up to 8 MB)
++ *	  region + 0x0800000   control page: the IRQ word (FPGA writes it
++ *	                       over the ACP, so the cached copy is coherent)
++ *	  region + 0x1000000   guest RAM (memory_size bytes)
++ *	With phys=0x27000000 these are the bare-metal carve-out addresses
++ *	(G3_ROM_BASE, G3_CTRL_BASE, G3_RAM_BASE).
++ *
++ *	MMIO: guest PA >= 0xC4000000 goes over the HPS-to-FPGA bridge at
++ *	host PA - 0x04000000 (/dev/mem, strongly ordered, mapped lazily in
++ *	1 MB pieces). The value of a 1/2/4-byte access is the little-endian
++ *	integer in the byte lanes of that access, which on this little-
++ *	endian host is a plain sized load/store. 8-byte accesses are split
++ *	high word first, misaligned ones into aligned halves. PCI memory
++ *	below 0xC4000000 (Rage Pro aperture, not on the board yet) reads
++ *	all-ones, writes are dropped.
++ *
++ *	Seam (LW-H2F bridge 0xFF200000): reset pulse, RAM/ROM/IRQ windows,
++ *	DMA and IRQ-mirror enable; both are switched off again (chipset held
++ *	in reset) at exit and on SIGINT/SIGTERM, so the core leaves the
++ *	region alone when g3cpu is not running.
++ *
++ *	Config:
++ *	  mister_nvram_file = <8 KB image>  written into the Heathrow NVRAM
++ *	                      before the CPU starts (not written back)
++ *	  mister_console    = 1  copy the seam console FIFO (ESCC ch A TX)
++ *	                      to stdout and stdin to ESCC ch A RX, from a
++ *	                      helper thread; the UART (/dev/ttyS1) gets the
++ *	                      same output either way
++ *	  mister_irq        = acp (default): IRQ word mirrored by the FPGA
++ *	                      over the ACP (a cached load per poll); seam:
++ *	                      poll the seam IRQ register instead (seam v3.2+)
++ *	  mister_ram        = g3mem (default) | devmem[:<PA>]: the region
++ *	                      through /dev/mem, uncached, for kernels without
++ *	                      g3mem.ko (needs mister_irq = seam)
++ *	  mister_stats      = 1  print the seam counters and the MMIO
++ *	                      accesses per MacIO 4 KB page at exit
+  *
+  *	This program is free software; you can redistribute it and/or modify
+  *	it under the terms of the GNU General Public License version 2 as
+@@ -34,22 +53,508 @@
+  */
+ 
+ #include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cerrno>
+ #include "system/types.h"
+ #include "configparser.h"
+ #include "bus.h"
+ 
+ static volatile uint32 gMisterIrqFallback = 0;
+ 
++#if defined(__linux__) && defined(__arm__)
++
++#include <fcntl.h>
++#include <unistd.h>
++#include <signal.h>
++#include <pthread.h>
++#include <sys/mman.h>
++#include <sys/ioctl.h>
++#include "g3mem_uapi.h"
++
++#define SEAM_PA		0xff200000UL
++#define SEAM_ID_VALUE	0x4d473353u
++#define SEAM_VERSION	0x04
++#define SEAM_CTRL	0x08
++#define  CTRL_RESET	(1u << 0)
++#define  CTRL_DMA	(1u << 1)
++#define  CTRL_IRQ	(1u << 2)
++#define SEAM_RAM_BASE	0x10
++#define SEAM_RAM_SIZE	0x14
++#define SEAM_ROM_BASE	0x18
++#define SEAM_ROM_SIZE	0x1c
++#define SEAM_IRQ_ADDR	0x20
++#define SEAM_MMIO_CNT	0x24
++#define SEAM_MMIO_TMO	0x28
++#define SEAM_DMA_CNT	0x2c
++#define SEAM_DMA_ERR	0x30
++#define SEAM_AUDIO_CNT	0x34
++#define SEAM_IRQ_WR	0x38
++#define SEAM_LAST_PA	0x3c
++#define SEAM_CON_TX	0x40
++#define SEAM_CON_RX	0x44
++#define SEAM_IRQ	0x50	/* v3.2+: bit0 = irq_out only */
++#define SEAM_DMA_ERR_PA	0x54
++#define SEAM_DMA_ERR_IN	0x58
++#define SEAM_DMA_ROMWR	0x5c
++#define SEAM_V_IRQREG	0x00030002u
++
++#define H2F_GUEST_MIN	0xc4000000u
++#define H2F_SHIFT	0x04000000u
++#define H2F_CHUNK	(1u << 20)
++#define H2F_CHUNKS	((0x100000000ULL - H2F_GUEST_MIN) / H2F_CHUNK)
++
++#define REG_ROM_OFF	0x0000000u
++#define REG_CTRL_OFF	0x0800000u
++#define REG_RAM_OFF	0x1000000u
++
++#define NVRAM_SIZE	8192
++#define NVRAM_PA	0xf3060000u	/* one byte per 16 */
++
++static int gMemFd = -1;
++static volatile uint32 *gSeam = NULL;
++static volatile uint8 *gH2F[H2F_CHUNKS];
++static byte *gRegion = NULL;
++static uint64 gRegionPA = 0;
++static uint64 gRegionSize = 0;
++static volatile uint32 *gMisterIrq = &gMisterIrqFallback;
++static pthread_t gConThread;
++static volatile bool gConRunning = false;
++static bool gStats = true;
++static uint32 gSeamVersion = 0;
++
++/*
++ *	mister_stats: MMIO accesses per 4 KB page of the MacIO window
++ *	(0xF3000000-0xF307FFFF: PIC, MESH, ESCC, Cuda/VIA, ATA, NVRAM...) and
++ *	per bucket elsewhere, printed at exit.
++ */
++#define MACIO_BASE	0xf3000000u
++#define MACIO_PAGES	128
++static uint32 gMacioCnt[MACIO_PAGES];
++static uint32 gGrackleCnt, gOtherCnt, gPciCnt;
++
++static inline void count(uint32 pa)
++{
++	uint32 pg = (pa - MACIO_BASE) >> 12;
++	if (pg < MACIO_PAGES) gMacioCnt[pg]++;
++	else if (pa >= 0xfec00000u && pa < 0xff000000u) gGrackleCnt++;
++	else if (pa < H2F_GUEST_MIN) gPciCnt++;
++	else gOtherCnt++;
++}
++
++static inline uint32 seam_rd(uint32 off) { return gSeam[off / 4]; }
++static inline void seam_wr(uint32 off, uint32 v) { gSeam[off / 4] = v; }
++
++static volatile uint8 *h2f(uint32 pa)
++{
++	uint32 i = (pa - H2F_GUEST_MIN) / H2F_CHUNK;
++	if (!gH2F[i]) {
++		off_t host = (off_t)(H2F_GUEST_MIN - H2F_SHIFT) + (off_t)i * H2F_CHUNK;
++		void *p = mmap(NULL, H2F_CHUNK, PROT_READ | PROT_WRITE, MAP_SHARED, gMemFd, host);
++		if (p == MAP_FAILED) {
++			fprintf(stderr, "[MacG3] mister: mmap H2F %08llx: %s\n", (unsigned long long)host, strerror(errno));
++			exit(1);
++		}
++		gH2F[i] = (volatile uint8 *)p;
++	}
++	return gH2F[i] + (pa & (H2F_CHUNK - 1));
++}
++
++static uint32 mister_rd(uint32 pa, int size)
++{
++	switch (size) {
++	case 1: return *h2f(pa);
++	case 2:
++		if (pa & 1) return (mister_rd(pa, 1) << 8) | mister_rd(pa + 1, 1);
++		return *(volatile uint16 *)h2f(pa);
++	default:
++		if (pa & 3) return (mister_rd(pa, 2) << 16) | mister_rd(pa + 2, 2);
++		return *(volatile uint32 *)h2f(pa);
++	}
++}
++
++static void mister_wr(uint32 pa, uint32 v, int size)
++{
++	switch (size) {
++	case 1: *h2f(pa) = (uint8)v; break;
++	case 2:
++		if (pa & 1) { mister_wr(pa, v >> 8, 1); mister_wr(pa + 1, v & 0xff, 1); break; }
++		*(volatile uint16 *)h2f(pa) = (uint16)v;
++		break;
++	default:
++		if (pa & 3) { mister_wr(pa, v >> 16, 2); mister_wr(pa + 2, v & 0xffff, 2); break; }
++		*(volatile uint32 *)h2f(pa) = v;
++		break;
++	}
++}
++
++static int mister_read(uint32 pa, uint64 &data, int size)
++{
++	count(pa);
++	if (pa < H2F_GUEST_MIN) {
++		data = size == 8 ? ~0ULL : ((1ULL << (size * 8)) - 1);
++		return BUS_OK;
++	}
++	if (size == 8)
++		data = ((uint64)mister_rd(pa, 4) << 32) | mister_rd(pa + 4, 4);
++	else
++		data = mister_rd(pa, size);
++	return BUS_OK;
++}
++
++static int mister_write(uint32 pa, uint64 data, int size)
++{
++	count(pa);
++	if (pa < H2F_GUEST_MIN) return BUS_OK;
++	if (size == 8) {
++		mister_wr(pa, (uint32)(data >> 32), 4);
++		mister_wr(pa + 4, (uint32)data, 4);
++	} else
++		mister_wr(pa, (uint32)data, size);
++	return BUS_OK;
++}
++
++static int mister_write_burst(uint32 pa, const byte *src, uint32 len)
++{
++	/* src is guest memory (big-endian): PPC-significance words */
++	for (uint32 i = 0; i + 4 <= len; i += 4)
++		mister_write(pa + i, ((uint32)src[i] << 24) | ((uint32)src[i + 1] << 16) |
++			     ((uint32)src[i + 2] << 8) | src[i + 3], 4);
++	return BUS_OK;
++}
++
++static uint32 mister_poll_irq()
++{
++	return *gMisterIrq;
++}
++
++static void mister_init_config()
++{
++	gConfig->acceptConfigEntryStringDef("mister_nvram_file", "");
++	gConfig->acceptConfigEntryIntDef("mister_console", 1);
++	gConfig->acceptConfigEntryStringDef("mister_irq", "acp");
++	gConfig->acceptConfigEntryStringDef("mister_ram", "g3mem");
++	gConfig->acceptConfigEntryIntDef("mister_stats", 1);
++}
++
++/*
++ *	Guest RAM: the g3mem region from REG_RAM_OFF on. The whole region is
++ *	mapped here because the ROM copy and the IRQ word live in it too.
++ */
++static bool gRamDevmem = false;
++
++/*
++ *	mister_ram = devmem[:<PA>]: the same region through /dev/mem (default
++ *	PA 0x27000000), for a kernel without g3mem.ko. ARM Linux maps it
++ *	uncached (~2.7 MIPS instead of ~4), and ACP writes may sit in the L2
++ *	where uncached loads do not look, so it needs mister_irq = seam.
++ */
++static byte *mister_alloc_devmem(const char *spec, uint32 size, uint64 &ram_pa)
++{
++	unsigned long base = spec[6] == ':' ? strtoul(spec + 7, NULL, 0) : 0x27000000UL;
++	int fd = open("/dev/mem", O_RDWR | O_SYNC);
++	if (fd < 0) {
++		perror("[MacG3] mister: open /dev/mem");
++		return NULL;
++	}
++	void *p = mmap(NULL, REG_RAM_OFF + size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)base);
++	close(fd);
++	if (p == MAP_FAILED) {
++		perror("[MacG3] mister: mmap /dev/mem region");
++		return NULL;
++	}
++	gRamDevmem = true;
++	gRegion = (byte *)p;
++	gRegionPA = base;
++	gRegionSize = REG_RAM_OFF + size;
++	ram_pa = gRegionPA + REG_RAM_OFF;
++	memset(gRegion + REG_RAM_OFF, 0, size);
++	fprintf(stderr, "[MacG3] mister: /dev/mem PA %08lx (UNCACHED): ROM %08lx, %u MiB guest RAM %08llx\n",
++		base, base + REG_ROM_OFF, size >> 20, (unsigned long long)ram_pa);
++	return gRegion + REG_RAM_OFF;
++}
++
++static byte *mister_alloc_ram(uint32 size, uint64 &ram_pa)
++{
++	String rs;
++	gConfig->getConfigString("mister_ram", rs);
++	if (strncmp(rs.contentChar(), "devmem", 6) == 0) return mister_alloc_devmem(rs.contentChar(), size, ram_pa);
++	if (strcmp(rs.contentChar(), "g3mem") != 0) {
++		fprintf(stderr, "[MacG3] mister: mister_ram must be g3mem or devmem[:<PA>]\n");
++		return NULL;
++	}
++	int fd = open(G3MEM_DEVICE, O_RDWR);
++	if (fd < 0) {
++		fprintf(stderr, "[MacG3] mister: open %s: %s (insmod g3mem.ko phys=0x27000000 size=0x9000000)\n",
++			G3MEM_DEVICE, strerror(errno));
++		return NULL;
++	}
++	struct g3mem_info info;
++	if (ioctl(fd, G3MEM_IOC_INFO, &info) < 0) {
++		perror("[MacG3] mister: G3MEM_IOC_INFO");
++		close(fd);
++		return NULL;
++	}
++	if (info.size < (uint64)REG_RAM_OFF + size) {
++		fprintf(stderr, "[MacG3] mister: g3mem region %llu MiB < 16 MiB + %u MiB guest RAM "
++			"(insmod g3mem.ko phys=0x27000000 size=0x9000000)\n",
++			(unsigned long long)(info.size >> 20), size >> 20);
++		close(fd);
++		return NULL;
++	}
++	void *p = mmap(NULL, REG_RAM_OFF + size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++	close(fd);
++	if (p == MAP_FAILED) {
++		perror("[MacG3] mister: mmap g3mem");
++		return NULL;
++	}
++	gRegion = (byte *)p;
++	gRegionPA = info.phys;
++	gRegionSize = REG_RAM_OFF + size;
++	ram_pa = gRegionPA + REG_RAM_OFF;
++	memset(gRegion + REG_RAM_OFF, 0, size);
++	fprintf(stderr, "[MacG3] mister: g3mem PA %08llx: ROM %08llx, IRQ word %08llx, %u MiB guest RAM %08llx\n",
++		(unsigned long long)gRegionPA, (unsigned long long)(gRegionPA + REG_ROM_OFF),
++		(unsigned long long)(gRegionPA + REG_CTRL_OFF), size >> 20, (unsigned long long)ram_pa);
++	return gRegion + REG_RAM_OFF;
++}
++
++static bool mister_rom_load(const char *path)
++{
++	FILE *f = fopen(path, "rb");
++	if (!f) {
++		fprintf(stderr, "[MacG3] cannot open ROM '%s': %s\n", path, strerror(errno));
++		return false;
++	}
++	fseek(f, 0, SEEK_END);
++	long len = ftell(f);
++	fseek(f, 0, SEEK_SET);
++	if (len <= 0 || len > (long)BUS_ROM_SIZE_MAX || (len & 0xfff)) {
++		fprintf(stderr, "[MacG3] ROM '%s': size %ld must be a multiple of 4 KB and <= 8 MB\n", path, len);
++		fclose(f);
++		return false;
++	}
++	/* same window rule as bus_rom_load_file(): ends at 0xffffffff, >= 1 MB */
++	uint32 win = ((uint32)len + BUS_ROM_SIZE_DEFAULT - 1) & ~(uint32)(BUS_ROM_SIZE_DEFAULT - 1);
++	byte *buf = gRegion + REG_ROM_OFF;
++	memset(buf, 0xff, win);
++	if (fread(buf + win - len, 1, len, f) != (size_t)len) {
++		fprintf(stderr, "[MacG3] short read on ROM '%s'\n", path);
++		fclose(f);
++		return false;
++	}
++	fclose(f);
++	gBusMister.rom_ptr = buf;
++	gBusMister.rom_pa = (uint32)(0x100000000ULL - win);
++	gBusMister.rom_size = win;
++	gBusMister.rom_host_pa = gRegionPA + REG_ROM_OFF;
++	fprintf(stderr, "[MacG3] ROM: %s (%ld KB) at PA %08x, host %08llx\n", path, len >> 10,
++		gBusMister.rom_pa, (unsigned long long)gBusMister.rom_host_pa);
++	return true;
++}
++
++static void mister_stats()
++{
++	if (!gSeam || !gStats) return;
++	char b[256];
++	int n = snprintf(b, sizeof b, "[MacG3] seam: mmio %u (timeouts %u), dma %u (errors %u), audio frames %u, irq writes %u, last pa %08x\n",
++		seam_rd(SEAM_MMIO_CNT), seam_rd(SEAM_MMIO_TMO), seam_rd(SEAM_DMA_CNT), seam_rd(SEAM_DMA_ERR),
++		seam_rd(SEAM_AUDIO_CNT), seam_rd(SEAM_IRQ_WR), seam_rd(SEAM_LAST_PA));
++	/* also called from the signal handler: no stdio */
++	if (n > 0) (void)!write(2, b, n < (int)sizeof b ? n : (int)sizeof b - 1);
++	if (gSeamVersion >= SEAM_V_IRQREG) {
++		uint32 in = seam_rd(SEAM_DMA_ERR_IN);
++		n = snprintf(b, sizeof b, "[MacG3] seam: dma writes to ROM (dropped) %u; first dma error %s pa %08x be %x\n",
++			     seam_rd(SEAM_DMA_ROMWR), !(in >> 31) ? "none," : (in & 0x100) ? "write" : "read",
++			     seam_rd(SEAM_DMA_ERR_PA), in & 0xf);
++		if (n > 0) (void)!write(2, b, n < (int)sizeof b ? n : (int)sizeof b - 1);
++	}
++	n = snprintf(b, sizeof b, "[MacG3] mmio by window: grackle %u, pci<c4000000 %u, other %u; macio pages:",
++		     gGrackleCnt, gPciCnt, gOtherCnt);
++	if (n > 0) (void)!write(2, b, n);
++	for (uint32 i = 0; i < MACIO_PAGES; i++) {
++		if (!gMacioCnt[i]) continue;
++		n = snprintf(b, sizeof b, " %08x:%u", MACIO_BASE + (i << 12), gMacioCnt[i]);
++		if (n > 0) (void)!write(2, b, n);
++	}
++	(void)!write(2, "\n", 1);
++}
++
++/* DMA and IRQ mirror off, chipset held in reset: the core leaves DDR alone */
++static void mister_quiesce()
++{
++	if (gSeam) seam_wr(SEAM_CTRL, CTRL_RESET);
++}
++
++static void mister_signal(int sig)
++{
++	static const char msg[] = "\n[MacG3] mister: stopped by signal, chipset in reset, DMA/IRQ off\n";
++	gConRunning = false;
++	mister_quiesce();
++	(void)!write(2, msg, sizeof msg - 1);
++	mister_stats();
++	_exit(128 + sig);
++}
++
++/*
++ *	Console helper (host CPU other than g3cpu's, not time critical): seam
++ *	console FIFO -> stdout, stdin -> ESCC ch A RX ('\n' sent as CR).
++ */
++static void *mister_console_thread(void *)
++{
++	int fl = fcntl(0, F_GETFL);
++	bool in = fl >= 0 && fcntl(0, F_SETFL, fl | O_NONBLOCK) == 0;
++	char pend[256];
++	int npend = 0, ipend = 0;
++	while (gConRunning) {
++		char out[1024];
++		int n = 0;
++		uint32 v;
++		while (n < (int)sizeof out && ((v = seam_rd(SEAM_CON_TX)) & 0x100)) out[n++] = (char)v;
++		if (n) {
++			fwrite(out, 1, n, stdout);
++			fflush(stdout);
++		}
++		if (in && ipend == npend) {
++			int r = read(0, pend, sizeof pend);
++			if (r > 0) { npend = r; ipend = 0; }
++		}
++		while (ipend < npend && (seam_rd(SEAM_CON_RX) & 1)) {
++			char c = pend[ipend++];
++			seam_wr(SEAM_CON_RX, (uint8)(c == '\n' ? '\r' : c));
++		}
++		if (!n) usleep(2000);
++	}
++	return NULL;
++}
++
++static bool mister_init()
++{
++	gMemFd = open("/dev/mem", O_RDWR | O_SYNC);
++	if (gMemFd < 0) {
++		perror("[MacG3] mister: open /dev/mem");
++		return false;
++	}
++	void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, gMemFd, SEAM_PA);
++	if (p == MAP_FAILED) {
++		perror("[MacG3] mister: mmap LW-H2F seam");
++		return false;
++	}
++	gSeam = (volatile uint32 *)p;
++	uint32 id = seam_rd(0);
++	if (id != SEAM_ID_VALUE) {
++		fprintf(stderr, "[MacG3] mister: seam ID %08x (want %08x): is the MacG3 core loaded?\n", id, SEAM_ID_VALUE);
++		gSeam = NULL;
++		return false;
++	}
++	gSeamVersion = seam_rd(SEAM_VERSION);
++	fprintf(stderr, "[MacG3] mister: seam v%08x, MacG3 core\n", gSeamVersion);
++	if (!gRegion) {
++		fprintf(stderr, "[MacG3] mister: no guest RAM\n");
++		return false;
++	}
++	if (!gBusRomFile[0]) {
++		fprintf(stderr, "[MacG3] mister: rom_file is required\n");
++		return false;
++	}
++
++	/* fresh chipset, DMA and IRQ mirror off while the windows change */
++	seam_wr(SEAM_CTRL, CTRL_RESET);
++	usleep(10);
++	seam_wr(SEAM_CTRL, 0);
++	signal(SIGINT, mister_signal);
++	signal(SIGTERM, mister_signal);
++	signal(SIGHUP, mister_signal);
++	atexit(mister_quiesce);
++
++	if (!mister_rom_load(gBusRomFile)) return false;
++	seam_wr(SEAM_RAM_BASE, (uint32)gBusMister.ram_pa);
++	seam_wr(SEAM_RAM_SIZE, gBusMister.ram_size);
++	seam_wr(SEAM_ROM_BASE, (uint32)gBusMister.rom_host_pa);
++	seam_wr(SEAM_ROM_SIZE, gBusMister.rom_size);
++	seam_wr(SEAM_IRQ_ADDR, (uint32)(gRegionPA + REG_CTRL_OFF));
++	for (uint32 off = SEAM_MMIO_CNT; off <= SEAM_IRQ_WR; off += 4) seam_wr(off, 0);
++	/* drop stale console bytes */
++	for (int i = 0; i < 2048 && (seam_rd(SEAM_CON_TX) & 0x100); i++) ;
++
++	String irqmode;
++	gConfig->getConfigString("mister_irq", irqmode);
++	volatile uint32 *mirror = (volatile uint32 *)(gRegion + REG_CTRL_OFF);
++	*mirror = 0;
++	__sync_synchronize();
++	if (irqmode == "seam") {
++		/* one strongly-ordered LW load (~330 ns) per IRQ poll */
++		if (gSeamVersion < SEAM_V_IRQREG) {
++			fprintf(stderr, "[MacG3] mister: mister_irq=seam needs seam v%08x\n", SEAM_V_IRQREG);
++			return false;
++		}
++		gMisterIrq = &gSeam[SEAM_IRQ / 4];
++		seam_wr(SEAM_CTRL, CTRL_DMA);
++		fprintf(stderr, "[MacG3] mister: IRQ: polled seam IRQ register\n");
++	} else if (irqmode == "acp" && gRamDevmem) {
++		fprintf(stderr, "[MacG3] mister: mister_ram=devmem needs mister_irq=seam (uncached IRQ word)\n");
++		return false;
++	} else if (irqmode == "acp") {
++		gMisterIrq = mirror;
++		seam_wr(SEAM_CTRL, CTRL_DMA | CTRL_IRQ);
++		fprintf(stderr, "[MacG3] mister: IRQ: ACP-mirrored word at %08llx\n",
++			(unsigned long long)(gRegionPA + REG_CTRL_OFF));
++	} else {
++		fprintf(stderr, "[MacG3] mister: mister_irq must be acp or seam\n");
++		return false;
++	}
++	gBusMister.irq_word = gMisterIrq;
++
++	String nv;
++	gConfig->getConfigString("mister_nvram_file", nv);
++	if (nv.contentChar()[0]) {
++		FILE *f = fopen(nv.contentChar(), "rb");
++		byte img[NVRAM_SIZE];
++		if (!f || fread(img, 1, NVRAM_SIZE, f) != NVRAM_SIZE) {
++			fprintf(stderr, "[MacG3] mister: NVRAM image '%s' missing or not 8 KB\n", nv.contentChar());
++			if (f) fclose(f);
++			return false;
++		}
++		fclose(f);
++		for (uint32 i = 0; i < NVRAM_SIZE; i++) mister_wr(NVRAM_PA + i * 16, img[i], 1);
++		fprintf(stderr, "[MacG3] mister: NVRAM: 8 KB image from %s\n", nv.contentChar());
++	}
++
++	gStats = gConfig->getConfigInt("mister_stats") != 0;
++	if (gConfig->getConfigInt("mister_console")) {
++		gConRunning = true;
++		if (pthread_create(&gConThread, NULL, mister_console_thread, NULL) != 0) {
++			fprintf(stderr, "[MacG3] mister: console thread: %s\n", strerror(errno));
++			gConRunning = false;
++		}
++	}
++	return true;
++}
++
++static void mister_done()
++{
++	if (gConRunning) {
++		gConRunning = false;
++		pthread_join(gConThread, NULL);
++	}
++	mister_quiesce();
++	mister_stats();
++}
++
++#define MISTER_INIT_CONFIG mister_init_config
++
++#else /* not an ARM Linux host: stub that fails loudly */
++
+ static int mister_read(uint32 pa, uint64 &data, int size)
+ {
+-	fprintf(stderr, "[MacG3] mister backend: read%d %08x: H2F bridge not implemented (Phase 3)\n", size, pa);
++	fprintf(stderr, "[MacG3] mister backend: read%d %08x: needs the MiSTer (ARM Linux)\n", size, pa);
+ 	data = 0;
+ 	return BUS_FATAL;
+ }
+ 
+ static int mister_write(uint32 pa, uint64 data, int size)
+ {
+-	fprintf(stderr, "[MacG3] mister backend: write%d %08x: H2F bridge not implemented (Phase 3)\n", size, pa);
++	fprintf(stderr, "[MacG3] mister backend: write%d %08x: needs the MiSTer (ARM Linux)\n", size, pa);
+ 	return BUS_FATAL;
+ }
+ 
+@@ -60,31 +565,32 @@ static int mister_write_burst(uint32 pa, const byte *src, uint32 len)
+ 
+ static uint32 mister_poll_irq()
+ {
+-	return *gBusMister.irq_word;
++	return gMisterIrqFallback;
+ }
+ 
+ static byte *mister_alloc_ram(uint32 size, uint64 &ram_pa)
+ {
+-	/* the product always uses g3mem; bus_ram may override for testing */
+-	String s;
+-	gConfig->getConfigString("bus_ram", s);
+-	return bus_ram_alloc(s == "malloc" ? "g3mem" : s.contentChar(), size, ram_pa);
++	fprintf(stderr, "[MacG3] mister backend needs the MiSTer (ARM Linux)\n");
++	return NULL;
+ }
+ 
+ static bool mister_init()
+ {
+-	if (gBusRomFile[0] && !bus_rom_load_file(gBusRomFile, gBus)) return false;
+-	fprintf(stderr, "[MacG3] mister backend: MMIO is a stub until the Phase 3 H2F bridge exists\n");
+-	return true;
++	fprintf(stderr, "[MacG3] mister backend needs the MiSTer (ARM Linux)\n");
++	return false;
+ }
+ 
+ static void mister_done()
+ {
+ }
+ 
++#define MISTER_INIT_CONFIG NULL
++
++#endif
++
+ BusBackend gBusMister = {
+ 	"mister",
+-	NULL,
++	MISTER_INIT_CONFIG,
+ 	mister_init,
+ 	mister_done,
+ 	mister_alloc_ram,
+-- 
+2.54.0 (Apple Git-157)
+

@@ -239,6 +239,10 @@ so serving disks from the HPS will cost more. Not run on the board after the mer
 (per-window MMIO counters or a late trace); the 7 DBDMA accesses outside RAM/ROM; the chime by ear (user); log-ring
 overrun at start with `--bus-trace`; H2F/LW/ACP latency numbers; boot from the OSD (user); Linux-process `mister`
 backend, Main_MiSTer launcher, ADB from MiSTer input, disk images served from the HPS.
+**2026-11-21 (`claude/phase3-mister-backend-fd7be8`):** Linux-process `mister` backend done (`phase2/0025`,
+`docs/phase3.md` "Linux-process `mister` backend"): ROM → OF `ok` + `printenv` on ttyS1, MMIO trace identical to the
+bare-metal run, `bye` → MESH scan + ATA probes on both channels counted (M3-5 met); bridge latency measured (H2F 205 ns
+read / 230 ns write, LW 332 ns, SO stores not posted). Next free phase2 patch after 0024 (9.2.2 session) and 0025: 0026.
 
 ### 6.4 Phase 1b leftovers (small, any session)
 

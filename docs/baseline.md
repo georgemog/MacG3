@@ -12,7 +12,7 @@ table marks them **NOT MEASURED** or **proxy**.
 | PearPC `test/` ELFs (11) | 11/11 PASS on the A9 (generic core, headless) |
 | Reserved-DDR `/dev/mem` mapping vs cacheable RAM | read 29 vs 472 MB/s; write 60 vs 996 MB/s; 8 KB-working-set load 147 vs 5.4 ns |
 | HPS device-register read (proxy for MMIO; FPGA manager GPI, L4 bus) | **186 ns (149 A9 cycles)**; rstmgr L4 register 342 ns |
-| True H2F AXI bridge read/write latency | **NOT MEASURED**: MiSTer `sys/` does not instantiate the H2F bridge; needs a test core (see below) |
+| True H2F AXI bridge read/write latency | **Measured 2026-11-21 with the MacG3 core** (`docs/phase3.md` "Bridge latency"): H2F read **205 ns**, write 230 ns (strongly ordered, not posted); LW-H2F read **332 ns**, write 340 ns; master abort 1.2 µs |
 | ACP / F2H DMA throughput | **NOT MEASURED, deferred to Phase 3**: needs new RTL (F2H bridge also unused by `sys/`) |
 | Executable anonymous `mmap` | **Works**: RWX `PROT_READ|WRITE|EXEC` anonymous mapping OK; W^X `mprotect` flip ≈ 15.7 µs per cycle |
 | `__clear_cache` | ≈ **3.1 µs per KB** (≈ 77 cycles per 32-byte line) for ≥ 4 KB; fixed cost ≈ 2.4 µs per call |
@@ -249,8 +249,8 @@ PLAN's "≥ 5× interpreter" (= 34 MIPS) is too low to call the JIT done.
 
 | Item | Status | What is needed |
 |---|---|---|
-| H2F (and LW-H2F) AXI read/write latency | NOT MEASURED (proxy above) | Minimal test core: Template_MiSTer + `cyclonev_hps_interface_hps2fpga_light_weight` / `hps2fpga` atom with a register file (MiSTer `sys/sysmem.sv` currently sets `hps2fpga` `port_size_config = 2'b11`, i.e. unused). Requires switching the running core. |
-| Device-register write latency | NOT MEASURED | Same test core (posted vs non-posted writes). |
+| H2F (and LW-H2F) AXI read/write latency | **DONE 2026-11-21** (Phase 3 core, `sw/g3cpu/bench/p3lat.c`): H2F 205 ns read / 230 ns write, LW 332 / 340 ns; the 150–350 ns proxy held | `docs/phase3.md` "Bridge latency" |
+| Device-register write latency | **DONE 2026-11-21** for strongly-ordered stores: not posted (a store costs as much as a load, + `dsb` adds ~15–20 ns) | Device-type (posted) mapping still to try for the JIT MMIO path (J4) |
 | ACP / F2H DMA throughput | DEFERRED to Phase 3 | F2H bridge + ACP AXI master RTL (`fpga2hps` also unused in `sys/`). |
 | Cacheable reserved-DDR mapping | DONE in Phase 1 / 1b | `g3mem` gives 6.83 MIPS, same as `malloc` (`docs/phase1.md`); bare-metal core #1 gives 7.54 LE / 7.79 BE8 (`docs/phase1b.md`, Phase 1b branch). |
 | `perf` profiling | Kernel supports HW perf events; no `perf` binary on the MiSTer | Cross-build `perf` (or `perf_event_open` in-process) before J5 tuning. |

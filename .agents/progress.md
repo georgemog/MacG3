@@ -591,3 +591,29 @@ not inferred -> flops; fix next), timing met +4.66 ns. Engine slow (~8-25 clk/px
 per-lane RAMs -> 3,544 ALMs (8 %), 16 M10K, 4 DSP, timing met at 66.67 MHz (setup +4.34, hold +0.072 ns). Bench
 frame compare now waits past the scanout's vblank prefetch (seed 4 lat 4 caught it). 30 seeds + traces pass, tb
 263/263. Note for Phase 3 in the shared notes (macg3_top pci_irq input). Branch not merged/pushed.
+## 2026-11-21 — Phase 3: Linux-process mister backend, bridge latency, merged core on the board
+
+Branch `claude/phase3-mister-backend-fd7be8`. Found at start: the bare-metal `mister` backend, the H2F/LW/ACP bridge
+RTL and first light (OF `ok` on ttyS1) already existed from 2026-11-19 (pre-merge core); the task's "nothing has run
+CPU-on-HPS against RTL" was out of date. Did the remaining items instead:
+- `phase2/0025`: `bus_mister.cc` for the Linux process (was a stub): g3mem region `phys=0x27000000 size=0x9000000`
+  holding ROM (+0) / IRQ word (+8 MB) / guest RAM (+16 MB) = the carve-out addresses; H2F via `/dev/mem` (SO, lazy
+  1 MB maps); seam set-up; chipset held in reset on exit/signals; NVRAM preload; console thread (seam FIFO <->
+  stdio); per-MacIO-page MMIO counters at exit. Series applies phase0→jit with zero offset/fuzz.
+- Board (MiSTer1, both CPUs, g3cpu on CPU0): ROM → OF `ok` + `printenv` on ttyS1 and seam console; first 1494 MMIO
+  accesses identical to the bare-metal trace (so to Verilator); chime frames 51 928, DMA 103 880, 7 DMA errors (same
+  as bare metal); 4.0 MIPS. `bye`: MESH scan + ATA probes on IDE0/IDE1 (142 each) counted -> M3-5 met.
+- Latency (`sw/g3cpu/bench/p3lat.c`): H2F read 205 ns / write 230 ns, LW 332 / 340 ns, master abort 1.2 us; SO stores
+  are not posted. In docs/phase3.md + baseline.md.
+- Fresh fit of the merged RTL (box `~/Development/MacG3-p3b`): 16 115 ALMs, clk_sys +1.243 ns, hold >= +0.237 ns
+  (same as 11-20). First run of the merged core: identical 6000-access trace, printenv, bye; bare-metal BE8 firmware
+  on core #1 (hotplug) 5.31 MIPS + printenv over ttyS1. Board left on MacQuadra800, cpu1 online, g3mem unloaded.
+- Found: firmware seam-STATUS IRQ fallback is broken (STATUS bits 1/2 make the word non-zero); ESCC RX holds one
+  byte, so pasted ttyS1 input drops chars. Not fixed (open items in docs/phase3.md §5). Chime by ear still needs
+  the user. Product `_Computer/MacG3.rbf` not replaced with the merged core (user's call).
+
+2026-11-21 fixes: seam v3.2 (IRQ reg 0x50, DMA_ROMWR, first-DMA-error latch), 7 DMA errors = ROM descriptor status write-backs (not a fault), firmware/Linux seam IRQ poll works, UART RX FIFO added (bench OK) but burst paste over ttyS1 still drops chars on the board (open: ESCC RX handshake). Fit 16 172 ALMs, clk_sys +0.894 ns.
+2026-11-21 paste follow-up: second v3.2 fit (RX FIFO forced to logic, UART_RX/UART_OVR/ESCC_RX counters; 16 370 ALMs, clk_sys +1.102 ns). Board: 70-byte burst -> UART_RX 70, OVR 0, ESCC_RX 70; Linux-backend trace shows the guest reads all bytes in order from F3013030, OF drops them in software (likely speed: 5 MIPS interpreter). Hardware path lossless; re-check under the JIT. Board back on MacQuadra800.
+2026-11-21 chime setup (user asked): mister_ram=devmem option (MiSTer2 kernel 6.18.38, no g3mem.ko), verified on MiSTer1 (OF ok, 51928 frames); v3.2b core installed on MiSTer2 as _Computer/MacG3.rbf + /media/fat/macg3/p3b/chime.sh. mister1 briefly got Z386 from a script bug (empty CORENAME), restored to MacQuadra800; script fixed (no auto-restore).
+2026-11-21 chime heard by the user on MiSTer2 (v3.2 core, devmem/seam-IRQ Linux backend run: 51928 frames, OF ok). M3-4 chime check closed. MiSTer2 left on the MacG3 core.
+2026-11-21 product core replaced (user asked): MiSTer1 _Computer/MacG3.rbf = v3.2 core eba3c566 (old 35636d8f kept in macg3/p3/MacG3_product_premerge_35636d8f.rbf); MacG3.txt untouched.
