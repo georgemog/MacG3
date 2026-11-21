@@ -507,6 +507,43 @@ static int run_synth(uint32_t seed, long ops)
     return 0;
 }
 
+/* engine throughput: clocks per operation at 640x480 (VRAM latency as -l) */
+static uint64_t c0;
+static void mark() { c0 = R->cycles(); }
+static uint64_t timed(const char *what, uint32_t pixels)
+{
+    run_until_quiet(true);
+    uint64_t c = R->cycles() - c0;
+    printf("  %-34s %9llu clocks  %.2f clocks/pixel\n", what, (unsigned long long)c, (double)c / pixels);
+    return c;
+}
+static int run_perf()
+{
+    run_synth(7, 0);                             /* config + a random mode */
+    for (uint32_t pw : { 2u, 4u, 6u }) {
+        set_mode(640, 480, pw, true);
+        W(R_DST_OFF_PITCH, (640 / 8) << 22); W(R_SRC_OFF_PITCH, (640 / 8) << 22);
+        W(R_SC_LEFT, 0); W(R_SC_RIGHT, 4095); W(R_SC_TOP, 0); W(R_SC_BOTTOM, 4095);
+        W(R_DP_WRITE_MASK, 0xFFFFFFFFu);
+        printf(" pix width %u:\n", pw);
+        W(R_DP_MIX, 0x00070007); W(R_DP_SRC, 0x100); W(R_DP_FRGD_CLR, 0x12345678);
+        W(R_DST_X, 0); W(R_DST_Y, 0); mark(); W(R_DST_HEIGHT_WIDTH, (480u << 16) | 640u);
+        timed("fill 640x480, copy", 640 * 480);
+        W(R_DP_MIX, 0x00050005);
+        mark(); W(R_DST_HEIGHT_WIDTH, (480u << 16) | 640u);
+        timed("fill 640x480, xor", 640 * 480);
+        W(R_DP_MIX, 0x00070007); W(R_DP_SRC, 0x300); W(R_DST_CNTL, 3);
+        W(R_SRC_X, 0); W(R_SRC_Y, 8); W(R_DST_X, 16); W(R_DST_Y, 0);
+        mark(); W(R_DST_HEIGHT_WIDTH, (400u << 16) | 600u);
+        timed("blit 600x400 (window drag)", 600 * 400);
+        W(R_DP_SRC, 0x200); W(R_DST_X, 0); W(R_DST_Y, 0);
+        mark(); W(R_DST_HEIGHT_WIDTH, (16u << 16) | 640u);
+        for (uint32_t i = 0; i < 16 * 20; ++i) W(R_HOST_DATA0, rnd());
+        timed("mono expand 640x16 (text)", 640 * 16);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     Verilated::commandArgs(argc, argv);
@@ -534,6 +571,8 @@ int main(int argc, char **argv)
         uint32_t seed = i + 1 < argc ? (uint32_t)strtoul(argv[i + 1], 0, 0) : 1;
         long ops = i + 2 < argc ? atol(argv[i + 2]) : 2000;
         run_synth(seed, ops);
+    } else if (!strcmp(argv[i], "perf")) {
+        run_perf();
     } else if (!strcmp(argv[i], "trace")) {
         for (int k = i + 1; k < argc; ++k) run_trace(argv[k]);
     } else { fprintf(stderr, "unknown mode %s\n", argv[i]); return 1; }
