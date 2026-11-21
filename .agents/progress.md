@@ -567,3 +567,8 @@ Finder desktop in the sim: 16975 block requests + 108 writes, desktop icons + fu
 (idle Finder). Fixes on this branch that got it there: phase2/0024 + jit/0123 (bcl LR), AWACS capture silence on
 DBDMA ch 9, SCC ext/status interrupts. Open: garbled desktop drawing / no menu bar (Rage Pro model), Finder input
 response not yet tested.
+2026-11-21 9.2.2 Finder state analysed (run-scc files): idle, not stopped. 98% of PC samples in the NK idle task
+after the last disk read, only VIA timer/PIC traffic, CurApName "DVD AutoLauncher", MBarHeight 20, MenuList set,
+ScrnBase 0x82800700 (BE aperture). Missing menu bar / leftover extension strip = drawing that never reaches the
+frame (suspect Rage Pro 2D engine pattern fills or BE aperture; ragepro_2d.cc has no pattern sources and no
+logging). Rage Pro follow-up, not CPU/boot.

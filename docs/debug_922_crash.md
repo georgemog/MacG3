@@ -409,3 +409,19 @@ icon strip along the bottom (startup finished). No further LocalTalk work was ne
 driver claims its node address on the empty line by itself. NK log clean. Open: the frame is drawn wrongly
 (dithered/striped desktop, no visible menu bar) — a Rage Pro model / display question for `docs/phase5a.md`;
 whether the Finder answers input (move the mouse, open the Apple menu via `MACG3_SIM_ADB`) is not checked yet.
+
+**Idle or stopped? Idle.** From the files of that run (trace from request 11 150, RAM dump, PC samples):
+- After the last block request the CPU is in the NanoKernel idle task: 11 422 of 11 640 PC samples (98 %) are in
+  `0x1adxxx` (NK base `0x1a4000`), stop registers r23/r24 = `'idle'`,`'task'`; the 68k emulator runs only in short
+  periodic bursts. That is the blue task blocked in `WaitNextEvent` with nothing to do.
+- MMIO in that window (183 000 trace lines, ~15 min): VIA timer 2 (`f3017000/200`), VIA IFR/IER, ~10 500 PIC
+  interrupts serviced, 800 Rage Pro register writes; no device being polled in a loop, no disk.
+- Low memory: `CurApName` = "DVD AutoLauncher" (a startup background application, the current process when the
+  dump was taken), `MBarHeight` = 20, `MenuList` set, cursor visible (`CrsrVis` 1), `Ticks` = 8 577 (guest time
+  ~143 s), `ScrnBase` = `0x82800700` (QuickDraw draws through the Rage Pro's big-endian aperture at +8 MB).
+
+So the boot has finished and the system waits for input. The missing menu bar and the extension strip left on
+screen are drawing that does not reach the displayed frame — the desktop-pattern fill and the menu-bar fill are
+done by the ATI driver, very likely through the 2D engine (`sim/ragepro/ragepro_2d.cc` does solid fill, blit and
+host data, no pattern sources, and logs nothing for unhandled operations) or through the BE aperture. Not
+verified; it belongs to the Rage Pro work (`docs/phase5a.md`), not to the CPU or the boot path.
