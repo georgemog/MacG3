@@ -537,3 +537,7 @@ Next: click Done via MACG3_SIM_ADB; re-test 8.6's stale-pointer stop with this f
 Alert closes, clean "Mac OS 9.2 Starting Up" splash, boot reads on to 10059 requests + 18 writes in 17 min, NK log
 clean, no restart. Run was killed externally (session teardown) before it finished; Finder not yet seen. Rerun
 needed with a longer window.
+2026-11-21 9.2.2 long rerun (Return on Done, screenshots every 5 min): deterministic stall, not a kill artefact.
+Disk reads stop at exactly 10059 requests (same as the earlier run) ~5 min after Done; screen frozen on "Mac OS 9.2
+Starting Up" with the progress bar barely started; CPU alive, looping 0x0048a3a8 <-> ROM 0xffe7c33c (earlier run's
+stop pc ffe7c354, same area). NK log clean. New stop, later than the bcl fix's; cause not yet investigated.
