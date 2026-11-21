@@ -557,3 +557,8 @@ Sim rebuilt (build-fix2) and 9.2.2 rerun with Return on Done in progress.
 icon drawn on the splash, then frozen (15 min identical screens), NK log clean. Stop: 68k emulator pc 68067f40,
 68k PC 0x787642 in RAM (an extension's 68k init, unidentified). CPU verification of section 10 unchanged (RTL-only
 change). Next: identify the extension and what it waits on.
+2026-11-21 9.2.2 stop at 11221 diagnosed: "SCC LocalTalk B v58.6.4" (AppleTalk LLAP, SCC ch B) sets SDLC mode, hunt,
+WR1 ext IE + WR15 Break/Abort IE, then waits (async op, busy flag $3a6) for the Break/Abort ext/status interrupt
+an idle line gives on real hardware; escc.v has no ext/status interrupts and RR0 fixed 0x44, so it re-inits
+forever. Evidence: m68k disasm of 0x7876xx, MMIO trace (MACG3_SIM_TRACE_DISK=11150). Fix to make: ext/status
+interrupts (Break/Abort, Tx underrun/EOM, Sync/Hunt) in escc.v + bench. docs/debug_922_crash.md section 12.

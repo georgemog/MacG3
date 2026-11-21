@@ -362,3 +362,42 @@ old stop and reads on to **11 221 block requests** (109 006 sectors) and 23 writ
 identical. NK log clean (still `Protecting the nanokernel: 001a4000 001e8000`, no blue-task termination). Stop
 state: pc `0x68067f40` (68k emulator), r24 (68k PC) = `0x00787642` in RAM — an extension's 68k code, not yet
 identified. Next stop to investigate from here.
+
+## 12. Next stop: LocalTalk waits for an SCC external/status interrupt (2026-11-21)
+
+The stop at 11 221 requests is deterministic (reproduced in a second run). The 68k code at `0x787600–0x787700` is
+the **"SCC LocalTalk B v58.6.4"** driver (AppleTalk's LLAP on SCC channel B, the printer port; the string and the
+AppleTalk error alerts sit just below it in RAM, `.MPP`/`.ATP` nearby). Disassembly (capstone m68k):
+
+```
+787632  movem.l ...; bsr $787658        ; st.b $3a6(a2) (busy); bsr $7876c4; clr.b $3a6(a2)
+78763c  tst.b $3a6(a2); bne $78763c     ; wait for the operation to finish
+787642  cmpi.w #$8001,(a1); dbeq d4,$787632   ; retry until the reply word is $8001
+7876c4  clr.l $398(a2); move.l (a7)+,$39c(a2) ; asynchronous: return address parked, completion from the interrupt
+7876f8  movea.l $1d8.w,a0; movea.l $1dc.w,a1  ; SCCRd / SCCWr low-memory globals
+787ec4  move.b #3,(a1); move.b d1,(a1)  ; WR3 = $d9/$dd
+```
+
+MMIO trace of the stall (`MACG3_SIM_TRACE_DISK=11150`): the CPU keeps drawing (Rage Pro aperture `0x82xxxxxx`) and
+taking VIA/timer interrupts, and every ~20 000 accesses re-initialises SCC channel B (`f3012000`, legacy control):
+WR9 `40` (reset B), **WR4 `20` (SDLC)**, WR10 `e0` (FM0, CRC preset), WR6 node address, WR7 `7e` (flag), WR12/13 BRG,
+WR14 `c0` (DPLL FM), **WR3 `dd`** (Rx enable, hunt, CRC, address search), WR11 `70` (Rx clock DPLL), WR5 `60` (Tx
+off), WR0 `30`/`10`/`10` (error reset, reset ext/status), three data reads to drain, WR0 `20`, RR0 read → `44`,
+then **WR1 `09` (ext/status interrupt enable) and WR15 `80` (Break/Abort IE only)** — and nothing arrives until its
+timer re-initialises.
+
+What it waits for: on real hardware with nothing on the printer port the idle line is continuous 1s, which the SCC
+in SDLC mode reports as an **abort** — RR0 bit 7 (Break/Abort) goes to 1 and, with WR15 bit 7 and WR1 bit 0 set,
+channel B raises an **external/status interrupt** (RR3 bit 0, IP ext B). That is LLAP's "line idle" signal before it
+sends lapENQ to claim a node address. `rtl/escc.v` has no external/status interrupts at all and a fixed RR0 of `0x44`
+(Break/Abort 0, Sync/Hunt 0), so the interrupt never comes. DingusPPC (reference) at least sets RR0 Sync/Hunt when
+hunt or SDLC mode is entered; it does not model ext/status interrupts either.
+
+Fix to make (not done): external/status interrupts in `rtl/escc.v`, per channel —
+- status bits Break/Abort (RR0 b7: 1 in SDLC mode with the receiver on, idle line), Tx Underrun/EOM (b6: cleared by
+  WR0 `C0` "reset Tx underrun/EOM latch", set again one character time after the last transmitted byte),
+  Sync/Hunt (b4: 1 in sync/SDLC mode while hunting; nothing is ever received);
+- IP latched on a change of a bit enabled in WR15 while WR1 bit 0 is set; WR0 `10` (reset ext/status) clears it
+  and re-samples; RR3 ext bits (A b3, B b0), RR2 vector codes (ext = 101 A / 001 B), `irq_a`/`irq_b`;
+- bench checks for the sequence above. Possible further steps after that: lapENQ transmit with EOM, and the
+  driver's VIA-timed ENQ retries (no reply on an empty line → node address claimed).
