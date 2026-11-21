@@ -36,6 +36,12 @@
 #define G3SEAM_CON_RX		0x44	/* write byte; read bit0 = can accept */
 #define G3SEAM_CYCLES		0x48
 #define G3SEAM_SCRATCH		0x4C
+/* VERSION >= 0x00030002 */
+#define G3SEAM_IRQ		0x50	/* bit0 = irq_out only: pollable as the IRQ word */
+#define G3SEAM_DMA_ERR_PA	0x54	/* guest PA of the first DMA_ERR access */
+#define G3SEAM_DMA_ERR_INFO	0x58	/* bit31 valid, bit8 write, [3:0] byte enables */
+#define G3SEAM_DMA_ROMWR	0x5C	/* DBDMA writes into the ROM window (dropped, not errors) */
+#define G3SEAM_VERSION_IRQREG	0x00030002u
 
 /* guest MMIO through the H2F bridge: host = guest PA - G3H2F_SHIFT */
 #define G3H2F_GUEST_MIN		0xC4000000u

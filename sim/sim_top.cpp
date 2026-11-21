@@ -176,6 +176,10 @@ static uint8_t *dma_ptr(uint32_t pa, bool write)
     return nullptr;
 }
 
+/* MACG3_SIM_DMA_LOG=1: log DBDMA accesses outside guest RAM/ROM (the board's DMA_ERR) */
+static bool dma_log = false;
+static unsigned long dma_bad = 0;
+
 /* one access per request: ack for one clock, then idle a clock */
 static void dma_serve(void)
 {
@@ -184,6 +188,9 @@ static void dma_serve(void)
     uint32_t pa = top->dma_addr & ~3u;
     if (top->dma_we) {
         uint8_t *p = dma_ptr(pa, true);
+        if (!p && dma_log)
+            fprintf(stderr, "[sim] dma #%lu W pa=%08x data=%08x be=%x pc=%08x\n", ++dma_bad, pa,
+                    (unsigned)top->dma_wdata, (unsigned)top->dma_be, ppc_cpu_get_pc(0));
         if (p) {
             uint32_t v = top->dma_wdata;
             for (int i = 0; i < 4; ++i)
@@ -191,6 +198,8 @@ static void dma_serve(void)
         }
     } else {
         uint8_t *p = dma_ptr(pa, false);
+        if (!p && dma_log)
+            fprintf(stderr, "[sim] dma #%lu R pa=%08x pc=%08x\n", ++dma_bad, pa, ppc_cpu_get_pc(0));
         top->dma_rdata = p ? ((uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3])
                            : 0xFFFFFFFFu;
     }
@@ -529,6 +538,8 @@ int sim_top_init(void)
     const char *wf = getenv("MACG3_SIM_WAV");
     if (wf && *wf) wav_f = fopen(wf, "w+b");
 
+    const char *dml = getenv("MACG3_SIM_DMA_LOG");
+    dma_log = dml && *dml && *dml != '0';
     const char *dl = getenv("MACG3_SIM_DISK_LOG");
     disk_log = dl && *dl && *dl != '0';
     const char *dw = getenv("MACG3_SIM_DISK_WRITE");

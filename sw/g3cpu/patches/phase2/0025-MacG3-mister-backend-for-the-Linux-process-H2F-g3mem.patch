@@ -23,22 +23,24 @@ sees the same transactions on both paths:
   chipset is held in reset with DMA and the mirror off;
 - mister_nvram_file preloads the Heathrow NVRAM; mister_console copies
   the seam console FIFO to stdout and stdin to ESCC ch A RX from a
-  helper thread; mister_stats prints the seam counters and the MMIO
-  accesses per MacIO 4 KB page at exit.
+  helper thread; mister_irq=seam polls the seam IRQ register (seam
+  v3.2+) instead of the ACP-mirrored word; mister_stats prints the seam
+  counters (incl. dropped DBDMA writes to ROM and the first DMA error)
+  and the MMIO accesses per MacIO 4 KB page at exit.
 
 Other hosts keep a stub that fails loudly.
 
 Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- src/io/bus/bus_mister.cc | 496 ++++++++++++++++++++++++++++++++++++---
- 1 file changed, 460 insertions(+), 36 deletions(-)
+ src/io/bus/bus_mister.cc | 531 ++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 495 insertions(+), 36 deletions(-)
 
 diff --git a/src/io/bus/bus_mister.cc b/src/io/bus/bus_mister.cc
-index 9b536fd..e4a08ed 100644
+index 9b536fd..3475790 100644
 --- a/src/io/bus/bus_mister.cc
 +++ b/src/io/bus/bus_mister.cc
-@@ -1,32 +1,45 @@
+@@ -1,32 +1,48 @@
  /*
   *	PearPC / MacG3
 - *	bus_mister.cc - BusBackend for the real MiSTer core (STUB).
@@ -104,12 +106,15 @@ index 9b536fd..e4a08ed 100644
 + *	                      to stdout and stdin to ESCC ch A RX, from a
 + *	                      helper thread; the UART (/dev/ttyS1) gets the
 + *	                      same output either way
++ *	  mister_irq        = acp (default): IRQ word mirrored by the FPGA
++ *	                      over the ACP (a cached load per poll); seam:
++ *	                      poll the seam IRQ register instead (seam v3.2+)
 + *	  mister_stats      = 1  print the seam counters and the MMIO
 + *	                      accesses per MacIO 4 KB page at exit
   *
   *	This program is free software; you can redistribute it and/or modify
   *	it under the terms of the GNU General Public License version 2 as
-@@ -34,22 +47,432 @@
+@@ -34,22 +50,464 @@
   */
  
  #include <cstdio>
@@ -153,6 +158,11 @@ index 9b536fd..e4a08ed 100644
 +#define SEAM_LAST_PA	0x3c
 +#define SEAM_CON_TX	0x40
 +#define SEAM_CON_RX	0x44
++#define SEAM_IRQ	0x50	/* v3.2+: bit0 = irq_out only */
++#define SEAM_DMA_ERR_PA	0x54
++#define SEAM_DMA_ERR_IN	0x58
++#define SEAM_DMA_ROMWR	0x5c
++#define SEAM_V_IRQREG	0x00030002u
 +
 +#define H2F_GUEST_MIN	0xc4000000u
 +#define H2F_SHIFT	0x04000000u
@@ -176,6 +186,7 @@ index 9b536fd..e4a08ed 100644
 +static pthread_t gConThread;
 +static volatile bool gConRunning = false;
 +static bool gStats = true;
++static uint32 gSeamVersion = 0;
 +
 +/*
 + *	mister_stats: MMIO accesses per 4 KB page of the MacIO window
@@ -286,6 +297,7 @@ index 9b536fd..e4a08ed 100644
 +{
 +	gConfig->acceptConfigEntryStringDef("mister_nvram_file", "");
 +	gConfig->acceptConfigEntryIntDef("mister_console", 1);
++	gConfig->acceptConfigEntryStringDef("mister_irq", "acp");
 +	gConfig->acceptConfigEntryIntDef("mister_stats", 1);
 +}
 +
@@ -374,6 +386,13 @@ index 9b536fd..e4a08ed 100644
 +		seam_rd(SEAM_AUDIO_CNT), seam_rd(SEAM_IRQ_WR), seam_rd(SEAM_LAST_PA));
 +	/* also called from the signal handler: no stdio */
 +	if (n > 0) (void)!write(2, b, n < (int)sizeof b ? n : (int)sizeof b - 1);
++	if (gSeamVersion >= SEAM_V_IRQREG) {
++		uint32 in = seam_rd(SEAM_DMA_ERR_IN);
++		n = snprintf(b, sizeof b, "[MacG3] seam: dma writes to ROM (dropped) %u; first dma error %s pa %08x be %x\n",
++			     seam_rd(SEAM_DMA_ROMWR), !(in >> 31) ? "none," : (in & 0x100) ? "write" : "read",
++			     seam_rd(SEAM_DMA_ERR_PA), in & 0xf);
++		if (n > 0) (void)!write(2, b, n < (int)sizeof b ? n : (int)sizeof b - 1);
++	}
 +	n = snprintf(b, sizeof b, "[MacG3] mmio by window: grackle %u, pci<c4000000 %u, other %u; macio pages:",
 +		     gGrackleCnt, gPciCnt, gOtherCnt);
 +	if (n > 0) (void)!write(2, b, n);
@@ -452,7 +471,8 @@ index 9b536fd..e4a08ed 100644
 +		gSeam = NULL;
 +		return false;
 +	}
-+	fprintf(stderr, "[MacG3] mister: seam v%08x, MacG3 core\n", seam_rd(SEAM_VERSION));
++	gSeamVersion = seam_rd(SEAM_VERSION);
++	fprintf(stderr, "[MacG3] mister: seam v%08x, MacG3 core\n", gSeamVersion);
 +	if (!gRegion) {
 +		fprintf(stderr, "[MacG3] mister: no guest RAM\n");
 +		return false;
@@ -481,13 +501,30 @@ index 9b536fd..e4a08ed 100644
 +	/* drop stale console bytes */
 +	for (int i = 0; i < 2048 && (seam_rd(SEAM_CON_TX) & 0x100); i++) ;
 +
-+	gMisterIrq = (volatile uint32 *)(gRegion + REG_CTRL_OFF);
-+	*gMisterIrq = 0;
++	String irqmode;
++	gConfig->getConfigString("mister_irq", irqmode);
++	volatile uint32 *mirror = (volatile uint32 *)(gRegion + REG_CTRL_OFF);
++	*mirror = 0;
 +	__sync_synchronize();
++	if (irqmode == "seam") {
++		/* one strongly-ordered LW load (~330 ns) per IRQ poll */
++		if (gSeamVersion < SEAM_V_IRQREG) {
++			fprintf(stderr, "[MacG3] mister: mister_irq=seam needs seam v%08x\n", SEAM_V_IRQREG);
++			return false;
++		}
++		gMisterIrq = &gSeam[SEAM_IRQ / 4];
++		seam_wr(SEAM_CTRL, CTRL_DMA);
++		fprintf(stderr, "[MacG3] mister: IRQ: polled seam IRQ register\n");
++	} else if (irqmode == "acp") {
++		gMisterIrq = mirror;
++		seam_wr(SEAM_CTRL, CTRL_DMA | CTRL_IRQ);
++		fprintf(stderr, "[MacG3] mister: IRQ: ACP-mirrored word at %08llx\n",
++			(unsigned long long)(gRegionPA + REG_CTRL_OFF));
++	} else {
++		fprintf(stderr, "[MacG3] mister: mister_irq must be acp or seam\n");
++		return false;
++	}
 +	gBusMister.irq_word = gMisterIrq;
-+	seam_wr(SEAM_CTRL, CTRL_DMA | CTRL_IRQ);
-+	fprintf(stderr, "[MacG3] mister: IRQ: ACP-mirrored word at %08llx\n",
-+		(unsigned long long)(gRegionPA + REG_CTRL_OFF));
 +
 +	String nv;
 +	gConfig->getConfigString("mister_nvram_file", nv);
@@ -544,7 +581,7 @@ index 9b536fd..e4a08ed 100644
  	return BUS_FATAL;
  }
  
-@@ -60,31 +483,32 @@ static int mister_write_burst(uint32 pa, const byte *src, uint32 len)
+@@ -60,31 +518,32 @@ static int mister_write_burst(uint32 pa, const byte *src, uint32 len)
  
  static uint32 mister_poll_irq()
  {

@@ -2,7 +2,7 @@
 # MacG3 Phase 3: Linux-process mister backend run. flock /tmp/macg3-board.lock ./p3b_run.sh
 # env: RBF (core to load, default ../p3/MacG3.rbf), SECS (run time), IN (console input text after `ok`),
 #      LAT=1 (run p3lat first), TRACE (bus_trace N), KEEP=1 (leave the MacG3 core loaded),
-#      FORCE=1 (load RBF even if a MacG3 core is already loaded)
+#      FORCE=1 (load RBF even if a MacG3 core is already loaded), EXTRA (more ppc options, e.g. --mister-irq=seam)
 cd /media/fat/macg3/p3b
 RBF=${RBF:-/media/fat/macg3/p3/MacG3.rbf}
 OLD=$(cat /tmp/CORENAME)
@@ -28,7 +28,7 @@ CAT=$!
 ( i=0; while [ $i -lt ${SECS:-60} ] && ! grep -q "ok" con.log 2>/dev/null; do sleep 1; i=$((i+1)); done
   sleep 1; [ -n "$IN" ] && printf "$IN"; sleep ${SECS:-60} ) | \
   timeout -s TERM ${SECS:-60} taskset -c 0 ./ppc --headless --bus-backend=mister --rom-file=../p1/beige.rom \
-    --mister-nvram-file=nvram_ab_false.bin --bus-trace=${TRACE:-0} > con.log 2> run.log
+    --mister-nvram-file=nvram_ab_false.bin --bus-trace=${TRACE:-0} $EXTRA > con.log 2> run.log
 echo "run rc=$?"
 kill $CAT
 rmmod g3mem

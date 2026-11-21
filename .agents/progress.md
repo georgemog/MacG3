@@ -553,3 +553,5 @@ CPU-on-HPS against RTL" was out of date. Did the remaining items instead:
 - Found: firmware seam-STATUS IRQ fallback is broken (STATUS bits 1/2 make the word non-zero); ESCC RX holds one
   byte, so pasted ttyS1 input drops chars. Not fixed (open items in docs/phase3.md §5). Chime by ear still needs
   the user. Product `_Computer/MacG3.rbf` not replaced with the merged core (user's call).
+
+2026-11-21 fixes: seam v3.2 (IRQ reg 0x50, DMA_ROMWR, first-DMA-error latch), 7 DMA errors = ROM descriptor status write-backs (not a fault), firmware/Linux seam IRQ poll works, UART RX FIFO added (bench OK) but burst paste over ttyS1 still drops chars on the board (open: ESCC RX handshake). Fit 16 172 ALMs, clk_sys +0.894 ns.

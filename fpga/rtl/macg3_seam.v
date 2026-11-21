@@ -13,10 +13,16 @@
  *   0x44 CON_RX    write [7:0]: byte to ESCC ch A RX; read bit0 = ready
  *   0x48 CYCLES    free-running clk counter
  *   0x4C SCRATCH
+ *   0x50 IRQ       bit0 = irq_out only (zero otherwise): a word the CPU can
+ *                  poll directly as its IRQ word (fallback to the ACP mirror)
+ *   0x54 DMA_ERR_PA    guest PA of the first DBDMA access counted in DMA_ERR
+ *   0x58 DMA_ERR_INFO  bit31 valid, bit8 write, [3:0] byte enables
+ *                  (both latch the first error after a counter clear)
+ *   0x5C DMA_ROMWR DBDMA writes into the ROM window (dropped; not errors)
  * Counters clear on any write. Single beats; bursts answered beat for beat.
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h00030001
+    parameter [31:0] VERSION = 32'h00030002
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -65,6 +71,10 @@ module macg3_seam #(
     input  wire [31:0] mmio_pa,
     input  wire        dma_stb,
     input  wire        dma_err_stb,
+    input  wire        dma_romwr_stb,
+    input  wire [31:0] dma_err_pa,
+    input  wire        dma_err_we,
+    input  wire [3:0]  dma_err_be,
     input  wire        audio_stb,
     input  wire        irqwr_stb,
 
@@ -93,6 +103,9 @@ end
 
 /* ---- counters ---- */
 reg [31:0] c_mmio, c_tmo, c_dma, c_derr, c_audio, c_irqwr, last_pa, cycles, scratch;
+reg [31:0] derr_pa, c_romwr;
+reg        derr_valid, derr_we;
+reg [3:0]  derr_be;
 reg        clr;
 
 /* ---- AXI ---- */
@@ -124,6 +137,10 @@ function [31:0] rd(input [5:0] a);
         6'h11: rd = {31'h0, rx_ready};
         6'h12: rd = cycles;
         6'h13: rd = scratch;
+        6'h14: rd = {31'h0, irq};
+        6'h15: rd = derr_pa;
+        6'h16: rd = {derr_valid, 22'h0, derr_we, 4'h0, derr_be};
+        6'h17: rd = c_romwr;
         default: rd = 32'h0;
     endcase
 endfunction
@@ -198,7 +215,7 @@ always @(posedge clk or negedge rst_n) begin
                     6'h06: rom_base <= wdata;
                     6'h07: rom_size <= wdata;
                     6'h08: irq_addr <= wdata;
-                    6'h09, 6'h0A, 6'h0B, 6'h0C, 6'h0D, 6'h0E: clr <= 1'b1;
+                    6'h09, 6'h0A, 6'h0B, 6'h0C, 6'h0D, 6'h0E, 6'h17: clr <= 1'b1;
                     6'h11: if (!rx_stb) begin rx_char <= wdata[7:0]; rx_stb <= 1'b1; end
                     6'h13: scratch <= wdata;
                     default: ;
@@ -241,12 +258,22 @@ always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         c_mmio <= 0; c_tmo <= 0; c_dma <= 0; c_derr <= 0; c_audio <= 0; c_irqwr <= 0;
         last_pa <= 0; cycles <= 0;
+        derr_pa <= 0; derr_valid <= 1'b0; derr_we <= 1'b0; derr_be <= 4'h0; c_romwr <= 0;
     end else begin
         cycles <= cycles + 32'd1;
         if (mmio_stb) last_pa <= mmio_pa;
         if (clr) begin
             c_mmio <= 0; c_tmo <= 0; c_dma <= 0; c_derr <= 0; c_audio <= 0; c_irqwr <= 0;
+            derr_valid <= 1'b0;
+            c_romwr    <= 0;
         end else begin
+            if (dma_romwr_stb) c_romwr <= c_romwr + 32'd1;
+            if (dma_err_stb && !derr_valid) begin
+                derr_valid <= 1'b1;
+                derr_pa    <= dma_err_pa;
+                derr_we    <= dma_err_we;
+                derr_be    <= dma_err_be;
+            end
             if (mmio_stb)     c_mmio  <= c_mmio  + 32'd1;
             if (mmio_tmo_stb) c_tmo   <= c_tmo   + 32'd1;
             if (dma_stb)      c_dma   <= c_dma   + 32'd1;

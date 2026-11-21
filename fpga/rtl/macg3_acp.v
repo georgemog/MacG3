@@ -11,7 +11,12 @@
  * Address translation of the DBDMA port (guest PA -> host PA):
  *   PA <  ram_size                      -> ram_base + PA
  *   PA >= 2^32 - rom_size (ROM window)  -> rom_base + PA - (2^32 - rom_size),
- *                                          reads only (writes dropped)
+ *                                          reads only (writes dropped,
+ *                                          counted on romwr_stb, not as an
+ *                                          error: the POST chime runs a DBDMA
+ *                                          command list held in ROM and the
+ *                                          engine writes the status words
+ *                                          back, which real hardware ignores)
  *   anything else                       -> reads 0xFFFFFFFF, writes dropped
  * Host PA goes out as 0x80000000 | PA (the L3 ACP window, ID-mapper page
  * 0). AxCACHE = 1111 and AxUSER = 00001 make it a coherent, shareable,
@@ -87,6 +92,7 @@ module macg3_acp #(
 
     output reg         dma_stb,     /* DBDMA access done */
     output reg         err_stb,     /* outside RAM/ROM or AXI error response */
+    output reg         romwr_stb,   /* write into the ROM window, dropped */
     output reg         irqwr_stb    /* IRQ mirror write done */
 );
 
@@ -150,11 +156,13 @@ always @(posedge clk or negedge rst_n) begin
         refresh_cnt <= 17'd0;
         dma_stb     <= 1'b0;
         err_stb     <= 1'b0;
+        romwr_stb   <= 1'b0;
         irqwr_stb   <= 1'b0;
     end else begin
         dma_ack   <= 1'b0;
         dma_stb   <= 1'b0;
         err_stb   <= 1'b0;
+        romwr_stb <= 1'b0;
         irqwr_stb <= 1'b0;
 
         if (irq != irq_sent) irq_dirty <= 1'b1;
@@ -188,7 +196,8 @@ always @(posedge clk or negedge rst_n) begin
                     dma_rdata <= 32'hFFFFFFFF;
                     dma_ack   <= 1'b1;
                     dma_stb   <= 1'b1;
-                    err_stb   <= 1'b1;
+                    if (dma_en && in_rom && dma_we) romwr_stb <= 1'b1;
+                    else                            err_stb   <= 1'b1;
                     st        <= S_ACK;
                 end else if (dma_we) begin
                     awaddr  <= 32'h80000000 | {2'b00, host_pa[29:2], 2'b00};

@@ -4,8 +4,12 @@
  * MiSTer's sys_top wires emu UART_TXD/UART_RXD to the HPS UART1, so the
  * console shows up on Linux as /dev/ttyS1 (stty -F /dev/ttyS1 115200 raw).
  * TX: 2 KB FIFO; tx_ready (FIFO not full) back-pressures the ESCC's RR0
- * Tx-empty bit. RX: one byte per stop bit, handed to the ESCC receiver
- * (rx_stb held until rx_ack).
+ * Tx-empty bit. RX: one byte per stop bit into a 64-byte FIFO; the head
+ * is handed to the ESCC receiver (rx_stb held until rx_ack). The ESCC
+ * holds one received byte and OF echoes each key with a ~10-byte line-
+ * editor sequence at the same baud rate, so without the FIFO a pasted
+ * line lost characters. Bytes arriving while the FIFO is full are dropped
+ * (rx_ovr pulses).
  */
 module macg3_uart #(
     parameter integer CLK_HZ = 66666667,
@@ -21,9 +25,10 @@ module macg3_uart #(
     output reg        txd,
 
     input  wire       rxd,
-    output reg  [7:0] rx_char,
-    output reg        rx_stb,
-    input  wire       rx_ack
+    output wire [7:0] rx_char,
+    output wire       rx_stb,
+    input  wire       rx_ack,
+    output reg        rx_ovr
 );
 
 localparam integer DIV = (CLK_HZ + BAUD / 2) / BAUD;
@@ -90,12 +95,31 @@ reg [3:0]  rbit;
 reg [7:0]  rsh;
 wire       rin = rsync[2];
 
+/* RX FIFO: 64 x 8 in registers, combinational head (show-ahead) */
+reg  [7:0] rfifo [0:63];
+reg  [5:0] rwp, rrp;
+wire       rempty = (rwp == rrp);
+wire       rfull  = (rwp + 6'd1 == rrp);
+reg        rpush;
+reg  [7:0] rbyte;
+assign rx_char = rfifo[rrp];
+assign rx_stb  = !rempty;
+
+always @(posedge clk) if (rpush && !rfull) rfifo[rwp] <= rbyte;
+
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-        rsync <= 3'b111; rdiv <= 0; rbit <= 0; rsh <= 0; rx_char <= 0; rx_stb <= 0;
+        rsync <= 3'b111; rdiv <= 0; rbit <= 0; rsh <= 0; rwp <= 0; rrp <= 0;
+        rpush <= 1'b0; rbyte <= 8'h0; rx_ovr <= 1'b0;
     end else begin
         rsync <= {rsync[1:0], rxd};
-        if (rx_stb && rx_ack) rx_stb <= 1'b0;
+        rpush <= 1'b0;
+        rx_ovr <= 1'b0;
+        if (rpush) begin
+            if (!rfull) rwp <= rwp + 6'd1;
+            else rx_ovr <= 1'b1;
+        end
+        if (!rempty && rx_ack) rrp <= rrp + 6'd1;
         if (rbit == 4'd0) begin
             if (!rin) begin                       /* start edge: sample mid-bit */
                 rbit <= 4'd1;
@@ -109,9 +133,9 @@ always @(posedge clk or negedge rst_n) begin
                 rbit <= rin ? 4'd0 : 4'd2;        /* false start */
             end else if (rbit == 4'd10) begin
                 rbit <= 4'd0;
-                if (rin && !rx_stb) begin
-                    rx_char <= rsh;
-                    rx_stb  <= 1'b1;
+                if (rin) begin              /* valid stop bit */
+                    rbyte <= rsh;
+                    rpush <= 1'b1;
                 end
             end else begin
                 rsh  <= {rin, rsh[7:1]};

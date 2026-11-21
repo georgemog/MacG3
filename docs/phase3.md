@@ -65,7 +65,7 @@ Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage
 | Off | Name | |
 |---|---|---|
 | 0x00 | ID | `0x4D473353` (`'S3GM'` LE bytes "S3GM") |
-| 0x04 | VERSION | `0x00030001` |
+| 0x04 | VERSION | `0x00030002` (2026-11-21; `0x00030001` before: no 0x50–0x5C) |
 | 0x08 | CTRL | bit0 chipset reset, bit1 DMA enable, bit2 IRQ mirror enable |
 | 0x0C | STATUS | bit0 `irq_out`, bit1 ESCC RX ready, bit2 UART TX FIFO empty |
 | 0x10/0x14 | RAM_BASE / RAM_SIZE | host PA / bytes of guest RAM (defaults `0x28000000` / 64 MB) |
@@ -74,13 +74,20 @@ Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage
 | 0x24 | MMIO_CNT | H2F accesses |
 | 0x28 | MMIO_TMO | H2F accesses without `cpu_ack` |
 | 0x2C | DMA_CNT | DBDMA accesses |
-| 0x30 | DMA_ERR | DBDMA accesses outside RAM/ROM, AXI error responses |
+| 0x30 | DMA_ERR | DBDMA accesses outside RAM/ROM, AXI error responses (since v3.2 not writes into the ROM window: 0x5C) |
 | 0x34 | AUDIO_CNT | AWACS frames |
 | 0x38 | IRQ_WR | IRQ mirror writes |
 | 0x3C | LAST_PA | last H2F guest PA |
 | 0x40 | CON_TX | read: bit8 valid, [7:0] next console byte (pops) |
 | 0x44 | CON_RX | write: byte to the ESCC ch A receiver; read: bit0 = can accept |
 | 0x48 | CYCLES | free-running `clk_sys` counter |
+| 0x4C | SCRATCH | read/write |
+| 0x50 | IRQ | bit0 `irq_out`, all other bits 0: pollable directly as the IRQ word (firmware `--irq-poll`, Linux `mister_irq=seam`) |
+| 0x54 | DMA_ERR_PA | guest PA of the first DMA_ERR access since the counters were cleared |
+| 0x58 | DMA_ERR_INFO | bit31 valid, bit8 write, [3:0] byte enables of that access |
+| 0x5C | DMA_ROMWR | DBDMA writes into the ROM window (dropped, as on real hardware; not errors) |
+
+Any write to a counter (0x24–0x38, 0x5C) clears all counters and re-arms the DMA_ERR latch.
 
 ## 3. Board procedure (shared board)
 
@@ -245,6 +252,21 @@ Typing note: a burst written to `/dev/ttyS1` loses characters (the UART RX has n
 holds one received byte — a real Z85C30 has a 3-byte FIFO — while OF echoes each key with a ~10-byte line-editor
 sequence at 115200); one character per 100 ms works.
 The seam CON_RX path (Linux backend console) is paced by its "can accept" bit and does not lose characters.
+
+### Fixes 2026-11-21 (seam v3.2, core md5 `a0fa5376…`)
+
+Fit: **16 172 ALMs (39 %)**, 72 M10K, clk_sys setup **+0.894 ns**, hold ≥ +0.245 ns, 0 errors.
+- **7 DMA errors found**: the POST chime's DBDMA command list lives in ROM (`FFE00020…`); the engine writes each
+  descriptor's status word back (`FFE0002C`, stride 16, 7 descriptors), which is dropped, as on real hardware. Found with
+  the new sim aid `MACG3_SIM_DMA_LOG=1`. `macg3_acp` now counts ROM-window writes in DMA_ROMWR (0x5C), not DMA_ERR;
+  0x54/0x58 latch the first real error. Board: DMA_ERR 0, DMA_ROMWR 7 (Linux and bare metal).
+- **IRQ fallback fixed**: new seam IRQ register (0x50, bit0 only). Firmware `--irq-poll` and Linux `--mister-irq=seam`
+  poll it: OF `ok` + `printenv` work with 0 mirror writes; 5.17 MIPS bare metal (ACP mode 5.32).
+- **UART RX FIFO** (63 bytes) in `macg3_uart`: verified in a Verilator bench (70 back-to-back bytes, slow consumer, in
+  order). **Still open**: a burst paste over ttyS1 on the board still loses characters (`1 2 + . …` arrives garbled),
+  so the loss is past the UART FIFO — next suspect the `rx_ack`/`escc_rx_ready` handshake into `rtl/escc.v` (one-byte
+  receiver; check what `escc_rx_ready` means and whether the ESCC takes the byte the clock it is offered). Paced
+  typing (100 ms/char) works.
 
 ## 5. Open items
 
