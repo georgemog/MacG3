@@ -393,11 +393,19 @@ sends lapENQ to claim a node address. `rtl/escc.v` has no external/status interr
 (Break/Abort 0, Sync/Hunt 0), so the interrupt never comes. DingusPPC (reference) at least sets RR0 Sync/Hunt when
 hunt or SDLC mode is entered; it does not model ext/status interrupts either.
 
-Fix to make (not done): external/status interrupts in `rtl/escc.v`, per channel —
+Fix (`b93d32e`): external/status interrupts in `rtl/escc.v`, per channel —
 - status bits Break/Abort (RR0 b7: 1 in SDLC mode with the receiver on, idle line), Tx Underrun/EOM (b6: cleared by
   WR0 `C0` "reset Tx underrun/EOM latch", set again one character time after the last transmitted byte),
   Sync/Hunt (b4: 1 in sync/SDLC mode while hunting; nothing is ever received);
 - IP latched on a change of a bit enabled in WR15 while WR1 bit 0 is set; WR0 `10` (reset ext/status) clears it
   and re-samples; RR3 ext bits (A b3, B b0), RR2 vector codes (ext = 101 A / 001 B), `irq_a`/`irq_b`;
-- bench checks for the sequence above. Possible further steps after that: lapENQ transmit with EOM, and the
-  driver's VIA-timed ENQ retries (no reply on an empty line → node address claimed).
+- bench checks for the sequence above (18 new, bench **287/287**; async channels still read RR0 = `44`).
+
+**Result: Mac OS 9.2.2 reaches the Finder desktop in the sim** (SCSI, `bye`, Return on the Disk First Aid
+alert). After Return: 13 627 block requests at +5 min, **16 975** at +10 min, plus **108 writes**, then the disk is
+idle and the screen stays the same for 15 minutes — what an idle Finder does. The last frame shows the desktop with
+its icons (Sherlock, Browse the Internet, Mail, QuickTime Player, Register with Apple, Trash) and the extension
+icon strip along the bottom (startup finished). No further LocalTalk work was needed: with the abort interrupt the
+driver claims its node address on the empty line by itself. NK log clean. Open: the frame is drawn wrongly
+(dithered/striped desktop, no visible menu bar) — a Rage Pro model / display question for `docs/phase5a.md`;
+whether the Finder answers input (move the mouse, open the Apple menu via `MACG3_SIM_ADB`) is not checked yet.

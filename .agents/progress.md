@@ -562,3 +562,8 @@ WR1 ext IE + WR15 Break/Abort IE, then waits (async op, busy flag $3a6) for the 
 an idle line gives on real hardware; escc.v has no ext/status interrupts and RR0 fixed 0x44, so it re-inits
 forever. Evidence: m68k disasm of 0x7876xx, MMIO trace (MACG3_SIM_TRACE_DISK=11150). Fix to make: ext/status
 interrupts (Break/Abort, Tx underrun/EOM, Sync/Hunt) in escc.v + bench. docs/debug_922_crash.md section 12.
+2026-11-21 escc.v ext/status interrupts (b93d32e, bench 287/287): 9.2.2 now gets past LocalTalk and reaches the
+Finder desktop in the sim: 16975 block requests + 108 writes, desktop icons + full extension strip, then disk idle
+(idle Finder). Fixes on this branch that got it there: phase2/0024 + jit/0123 (bcl LR), AWACS capture silence on
+DBDMA ch 9, SCC ext/status interrupts. Open: garbled desktop drawing / no menu bar (Rage Pro model), Finder input
+response not yet tested.
