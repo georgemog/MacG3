@@ -117,8 +117,12 @@ all five vector ELFs pass under the JIT and lock-step (0 mismatches), lock-step 
 (`--bench 50000`: 100,030 blocks, 2,051,015 instructions, inline and fallback paths mixed) 0 mismatches,
 `test_bench` PASSED with the exact count 1,036,179,152 at 52.84 MIPS.
 
-Not run: bare-metal core #1 (`g3core run-tests`, LE/BE8). MiSTer1 had the MacQuadra800 core loaded with CPU1
-online; core #1 needs a core that leaves the DDR carve-out alone (NeXT), and loading cores was out of scope here.
+Bare-metal core #1 (stacked J2+J3 firmware `make jit`, MiSTer1 with the NeXT core, CPU1 offline, g3mem;
+`j3/bm.sh`): `g3core run-tests` 11/11 on LE and on BE8; the FP vector images `fs_1` and `fv_1`–`fv_4`
+(about 104 k guest instructions each) end with `REGS 00 00000000` (0 failed vectors) on LE and BE8. The first LE
+pass collided with another session's core #1 job (`load ... Device or resource busy`) and was rerun alone; it was a
+board-sharing clash, not a test failure. The MIPS these short images print (0.03) is fixed start/stop overhead, not a
+speed figure.
 
 ## 6. Speed
 

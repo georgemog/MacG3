@@ -705,3 +705,9 @@ fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's boa
 - MiSTer1 now set up for core #1 by J2 (NeXT core, cpu1 offline, g3mem). J2 asked for `flock /tmp/macg3-board.lock`;
   kept the parent's no-/tmp rule instead: `j3/q2.sh` waits for J2's core1.sh/p3b g3core runs, then runs `j3/bm.sh`
   under `/media/fat/macg3/board.lock`. Told J2. Results pending in `/media/fat/macg3/j3/bm/`.
+
+## 2026-11-22 — J3 bare-metal core #1 results
+
+- Stacked J2+J3 firmware on core #1: run-tests 11/11 LE and BE8; FP vector images fs_1/fv_1–4 REGS 00 = 0 on both.
+  First LE pass hit `Device or resource busy` because a J2 job (still on the /tmp lock) ran core #1 at the same time;
+  LE rerun alone was clean. Lesson: the two lock files do not exclude each other — sessions must share one lock.
