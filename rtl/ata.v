@@ -114,9 +114,13 @@ reg [15:0] a_wdata;
    Port A: drive side, a write takes the port for that clock and the read
    is skipped (a_qaddr bit 12 = no valid a_q; the readers check a_qaddr).
    Port B: block-device host. */
+wire [11:0] a_port = a_we ? a_waddr : a_addr;     /* the one port-A address */
 always @(posedge clk) begin
-    if (a_we) sbuf[a_waddr] <= a_wdata;
-    else      a_q <= sbuf[a_addr];
+    if (a_we) begin
+        sbuf[a_port] <= a_wdata;
+        a_q          <= a_wdata;
+    end else
+        a_q <= sbuf[a_port];
     a_qaddr <= {a_we, a_addr};
 end
 always @(posedge clk) begin
