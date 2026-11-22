@@ -111,7 +111,9 @@ All on MiSTer1, Linux, `taskset -c 0`, binaries from `jit/0142` (`b-jit`, `b-ls`
 | `mk_patched_tree.sh` | applies (53 patches); tree identical to the development tree |
 | firmware `make jit` | LE and BE8 images build |
 
-LOCKSTEP_BENCH
+Queued, not yet run (behind J2's 4 h lock-step on the shared board lock): lock-step of the benchmark kernel
+(`gen_fpu_elf.py --bench 50000`, inline and fallback paths mixed) and a `test_bench` regression run with the J3
+JIT (`/media/fat/macg3/j3/run2.sh`, results in `j3/r2/`).
 
 Not run: bare-metal core #1 (`g3core run-tests`, LE/BE8). MiSTer1 had the MacQuadra800 core loaded with CPU1
 online; core #1 needs a core that leaves the DDR carve-out alone (NeXT), and loading cores was out of scope here.
