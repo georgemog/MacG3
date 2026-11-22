@@ -12,13 +12,16 @@ misaligned word load near the top of RAM, guest r3=07f5df82).
 The physical half/word/dword accessors now go byte by byte when the
 address is misaligned (half: odd, word/dword: not a multiple of 4); the
 aligned paths are unchanged. AltiVec qword accesses are 16-byte aligned
-by the architecture and are left alone.
+by the architecture and are left alone. The page-crossing paths of the
+effective word/dword reads and writes and ppc_dma_read/write/set copy
+guest bytes with a byte loop instead of memmove/memcpy/memset (glibc
+uses wide/unaligned accesses; a second SIGBUS at a page end showed it).
 ---
 diff --git a/src/cpu/cpu_generic/ppc_mmu.cc b/src/cpu/cpu_generic/ppc_mmu.cc
-index 7c85c37..d014d7a 100644
+index 7c85c37..30ab64d 100644
 --- a/src/cpu/cpu_generic/ppc_mmu.cc
 +++ b/src/cpu/cpu_generic/ppc_mmu.cc
-@@ -474,15 +474,34 @@ inline int FASTCALL ppc_read_physical_qword(uint32 addr, Vector_t &result)
+@@ -474,15 +474,42 @@ inline int FASTCALL ppc_read_physical_qword(uint32 addr, Vector_t &result)
  	return ppc_io_read128(addr, (uint128 *)&result);	/* no AltiVec on 750 */
  }
  
@@ -38,6 +41,14 @@ index 7c85c37..d014d7a 100644
 +{
 +	for (int i = n - 1; i >= 0; i--) { p[i] = (byte)v; v >>= 8; }
 +}
++/* byte copy to/from guest memory: library memmove/memcpy/memset may use
++   unaligned or multi-byte accesses there */
++static inline void macg3_bcopy(void *d, const void *src, size_t n)
++{
++	volatile byte *dp = (volatile byte *)d;
++	const volatile byte *sp = (const volatile byte *)src;
++	for (size_t i = 0; i < n; i++) dp[i] = sp[i];
++}
 +
  inline int FASTCALL ppc_read_physical_dword(uint32 addr, uint64 &result)
  {
@@ -55,7 +66,7 @@ index 7c85c37..d014d7a 100644
  		return PPC_MMU_OK;
  	}
  	return bus_read(addr, result, 8);
-@@ -492,11 +511,13 @@ inline int FASTCALL ppc_read_physical_word(uint32 addr, uint32 &result)
+@@ -492,11 +519,13 @@ inline int FASTCALL ppc_read_physical_word(uint32 addr, uint32 &result)
  {
  	if (addr < gMemorySize) {
  		// big endian
@@ -71,7 +82,7 @@ index 7c85c37..d014d7a 100644
  		return PPC_MMU_OK;
  	}
  	uint64 r;
-@@ -509,11 +530,13 @@ inline int FASTCALL ppc_read_physical_half(uint32 addr, uint16 &result)
+@@ -509,11 +538,13 @@ inline int FASTCALL ppc_read_physical_half(uint32 addr, uint16 &result)
  {
  	if (addr < gMemorySize) {
  		// big endian
@@ -87,7 +98,29 @@ index 7c85c37..d014d7a 100644
  		return PPC_MMU_OK;
  	}
  	uint64 r;
-@@ -667,7 +690,8 @@ inline int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
+@@ -580,8 +611,8 @@ inline int FASTCALL ppc_read_effective_dword(uint32 addr, uint64 &result)
+ 			if ((r = ppc_direct_physical_memory_handle(p, r1))) return r;
+ 			if ((r = ppc_effective_to_physical((addr & ~0xfff)+4096, PPC_MMU_READ, p))) return r;
+ 			if ((r = ppc_direct_physical_memory_handle(p, r2))) return r;
+-			memmove(&b[0], r1, 7);
+-			memmove(&b[7], r2, 7);
++			macg3_bcopy(&b[0], r1, 7);
++			macg3_bcopy(&b[7], r2, 7);
+ 			memmove(&result, &b[EA_Offset(addr)-4089], 8);
+ 			result = ppc_dword_from_BE(result);
+ 			return PPC_MMU_OK;
+@@ -605,8 +636,8 @@ inline int FASTCALL ppc_read_effective_word(uint32 addr, uint32 &result)
+ 			if ((r = ppc_direct_physical_memory_handle(p, r1))) return r;
+ 			if ((r = ppc_effective_to_physical((addr & ~0xfff)+4096, PPC_MMU_READ, p))) return r;
+ 			if ((r = ppc_direct_physical_memory_handle(p, r2))) return r;
+-			memmove(&b[0], r1, 3);
+-			memmove(&b[3], r2, 3);
++			macg3_bcopy(&b[0], r1, 3);
++			macg3_bcopy(&b[3], r2, 3);
+ 			memmove(&result, &b[EA_Offset(addr)-4093], 4);
+ 			result = ppc_word_from_BE(result);
+ 			return PPC_MMU_OK;
+@@ -667,7 +698,8 @@ inline int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
  {
  	if (addr < gMemorySize) {
  		// big endian
@@ -97,7 +130,7 @@ index 7c85c37..d014d7a 100644
  		return PPC_MMU_OK;
  	}
  	if (bus_write(addr, data, 8) == BUS_OK) {
-@@ -681,7 +705,8 @@ inline int FASTCALL ppc_write_physical_word(uint32 addr, uint32 data)
+@@ -681,7 +713,8 @@ inline int FASTCALL ppc_write_physical_word(uint32 addr, uint32 data)
  {
  	if (addr < gMemorySize) {
  		// big endian
@@ -107,7 +140,7 @@ index 7c85c37..d014d7a 100644
  		return PPC_MMU_OK;
  	}
  	return bus_write(addr, data, 4);
-@@ -691,7 +716,8 @@ inline int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
+@@ -691,7 +724,8 @@ inline int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
  {
  	if (addr < gMemorySize) {
  		// big endian
@@ -117,3 +150,62 @@ index 7c85c37..d014d7a 100644
  		return PPC_MMU_OK;
  	}
  	return bus_write(addr, data, 2);
+@@ -734,11 +768,11 @@ inline int FASTCALL ppc_write_effective_dword(uint32 addr, uint64 data)
+ 			if ((r = ppc_effective_to_physical((addr & ~0xfff)+4096, PPC_MMU_WRITE, p))) return r;
+ 			if ((r = ppc_direct_physical_memory_handle(p, r2))) return r;
+ 			data = ppc_dword_to_BE(data);
+-			memmove(&b[0], r1, 7);
+-			memmove(&b[7], r2, 7);
++			macg3_bcopy(&b[0], r1, 7);
++			macg3_bcopy(&b[7], r2, 7);
+ 			memmove(&b[EA_Offset(addr)-4089], &data, 8);
+-			memmove(r1, &b[0], 7);
+-			memmove(r2, &b[7], 7);
++			macg3_bcopy(r1, &b[0], 7);
++			macg3_bcopy(r2, &b[7], 7);
+ 			return PPC_MMU_OK;
+ 		} else {
+ 			return ppc_write_physical_dword(p, data);
+@@ -761,11 +795,11 @@ inline int FASTCALL ppc_write_effective_word(uint32 addr, uint32 data)
+ 			if ((r = ppc_effective_to_physical((addr & ~0xfff)+4096, PPC_MMU_WRITE, p))) return r;
+ 			if ((r = ppc_direct_physical_memory_handle(p, r2))) return r;
+ 			data = ppc_word_to_BE(data);
+-			memmove(&b[0], r1, 3);
+-			memmove(&b[3], r2, 3);
++			macg3_bcopy(&b[0], r1, 3);
++			macg3_bcopy(&b[3], r2, 3);
+ 			memmove(&b[EA_Offset(addr)-4093], &data, 4);
+-			memmove(r1, &b[0], 3);
+-			memmove(r2, &b[3], 3);
++			macg3_bcopy(r1, &b[0], 3);
++			macg3_bcopy(r2, &b[3], 3);
+ 			return PPC_MMU_OK;
+ 		} else {
+ 			return ppc_write_physical_word(p, data);
+@@ -839,7 +873,7 @@ bool	ppc_dma_write(uint32 dest, const void *src, uint32 size)
+ 	byte *ptr;
+ 	ppc_direct_physical_memory_handle(dest, ptr);
+ 	
+-	memcpy(ptr, src, size);
++	macg3_bcopy(ptr, src, size);
+ 	return true;
+ }
+ 
+@@ -850,7 +884,7 @@ bool	ppc_dma_read(void *dest, uint32 src, uint32 size)
+ 	byte *ptr;
+ 	ppc_direct_physical_memory_handle(src, ptr);
+ 	
+-	memcpy(dest, ptr, size);
++	macg3_bcopy(dest, ptr, size);
+ 	return true;
+ }
+ 
+@@ -861,7 +895,7 @@ bool	ppc_dma_set(uint32 dest, int c, uint32 size)
+ 	byte *ptr;
+ 	ppc_direct_physical_memory_handle(dest, ptr);
+ 	
+-	memset(ptr, c, size);
++	for (uint32 i = 0; i < size; i++) ((volatile byte *)ptr)[i] = (byte)c;
+ 	return true;
+ }
+ 
