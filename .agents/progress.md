@@ -698,3 +698,23 @@ PearPC generic core in its debugger (ppc_alu.cc:312), needs a CPU fix.
 2026-11-22 coordinator: MiSTer1 setup for core #1 (NeXT core, cpu1 offline, g3mem) done once by jit-j2-leftovers
 under the user's core-switch approval; jit-j3-fpu shares the board via J2's lock and loads no cores itself
 (one owner avoids two sessions swapping cores). J3 so far: JIT 11/11 LE + lock-step 11/11 on Linux, firmware LE+BE8 build.
+2026-11-21 ragepro-pattern-fill session: logged every Rage Pro register write of a full 9.2.2 boot
+(MACG3_RAGEPRO_LOG, new in ragepro.cc). The ATI driver never touches PAT_REG0/1/PAT_CNTL, DP_SET_GUI_ENGINE
+or mono host data: pattern fills were not the gap. Real gaps, all against the 3D RAGE LT PRO RRG (bitsavers
+RRG-G03300): composites mis-decoded (DST_Y_X / SRC_Y_X / SC_LEFT_RIGHT / SC_TOP_BOTTOM / SRC_HEIGHT1_WIDTH1...
+never unpacked; DST_HEIGHT_WIDTH is H low / W high, model had it swapped); DP_SET_GUI_ENGINE2 (3621 writes,
+configures mix/src/dirs/pix width/pitch) treated as a trigger; DST_WIDTH not a trigger; DP_PIX_WIDTH ignored
+(Finder draws at 15 bpp); desktop = 128x128 tile blit with SRC_PATT_EN+ROT (source wrap) from off-screen;
+menu bar = 15 bpp colour host blit with HOST_BIG_ENDIAN_EN; MEM_CNTL 0x04651a73 at the 15 bpp switch sets
+UPPER_APER_ENDIAN = 16 bpp swap (BE aperture). Decision: rework the 2D engine (model + RTL) to the RRG data
+path (mono src 1/pattern/host, colour src bkgd/frgd/host/blit/pattern, start-corner directions, source pattern
+wrap, linear source, packed/byte-aligned mono host, mono 8x8 + colour 8x1/4x2 patterns, write mask on all ops)
+plus aperture byte swap. ENGINE2 bit layout inferred from the RRG field order/widths and checked against the
+driver's values. Not modelled: DP_SET_GUI_ENGINE (field positions unreadable in the PDF), lines, tiles side
+effects, colour compare.
+2026-11-21 ragepro-pattern-fill: 64-bit MMIO (stfd) lost its second dword in sim_top_read/write (only the low
+word went out): desktop tile source and HOST_DATA blits half empty. Now two dword cycles (mister backend already
+split). Result: 9.2.2 Finder in the sim with menu bar + Mac OS 9 desktop pattern, correct colours
+(docs/phase5a/finder-922.png). RTL fit 4,228 ALMs (was 3,544), 66.67 MHz met (setup +4.339, hold +0.054 ns).
+RTL+model lock-step boot: identical frames/VRAM, only transient GUI_STAT busy; stopped later on a guest divw by
+zero (PearPC ppc_alu.cc:312 enters its debugger) - CPU follow-up. All sim runs stopped.

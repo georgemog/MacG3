@@ -17,9 +17,11 @@
  *   [0x000000, 0x7FF7FF]  framebuffer, little-endian aperture
  *   [0x7FF800, 0x7FFBFF]  register block 1 (MM offsets 0x400-0x7FF)
  *   [0x7FFC00, 0x7FFFFF]  register block 0 (MM offsets 0x000-0x3FF)
- *   [0x800000, 0xFFFFFF]  framebuffer, big-endian aperture (same bytes:
- *                         no swapping is modelled; the Mac drivers draw
- *                         through it at 8 bpp)
+ *   [0x800000, 0xFFFFFF]  framebuffer, big-endian aperture (same bytes;
+ *                         MEM_CNTL[27:26] / [25:24] = 1 or 2 swap the bytes
+ *                         of 16 / 32 bpp pixels in the upper / lower
+ *                         aperture: the Mac driver sets the upper to 1 at
+ *                         thousands of colours)
  * BAR1, 256 bytes I/O: register bytes 0x00-0xFF (block 0 start).
  * BAR2, 4 KB memory: wraps at 2 KB; [0x400, 0x7FF] block 0, [0, 0x3FF] block 1.
  * No expansion ROM (onboard chip: the Beige ROM carries the driver).
@@ -123,6 +125,9 @@
 #define R_SRC_X_START           0x019C
 #define R_SRC_Y_START           0x01A0
 #define R_SRC_Y_X_START         0x01A4
+#define R_SRC_WIDTH2            0x01A8
+#define R_SRC_HEIGHT2           0x01AC
+#define R_SRC_HEIGHT2_WIDTH2    0x01B0
 #define R_SRC_CNTL              0x01B4
 /* Host data */
 #define R_HOST_DATA0            0x0200
@@ -150,6 +155,7 @@
 #define R_DP_FRGD_BKGD_CLR     0x02E0
 #define R_DST_X_Y               0x02E8  /* write triggers engine */
 #define R_DST_WIDTH_HEIGHT      0x02EC  /* write triggers engine */
+#define R_USR_DST_PITCH         0x02F0
 #define R_DP_SET_GUI_ENGINE2    0x02F8
 #define R_DP_SET_GUI_ENGINE     0x02FC  /* write triggers engine */
 /* Color compare */
@@ -203,6 +209,7 @@
 #define DP_SRC_PAT              4u
 #define DP_FRGD_SRC(v)          (((v) >> 8) & 0x7u)
 #define DP_BKGD_SRC(v)          ((v) & 0x7u)
+#define DP_MONO_SRC(v)          (((v) >> 16) & 0x3u)   /* 0 '1', 1 pattern, 2 host, 3 blit */
 
 /* ---- FIFO_STAT / GUI_STAT ---- */
 #define RAGEPRO_FIFO_EMPTY      0x00000000u     /* FIFO_STAT: one bit per used slot */
@@ -270,6 +277,7 @@ public:
     bool dump_ppm(const char *path) const;
     bool dump_raw(const char *path) const;
     bool crtc_enabled() const;
+    bool engine_waiting() const { return m_eng.hd_active; }   /* host-data operation open */
 
     /* Current display parameters (decoded from CRTC registers) */
     uint32_t disp_width()  const;
@@ -308,18 +316,26 @@ private:
     uint32_t  m_vram_sz;
     bool      m_vram_owned;
 
+    /* 2D engine: the parameters of one operation, latched at its trigger */
     struct Engine2D {
-        bool    hd_active;
+        bool     hd_active;
         std::vector<uint32_t> hd_buf;
-        uint32_t bpp;
-        int      hd_count;
-        int      hd_needed;
+        int      hd_count, hd_needed;
+        uint32_t bpb;                       /* bytes per pixel (1..4) */
         int32_t  dst_x, dst_y, dst_w, dst_h;
-        int32_t  src_x, src_y;
-        uint32_t dp_src, dp_mix, dp_pix_width;
-        uint32_t dp_frgd_clr, dp_bkgd_clr;
+        bool     x_inc, y_inc;              /* DST_CNTL: left to right, top to bottom */
+        int32_t  src_x, src_y, src_xs, src_ys;
+        uint32_t src_w1, src_h1, src_w2, src_h2;
+        bool     src_patt, src_rot, src_lin;
+        uint32_t fsel, bsel, msel;          /* DP_SRC */
+        uint32_t mix_f, mix_b;
+        uint32_t frgd, bkgd, wmask;
+        uint32_t pat0, pat1, pat_cntl;
+        bool     msb_first;                 /* DP_BYTE_PIX_ORDER = 0 */
+        uint32_t host_mode;                 /* 0 none, 1 mono, 2 colour */
+        bool     host_align, host_be;
         uint32_t sc_left, sc_right, sc_top, sc_bottom;
-        uint32_t dst_pitch, dst_offset;
+        uint32_t dst_pitch, dst_offset;     /* pitch in pixels, offset in bytes */
         uint32_t src_pitch, src_offset;
     } m_eng;
 
@@ -329,15 +345,13 @@ private:
 
     void on_reg_write(uint32_t off, uint32_t val);
     void engine_trigger(uint32_t w, uint32_t h);
-    void engine_do_fill();
-    void engine_do_blit();
+    void engine_run();
     void engine_do_hostdata_word(uint32_t word);
     void engine_flush_hostdata();
+    void set_gui_engine2(uint32_t v);
+    uint32_t engine_bpb() const;
 
     bool     clip_ok(int32_t x, int32_t y) const;
-    void     vram_put_pixel(int32_t x, int32_t y, uint32_t color, uint32_t bpp);
-    uint32_t vram_get_pixel(int32_t x, int32_t y, uint32_t bpp) const;      /* source */
-    uint32_t vram_get_dst_pixel(int32_t x, int32_t y, uint32_t bpp) const;  /* destination */
     static uint32_t apply_rop(uint32_t mix, uint32_t src, uint32_t dst);
 
     static uint32_t bswap32(uint32_t v) {

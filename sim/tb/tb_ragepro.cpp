@@ -76,8 +76,15 @@ static bool is_trigger(uint32_t off)
 {
     off &= ~3u;
     return off == R_DST_HEIGHT_WIDTH || off == R_DST_X_WIDTH || off == R_DST_WIDTH_HEIGHT ||
-           off == R_DP_SET_GUI_ENGINE || off == R_DP_SET_GUI_ENGINE2 ||
-           (off >= R_HOST_DATA0 && off <= R_HOST_DATAF);
+           off == R_DST_WIDTH || (off >= R_HOST_DATA0 && off <= R_HOST_DATAF);
+}
+
+static char hist[64][96];
+static int  hist_n;
+static void hist_dump()
+{
+    int n = hist_n < 64 ? hist_n : 64;
+    for (int i = hist_n - n; i < hist_n; ++i) fprintf(stderr, "    %s\n", hist[i & 63]);
 }
 
 static void run_until_quiet(bool want_idle)
@@ -87,16 +94,10 @@ static void run_until_quiet(bool want_idle)
         R->clock();
         ++n_idle_wait;
     }
-    fprintf(stderr, "tb: RTL never went %s\n", want_idle ? "idle" : "quiet");
+    fprintf(stderr, "tb: RTL never went %s (host data wait %d); last accesses:\n",
+            want_idle ? "idle" : "quiet", (int)R->hd_wait());
+    hist_dump();
     exit(2);
-}
-
-static char hist[64][96];
-static int  hist_n;
-static void hist_dump()
-{
-    int n = hist_n < 64 ? hist_n : 64;
-    for (int i = hist_n - n; i < hist_n; ++i) fprintf(stderr, "    %s\n", hist[i & 63]);
 }
 
 static void vram_compare(const char *why)
@@ -313,6 +314,7 @@ static void set_mode(uint32_t w, uint32_t h, uint32_t pw, bool dac8)
     W(R_CRTC_OFF_PITCH, ((g_pitch / 8) << 22) | rr(4));
     W(R_CRTC_GEN_CNTL, (pw << 8) | CRTC_EN | (rr(2) << 24));
     W(R_DAC_CNTL, dac8 ? 0x100 : 0);
+    W(R_MEM_CNTL, 0x00651a73u | rr(3) << 24 | rr(3) << 26);   /* aperture byte order */
     /* engine pitch/offset: sometimes 0 (falls back to the display width) */
     uint32_t dpo = rr(4) ? ((g_pitch / 8) << 22) | rr(3) : 0;
     W(R_DST_OFF_PITCH, dpo);
@@ -334,6 +336,10 @@ static void random_fb(uint32_t bytes)
     }
 }
 
+/* data path setup shared by the operations */
+static uint32_t g_dpw;          /* DP_DST_PIX_WIDTH in use (0 = display depth) */
+static uint32_t g_dst_cntl;     /* DST_CNTL in use */
+
 static void common_dp()
 {
     W(R_DP_FRGD_CLR, rnd());
@@ -341,24 +347,46 @@ static void common_dp()
     uint32_t wm = rr(3) == 0 ? rnd() : (rr(2) ? 0xFFFFFFFFu : 0);
     W(R_DP_WRITE_MASK, wm);
     W(R_DP_MIX, (rr(16) << 16) | rr(16));
+    /* engine pixel width: mostly the display's, sometimes 0 (fallback) */
+    static const uint32_t pw_of_bpp[33] = { 0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,3,4,0,0,0,0,0,0,0,5,0,0,0,0,0,0,0,6 };
+    uint32_t pw = rr(4) ? pw_of_bpp[g_bpp] : 0;
+    g_dpw = pw;
+    W(R_DP_PIX_WIDTH, (rr(4) == 0 ? 0x01000000u : 0) | (pw << 8) | pw);
     if (rr(4) == 0) {
-        W(R_SC_LEFT, rr(g_w)); W(R_SC_RIGHT, rr(g_w + 40));
-        W(R_SC_TOP, rr(g_h));  W(R_SC_BOTTOM, rr(g_h + 20));
-    } else {
+        uint32_t l = rr(g_w), r = rr(g_w + 40), t = rr(g_h), b = rr(g_h + 20);
+        if (rr(2)) { W(R_SC_LEFT, l); W(R_SC_RIGHT, r); W(R_SC_TOP, t); W(R_SC_BOTTOM, b); }
+        else { W(R_SC_LEFT_RIGHT, (r << 16) | l); W(R_SC_TOP_BOTTOM, (b << 16) | t); }
+    } else if (rr(2)) {
         W(R_SC_LEFT, 0); W(R_SC_RIGHT, g_w + 200); W(R_SC_TOP, 0); W(R_SC_BOTTOM, g_h + 200);
+    } else
+        W(R_SC_LEFT_RIGHT, (0x1FFFu << 16)); 
+    g_dst_cntl = rr(3) ? 3u : rr(4);
+    if (rr(2)) { W(R_DST_CNTL, g_dst_cntl); W(R_SRC_CNTL, 0); }
+    else W(R_GUI_TRAJ_CNTL, g_dst_cntl);          /* SRC/PAT/HOST_CNTL := 0 */
+    /* an unbounded blit source that stays at x, y >= 0 whatever the
+     * direction (operations that select it without setting it) */
+    W(R_SRC_Y_X, ((128 + rr(g_w)) << 16) | (64 + rr(g_h)));
+}
+
+/* a rectangle with (x,y) its top-left corner, started through a random
+ * trigger register; the start corner follows DST_CNTL */
+static void trigger(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    if (!(g_dst_cntl & 1)) x += w - 1;
+    if (!(g_dst_cntl & 2)) y += h - 1;
+    switch (rr(5)) {
+    case 0: W(R_DST_X, x); W(R_DST_Y, y); W(R_DST_HEIGHT_WIDTH, (w << 16) | h); break;
+    case 1: W(R_DST_Y, y); W(R_DST_HEIGHT, h); W(R_DST_X_WIDTH, (w << 16) | x); break;
+    case 2: W(R_DST_X_Y, (y << 16) | x); W(R_DST_WIDTH_HEIGHT, (h << 16) | w); break;
+    case 3: W(R_DST_Y_X, (x << 16) | y); W(R_DST_HEIGHT, h);
+            if (rr(4) == 0) W(R_DST_WIDTH, 0x80000000u | w);   /* stored, no draw */
+            W(R_DST_WIDTH, w); break;
+    default: W(R_DST_Y_X, (x << 16) | y); W(R_DST_HEIGHT_WIDTH, (w << 16) | h); break;
     }
 }
 
-static void trigger(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
-{
-    switch (rr(4)) {
-    case 0: W(R_DST_X, x); W(R_DST_Y, y); W(R_DST_HEIGHT_WIDTH, (h << 16) | w); break;
-    case 1: W(R_DST_Y, y); W(R_DST_HEIGHT, h); W(R_DST_X_WIDTH, (x << 16) | w); break;
-    case 2: W(R_DST_X_Y, (y << 16) | x); W(R_DST_WIDTH_HEIGHT, (w << 16) | h); break;
-    default: W(R_DST_X, x); W(R_DST_Y, y); W(R_DST_WIDTH, w); W(R_DST_HEIGHT, h);
-             W(rr(2) ? R_DP_SET_GUI_ENGINE : R_DP_SET_GUI_ENGINE2, rnd()); break;
-    }
-}
+/* a colour source other than host data: bkgd, frgd, blit, pattern, (5: 0) */
+static uint32_t nohost() { static const uint32_t t[5] = { 0, 1, 3, 4, 5 }; return t[rr(5)]; }
 
 static void op_fill()
 {
@@ -368,26 +396,78 @@ static void op_fill()
     trigger(rr(g_w + 8), rr(g_h + 8), w, h);
 }
 
+/* pattern fills: mono 8x8 (mono source = pattern) and colour 8x1 / 4x2 */
+static void op_pattern()
+{
+    common_dp();
+    W(R_PAT_REG0, rnd()); W(R_PAT_REG1, rnd());
+    uint32_t fs, bs;
+    if (rr(3)) {                                   /* mono pattern, frgd/bkgd colours */
+        W(R_PAT_CNTL, 1);
+        fs = rr(4) ? 1 : 4; bs = rr(4) ? 0 : 1;
+        W(R_DP_SRC, (1u << 16) | (fs << 8) | bs);
+    } else {
+        W(R_PAT_CNTL, rr(2) ? 4 : 2);
+        W(R_DP_SRC, (rr(4) ? 1u : 0u) << 16 | (4u << 8) | nohost());
+    }
+    uint32_t w = 1 + rr(g_w / 2), h = 1 + rr(g_h / 2);
+    trigger(rr(g_w + 8), rr(g_h + 8), w, h);
+}
+
 static void op_blit()
 {
     common_dp();
-    W(R_DP_SRC, (DP_SRC_BLIT << 8));
+    W(R_DP_SRC, (DP_SRC_BLIT << 8) | (rr(4) == 0 ? (1u << 16) | nohost() : 0));
+    if (rr(4) == 0) { W(R_PAT_REG0, rnd()); W(R_PAT_REG1, rnd()); }
     uint32_t w = 1 + rr(g_w / 2), h = 1 + rr(g_h / 2);
     uint32_t dx = rr(g_w), dy = rr(g_h);
     uint32_t sx = rr(3) ? (dx + rr(9) - 4) & 0x3FF : rr(g_w), sy = rr(3) ? (dy + rr(5) - 2) & 0x1FF : rr(g_h);
-    W(R_SRC_X, sx); W(R_SRC_Y, sy);
-    W(R_DST_CNTL, rr(4));
+    /* the source starts at its corner too: keep it non-negative */
+    if (!(g_dst_cntl & 1)) sx += w - 1;
+    if (!(g_dst_cntl & 2)) sy += h - 1;
+    uint32_t sc = 0;
+    switch (rr(4)) {
+    case 0: {                                      /* tile: patt (+ rotation) */
+        sc = rr(2) ? 3 : 1;
+        uint32_t tw = 1 + rr(24), th = 1 + rr(16);
+        if (rr(2)) W(R_SRC_HEIGHT1_WIDTH1, ((rr(tw) + 1) << 16) | (rr(th) + 1));
+        else { W(R_SRC_WIDTH1, rr(tw + 1)); W(R_SRC_HEIGHT1, rr(th + 1)); }
+        if (rr(2)) W(R_SRC_HEIGHT2_WIDTH2, (tw << 16) | th);
+        else { W(R_SRC_WIDTH2, tw); W(R_SRC_HEIGHT2, th); }
+        uint32_t xs = rr(g_w), ys = rr(g_h);
+        if (!(g_dst_cntl & 1)) xs += tw;          /* wraps stay at x, y >= 0 */
+        if (!(g_dst_cntl & 2)) ys += th;
+        if (rr(2)) W(R_SRC_Y_X_START, (xs << 16) | ys);
+        else { W(R_SRC_X_START, xs); W(R_SRC_Y_START, ys); }
+        if (!(g_dst_cntl & 1)) sx += tw;
+        if (!(g_dst_cntl & 2)) sy += th;
+        break;
+    }
+    case 1: sc = (g_dst_cntl & 1) ? 4 : 0; break;  /* linear */
+    default: break;
+    }
+    if (rr(2)) W(R_SRC_CNTL, sc);
+    else W(R_GUI_TRAJ_CNTL, g_dst_cntl | sc << 16);
+    if (rr(2)) W(R_SRC_Y_X, (sx << 16) | sy);
+    else { W(R_SRC_X, sx); W(R_SRC_Y, sy); }
     trigger(dx, dy, w, h);
 }
 
 static void op_host(bool mono)
 {
     common_dp();
-    W(R_DP_SRC, (DP_SRC_HOST << 8) | (mono ? rr(2) : DP_SRC_HOST));
+    uint32_t hc = rr(4);                           /* byte align, big endian */
+    if (rr(2)) W(R_HOST_CNTL, hc);
+    else W(R_GUI_TRAJ_CNTL, g_dst_cntl | hc << 28);
+    if (mono) W(R_DP_SRC, (2u << 16) | (rr(5) << 8) | rr(5));
+    else W(R_DP_SRC, rr(2) ? (DP_SRC_HOST << 8) | rr(4) : (rr(4) << 8) | DP_SRC_HOST);
     uint32_t w = 1 + rr(mono ? 80 : 40), h = 1 + rr(12);
     trigger(rr(g_w), rr(g_h), w, h);
-    uint32_t bpb = (g_bpp + 7) / 8, ppw = 4 / bpb;
-    uint32_t words = mono ? h * ((w + 31) / 32) : (w * h + ppw - 1) / ppw;
+    uint32_t bpb = g_dpw ? (g_dpw == 2 ? 1 : g_dpw == 5 ? 3 : g_dpw == 6 ? 4 : 2) : (g_bpp + 7) / 8;
+    uint32_t ppw = bpb == 3 ? 1 : 4 / bpb;
+    uint64_t bits = 0;
+    for (uint32_t r = 0; r < h; ++r) { bits += w; if (hc & 1) bits = (bits + 7) & ~7ull; }
+    uint32_t words = mono ? (uint32_t)((bits + 31) / 32) : (w * h + ppw - 1) / ppw;
     for (uint32_t i = 0; i < words; ++i) {
         uint32_t off = R_HOST_DATA0 + 4 * rr(16);
         if (rr(8) == 0) {                      /* split into two half writes (partial lanes) */
@@ -397,6 +477,62 @@ static void op_host(bool mono)
         } else
             W(off, rnd());
     }
+    run_until_quiet(false);
+    if (R->hd_wait()) {
+        fprintf(stderr, "tb: host data op still open after %u words (mono %d, %ux%u, bpb %u, cntl %u, model %s; dpw %u bpp %u PIX %08x GEN %08x DP_SRC %08x W %u H %u)\n",
+                words, (int)mono, w, h, bpb, hc, M->engine_waiting() ? "open" : "done", g_dpw, g_bpp,
+                M->reg_read(R_DP_PIX_WIDTH), M->reg_read(R_CRTC_GEN_CNTL), M->reg_read(R_DP_SRC),
+                M->reg_read(R_DST_WIDTH), M->reg_read(R_DST_HEIGHT));
+        ++n_vbad;
+    }
+}
+
+/* DP_SET_GUI_ENGINE2 set-ups like the 9.2.2 ATI driver's, then a rectangle */
+static void op_engine2()
+{
+    static const uint32_t pw_of_bpp[33] = { 0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,3,4,0,0,0,0,0,0,0,5,0,0,0,0,0,0,0,6 };
+    uint32_t pw = pw_of_bpp[g_bpp];
+    uint32_t pcode = 0;
+    for (uint32_t k = 1; k < 16; ++k) {           /* the pitch code of g_pitch, if any */
+        static const uint32_t t[16] = { 0, 320, 352, 384, 640, 800, 896, 512, 1024, 1152, 1280, 400, 832, 1600, 448, 2048 };
+        if (t[k] == g_pitch) pcode = k;
+    }
+    uint32_t v = rnd() & 0x007FFFFFu;              /* mixes, sources, dirs, pattern bits, ... */
+    v &= ~(0x7u << 11); v |= rr(5) << 11;         /* frgd source 0-4 */
+    v &= ~(0x7u << 8);  v |= rr(5) << 8;
+    if (((v >> 14) & 3) == 2 || ((v >> 11) & 7) == 2 || ((v >> 8) & 7) == 2)
+        v &= ~((3u << 14) | (2u << 11) | (2u << 8));   /* no host data here */
+    v |= (rr(3) ? 3u : rr(4)) << 16;
+    v |= pw << 23 | (rr(4) ? 1u << 26 : 0) | (rr(3) ? pcode : 0) << 27 | (rr(4) ? 1u << 31 : 0);
+    W(R_DP_SET_GUI_ENGINE2, v);
+    g_dst_cntl = (v >> 16) & 3;
+    if (!(v & 0x80000000u) || rr(4) == 0) W(R_SRC_OFF_PITCH, ((g_pitch / 8) << 22) | rr(3));
+    if (rr(2)) W(R_DP_FRGD_CLR, rnd());
+    if (rr(2)) W(R_DP_BKGD_CLR, rnd());
+    if ((v >> 18) & 1) { W(R_PAT_REG0, rnd()); W(R_PAT_REG1, rnd()); }
+    uint32_t w = 1 + rr(g_w / 2), h = 1 + rr(g_h / 2);
+    uint32_t x = rr(g_w), y = rr(g_h);
+    if (v & (1u << 19)) {                          /* tile from a corner of the screen */
+        uint32_t tw = 1 + rr(16), th = 1 + rr(16);
+        W(R_SRC_Y_X_START, ((rr(g_w / 2) + tw) << 16) | (rr(g_h / 2) + th));
+        W(R_SRC_HEIGHT2_WIDTH2, (tw << 16) | th);
+        uint32_t ox = rr(tw), oy = rr(th);
+        W(R_SRC_HEIGHT1_WIDTH1, ((tw - ox) << 16) | (th - oy));
+        W(R_SRC_Y_X, ((g_w / 2 + ox) << 16) | (g_h / 2 + oy));
+    } else {
+        uint32_t sx = rr(g_w) + ((g_dst_cntl & 1) ? 0 : w), sy = rr(g_h) + ((g_dst_cntl & 2) ? 0 : h);
+        W(R_SRC_Y_X, (sx << 16) | sy);
+    }
+    if (rr(2)) trigger(x, y, w, h);
+    else {                                         /* the driver's 1-pixel-high spans via DST_WIDTH */
+        W(R_DST_HEIGHT, 1);
+        for (int i = 0; i < 1 + (int)rr(4); ++i) {
+            uint32_t xx = rr(g_w), ww = 1 + rr(8);
+            if (!(g_dst_cntl & 1)) xx += ww - 1;
+            W(R_DST_Y_X, (xx << 16) | rr(g_h)); W(R_DST_WIDTH, ww);
+        }
+    }
+    W(R_DP_PIX_WIDTH, 0);                          /* back to the display depth */
 }
 
 static void op_regs()
@@ -493,8 +629,8 @@ static int run_synth(uint32_t seed, long ops)
             switch (rr(10)) {
             case 0: case 1: op_fill(); break;
             case 2: case 3: op_blit(); break;
-            case 4: op_host(true); break;
-            case 5: op_host(false); break;
+            case 4: if (rr(2)) op_host(true); else op_pattern(); break;
+            case 5: if (rr(2)) op_host(false); else op_engine2(); break;
             case 6: op_regs(); break;
             case 7: op_fb(); break;
             case 8: op_cfg(); break;
@@ -538,20 +674,20 @@ static int run_perf()
         set_mode(640, 480, pw, true);
         W(R_DST_OFF_PITCH, (640 / 8) << 22); W(R_SRC_OFF_PITCH, (640 / 8) << 22);
         W(R_SC_LEFT, 0); W(R_SC_RIGHT, 4095); W(R_SC_TOP, 0); W(R_SC_BOTTOM, 4095);
-        W(R_DP_WRITE_MASK, 0xFFFFFFFFu);
+        W(R_DP_WRITE_MASK, 0xFFFFFFFFu); W(R_DST_CNTL, 3);
         printf(" pix width %u:\n", pw);
         W(R_DP_MIX, 0x00070007); W(R_DP_SRC, 0x100); W(R_DP_FRGD_CLR, 0x12345678);
-        W(R_DST_X, 0); W(R_DST_Y, 0); mark(); W(R_DST_HEIGHT_WIDTH, (480u << 16) | 640u);
+        W(R_DST_X, 0); W(R_DST_Y, 0); mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 480u);
         timed("fill 640x480, copy", 640 * 480);
         W(R_DP_MIX, 0x00050005);
-        mark(); W(R_DST_HEIGHT_WIDTH, (480u << 16) | 640u);
+        mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 480u);
         timed("fill 640x480, xor", 640 * 480);
         W(R_DP_MIX, 0x00070007); W(R_DP_SRC, 0x300); W(R_DST_CNTL, 3);
         W(R_SRC_X, 0); W(R_SRC_Y, 8); W(R_DST_X, 16); W(R_DST_Y, 0);
-        mark(); W(R_DST_HEIGHT_WIDTH, (400u << 16) | 600u);
+        mark(); W(R_DST_HEIGHT_WIDTH, (600u << 16) | 400u);
         timed("blit 600x400 (window drag)", 600 * 400);
-        W(R_DP_SRC, 0x200); W(R_DST_X, 0); W(R_DST_Y, 0);
-        mark(); W(R_DST_HEIGHT_WIDTH, (16u << 16) | 640u);
+        W(R_DP_SRC, 0x20100); W(R_DST_X, 0); W(R_DST_Y, 0);
+        mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 16u);
         for (uint32_t i = 0; i < 16 * 20; ++i) W(R_HOST_DATA0, rnd());
         timed("mono expand 640x16 (text)", 640 * 16);
     }
