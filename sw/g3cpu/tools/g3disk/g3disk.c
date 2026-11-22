@@ -18,6 +18,11 @@
  *     --exit-after SEC    stop after SEC seconds (default: run until a signal)
  *   g3disk --status       print what the drives see (hps_io mounts from the
  *                         Main_MiSTer OSD / MGL, or LW units) and exit
+ *   g3disk --ata-read LBA[:N] > out.bin
+ *                         board check without a guest CPU: release the
+ *                         chipset reset, PIO READ SECTORS (LBA28) on IDE0
+ *                         through the H2F bridge, sectors to stdout. Only
+ *                         while no CPU host (g3core / ppc) is running.
  *
  * The images are raw (no VHD footer handling: a fixed VHD's footer is past
  * the last sector and harmless; convert dynamic VHDs with qemu-img first).
@@ -189,6 +194,59 @@ static void stats(void)
 
 static void on_sig(int s) { (void)s; stop = 1; }
 
+/* IDE0 task file: guest PA 0xF3020000 + reg * 0x10, through H2F at PA - G3H2F_SHIFT */
+static int ata_read(const char *arg)
+{
+	char *e;
+	unsigned long lba = strtoul(arg, &e, 0), n = 1;
+	if (*e == ':') n = strtoul(e + 1, NULL, 0);
+	if (n < 1 || n > 256 || lba + n > (1ul << 28)) die("--ata-read LBA[:N], N 1..256");
+	int m = open("/dev/mem", O_RDWR | O_SYNC);
+	if (m < 0) die("/dev/mem: %s", strerror(errno));
+	volatile uint8_t *tf = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0xF3020000u - G3H2F_SHIFT);
+	if (tf == MAP_FAILED) die("mmap IDE0: %s", strerror(errno));
+	if (rd(G3SEAM_CTRL) & G3SEAM_CTRL_RESET) {
+		wr(G3SEAM_CTRL, 0);                       /* chipset out of reset, DMA/IRQ off */
+		usleep(10000);
+	}
+	if (!(rd(G3BLK_DRIVES) & 1)) die("no ATA drive present (mount an image on the ATA slot)");
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	tf[0x160] = 0x06;                                  /* SRST (+nIEN): drop any earlier command */
+	usleep(1000);
+	tf[0x160] = 0x02;
+	usleep(1000);
+	while ((tf[0x70] & 0x80) && now() < 2) ;
+	uint32_t n0 = rd(G3BLK_REG(0, G3BLK_NREQ));
+	tf[0x60] = 0xE0 | ((lba >> 24) & 0x0F);           /* device/head: LBA, master */
+	tf[0x20] = (uint8_t)n;                             /* 256 = 0 */
+	tf[0x30] = (uint8_t)lba;
+	tf[0x40] = (uint8_t)(lba >> 8);
+	tf[0x50] = (uint8_t)(lba >> 16);
+	tf[0x70] = 0x20;                                   /* READ SECTORS */
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (unsigned long k = 0; k < n; k++) {
+		uint8_t st;
+		double ts = now();
+		do { st = tf[0x70]; } while ((st & 0x80) && now() < ts + 120);
+		if (now() - ts > 0.2)
+			fprintf(stderr, "g3disk: sector %lu ready after %.3f s\n", lba + k, now() - ts);
+		if (st & 0x01 || !(st & 0x08)) {
+			fprintf(stderr, "g3disk: sector %lu: status %02x error %02x after %.3f s\n", lba + k, st, tf[0x10], now());
+			return 1;
+		}
+		uint8_t sec[512];
+		for (int i = 0; i < 256; i++) {
+			uint16_t w = *(volatile uint16_t *)(tf + 0x00);
+			sec[2 * i] = w >> 8;
+			sec[2 * i + 1] = (uint8_t)w;
+		}
+		if (fwrite(sec, 1, 512, stdout) != 512) die("stdout: %s", strerror(errno));
+	}
+	fprintf(stderr, "g3disk: read %lu sectors from LBA %lu in %.3f s, status %02x, drive requests %u\n",
+		n, lba, now(), tf[0x70], rd(G3BLK_REG(0, G3BLK_NREQ)) - n0);
+	return 0;
+}
+
 static void status(void)
 {
 	uint32_t d = rd(G3BLK_DRIVES);
@@ -214,11 +272,12 @@ int main(int argc, char **argv)
 	double exit_after = 0;
 	const char *logpath = NULL;
 	int want_status = 0;
-	enum { O_WP = 256, O_LOG, O_STATS, O_POLL, O_SPIN, O_EXIT, O_STATUS };
+	const char *ata_arg = NULL;
+	enum { O_WP = 256, O_LOG, O_STATS, O_POLL, O_SPIN, O_EXIT, O_STATUS, O_ATARD };
 	static const struct option lo[] = {
 		{ "ata", 1, 0, 'a' }, { "scsi", 1, 0, 's' }, { "cd", 1, 0, 'c' }, { "write", 0, 0, 'w' },
 		{ "wp", 0, 0, O_WP }, { "log", 1, 0, O_LOG }, { "stats", 1, 0, O_STATS },
-		{ "poll-us", 1, 0, O_POLL }, { "spin-us", 1, 0, O_SPIN }, { "exit-after", 1, 0, O_EXIT }, { "status", 0, 0, O_STATUS },
+		{ "poll-us", 1, 0, O_POLL }, { "spin-us", 1, 0, O_SPIN }, { "exit-after", 1, 0, O_EXIT }, { "status", 0, 0, O_STATUS }, { "ata-read", 1, 0, O_ATARD },
 		{ 0, 0, 0, 0 } };
 	int c;
 	while ((c = getopt_long(argc, argv, "a:s:c:wh", lo, NULL)) != -1) switch (c) {
@@ -233,9 +292,10 @@ int main(int argc, char **argv)
 	case O_SPIN: spin_us = atol(optarg); break;
 	case O_EXIT: exit_after = atof(optarg); break;
 	case O_STATUS: want_status = 1; break;
+	case O_ATARD: ata_arg = optarg; break;
 	default: usage();
 	}
-	if (optind != argc || (!want_status && !units[0].path && !units[1].path && !units[2].path)) usage();
+	if (optind != argc || (!want_status && !ata_arg && !units[0].path && !units[1].path && !units[2].path)) usage();
 
 	int m = open("/dev/mem", O_RDWR | O_SYNC);
 	if (m < 0) die("/dev/mem: %s", strerror(errno));
@@ -246,6 +306,7 @@ int main(int argc, char **argv)
 	if (rd(G3SEAM_VERSION) < G3SEAM_VERSION_BLK) die("seam version %08x has no block server", rd(G3SEAM_VERSION));
 	if (rd(G3BLK_ID) != G3BLK_ID_VALUE) die("block server ID %08x", rd(G3BLK_ID));
 	if (want_status) { status(); return 0; }
+	if (ata_arg) return ata_read(ata_arg);
 
 	for (int i = 0; i < G3BLK_UNITS; i++) {
 		struct unit *u = &units[i];

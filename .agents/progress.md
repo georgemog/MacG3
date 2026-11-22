@@ -801,3 +801,26 @@ fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's boa
   (port A read + port A write + port B) → logic. Fixed with one port-A address (write pre-empts read, a_qaddr bit 12
   flags it). Sim: build ok, tb 287/287, tb_ragepro PASS, tb_blk 6782/6782.
 - Copying to MiSTer2 SD is slow: 0.2-0.43 MB/s (exFAT mounted sync, CPU-starved); 9.2.2 (4 GB) would take ~3 h.
+- 2026-11-22 15:00: second fit (10:34) OOM-killed in quartus_fit: build box now has 3.9 GB RAM, and Quartus still
+  built the drive buffers from logic (222k registers; "uninferred due to unsupported read-during-write"). Port B now
+  new-data RDW + `ramstyle "M10K, no_rw_check"` (e1f3a2b); sim tb 287/287, tb_ragepro PASS. Third fit started 15:01
+  after telling ragepro-board (shared box). 8.6 image on MiSTer2 (md5 ok, 26 min via socat+dd 16M). Sim 9.2.2 with
+  the one-address port A: 10908 reads + 18 writes in 25 min, same trajectory as before.
+- 2026-11-22: box queue rule with ragepro-board: after my 15:01 fit, no new compile until ~/Development/MacG3-rpboard/fit.done exists (their fitq.sh runs next).
+- 2026-11-22 15:2x: third fit failed in synthesis ("too many ports": port A still had separate read/write addresses, only gated). Now one muxed port-A address (a_port). Sim tb 287/287, tb_ragepro PASS. Synthesis-only probe (ramprobe/, ata + scsi_disk as top) queued behind ragepro-board's fit before the next full fit.
+- 2026-11-22: ramprobe (quartus_map, ata / scsi_disk as top): both sbuf now "Inferred altsyncram" (M10K). Fourth full fit started after ragepro-board's fit.done; told it to wait for ~/Development/MacG3-hpsdisk/fit.done.
+- 2026-11-22 15:41: fourth fit completed: 20,023 ALMs (48 %), 95 RAM blocks, but clk_sys setup -5.779 ns (TNS -642);
+  every failing path ata.v r_cyl/l_heads -> r_stat/intrq/st (CHS->LBA, 2 multiplies + 33-bit range compare in the
+  command-write clock; pruned before, so never timed). Fix 6212c65: 3-stage pipeline from the task file, command
+  starts 5 clocks after its write (BSY meanwhile, SRST cancels). tb 287/287 (WRITE SECTORS check now waits not-BSY).
+  Fifth fit started 15:47 (told ragepro-board); sim 9.2.2-over-ATA boot running as a check of the new ATA path.
+- 2026-11-22 16:00: fifth fit OK: 20,346 ALMs (49 %), 27,146 regs, 95 RAM blocks, clk_sys +0.683 ns, hold >= +0.206 ns,
+  rbf md5 38aca2ed. MiSTer2 (user asked): MGL load_core with <file type="s" index=N> mounts work (Main_MiSTer writes
+  config/MacG3.s0); g3disk --status shows the hps_io drive present, exact size. 8.6 JIT boot (Linux process): chime
+  done (51,928 frames, 0 DMA errors), then no OF ok; ppc got ~2-5 % CPU.
+- Root cause (MiSTer2 maxcpus=1): Main_MiSTer is one SCHED_FIFO thread (prio 48) that spins; RT throttling
+  (950/1000 ms) leaves 50 ms/s for everything else, and Main_MiSTer's own loop only advances once per second ->
+  hps_io sector service measured at exactly 1.000 s per request (g3disk --ata-read probe, sectors byte-identical to
+  the image). Same situation on any board where Linux keeps one CPU (MiSTer1 with cpu1 given to core #1).
+  Lesson: never busy-poll at RT prio above Main_MiSTer on these boards (my FIFO-50 probe made MiSTer2 drop ssh).
+- 2026-11-22 ~16:35: MiSTer2 stopped answering ping/ssh after my SCHED_FIFO-50 busy-poll probe (chrt -f 50 g3disk --ata-read) and has not come back in 20+ min; needs a power cycle by the user. My error: RT busy-poll on a single-CPU board.
