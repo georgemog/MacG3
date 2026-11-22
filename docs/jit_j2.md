@@ -16,8 +16,8 @@ full BAT/page-table walk, page lookup). Patches `jit/0120–`; J1 results in `do
 | SMC invalidation (correctness, no speed change expected) | `jit/0120` | — | — | — |
 | same-page linking, loads/stores stay in the block | `jit/0121` | 11.19 | 23.85 | 25.88 |
 | inline soft-TLB loads/stores | `jit/0122` | **27.89** | **66.86** | **66.94** |
-| J2 leftovers (re-measured base, see below) | `jit/0123` | 48.6 / 55.9 / 56.0 | | |
-| TLB for lmw/stmw, brx, ux, dcbz, FP ld/st; exact I-cache sync; IB hash; ROM | `jit/0124–0128` | **58.8 / 58.6 / 58.7** | CORE1_LE | CORE1_BE8 |
+| J2 leftovers (re-measured base, see below) | `jit/0123` | 48.6 / 55.9 / 56.0 | 66.67 / 66.18 | 66.50 / 66.54 |
+| TLB for lmw/stmw, brx, ux, dcbz, FP ld/st; exact I-cache sync; IB hash; ROM | `jit/0124–0128` | **58.8 / 58.6 / 58.7** | 66.14 / 66.18 | 66.32 / 66.72 |
 
 Gate: **met** — 66.9 MIPS bare-metal in both byte orders after `jit/0122` (2.7× the gate, above the J5 target of
 60; `jit/0121` alone gave 25.88 BE8 / 23.85 LE). The bare-metal JIT is
@@ -86,7 +86,10 @@ Linux numbers above: interleaved A/B runs of the 0123 and 0128 binaries on the s
 `taskset -c 0`; MacQuadra800 core on the FPGA, which shares the DDR). Absolute Linux MIPS on this board move by
 ±10 % with what the FPGA core and the other CPU do (0123 measured 50.5 earlier the same night, 27.9 on 2026-11-19
 with the board shared), so only interleaved pairs are compared. 0123 is bimodal (48.6 or ~56), 0128 is 58.6–58.8 in
-every run.
+every run. Core #1 (NeXT placeholder core, cpu1 offline; the "0123" firmware is the one built at 0122, 0123 only
+changed the interpreter's bcl): unchanged within noise, as expected, since test_bench runs 99.97 % same-page
+links and bare-metal I-cache syncs are cheap. The 0124–0128 gains are for Linux and for code test_bench does not
+have (lmw/stmw, FP, byte-reversed, indirect branches, ROM).
 
 - **0124** soft-TLB inline for lmw/stmw (one lookup, whole range in the page, unrolled copy), l/st{w,h}brx (swap
   inverted: none on an LE host), the X-form update forms (lwzux … sthux), lhau, dcbz (tag_w, eight zero stores),
@@ -119,7 +122,15 @@ Tests (0128 build, Linux, board CPU0): 11/11 ELFs generic / JIT / lock-step; dif
 before plus `jm_301…310`, `gen_jit_diff_elf.py --mem2`: every new op, lmw/stmw across a page, a checksum line of
 the data and f0..f31; `run_jit_diff.sh` accepts the 31st REGS line). ROM (`beige.rom`, null bus, `timebase=icount`,
 60 s): the first 20,000 bus accesses of the JIT and of the JIT lock-step build are identical to the interpreter's;
-lock-step ran the ROM for 60 s with 0 mismatches. LOCKSTEP_FULL. CHECK_SERIES.
+lock-step ran the ROM for 60 s with 0 mismatches.
+Bare-metal (core #1): `g3core run-tests` with the 0128 firmware **11/11 LE, 11/11 BE8**; `g3cpu_fw_jitrom.bin`
+(`--flavour rom --bus-trace 1000`, null bus, icount) gives the same first 1000 bus accesses as the Linux
+interpreter in both byte orders (the interpreter firmware's own trace overruns the g3core log ring, a known
+issue, so it is compared through the Linux run as in Phase 1b T6.1).
+**Full lock-step `test_bench`** with jit/0100–0128 (Linux, CPU0, 2026-11-22 03:08–03:55): 1,036,179,152
+instructions, 244,379,434 blocks, all checked, 0 skipped, **0 mismatches**, `BENCHMARK PASSED`.
+`check_series.sh last` on the box: native 11/11, test_bcl, J1-U 249/249, armhf generic + JIT link, 147 warnings
+(unchanged). `mk_patched_tree.sh` applies all 55 patches.
 
 ## Pitfalls found
 
@@ -131,11 +142,9 @@ lock-step ran the ROM for 60 s with 0 mismatches. LOCKSTEP_FULL. CHECK_SERIES.
 
 ## Next
 
-1. Soft-TLB for the remaining memory ops (lmw/stmw, FP loads/stores, byte-reversed) and the Linux gap (27.9 vs
-   66.9 MIPS bare-metal: `cacheflush` syscalls per translation, see 3).
-2. Inline indirect-branch hash for `blr`/`bctr` and cross-page direct branches (EA | MSR[IR] → native, sets
-   `current_code_base`), flushed on any client-page destroy and on MMU changes.
-3. Batched `__clear_cache`: flush only the bytes written by a translation (today every fragment of the page, per
-   new entry point; one `cacheflush` syscall each on Linux).
-4. Register caching (the allocator is still stubs: every op loads and stores its GPRs through `[r11]`).
-5. Full lock-step run of `test_bench` with the J2 patches (2+ h on the shared board).
+1. Register caching (the allocator is still stubs: every op loads and stores its GPRs through `[r11]`). This is
+   now the main per-instruction cost on both platforms.
+2. The rest of the Linux gap (58.7 vs 66.5 MIPS) is the memory system: guest RAM and the translation cache sit in
+   4 KB pages on Linux, 1 MB sections bare-metal. Linux stays the dev/lock-step target; the product is core #1.
+3. lwarx/stwcx. and the string ops (lswi/lswx/stswi/stswx) still go through the interpreter.
+4. ROM boot on the `mister` bus (MacG3.rbf) under the JIT to OF `ok`, then Mac OS boot disks under the JIT.

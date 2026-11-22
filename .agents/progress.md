@@ -707,3 +707,9 @@ logging). Rage Pro follow-up, not CPU/boot.
   clean on ROM. check_series.sh last on the box: native 11/11, test_bcl, J1-U 249/249, armhf generic + JIT link,
   147 warnings. Full lock-step test_bench started 2026-11-22 (Linux CPU0). Core #1 runs held: peer session asked
   to keep the MacQuadra800 core loaded until the user answers.
+- 2026-11-22 (user OK given directly for the core switch): NeXT placeholder core loaded on MiSTer1, cpu1 offline,
+  g3mem loaded, left that way for J3 (told it to share /tmp/macg3-board.lock). Full lock-step test_bench with
+  jit/0100-0128: 1,036,179,152 instructions, 244.4 M blocks, 0 mismatches. Core #1: run-tests 11/11 LE + BE8;
+  test_bench A/B 0123 fw 66.67/66.18 LE, 66.50/66.54 BE8 vs 0128 66.14/66.18 LE, 66.32/66.72 BE8 (unchanged).
+  JIT ROM fw LE + BE8: first 1000 bus accesses identical to the Linux interpreter (the interpreter fw's own
+  trace overruns the g3core log ring). docs/jit_j2.md done. J2 leftovers complete.
