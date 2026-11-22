@@ -789,3 +789,15 @@ fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's boa
 - Stacked J2+J3 firmware on core #1: run-tests 11/11 LE and BE8; FP vector images fs_1/fv_1–4 REGS 00 = 0 on both.
   First LE pass hit `Device or resource busy` because a J2 job (still on the /tmp lock) ran core #1 at the same time;
   LE rerun alone was clean. Lesson: the two lock files do not exclude each other — sessions must share one lock.
+
+## 2026-11-22 — HPS disks session (claude/hps-disks-2d43b5)
+- Built LW block server first (fpga/rtl/macg3_blk.v behind macg3_seam, seam v3.3 0x10000-0x1FFFF window, ADB
+  key/mouse regs 0x6C/0x70) + Linux helper sw/g3cpu/tools/g3disk + `g3core adb`; bench `make -C sim tb_blk`.
+- User asked to test on MiSTer2 instead of MiSTer1 (MiSTer1 left untouched: NeXT core, cpu1 offline). MiSTer2: kernel
+  6.18.38, no g3mem.ko, maxcpus=1 → only the Linux-process CPU with --mister-ram=devmem; Main_MiSTer at 97 % of the one CPU.
+- User corrected the design: use the existing Main_MiSTer framework. Now hps_io (VDNUM 3, WIDE, SC0 SCSI / SC1 ATA /
+  SC2 CD) via fpga/rtl/macg3_hpsdisk.v is primary; LW/g3disk kept as per-unit override for scripted runs.
+- First fit failed: 184,523 combinational nodes (> 83,820): unpruned ata/scsi_disk sector buffers had 3 addresses
+  (port A read + port A write + port B) → logic. Fixed with one port-A address (write pre-empts read, a_qaddr bit 12
+  flags it). Sim: build ok, tb 287/287, tb_ragepro PASS, tb_blk 6782/6782.
+- Copying to MiSTer2 SD is slow: 0.2-0.43 MB/s (exFAT mounted sync, CPU-starved); 9.2.2 (4 GB) would take ~3 h.

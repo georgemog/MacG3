@@ -56,7 +56,7 @@ RP_SRCS  := $(RTL_DIR)/ragepro.v $(RTL_DIR)/ragepro_2d.v $(RTL_DIR)/ragepro_crtc
 RP_VFLAGS := --cc --Mdir $(RP_DIR) --prefix Vragepro --top-module ragepro -I$(RTL_DIR) \
              -GVRAM_SIZE=$(RP_VRAM) -O3 -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-INITIALDLY
 
-.PHONY: all verilate clean sim tb tb_ragepro
+.PHONY: all verilate clean sim tb tb_ragepro tb_blk
 
 all: $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/tb_ragepro
 
@@ -112,6 +112,17 @@ $(VOBJ_DIR)/tb_blocks: tb/tb_blocks.cpp $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libV
 
 tb: $(VOBJ_DIR)/tb_blocks
 	TB_PRAM_FILE=$(VOBJ_DIR)/tb_pram.bin TB_DISK_FILE=$(VOBJ_DIR)/tb_disk.img $(VOBJ_DIR)/tb_blocks
+
+# block-device hosts: LW server (fpga/rtl/macg3_blk.v behind macg3_seam.v) + hps_io adapter (macg3_hpsdisk.v)
+FPGA_DIR := ../fpga/rtl
+BLK_DIR  := $(VOBJ_DIR)/blk
+$(BLK_DIR)/Vtb_blk_top: tb/tb_blk.cpp tb/tb_blk_top.v $(FPGA_DIR)/macg3_seam.v $(FPGA_DIR)/macg3_blk.v $(FPGA_DIR)/macg3_hpsdisk.v
+	@mkdir -p $(BLK_DIR)
+	$(VERILATOR) --cc --exe --build --Mdir $(BLK_DIR) --top-module tb_blk_top -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND \
+		-o Vtb_blk_top tb/tb_blk_top.v $(FPGA_DIR)/macg3_seam.v $(FPGA_DIR)/macg3_blk.v $(FPGA_DIR)/macg3_hpsdisk.v $(CURDIR)/tb/tb_blk.cpp
+
+tb_blk: $(BLK_DIR)/Vtb_blk_top
+	$(BLK_DIR)/Vtb_blk_top
 
 clean:
 	rm -rf $(VOBJ_DIR) $(SIM_BIN)

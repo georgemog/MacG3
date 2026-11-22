@@ -80,17 +80,24 @@ localparam [2:0] G_INQ = 3'd0, G_SENSE = 3'd1, G_MS6 = 3'd2, G_MS10 = 3'd3, G_CA
 reg [15:0] sbuf [0:BUFW-1];
 wire [11:0] a_addr;
 reg  [15:0] a_q;
-reg  [11:0] a_qaddr;
+reg  [12:0] a_qaddr;
 reg         a_we;
 reg  [11:0] a_waddr;
 reg  [15:0] a_wdata;
 
+/* Two ports with one address each (true dual-port M10K on the FPGA; with a
+   separate port-A read and write address the buffer is built from logic).
+   Port A: drive side, a write takes the port for that clock and the read
+   is skipped (a_qaddr bit 12 = no valid a_q; the readers check a_qaddr).
+   Port B: block-device host. */
 always @(posedge clk) begin
-    a_q     <= sbuf[a_addr];
-    a_qaddr <= a_addr;
-    blk_buf_rdata <= sbuf[blk_buf_addr];
-    if (a_we)       sbuf[a_waddr]      <= a_wdata;
+    if (a_we) sbuf[a_waddr] <= a_wdata;
+    else      a_q <= sbuf[a_addr];
+    a_qaddr <= {a_we, a_addr};
+end
+always @(posedge clk) begin
     if (blk_buf_we) sbuf[blk_buf_addr] <= blk_buf_wdata;
+    blk_buf_rdata <= sbuf[blk_buf_addr];
 end
 
 reg [3:0]  st;
@@ -230,7 +237,7 @@ assign phase = (st == T_MSGOUT)                 ? PH_MSGOUT :
                (st == T_STAT)                    ? PH_STAT :
                (st == T_MSGIN || st == T_WAITFREE) ? PH_MSGIN : PH_CMD;
 
-wire buf_valid = st == T_DIN && a_qaddr == bi[12:1];
+wire buf_valid = st == T_DIN && a_qaddr == {1'b0, bi[12:1]};
 assign out_valid = buf_valid || st == T_GEN || st == T_STAT || st == T_MSGIN;
 assign out_data  = (st == T_GEN)  ? gen_byte(gk, gi, lun_bad, rs_key, rs_asc, last_lba) :
                    (st == T_STAT) ? stat_byte :

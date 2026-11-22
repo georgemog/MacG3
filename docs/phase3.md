@@ -307,3 +307,67 @@ chime check by ear. **Result 2026-11-21: the user heard the startup chime** (run
   `ata.v`/`scsi_disk.v`. Re-fit after the merge (2026-11-20): **16 115 ALMs (38 %)**, setup `clk_sys` +1.243 ns, HDMI PLL +0.602,
   hold ≥ +0.237 ns, 0 errors; the tied-off ATA/SCSI/CD models are mostly pruned. Not loaded on the board. Serving disk
   images from the HPS is open.
+
+## 6. Disk images from the HPS (2026-11-22, seam v3.3)
+
+`rtl/ata.v` (IDE0), `rtl/scsi_disk.v` (MESH ID 0) and the CD-ROM (MESH ID 3) each have a block-device port: the
+drive raises `blk_req` with LBA / sector count / direction, the host moves up to 16 × 512 bytes through the drive's
+sector buffer (16-bit words, `{byte 2i, byte 2i+1}`) and pulses `blk_ack`. In the sim `sim_top.cpp` is that host; on
+the board until now the ports were tied off.
+
+### Choice: Main_MiSTer through `hps_io`, with a Linux helper as a per-unit override
+
+```
+ Main_MiSTer (OSD / MGL mount) ── hps_io sd_* (WIDE, 512 B, VDNUM 3) ──▶ macg3_hpsdisk ─┐
+ core #0 Linux: g3disk ── LW 0xFF210000..0xFF21FFFF ──▶ macg3_seam ──▶ macg3_blk ───────┤ per unit: LW if its
+                                                                                        │ CFG present bit is set
+                         ata.v (unit 0) ◀── scsi_disk.v ID 0 (unit 1) ◀── CD ID 3 (unit 2) ◀┘
+ core #1 / Linux CPU ── H2F MMIO ──▶ ATA task file / MESH registers, DBDMA via ACP (unchanged)
+```
+
+- **Main_MiSTer (`hps_io`)** is the normal path: OSD slots `S0` SCSI HDD (ID 0), `S1` ATA HDD (IDE0), `S2` CD-ROM
+  (ID 3), `SC` = remembered in `config/MacG3.s<N>` and re-mounted at the next core load; an MGL file (`<rbf>` +
+  `<file type="s" index="N" path=…/>`) mounts from a script (`load_core x.mgl` on `/dev/MiSTer_cmd`). Main_MiSTer
+  already runs and already serves sectors for every other MiSTer core, so it needs no extra process on core #0
+  (MiSTer2 has one Linux CPU, and Main_MiSTer used 97 % of it in `top` during these runs). The drives' port was
+  `sd_*`-shaped from the start, so the adapter (`fpga/rtl/macg3_hpsdisk.v`) is small: `sd_rd/sd_wr` + LBA + count − 1
+  held until `sd_ack` rises, data while it is high, `blk_ack` when it falls; byte swap (Main_MiSTer sends the first
+  byte in bits 7:0). `img_mounted` sets present / size (bytes / 512) / write protect (SCSI, `img_readonly`).
+- **`g3disk` (LW block server, `fpga/rtl/macg3_blk.v`)** stays as the scripted / test host: `g3disk -s img` sets a
+  unit's LW CFG present bit and that unit is then served by the helper instead of `hps_io` (clear it and the `hps_io`
+  mount is back). Useful for ssh-driven runs that pick images per test, writes kept in memory, a per-request log.
+- Not chosen: sectors from the core #1 firmware — it has no SD card or file system (Linux owns them), 0.6–4 GB images
+  do not fit the 1 GB DDR, and every sector would cost guest CPU time on core #1.
+
+First design (2026-11-22 morning) was the helper only; the user pointed at the existing Main_MiSTer framework and the
+`hps_io` host was added as the primary path, the helper kept as the override.
+
+Drive sector buffers: the unpruned models did not fit (first fit: 184 523 combinational nodes for 83 820): each
+4096 × 16 buffer had a port-A read address, a separate port-A write address and port B, which Quartus cannot map to
+an M10K, so it built 3 × 64 Kbit from logic. Port A now uses one address (a write takes the port for that clock; the
+skipped read shows as `a_qaddr` bit 12 and the readers, which already compared `a_qaddr`, wait a clock).
+
+### Register map (LW offsets from `0xFF200000`; seam VERSION `0x00030003`)
+
+| Off | Name | |
+|---|---|---|
+| 0x6C | ADB_KEY | write `[7:0]` ADB key code (bit 7 = released) → Cuda (`adb_kbd_*`) |
+| 0x70 | ADB_MOUSE | write `[7:0]` dx, `[15:8]` dy (signed, + = down), bit 16 button → Cuda (`adb_mouse_*`) |
+| 0x10000 + u·0x2000 | DATA(u) | 2048 LE words: bytes 4k..4k+3 of unit u's 8 KB buffer, byte 4k in lane 0; INCR bursts allowed |
+| 0x18000 + u·0x20 | CFG | bit 0 present, bit 1 write protect (unit 1) |
+| +0x04 | SIZE | 512-byte sectors (the CD too: the drive divides by 4) |
+| +0x08 | REQ | bit 31 pending, bit 8 write, `[4:0]` sectors (1–16) |
+| +0x0C | LBA | 512-byte LBA |
+| +0x10 | ACK | any write: one-clock `blk_ack` (ignored with nothing pending) |
+| +0x14 | NREQ | requests acked since reset |
+| 0x18060 | BLK_ID | `0x424C4B31` |
+| 0x18064 | PENDING | `[2:0]` pending per unit, `[10:8]` write per unit |
+
+Units: 0 = ATA IDE0, 1 = SCSI disk ID 0, 2 = CD-ROM ID 3. Configuration is on the bridge reset, so it survives the
+chipset reset (seam CTRL bit 0) the CPU host does at start; start `g3disk` before the CPU so the ROM finds the drives.
+Seam registers now decode only in LW `0x00000–0x0FFFF` (they still alias inside it).
+
+Software: `sw/g3cpu/tools/g3disk` (`g3disk -s macos922.img [-a ata.img] [-c cd.iso] [--wp] [-w] [--log F]`; writes
+are kept in memory unless `-w`); `g3core adb tap|down|up CODE…`, `g3core adb mouse DX DY [BTN]`.
+Bench: `make -C sim tb_blk` (seam + `macg3_blk` + three stand-in drives through LW AXI transactions: config,
+single/burst fill and drain on each unit, byte order, ACK rules, ADB strobes; 6751 checks).

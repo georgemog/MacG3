@@ -104,17 +104,24 @@ localparam [3:0] ST_IDLE = 4'd0, ST_DELAY = 4'd1, ST_IDENT = 4'd2, ST_FETCH = 4'
 reg [15:0] sbuf [0:BUFW-1];
 reg [11:0] a_addr;                 /* port A read address (combinational mux) */
 reg [15:0] a_q;                    /* sbuf[a_addr] of the previous clock */
-reg [11:0] a_qaddr;
+reg [12:0] a_qaddr;
 reg        a_we;
 reg [11:0] a_waddr;
 reg [15:0] a_wdata;
 
+/* Two ports with one address each (true dual-port M10K on the FPGA; with a
+   separate port-A read and write address the buffer is built from logic).
+   Port A: drive side, a write takes the port for that clock and the read
+   is skipped (a_qaddr bit 12 = no valid a_q; the readers check a_qaddr).
+   Port B: block-device host. */
 always @(posedge clk) begin
-    a_q     <= sbuf[a_addr];
-    a_qaddr <= a_addr;
-    blk_buf_rdata <= sbuf[blk_buf_addr];
-    if (a_we)       sbuf[a_waddr]      <= a_wdata;
+    if (a_we) sbuf[a_waddr] <= a_wdata;
+    else      a_q <= sbuf[a_addr];
+    a_qaddr <= {a_we, a_addr};
+end
+always @(posedge clk) begin
     if (blk_buf_we) sbuf[blk_buf_addr] <= blk_buf_wdata;
+    blk_buf_rdata <= sbuf[blk_buf_addr];
 end
 
 /* ---------------- task file ---------------- */
@@ -302,7 +309,7 @@ always @(posedge clk or negedge rst_n) begin
             qn = qn - {1'b0, dma_nbytes};
             il = il - {15'h0, dma_nbytes};
         end
-        take = dma_in && st == ST_DMA_IN && rd_wp != rd_end && a_qaddr == rd_wp[11:0] && qn <= 4'd6;
+        take = dma_in && st == ST_DMA_IN && rd_wp != rd_end && a_qaddr == {1'b0, rd_wp[11:0]} && qn <= 4'd6;
         if (take) begin
             q  = q | ({a_q, 48'h0} >> (8 * qn));
             qn = qn + 4'd2;

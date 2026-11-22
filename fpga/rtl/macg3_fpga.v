@@ -6,6 +6,9 @@
  *   LW   (0xFF200000)          -> macg3_seam (control, counters, console)
  *   F2H  (ACP window)          <- macg3_acp  <- DBDMA master + IRQ mirror
  *   ESCC ch A                  <-> macg3_uart (UART_TXD/RXD -> /dev/ttyS1)
+ *   hps_io sd_* (Main_MiSTer)  -> macg3_hpsdisk -> ATA / SCSI / CD drives
+ *   LW 0x10000-0x1FFFF         -> macg3_blk (Linux helper g3disk; per-unit
+ *                                 override of hps_io)
  *
  * The bridge atoms are instantiated here; sys/sysmem.sv leaves them out
  * when MACG3_HPS_BRIDGES is defined (MacG3.qsf).
@@ -22,7 +25,22 @@ module macg3_fpga (
     input  wire        uart_rxd,
 
     output wire        led_irq,
-    output wire        led_act
+    output wire        led_act,
+
+    /* hps_io block devices, unit order (0 ATA, 1 SCSI, 2 CD; MacG3.sv maps the slots) */
+    input  wire [2:0]  img_mounted,
+    input  wire        img_readonly,
+    input  wire [63:0] img_size,
+    output wire [95:0] sd_lba,
+    output wire [17:0] sd_blk_cnt,
+    output wire [2:0]  sd_rd,
+    output wire [2:0]  sd_wr,
+    input  wire [2:0]  sd_ack,
+    input  wire [12:0] sd_buff_addr,
+    input  wire [15:0] sd_buff_dout,
+    input  wire        sd_buff_wr,
+    output wire [47:0] sd_buff_din,
+    output wire [2:0]  disk_act         /* request pending per unit (LEDs) */
 );
 
 /* ------------------------------------------------------------------ */
@@ -166,9 +184,27 @@ wire        dma_req, dma_we, dma_ack;
 wire [3:0]  dma_be;
 wire [2:0]  audio_rate;
 
+/* Block devices: unit 0 ATA IDE0 (disk_*), 1 SCSI ID 0 (scsi_*), 2 CD ID 3 (cd_*),
+   served by hps_io (macg3_hpsdisk) or the LW server (macg3_blk); docs/phase3.md section 6. */
+wire [2:0]  dv_present, dv_req, dv_wr, dv_ack, dv_bwe;
+wire        dv_wp;
+wire [95:0] dv_size, dv_lba;
+wire [14:0] dv_cnt;
+wire [35:0] dv_baddr;
+wire [47:0] dv_bwdata, dv_rdata;
+wire [2:0]  lw_present, lw_req, lw_ack, lw_bwe;
+wire        lw_wp;
+wire [31:0] lw_size0, lw_size1, lw_size2;
+wire [11:0] lw_baddr;
+wire [15:0] lw_bwdata;
+wire [2:0]  hps_busy;
+assign disk_act = dv_req;
+wire [7:0]  adb_kbd_code, adb_mouse_dx, adb_mouse_dy;
+wire        adb_kbd_stb, adb_mouse_btn, adb_mouse_stb;
+
 /* No Rage Pro on the board yet (the model is C++, sim only): RAGEPRO_PRESENT=0
    keeps dev 0x12 empty and PCI memory/I/O off the pci_* port, as before the
-   port existed. Disk, SCSI disk and CD-ROM ports: not served from the HPS yet. */
+   port existed. */
 macg3_top #(.RAGEPRO_PRESENT(0)) u_top (
     .clk(clk), .rst_n(chip_rst_n),
     .cpu_addr(cpu_addr), .cpu_wdata(cpu_wdata), .cpu_rdata(cpu_rdata),
@@ -177,16 +213,23 @@ macg3_top #(.RAGEPRO_PRESENT(0)) u_top (
     .escc_tx_char(tx_char), .escc_tx_valid(tx_valid), .escc_tx_ready(tx_ready),
     .escc_rx_char(esc_rx_char), .escc_rx_valid(esc_rx_valid), .escc_rx_ready(esc_rx_ready),
     .bd_addr(9'h0), .bd_we(1'b0), .bd_wdata(8'h0), .bd_rdata(),
-    .adb_kbd_code(8'h0), .adb_kbd_stb(1'b0),
-    .adb_mouse_dx(8'h0), .adb_mouse_dy(8'h0), .adb_mouse_btn(1'b0), .adb_mouse_stb(1'b0),
+    .adb_kbd_code(adb_kbd_code), .adb_kbd_stb(adb_kbd_stb),
+    .adb_mouse_dx(adb_mouse_dx), .adb_mouse_dy(adb_mouse_dy), .adb_mouse_btn(adb_mouse_btn),
+    .adb_mouse_stb(adb_mouse_stb),
     .dma_addr(dma_addr), .dma_req(dma_req), .dma_we(dma_we), .dma_wdata(dma_wdata),
     .dma_be(dma_be), .dma_rdata(dma_rdata), .dma_ack(dma_ack),
-    .disk_present(1'b0), .disk_size(32'h0), .disk_req(), .disk_write(), .disk_lba(), .disk_cnt(),
-    .disk_ack(1'b0), .disk_buf_addr(12'h0), .disk_buf_wdata(16'h0), .disk_buf_we(1'b0), .disk_buf_rdata(),
-    .scsi_present(1'b0), .scsi_size(32'h0), .scsi_wp(1'b0), .scsi_req(), .scsi_write(), .scsi_lba(), .scsi_cnt(),
-    .scsi_ack(1'b0), .scsi_buf_addr(12'h0), .scsi_buf_wdata(16'h0), .scsi_buf_we(1'b0), .scsi_buf_rdata(),
-    .cd_present(1'b0), .cd_size(32'h0), .cd_req(), .cd_write(), .cd_lba(), .cd_cnt(),
-    .cd_ack(1'b0), .cd_buf_addr(12'h0), .cd_buf_wdata(16'h0), .cd_buf_we(1'b0), .cd_buf_rdata(),
+    .disk_present(dv_present[0]), .disk_size(dv_size[31:0]), .disk_req(dv_req[0]), .disk_write(dv_wr[0]),
+    .disk_lba(dv_lba[31:0]), .disk_cnt(dv_cnt[4:0]), .disk_ack(dv_ack[0]),
+    .disk_buf_addr(dv_baddr[11:0]), .disk_buf_wdata(dv_bwdata[15:0]), .disk_buf_we(dv_bwe[0]),
+    .disk_buf_rdata(dv_rdata[15:0]),
+    .scsi_present(dv_present[1]), .scsi_size(dv_size[63:32]), .scsi_wp(dv_wp), .scsi_req(dv_req[1]),
+    .scsi_write(dv_wr[1]), .scsi_lba(dv_lba[63:32]), .scsi_cnt(dv_cnt[9:5]), .scsi_ack(dv_ack[1]),
+    .scsi_buf_addr(dv_baddr[23:12]), .scsi_buf_wdata(dv_bwdata[31:16]), .scsi_buf_we(dv_bwe[1]),
+    .scsi_buf_rdata(dv_rdata[31:16]),
+    .cd_present(dv_present[2]), .cd_size(dv_size[95:64]), .cd_req(dv_req[2]), .cd_write(dv_wr[2]),
+    .cd_lba(dv_lba[95:64]), .cd_cnt(dv_cnt[14:10]), .cd_ack(dv_ack[2]),
+    .cd_buf_addr(dv_baddr[35:24]), .cd_buf_wdata(dv_bwdata[47:32]), .cd_buf_we(dv_bwe[2]),
+    .cd_buf_rdata(dv_rdata[47:32]),
     .audio_l(audio_l), .audio_r(audio_r), .audio_stb(audio_stb), .audio_rate(audio_rate),
     .pci_req(), .pci_cfg(), .pci_io(), .pci_we(), .pci_addr(), .pci_wdata(), .pci_size(),
     .pci_rdata(32'h0), .pci_ack(1'b0), .pci_devsel(1'b0)
@@ -201,6 +244,9 @@ wire        dma_stb, dma_err, dma_romwr, irqwr_stb, uart_tx_empty;
 wire        uart_rx_byte, uart_rx_ovr;
 wire [7:0]  seam_rx_char, uart_rx_char;
 wire        seam_rx_stb, uart_rx_stb;
+wire        sb_req, sb_we, sb_ack;
+wire [15:0] sb_addr;
+wire [31:0] sb_wdata, sb_rdata;
 
 macg3_seam u_seam (
     .clk(clk), .rst_n(bridge_rst_n),
@@ -218,7 +264,41 @@ macg3_seam u_seam (
     .dma_err_pa(dma_addr), .dma_err_we(dma_we), .dma_err_be(dma_be), .dma_romwr_stb(dma_romwr),
     .uart_rx_stb(uart_rx_byte), .uart_ovr_stb(uart_rx_ovr), .escc_take_stb(esc_rx_valid && esc_rx_ready),
     .con_char(tx_char), .con_stb(tx_valid),
-    .rx_char(seam_rx_char), .rx_stb(seam_rx_stb)
+    .rx_char(seam_rx_char), .rx_stb(seam_rx_stb),
+    .adb_kbd_code(adb_kbd_code), .adb_kbd_stb(adb_kbd_stb),
+    .adb_mouse_dx(adb_mouse_dx), .adb_mouse_dy(adb_mouse_dy), .adb_mouse_btn(adb_mouse_btn),
+    .adb_mouse_stb(adb_mouse_stb),
+    .bk_req(sb_req), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
+    .bk_ack(sb_ack), .bk_rdata(sb_rdata)
+);
+
+/* ------------------------------------------------------------------ */
+/* Block-device server                                                  */
+/* ------------------------------------------------------------------ */
+macg3_blk u_blk (
+    .clk(clk), .rst_n(bridge_rst_n),
+    .bk_req(sb_req), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
+    .bk_ack(sb_ack), .bk_rdata(sb_rdata),
+    .present(lw_present), .wp(lw_wp), .size0(lw_size0), .size1(lw_size1), .size2(lw_size2),
+    .req(lw_req), .wr(dv_wr), .lba0(dv_lba[31:0]), .lba1(dv_lba[63:32]), .lba2(dv_lba[95:64]),
+    .cnt0(dv_cnt[4:0]), .cnt1(dv_cnt[9:5]), .cnt2(dv_cnt[14:10]), .ack(lw_ack),
+    .buf_addr(lw_baddr), .buf_wdata(lw_bwdata), .buf_we(lw_bwe),
+    .rdata0(dv_rdata[15:0]), .rdata1(dv_rdata[31:16]), .rdata2(dv_rdata[47:32]),
+    .dev_present(dv_present), .dev_size(dv_size), .dev_req(dv_req), .dev_ack(dv_ack),
+    .hps_busy(hps_busy)
+);
+
+macg3_hpsdisk u_hpsdisk (
+    .clk(clk), .rst_n(bridge_rst_n),
+    .dev_req(dv_req), .dev_wr(dv_wr), .dev_lba(dv_lba), .dev_cnt(dv_cnt), .dev_rdata(dv_rdata),
+    .dev_present(dv_present), .dev_wp(dv_wp), .dev_size(dv_size), .dev_ack(dv_ack),
+    .dev_buf_addr(dv_baddr), .dev_buf_wdata(dv_bwdata), .dev_buf_we(dv_bwe),
+    .lw_present(lw_present), .lw_wp(lw_wp), .lw_size({lw_size2, lw_size1, lw_size0}), .lw_req(lw_req),
+    .lw_ack(lw_ack), .lw_buf_addr(lw_baddr), .lw_buf_wdata(lw_bwdata), .lw_buf_we(lw_bwe),
+    .img_mounted(img_mounted), .img_readonly(img_readonly), .img_size(img_size),
+    .sd_lba(sd_lba), .sd_blk_cnt(sd_blk_cnt), .sd_rd(sd_rd), .sd_wr(sd_wr), .sd_ack(sd_ack),
+    .sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
+    .sd_buff_din(sd_buff_din), .hps_busy(hps_busy)
 );
 
 /* ------------------------------------------------------------------ */
