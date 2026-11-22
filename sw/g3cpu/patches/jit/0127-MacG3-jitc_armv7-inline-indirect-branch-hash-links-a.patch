@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 21 Nov 2026 23:37:17 +0000
+Subject: [PATCH] MacG3: jitc_armv7: inline indirect-branch hash, links across
+ pages
+
+docs/jit_j2.md "Next" 2. blr/bctr and every direct branch that leaves
+the page went through the C dispatcher.
+
+- gJitcIbHash: 2048 entries {EA, native code}, index EA bits 12:2,
+  filled by the dispatcher after each successful lookup (never under
+  lock-step). It is valid for the current MMU context, so it is flushed
+  with the soft-TLB (MSR[IR/DR/PR] changes, exceptions that change them,
+  tlbie/tlbia, SDR1, mtsr/mtsrin, BATs) and whenever a client page is
+  destroyed (eviction, SMC, icbi), which drops native code.
+- JITC::asmDispatchHash() (r0 = EA, fixed size): counts the segment into
+  jit_linked_ops as asmJumpRel does, below jit_link_limit only, probes the
+  hash and on a hit sets r8 and current_code_base and jumps; otherwise the
+  dispatcher as before (which counts the segment itself).
+  asmDispatchRel(ofs) does the same for current_code_base + ofs.
+- Used by blr/blrl, the CR-conditional blr, bctr/bctrl, b/bc to another
+  page or absolute, the interpreter fallbacks of bc/bclr/bcctr
+  (gen_dispatch_npc in ppc_alu.cc) and the page-end fallthrough. isync,
+  icbi, sc, rfi and other ops that leave through ppc_opc_gen_dispatch_npc
+  still go to the dispatcher.
+- Interrupt latency is unchanged: linked code still returns to the
+  dispatcher within jit_link_limit instructions (and exactly at pdec in
+  timebase=icount), so counts stay exact.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 96 ++++++++++++++++++++++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc.h     | 28 +++++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 23 ++++----
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc |  1 +
+ 4 files changed, 133 insertions(+), 15 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 03dbe83..f0c3574 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -128,8 +128,28 @@ extern "C" { JitcTlbEntry *gJitcTlb = NULL; }
+ extern byte *gMemory;
+ extern uint32 gMemorySize;
+ 
++extern "C" { JitcIbEntry *gJitcIbHash = NULL; }
++
++extern "C" void jitcIbFlush()
++{
++	if (!gJitcIbHash) return;
++	for (int i = 0; i < JITC_IB_ENTRIES; i++) gJitcIbHash[i].ea = JITC_IB_INVALID;
++}
++
++void jitcIbFill(uint32 ea, NativeAddress code)
++{
++#ifndef MACG3_JIT_LOCKSTEP
++	JitcIbEntry &e = gJitcIbHash[(ea >> 2) & (JITC_IB_ENTRIES - 1)];
++	e.ea = ea;
++	e.code = code;
++#else
++	(void)ea; (void)code;
++#endif
++}
++
+ extern "C" void jitcTlbFlush()
+ {
++	jitcIbFlush();   /* jit/0127: same MMU-context events */
+ 	if (!gJitcTlb) return;
+ 	for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+ 		gJitcTlb[i].tag_r = JITC_TLB_INVALID;
+@@ -181,6 +201,7 @@ uint64 gJitcSmcInvalidations = 0;
+ 
+ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp)
+ {
++	jitcIbFlush();   /* jit/0127: hash entries may point into this page */
+ 	gJitcCodePage[cp->baseaddress >> 12] = 0;
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+ 	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+@@ -396,8 +417,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 		if (ofs == 4096) {
+ 			jitc.clobberAll();
+ 			/* emit page-end dispatch: load 4096 into r0, call stub */
+-			jitc.asmMOV(REG_r0, (uint32)4096);
+-			jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
++			jitc.asmDispatchRel(4096);   /* jit/0127 */
+ 			break;
+ 		}
+ 		jitc.pc += 4;
+@@ -477,7 +497,8 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	memset(gJitcCodePage, 0, maxPages);
+ 	gJitcTlb = (JitcTlbEntry *)jitcAlloc(JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+ 	memset(gJitcTlb, 0, JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+-	jitcTlbFlush();
++	gJitcIbHash = (JitcIbEntry *)jitcAlloc(JITC_IB_ENTRIES * sizeof(JitcIbEntry));
++	jitcTlbFlush();   /* and the IB hash */
+ 
+ 	/* Build fragment free list: slice TC into FRAGMENT_SIZE chunks.
+ 	 * jit/0119: descriptors and client pages come from one allocation
+@@ -822,6 +843,75 @@ void JITC::asmJumpRel(uint32 target)
+ 		ppc_fatal("[JITC] asmJumpRel size %d\n", (int)(currentPage->tcp - start));
+ }
+ 
++/*
++ * jit/0127: leave the block for the EA in r0 through the indirect-branch
++ * hash (blr, bctr, direct branches out of the page, the page end). Same
++ * counting as asmJumpRel: the segment (pc + 4 - r8) / 4 goes into
++ * jit_linked_ops, below jit_link_limit only; on a hit r8 and
++ * current_code_base switch to the target, which runs without the
++ * dispatcher. Miss or limit: the dispatcher, as before (it counts the
++ * segment itself, so jit_linked_ops is only stored on a hit).
++ *
++ *    bic  r0, r0, #3
++ *    movw r1, #(pc + 4) ; sub r1, r1, r8
++ *    ldr  r2, [r11, #jit_linked_ops] ; add r2, r2, r1, lsr #2
++ *    ldr  r3, [r11, #jit_link_limit] ; cmp r2, r3 ; bhs slow
++ *    movw/movt r12, #gJitcIbHash
++ *    ubfx r3, r0, #2, #11 ; add r12, r12, r3, lsl #3
++ *    ldr  r3, [r12] ; cmp r3, r0 ; bne slow
++ *    str  r2, [r11, #jit_linked_ops]
++ *    ldr  r12, [r12, #4]
++ *    ubfx r8, r0, #0, #12 ; sub r3, r0, r8
++ *    str  r3, [r11, #current_code_base]
++ *    bx   r12
++ * slow:
++ *    ldr ip, [r11, #stubs[PPC_STUB_NEW_PC]] ; blx ip ; .word pc
++ *
++ * Under lock-step (one dispatcher call per block) only the slow part.
++ */
++void JITC::asmDispatchHash()
++{
++	emitAssure(asmDispatchHash_size);
++#ifndef MACG3_JIT_LOCKSTEP
++	NativeAddress start = currentPage->tcp;
++	uint32 tbl = (uint32)(uintptr_t)gJitcIbHash;
++	emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r0, REG_r0, 3));
++	emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)(pc + 4)));
++	emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r1, REG_r1, REG_r8, ARM_SHIFT_LSL, 0));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r11, offsetof(PPC_CPU_State, jit_linked_ops)));
++	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r2, REG_r2, REG_r1, ARM_SHIFT_LSR, 2));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r11, offsetof(PPC_CPU_State, jit_link_limit)));
++	emit32(arm_cmp_reg(ARM_CC_AL, REG_r2, REG_r3, ARM_SHIFT_LSL, 0));
++	emit32(arm_b(ARM_CC_CS, 14));                                   /* bhs slow */
++	emit32(arm_movw(ARM_CC_AL, REG_r12, (uint16)tbl));
++	emit32(arm_movt(ARM_CC_AL, REG_r12, (uint16)(tbl >> 16)));
++	emit32(arm_ubfx(ARM_CC_AL, REG_r3, REG_r0, 2, JITC_IB_BITS));
++	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r12, REG_r12, REG_r3, ARM_SHIFT_LSL, 3));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r12, 0));
++	emit32(arm_cmp_reg(ARM_CC_AL, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
++	emit32(arm_b(ARM_CC_NE, 7));                                    /* bne slow */
++	emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r11, offsetof(PPC_CPU_State, jit_linked_ops)));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r12, 4));
++	emit32(arm_ubfx(ARM_CC_AL, REG_r8, REG_r0, 0, 12));
++	emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r3, REG_r0, REG_r8, ARM_SHIFT_LSL, 0));
++	emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r11, offsetof(PPC_CPU_State, current_code_base)));
++	emit32(arm_bx(ARM_CC_AL, REG_r12));
++	if (currentPage->tcp - start != asmDispatchHash_size - asmCALL_cpu_size)
++		ppc_fatal("[JITC] asmDispatchHash size %d\n", (int)(currentPage->tcp - start));
++#endif
++	asmCALL_cpu(PPC_STUB_NEW_PC);
++}
++
++void JITC::asmDispatchRel(uint32 ofs)
++{
++	emitAssure(asmDispatchRel_size);
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, current_code_base)));
++	emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)ofs));
++	emit32(arm_movt(ARM_CC_AL, REG_r0, (uint16)(ofs >> 16)));
++	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 0));
++	asmDispatchHash();
++}
++
+ void JITC::asmB(NativeAddress to)
+ {
+ 	sint32 ow = (sint32)((to - currentPage->tcp) / 4);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index c527ea9..9e86fa7 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -264,6 +264,16 @@ public:
+ 	 * page (count, limit check, patchable B, slow path); fixed size */
+ 	void asmJumpRel(uint32 target_ofs);
+ 	static constexpr uint asmJumpRel_size = 14 * 4;
++	/* jit/0127: leave the block for EA r0 through the indirect-branch hash */
++	void asmDispatchHash();
++#ifdef MACG3_JIT_LOCKSTEP
++	static constexpr uint asmDispatchHash_size = asmCALL_cpu_size;
++#else
++	static constexpr uint asmDispatchHash_size = 21 * 4 + asmCALL_cpu_size;
++#endif
++	/* r0 = current_code_base + ofs, then asmDispatchHash() (fixed size) */
++	void asmDispatchRel(uint32 ofs);
++	static constexpr uint asmDispatchRel_size = 4 * 4 + asmDispatchHash_size;
+ 
+ 	void asmAssertHERE(NativeAddress expected, const char * /*label*/)
+ 	{
+@@ -404,4 +414,22 @@ void jitcTlbFillR(uint32 ea, uint32 pa);
+ void jitcTlbFillW(uint32 ea, uint32 pa);
+ extern "C" void jitcInvalidatePA(uint32 pa);
+ 
++/*
++ * jit/0127: indirect-branch hash, EA -> native code of the current MMU
++ * context, probed inline by blr/bctr and by direct branches that leave the
++ * page (JITC::asmDispatchHash). Filled by the dispatcher (never under
++ * lock-step), flushed whenever the soft-TLB is (MMU context change) and
++ * whenever a client page is destroyed (its native code goes away).
++ */
++struct JitcIbEntry {
++	uint32 ea;               /* JITC_IB_INVALID: empty */
++	NativeAddress code;
++};
++#define JITC_IB_BITS 11
++#define JITC_IB_ENTRIES (1 << JITC_IB_BITS)
++#define JITC_IB_INVALID 1u     /* never matches: probed EAs are word-aligned */
++extern "C" JitcIbEntry *gJitcIbHash;
++extern "C" void jitcIbFlush();
++void jitcIbFill(uint32 ea, NativeAddress code);
++
+ #endif /* __JITC_H__ */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 8d2fb76..6469361 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -304,12 +304,11 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+ 
+     if (aa) {
+         jitc.asmMOV(W0, (uint32)li);
+-        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        jitc.asmDispatchHash();             /* jit/0127 */
+     } else if (jitc.pc + li < 4096) {
+         jitc.asmJumpRel(jitc.pc + li);      /* jit/0121: same page, linkable */
+     } else {
+-        jitc.asmMOV(W0, (uint32)(jitc.pc + li));
+-        jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
++        jitc.asmDispatchRel(jitc.pc + li);  /* jit/0127: other page, via the hash */
+     }
+     return flowEndBlockUnreachable;
+ }
+@@ -318,19 +317,19 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+ static uint gen_bc_target_size(JITC &jitc, bool aa, uint32 BD)
+ {
+     if (!aa && jitc.pc + BD < 4096) return JITC::asmJumpRel_size;
+-    return a64_movw_size(aa ? BD : (uint32)(jitc.pc + BD)) + JITC::asmCALL_cpu_size;
++    if (!aa) return JITC::asmDispatchRel_size;                  /* jit/0127 */
++    return a64_movw_size(BD) + JITC::asmDispatchHash_size;
+ }
+ 
+ static void gen_bc_target(JITC &jitc, bool aa, uint32 BD)
+ {
+     if (aa) {
+         jitc.asmMOV(W0, (uint32)BD);
+-        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        jitc.asmDispatchHash();
+     } else if (jitc.pc + BD < 4096) {
+         jitc.asmJumpRel(jitc.pc + BD);
+     } else {
+-        jitc.asmMOV(W0, (uint32)(jitc.pc + BD));
+-        jitc.asmCALL_cpu(PPC_STUB_NEW_PC_REL);
++        jitc.asmDispatchRel(jitc.pc + BD);
+     }
+ }
+ 
+@@ -346,7 +345,7 @@ static void gen_dispatch_npc(JITC &jitc)
+     // Same approach as x86 JIT — no same-page fast path, no conditional branch.
+     // This avoids conditional branch range overflow when fragments are far apart.
+     jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, npc));
+-    jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++    jitc.asmDispatchHash();   /* jit/0127 */
+ }
+ 
+ /*
+@@ -458,14 +457,14 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+             jitc.asmADDw(W16, W16, W17);
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+-        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        jitc.asmDispatchHash();   /* jit/0127 */
+         return flowEndBlockUnreachable;
+     }
+ 
+     /* CR-only conditional, no LK */
+     if (ctr_ok_always && !lk) {
+         jitc.clobberAll();
+-        uint dispatch_size = 4 + JITC::asmCALL_cpu_size;   /* LDR + call */
++        uint dispatch_size = 4 + JITC::asmDispatchHash_size;   /* LDR + hash (jit/0127) */
+         jitc.emitAssure(4 + 4 + 4 + dispatch_size);
+ 
+         jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
+@@ -479,7 +478,7 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+         /* the dispatcher clears the low two bits (jit/0113: the AND here
+          * was two instructions, not the one dispatch_size assumed) */
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, lr));
+-        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        jitc.asmDispatchHash();
+         return flowContinue;
+     }
+ 
+@@ -507,7 +506,7 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, ctr));
+-        jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++        jitc.asmDispatchHash();   /* jit/0127 */
+         return flowEndBlockUnreachable;
+     }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index fe33af3..6eaf0e4 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -463,6 +463,7 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 			}
+ 			c.current_code_base = ea & 0xfffff000;
+ 			NativeAddress code = jitcNewPC(*c.jitc, pa);
++			jitcIbFill(ea, code);   /* jit/0127 */
+ 			gJitcEntryOfs = ea & 0xfff;
+ 			gJitcInBlock = true;
+ 			ppc_jitc_set_link_limit();

@@ -1,0 +1,566 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 21 Nov 2026 23:39:30 +0000
+Subject: [PATCH] MacG3: jitc_armv7: run the boot ROM (rom flavour)
+
+The JIT stopped with "code outside RAM" at 0xfff00100, and the JIT core
+lacked the 750 boot behaviour that phase1/0006-0007 gave the generic core.
+
+- Client pages for the ROM window: RAM pages first, then up to 2048 ROM
+  pages (8 MB, the largest window; bus_init() loads the ROM after the
+  JIT is set up). ROM pages have no SMC tracking (never written).
+- ppc_direct_physical_memory_handle() and ppc_read_physical_* read the
+  ROM directly, as in the generic core; jitcTlbFillR() fills R-only TLB
+  entries for ROM pages (stores still miss into bus_write).
+- 750 model as phase1/0006: exceptions keep MSR[IP] and MSR[ME],
+  MSR[LE] <- MSR[ILE], vector base 0xfff00000 when MSR[IP]; HID0
+  self-clearing bits, read-only HID1, IABR/DABR, L2CR, ICTC, THRM1-3,
+  MMCR0/1, PMC1-4, SIA, SPR 944-951/959 as the generic core.
+- rom flavour (MACG3_ROM_BOOT, as phase1/0007): host-call opcodes are
+  illegal instructions; ppc_cpu_reset_750() (hard-reset state, PC
+  0xfff00100).
+- Lock-step: the replaying interpreter fetches from RAM or ROM, and in
+  the rom flavour does not treat opcode 0 as a host call.
+
+Bare-metal: g3cpu_fw_jitrom.bin (platform/baremetal/Makefile, `make jit`).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc          |  60 +++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.h           |   2 +
+ src/cpu/cpu_jitc_armv7/jitc_lockstep.cc |   9 +-
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc       | 131 ++++++++++++------------
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc       |  31 +++++-
+ src/cpu/cpu_jitc_armv7/ppc_cpu.h        |  25 +++++
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc       |  12 +++
+ src/cpu/cpu_jitc_armv7/ppc_exc.cc       |  10 +-
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc       |  22 ++++
+ 9 files changed, 220 insertions(+), 82 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index f0c3574..7de30c9 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -45,6 +45,7 @@
+ #include "system/types.h"
+ #include "cpu/cpu_platform.h"
+ #include "cpu/cpu_trace.h"
++#include "io/bus/bus.h"
+ #include "jitc.h"
+ #include "jitc_debug.h"
+ #include "jitc_asm.h"
+@@ -124,6 +125,32 @@ static void jitcDestroyFragments(JITC &jitc, TranslationCacheFragment *tcf)
+ }
+ 
+ byte *gJitcCodePage = NULL;
++
++/*
++ * jit/0128: code in the boot ROM. Client pages are indexed by physical
++ * page: RAM pages first, then up to JITC_ROM_PAGES pages of the ROM window
++ * (gBusRom, which bus_init() loads after the JIT is set up, so the room is
++ * reserved for the largest window, 8 MB). ROM is never written, so ROM
++ * pages have no SMC tracking (gJitcCodePage covers RAM only).
++ */
++#define JITC_ROM_PAGES 2048
++static uint32 gJitcRamPages = 0;
++
++static inline bool jitcIsRomPA(uint32 pa)
++{
++	return pa - gBusRomPA < gBusRomSize && gBusRomSize <= JITC_ROM_PAGES * 4096u;
++}
++
++static inline uint32 jitcPageIndex(uint32 pa)
++{
++	return pa < gMemorySize ? pa >> 12 : gJitcRamPages + ((pa - gBusRomPA) >> 12);
++}
++
++/* translatable code page: RAM or ROM */
++bool jitcCodePA(uint32 pa)
++{
++	return (pa & 0xfffff000) < gMemorySize || jitcIsRomPA(pa);
++}
+ extern "C" { JitcTlbEntry *gJitcTlb = NULL; }
+ extern byte *gMemory;
+ extern uint32 gMemorySize;
+@@ -167,8 +194,18 @@ static inline JitcTlbEntry *jitcTlbSlot(uint32 ea, uint32 pa)
+ void jitcTlbFillR(uint32 ea, uint32 pa)
+ {
+ 	JitcTlbEntry *e = jitcTlbSlot(ea, pa);
+-	if (!e) return;
+-	uint32 addend = (uint32)(uintptr_t)(gMemory + (pa & 0xfffff000)) - (ea & 0xfffff000);
++	byte *host;
++	if (e) {
++		host = gMemory + (pa & 0xfffff000);
++	} else if (gJitcTlb && pa - gBusRomPA < gBusRomSize) {
++		/* jit/0128: ROM pages are read-only, tag_r only (a store misses
++		 * into bus_write, which drops it) */
++		e = &gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++		host = gBusRom + ((pa - gBusRomPA) & 0xfffff000);
++	} else {
++		return;
++	}
++	uint32 addend = (uint32)(uintptr_t)host - (ea & 0xfffff000);
+ 	if (e->addend != addend) e->tag_w = JITC_TLB_INVALID;   /* the slot is one mapping */
+ 	e->addend = addend;
+ 	e->tag_r = ea & 0xfffff000;
+@@ -202,11 +239,11 @@ uint64 gJitcSmcInvalidations = 0;
+ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp)
+ {
+ 	jitcIbFlush();   /* jit/0127: hash entries may point into this page */
+-	gJitcCodePage[cp->baseaddress >> 12] = 0;
++	if (cp->baseaddress < gMemorySize) gJitcCodePage[cp->baseaddress >> 12] = 0;
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+ 	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+ 	cp->tcf_current = NULL;
+-	jitc.clientPages[cp->baseaddress >> 12] = NULL;
++	jitc.clientPages[jitcPageIndex(cp->baseaddress)] = NULL;
+ }
+ 
+ static void jitcFreeClientPage(JITC &jitc, ClientPage *cp)
+@@ -315,16 +352,18 @@ static ClientPage *jitcCreateClientPage(JITC &jitc, uint32 baseaddr)
+ 		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+ 		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+ 	}
+-	jitc.clientPages[baseaddr >> 12] = cp;
++	jitc.clientPages[jitcPageIndex(baseaddr)] = cp;
+ 	cp->baseaddress = baseaddr;
+-	gJitcCodePage[baseaddr >> 12] = 1;
+-	jitcTlbPurgeWrites(baseaddr);
++	if (baseaddr < gMemorySize) {           /* jit/0128: ROM is never written */
++		gJitcCodePage[baseaddr >> 12] = 1;
++		jitcTlbPurgeWrites(baseaddr);
++	}
+ 	return cp;
+ }
+ 
+ static ClientPage *jitcGetOrCreateClientPage(JITC &jitc, uint32 baseaddr)
+ {
+-	ClientPage *cp = jitc.clientPages[baseaddr >> 12];
++	ClientPage *cp = jitc.clientPages[jitcPageIndex(baseaddr)];
+ 	return cp ? cp : jitcCreateClientPage(jitc, baseaddr);
+ }
+ 
+@@ -491,8 +530,9 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 
+ 	/* clientPages array: one slot per 4 KB physical page */
+ 	int maxPages = gMemorySize / 4096;
+-	clientPages = (ClientPage **)jitcAlloc(maxPages * sizeof(ClientPage *));
+-	memset(clientPages, 0, maxPages * sizeof(ClientPage *));
++	gJitcRamPages = maxPages;   /* jit/0128: then the ROM pages */
++	clientPages = (ClientPage **)jitcAlloc((maxPages + JITC_ROM_PAGES) * sizeof(ClientPage *));
++	memset(clientPages, 0, (maxPages + JITC_ROM_PAGES) * sizeof(ClientPage *));
+ 	gJitcCodePage = (byte *)jitcAlloc(maxPages);
+ 	memset(gJitcCodePage, 0, maxPages);
+ 	gJitcTlb = (JitcTlbEntry *)jitcAlloc(JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 9e86fa7..9d4fd82 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -413,6 +413,8 @@ extern "C" void jitcTlbFlush();
+ void jitcTlbFillR(uint32 ea, uint32 pa);
+ void jitcTlbFillW(uint32 ea, uint32 pa);
+ extern "C" void jitcInvalidatePA(uint32 pa);
++/* jit/0128: pa is in RAM or in the boot ROM window (translatable) */
++bool jitcCodePA(uint32 pa);
+ 
+ /*
+  * jit/0127: indirect-branch hash, EA -> native code of the current MMU
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+index e2d7227..d1c6fae 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+@@ -365,15 +365,18 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+ 			c.pc = c.npc;	/* ISI: npc = vector */
+ 			continue;
+ 		}
+-		if (pa >= gMemorySize) {
+-			why = "interpreter left RAM";
++		byte *code;   /* jit/0128: RAM or the boot ROM */
++		if (ppc_direct_physical_memory_handle(pa, code) != PPC_MMU_OK) {
++			why = "interpreter left RAM and ROM";
+ 			break;
+ 		}
+-		uint32 opc = ppc_word_from_BE(*(uint32 *)(gMemory + pa));
++		uint32 opc = ppc_word_from_BE(*(uint32 *)code);
++#ifndef MACG3_ROM_BOOT   /* rom flavour: opcode 0 is an illegal instruction in both */
+ 		if ((opc >> 26) == 0 && opc != 0x00333303) {
+ 			why = "interpreter reached a host-call opcode the JIT block did not run";
+ 			break;
+ 		}
++#endif
+ 		c.current_opc = opc;
+ 		c.current_code_base = pc & 0xfffff000;
+ 		c.pc_ofs = pc & 0xfff;
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 6469361..6033108 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3133,6 +3133,28 @@ int ppc_opc_mfmsr(PPC_CPU_State &aCPU)
+  *	mfspr		Move from Special-Purpose Register
+  *	.567
+  */
++/*
++ *	jit/0128: PowerPC 750 implementation SPRs as a real boot ROM expects
++ *	them (phase1/0006 in the generic core; 750 UM 2.1.2, 10).
++ */
++static uint32 ppc_750_thrm_read(PPC_CPU_State &aCPU, int n)
++{
++    /* thermal assist unit: a constant junction temperature */
++    uint32 v = aCPU.hid[SPR750_THRM1 + n] & ~(THRM_TIN | THRM_TIV);
++    if ((aCPU.hid[SPR750_THRM3] & THRM3_E) && (v & THRM_V)) {
++        uint32 threshold = (v >> 23) & 0x7f;
++        bool above = PPC_750_JUNCTION_TEMP_C >= threshold;
++        bool tin = (v & THRM_TID) ? !above : above;
++        v |= THRM_TIV | (tin ? THRM_TIN : 0);
++    }
++    return v;
++}
++
++static void ppc_750_breakpoint_warn(const char *name, uint32 v)
++{
++    if (v & 3) PPC_OPC_WARN("%s=%08x set: hardware breakpoints are not emulated\n", name, v);
++}
++
+ int ppc_opc_mfspr(PPC_CPU_State &aCPU)
+ {
+     int rD, spr1, spr2;
+@@ -3207,53 +3229,33 @@ int ppc_opc_mfspr(PPC_CPU_State &aCPU)
+         }
+         break;
+     case 29:
++        /* jit/0128: 750 performance monitor (MMCR0/1, PMC1-4, SIA), as phase1/0006 */
+         switch (spr1) {
+-        case 16: aCPU.gpr[rD] = 0; return 0;
+-        case 17: aCPU.gpr[rD] = 0; return 0;
+-        case 18: aCPU.gpr[rD] = 0; return 0;
+-        case 24: aCPU.gpr[rD] = 0; return 0;
+-        case 25: aCPU.gpr[rD] = 0; return 0;
+-        case 26: aCPU.gpr[rD] = 0; return 0;
+-        case 28: aCPU.gpr[rD] = 0; return 0;
+-        case 29: aCPU.gpr[rD] = 0; return 0;
+-        case 30: aCPU.gpr[rD] = 0; return 0;
++        case 24: aCPU.gpr[rD] = aCPU.hid[SPR750_MMCR0]; return 0;
++        case 25: aCPU.gpr[rD] = aCPU.hid[SPR750_PMC1]; return 0;
++        case 26: aCPU.gpr[rD] = aCPU.hid[SPR750_PMC2]; return 0;
++        case 27: aCPU.gpr[rD] = aCPU.hid[SPR750_SIA]; return 0;
++        case 28: aCPU.gpr[rD] = aCPU.hid[SPR750_MMCR1]; return 0;
++        case 29: aCPU.gpr[rD] = aCPU.hid[SPR750_PMC3]; return 0;
++        case 30: aCPU.gpr[rD] = aCPU.hid[SPR750_PMC4]; return 0;
++        case 31: aCPU.gpr[rD] = 0; return 0; /* SDA (604 only): reads 0 on the 750 */
++        case 16: case 17: case 18: case 22: case 23: aCPU.gpr[rD] = 0; return 0;
+         }
++        break;
+     case 31:
+         switch (spr1) {
+-        case 16:
+-            //			PPC_OPC_WARN("read from spr %d:%d (HID0) not supported!\n", spr1, spr2);
+-            aCPU.gpr[rD] = aCPU.hid[0];
+-            return 0;
+-        case 17:
+-            PPC_OPC_WARN("read from spr %d:%d (HID1) not supported!\n", spr1, spr2);
+-            aCPU.gpr[rD] = aCPU.hid[1];
+-            return 0;
++        case 16: aCPU.gpr[rD] = aCPU.hid[SPR750_HID0]; return 0;
++        case 17: aCPU.gpr[rD] = aCPU.hid[SPR750_HID1]; return 0;
++        case 18: aCPU.gpr[rD] = aCPU.hid[SPR750_IABR]; return 0;
++        case 21: aCPU.gpr[rD] = aCPU.hid[SPR750_DABR]; return 0;
+         case 22: aCPU.gpr[rD] = 0; return 0;
+         case 23: aCPU.gpr[rD] = 0; return 0;
+-        case 25:
+-            PPC_OPC_WARN("read from spr %d:%d (L2CR) not supported! (from %08x)\n", spr1, spr2, aCPU.pc);
+-            aCPU.gpr[rD] = 0;
+-            return 0;
+-        case 27:
+-            PPC_OPC_WARN("read from spr %d:%d (ICTC) not supported!\n", spr1, spr2);
+-            aCPU.gpr[rD] = 0;
+-            return 0;
+-        case 28:
+-            //			PPC_OPC_WARN("read from spr %d:%d (THRM1) not supported!\n", spr1, spr2);
+-            aCPU.gpr[rD] = 0;
+-            return 0;
+-        case 29:
+-            //			PPC_OPC_WARN("read from spr %d:%d (THRM2) not supported!\n", spr1, spr2);
+-            aCPU.gpr[rD] = 0;
+-            return 0;
+-        case 30:
+-            //			PPC_OPC_WARN("read from spr %d:%d (THRM3) not supported!\n", spr1, spr2);
+-            aCPU.gpr[rD] = 0;
+-            return 0;
+-        case 31:
+-            //			PPC_OPC_WARN("read from spr %d:%d (???) not supported!\n", spr1, spr2);
+-            aCPU.gpr[rD] = 0;
+-            return 0;
++        case 25: aCPU.gpr[rD] = aCPU.hid[SPR750_L2CR]; return 0;
++        case 27: aCPU.gpr[rD] = aCPU.hid[SPR750_ICTC]; return 0;
++        case 28: aCPU.gpr[rD] = ppc_750_thrm_read(aCPU, 0); return 0;
++        case 29: aCPU.gpr[rD] = ppc_750_thrm_read(aCPU, 1); return 0;
++        case 30: aCPU.gpr[rD] = aCPU.hid[SPR750_THRM3]; return 0;
++        case 31: aCPU.gpr[rD] = 0; return 0;
+         }
+     }
+     cpu_log(CPU_LOG_WARN, "unknown mfspr: %i:%i\n", spr1, spr2);
+@@ -3564,36 +3566,35 @@ int ppc_opc_mtspr(PPC_CPU_State &aCPU)
+         }
+         break;
+     case 29:
++        /* jit/0128: 750 performance monitor: stored, counters do not count */
+         switch (spr1) {
+-        case 17: return 0;
+-        case 24: return 0;
+-        case 25: return 0;
+-        case 26: return 0;
++        case 24: aCPU.hid[SPR750_MMCR0] = aCPU.gpr[rS]; return 0;
++        case 25: aCPU.hid[SPR750_PMC1] = aCPU.gpr[rS]; return 0;
++        case 26: aCPU.hid[SPR750_PMC2] = aCPU.gpr[rS]; return 0;
++        case 27: return 0; /* SIA is read-only */
++        case 28: aCPU.hid[SPR750_MMCR1] = aCPU.gpr[rS]; return 0;
++        case 29: aCPU.hid[SPR750_PMC3] = aCPU.gpr[rS]; return 0;
++        case 30: aCPU.hid[SPR750_PMC4] = aCPU.gpr[rS]; return 0;
++        case 31: return 0; /* SDA (604 only): ignored on the 750 */
++        case 16: case 17: case 18: case 22: case 23:
++            return 0; /* SPR 944-951 (7400 MMCR2, PMC5/6, BAMR): ignored, read 0 */
+         }
++        break;
+     case 31:
+         switch (spr1) {
+         case 16:
+-            //			PPC_OPC_WARN("write(%08x) to spr %d:%d (HID0) not supported! @%08x\n", aCPU.gpr[rS], spr1, spr2, aCPU.pc);
+-            aCPU.hid[0] = aCPU.gpr[rS];
+-            return 0;
+-        case 17:
+-            PPC_OPC_WARN("write(%08x) to spr %d:%d (HID1) not supported! @%08x\n", aCPU.gpr[rS], spr1, spr2, aCPU.pc);
+-            aCPU.hid[1] = aCPU.gpr[rS];
+-            return 0;
+-        case 18: PPC_OPC_ERR("write(%08x) to spr %d:%d (IABR) not supported!\n", aCPU.gpr[rS], spr1, spr2); return 0;
+-        case 21: PPC_OPC_ERR("write(%08x) to spr %d:%d (DABR) not supported!\n", aCPU.gpr[rS], spr1, spr2); return 0;
+-        case 22: PPC_OPC_ERR("write(%08x) to spr %d:%d (?) not supported!\n", aCPU.gpr[rS], spr1, spr2); return 0;
+-        case 23: PPC_OPC_ERR("write(%08x) to spr %d:%d (?) not supported!\n", aCPU.gpr[rS], spr1, spr2); return 0;
+-        case 27: PPC_OPC_WARN("write(%08x) to spr %d:%d (ICTC) not supported!\n", aCPU.gpr[rS], spr1, spr2); return 0;
+-        case 28:
+-            //			PPC_OPC_WARN("write(%08x) to spr %d:%d (THRM1) not supported!\n", aCPU.gpr[rS], spr1, spr2);
+-            return 0;
+-        case 29:
+-            //			PPC_OPC_WARN("write(%08x) to spr %d:%d (THRM2) not supported!\n", aCPU.gpr[rS], spr1, spr2);
+-            return 0;
+-        case 30:
+-            //			PPC_OPC_WARN("write(%08x) to spr %d:%d (THRM3) not supported!\n", aCPU.gpr[rS], spr1, spr2);
++            /* HID0: ICFI/DCFI (flash invalidate) and BHTCLR self-clear */
++            aCPU.hid[SPR750_HID0] = aCPU.gpr[rS] & ~(HID0_ICFI | HID0_DCFI | HID0_BHTCLR);
+             return 0;
++        case 17: return 0; /* HID1 is read-only (PLL_CFG pins) */
++        case 18: aCPU.hid[SPR750_IABR] = aCPU.gpr[rS]; ppc_750_breakpoint_warn("IABR", aCPU.gpr[rS]); return 0;
++        case 21: aCPU.hid[SPR750_DABR] = aCPU.gpr[rS]; ppc_750_breakpoint_warn("DABR", aCPU.gpr[rS]); return 0;
++        case 24: PPC_OPC_WARN("write(%08x) to spr %d:%d (?) not supported!\n", aCPU.gpr[rS], spr1, spr2); return 0;
++        case 25: aCPU.hid[SPR750_L2CR] = aCPU.gpr[rS] & ~L2CR_L2IP; return 0;   /* no L2: L2I completes at once */
++        case 27: aCPU.hid[SPR750_ICTC] = aCPU.gpr[rS]; return 0;
++        case 28: aCPU.hid[SPR750_THRM1] = aCPU.gpr[rS]; return 0;
++        case 29: aCPU.hid[SPR750_THRM2] = aCPU.gpr[rS]; return 0;
++        case 30: aCPU.hid[SPR750_THRM3] = aCPU.gpr[rS]; return 0;
+         case 31: return 0;
+         }
+     }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 6eaf0e4..a2af988 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -458,8 +458,8 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 		c.pc = ea;
+ 		c.npc = ea + 4;
+ 		if (ppc_effective_to_physical(c, ea, PPC_MMU_READ | PPC_MMU_CODE, pa) == PPC_MMU_OK) {
+-			if ((pa & 0xfffff000) >= gMemorySize) {
+-				ppc_fatal("[JITC] code outside RAM: ea %08x pa %08x (ROM window not mapped in the JIT yet)\n", ea, pa);
++			if (!jitcCodePA(pa)) {
++				ppc_fatal("[JITC] code outside RAM and ROM: ea %08x pa %08x\n", ea, pa);
+ 			}
+ 			c.current_code_base = ea & 0xfffff000;
+ 			NativeAddress code = jitcNewPC(*c.jitc, pa);
+@@ -639,3 +639,30 @@ bool ppc_cpu_restore_state(const uint32 *w)
+ 	ppc_mmu_tlb_invalidate(c);
+ 	return true;
+ }
++
++/*
++ *	jit/0128: 750 hard reset for the boot-ROM flavour (main.cc,
++ *	bare-metal g3_main.cc), as in the generic core: MSR = IP (vectors at
++ *	0xfff00000), PC = 0xfff00100, BATs/SDR1/SRs/HID = 0 (HID1 kept),
++ *	TB = 0, DEC = 0xffffffff.
++ */
++void ppc_cpu_reset_750()
++{
++	PPC_CPU_State &c = *gCPU;
++	for (int i = 0; i < 16; i++) c.sr[i] = 0;
++	for (int i = 0; i < 4; i++) {
++		c.ibatu[i] = c.ibatl[i] = c.dbatu[i] = c.dbatl[i] = 0;
++		ppc_cpu_bat_derive(c, i);
++	}
++	c.sdr1 = 0;
++	ppc_mmu_set_sdr1(c, 0, false);
++	uint32 hid1 = c.hid[SPR750_HID1];
++	for (int i = 0; i < 16; i++) c.hid[i] = 0;
++	c.hid[SPR750_HID1] = hid1;
++	c.msr = MSR_IP;
++	c.pc = 0xfff00100;
++	c.npc = c.pc + 4;
++	ppc_tb_write(0);
++	ppc_dec_write(0xffffffff);
++	ppc_mmu_tlb_invalidate(c);
++}
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.h b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+index a1fd114..400d138 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+@@ -273,6 +273,31 @@ void ppc_jitc_retire_partial(uint32 pc);	/* jit/0116 */
+ /* 750 implementation SPRs in hid[] and reset values, as in the generic core */
+ #define SPR750_HID0	0	/* spr 1008 */
+ #define SPR750_HID1	1	/* spr 1009, read-only PLL_CFG */
++/* jit/0128: the rest of the 750 model (phase1/0006), for the rom flavour */
++#define SPR750_IABR	2	/* spr 1010 */
++#define SPR750_DABR	3	/* spr 1013 */
++#define SPR750_L2CR	4	/* spr 1017 */
++#define SPR750_ICTC	5	/* spr 1019 */
++#define SPR750_THRM1	6	/* spr 1020 */
++#define SPR750_THRM2	7	/* spr 1021 */
++#define SPR750_THRM3	8	/* spr 1022 */
++#define SPR750_MMCR0	9	/* spr 952 */
++#define SPR750_MMCR1	10	/* spr 956 */
++#define SPR750_PMC1	11	/* spr 953 */
++#define SPR750_PMC2	12	/* spr 954 */
++#define SPR750_PMC3	13	/* spr 957 */
++#define SPR750_PMC4	14	/* spr 958 */
++#define SPR750_SIA	15	/* spr 955 */
++#define HID0_ICFI	(1 << 11)
++#define HID0_DCFI	(1 << 10)
++#define HID0_BHTCLR	(1 << 2)
++#define L2CR_L2IP	(1 << 0)
++#define THRM_TIN	(1u << 31)
++#define THRM_TIV	(1 << 30)
++#define THRM_TID	(1 << 2)
++#define THRM_V		(1 << 0)
++#define THRM3_E		(1 << 0)
++#define PPC_750_JUNCTION_TEMP_C	45
+ #define PPC_PVR_750		0x00080202
+ #define PPC_HID1_750_DEFAULT	0x80000000
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index d8481dc..e642291 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -231,6 +231,15 @@ GEN_INTERPRET(dst)
+ GEN_INTERPRET(dcbi)
+ /* dcba, dcbf, dcbst, dcbt, dcbtst — cache hints, no-op in emulator, native gen_ in ppc_alu.cc */
+ 
++#ifdef MACG3_ROM_BOOT
++/* jit/0128 (as phase1/0007): rom flavour, no host-call opcodes: anything
++ * that decodes to the special slot is illegal, as on a real 750 */
++static int ppc_opc_special(PPC_CPU_State &aCPU)
++{
++    ppc_exception(aCPU, PPC_EXC_PROGRAM, PPC_EXC_PROGRAM_ILL);
++    return 0;
++}
++#else
+ static int ppc_opc_special(PPC_CPU_State &aCPU)
+ {
+     /* jit/0115: host calls other than print change RAM behind the write
+@@ -323,6 +332,7 @@ static int ppc_opc_special(PPC_CPU_State &aCPU)
+     ppc_opc_invalid(aCPU);
+ 	return 0;
+ }
++#endif /* MACG3_ROM_BOOT */
+ 
+ extern "C" uint32 gJitcEntryOfs;
+ static JITCFlow ppc_opc_gen_special(JITC &jitc)
+@@ -333,10 +343,12 @@ static JITCFlow ppc_opc_gen_special(JITC &jitc)
+     jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r8, REG_r0, 0));
+     // Handle custom opcodes and PROM OSI calls via interpreter
+     ppc_opc_gen_interpret(jitc, ppc_opc_special);
++#ifndef MACG3_ROM_BOOT   /* jit/0128: an illegal instruction there */
+     // Exit opcode (0x00333304) calls cpu_platform_exit() and never returns.
+     if (jitc.current_opc == 0x00333304) {
+         return flowEndBlockUnreachable;
+     }
++#endif
+     return flowEndBlock;
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_exc.cc b/src/cpu/cpu_jitc_armv7/ppc_exc.cc
+index 3e0a8b4..2d13ce0 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_exc.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_exc.cc
+@@ -118,8 +118,14 @@ bool FASTCALL ppc_exception(PPC_CPU_State &aCPU, uint32 type, uint32 flags, uint
+         return false;
+     }
+     if (aCPU.msr & (MSR_IR | MSR_DR | MSR_PR)) ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122 */
+-    aCPU.msr = 0;
+-    aCPU.npc = type;
++    /*
++     * jit/0128 (as phase1/0006 in the generic core, 750 UM 4.2): MSR[IP]
++     * and MSR[ME] are kept, MSR[LE] <- MSR[ILE], the rest cleared; MSR[IP]
++     * selects the vector base, 0xfff00000 (boot ROM) or 0.
++     */
++    uint32 msr = aCPU.msr;
++    aCPU.msr = (msr & (MSR_IP | MSR_ME | MSR_ILE)) | ((msr & MSR_ILE) ? MSR_LE : 0);
++    aCPU.npc = type | ((msr & MSR_IP) ? 0xfff00000 : 0);
+     return true;
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index b652cca..da42554 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -574,6 +574,12 @@ int FASTCALL ppc_direct_physical_memory_handle(uint32 addr, byte *&ptr)
+         ptr = &gMemory[addr];
+         return PPC_MMU_OK;
+     }
++    /* jit/0128: the boot ROM too (code fetch for translation, dma), as in
++     * the generic core */
++    if (addr - gBusRomPA < gBusRomSize) {
++        ptr = &gBusRom[addr - gBusRomPA];
++        return PPC_MMU_OK;
++    }
+     return PPC_MMU_FATAL;
+ }
+ 
+@@ -603,6 +609,10 @@ int FASTCALL ppc_read_physical_dword(uint32 addr, uint64 &result)
+         result = ppc_dword_from_BE(*((uint64 *)&gMemory[addr]));
+         return PPC_MMU_OK;
+     }
++    if (addr - gBusRomPA < gBusRomSize) {       /* jit/0128: ROM, as in the generic core */
++        result = ppc_dword_from_BE(*((uint64 *)(gBusRom + addr - gBusRomPA)));
++        return PPC_MMU_OK;
++    }
+     JITC_LS_SIDE_EFFECT();
+     return bus_read(addr, result, 8);
+ }
+@@ -614,6 +624,10 @@ int FASTCALL ppc_read_physical_word(uint32 addr, uint32 &result)
+         // Trace reads from jiffies (PA 0025abe4)
+         return PPC_MMU_OK;
+     }
++    if (addr - gBusRomPA < gBusRomSize) {       /* jit/0128 */
++        result = ppc_word_from_BE(*((uint32 *)(gBusRom + addr - gBusRomPA)));
++        return PPC_MMU_OK;
++    }
+     uint64 r;
+     JITC_LS_SIDE_EFFECT();
+     int ret = bus_read(addr, r, 4);
+@@ -627,6 +641,10 @@ int FASTCALL ppc_read_physical_half(uint32 addr, uint16 &result)
+         result = ppc_half_from_BE(*((uint16 *)(gMemory + addr)));
+         return PPC_MMU_OK;
+     }
++    if (addr - gBusRomPA < gBusRomSize) {       /* jit/0128 */
++        result = ppc_half_from_BE(*((uint16 *)(gBusRom + addr - gBusRomPA)));
++        return PPC_MMU_OK;
++    }
+     uint64 r;
+     JITC_LS_SIDE_EFFECT();
+     int ret = bus_read(addr, r, 2);
+@@ -640,6 +658,10 @@ int FASTCALL ppc_read_physical_byte(uint32 addr, uint8 &result)
+         result = gMemory[addr];
+         return PPC_MMU_OK;
+     }
++    if (addr - gBusRomPA < gBusRomSize) {       /* jit/0128 */
++        result = gBusRom[addr - gBusRomPA];
++        return PPC_MMU_OK;
++    }
+     uint64 r;
+     JITC_LS_SIDE_EFFECT();
+     int ret = bus_read(addr, r, 1);

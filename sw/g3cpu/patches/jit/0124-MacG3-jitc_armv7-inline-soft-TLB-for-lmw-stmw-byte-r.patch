@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 21 Nov 2026 23:31:54 +0000
+Subject: [PATCH] MacG3: jitc_armv7: inline soft-TLB for lmw/stmw,
+ byte-reversed, update-indexed forms and dcbz
+
+J2 leftovers (docs/jit_j2.md "Next" 1). These still went through the
+interpreter for every access.
+
+- gen_ls() gets a byte-reversed variant: lwbrx/lhbrx/stwbrx/sthbrx swap
+  on a BE8 host and not on an LE host (the opposite of the normal forms).
+- The X-form update loads/stores (lwzux, lbzux, lhzux, lhaux, stwux,
+  stbux, sthux) and lhau use gen_ls() (invalid forms rA = 0 or rA = rD
+  stay with the interpreter).
+- lmw/stmw: one TLB lookup (word, so a misaligned EA misses), the whole
+  range must lie in one page (offset <= 4096 - 4n, else the interpreter),
+  then an unrolled copy between guest memory and gpr[rD..31]. stmw uses
+  tag_w, so a page with translated code keeps the slow path (SMC).
+- dcbz: EA & ~31, page compare on tag_w, eight word stores of 0.
+- ppc_read/write_effective_dword fill the TLB too (dcbz and the FP
+  doubleword path, jit/0125, use them).
+- gen_tlb_lookup() factors out the lookup for the new generators.
+
+Tests: gen_jit_diff_elf.py --mem2, jm_301..310 (all ops of jit/0124 and
+jit/0125, lmw/stmw that cross a page, a checksum of the data and f0..f31):
+REGS equal to the interpreter, lock-step clean.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 152 ++++++++++++++++++++++++------
+ 1 file changed, 123 insertions(+), 29 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 260a48b..cf03988 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -676,6 +676,7 @@ int FASTCALL ppc_read_effective_dword(PPC_CPU_State &aCPU, uint32 addr, uint64 &
+             }
+             return PPC_MMU_OK;
+         }
++        jitcTlbFillR(addr, p);   /* jit/0124 */
+         return ppc_read_physical_dword(p, result);
+     }
+     if (r == PPC_MMU_FATAL) {
+@@ -823,6 +824,7 @@ int FASTCALL ppc_write_effective_dword(PPC_CPU_State &aCPU, uint32 addr, uint64
+             }
+             return PPC_MMU_OK;
+         }
++        jitcTlbFillW(addr, p);   /* jit/0124 */
+         return ppc_write_physical_dword(p, data);
+     }
+     if (r == PPC_MMU_FATAL) {
+@@ -2180,8 +2182,15 @@ int ppc_opc_dss(PPC_CPU_State &aCPU)
+  * done:
+  */
+ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store, bool sext,
+-                       bool update, bool xform)
++                       bool update, bool xform, bool brev = false)
+ {
++    /* guest memory is big-endian: swap on an LE host, unless the op is
++     * byte-reversed (jit/0124: l/st{w,h}brx swap on a BE8 host instead) */
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++    bool swap = !brev;
++#else
++    bool swap = brev;
++#endif
+     int rD, rA, rB = 0;
+     uint32 d = 0;
+     if (xform) {
+@@ -2218,10 +2227,8 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 8));
+     if (store) {
+         jitc.asmLDRw_cpu(REG_r3, GPR_OFS(rD));
+-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+-        if (size == 4) jitc.asmREVw(REG_r3, REG_r3);
+-        if (size == 2) jitc.asmREV16w(REG_r3, REG_r3);
+-#endif
++        if (swap && size == 4) jitc.asmREVw(REG_r3, REG_r3);
++        if (swap && size == 2) jitc.asmREV16w(REG_r3, REG_r3);
+         if (size == 4) jitc.emit32(arm_str_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2, 0));
+         if (size == 2) jitc.emit32(arm_strh_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2));
+         if (size == 1) jitc.emit32(arm_strb_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2));
+@@ -2229,10 +2236,8 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+         if (size == 4) jitc.asmLDRw_reg(REG_r3, REG_r0, REG_r2, false);
+         if (size == 2) jitc.emit32(arm_ldrh_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2));
+         if (size == 1) jitc.emit32(arm_ldrb_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2));
+-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+-        if (size == 4) jitc.asmREVw(REG_r3, REG_r3);
+-        if (size == 2) jitc.asmREV16w(REG_r3, REG_r3);
+-#endif
++        if (swap && size == 4) jitc.asmREVw(REG_r3, REG_r3);
++        if (swap && size == 2) jitc.asmREV16w(REG_r3, REG_r3);
+         if (sext) jitc.asmSXTHw(REG_r3, REG_r3);
+         jitc.asmSTRw_cpu(REG_r3, GPR_OFS(rD));
+     }
+@@ -2275,7 +2280,7 @@ JITCFlow ppc_opc_gen_lbzu(JITC &jitc) { return gen_ls(jitc, ppc_opc_lbzu, 1, fal
+ 
+ JITCFlow ppc_opc_gen_lhzu(JITC &jitc) { return gen_ls(jitc, ppc_opc_lhzu, 2, false, false, true, false); }
+ 
+-GEN_INTERPRET_LOADSTORE(lhau)
++JITCFlow ppc_opc_gen_lhau(JITC &jitc) { return gen_ls(jitc, ppc_opc_lhau, 2, false, true, true, false); }
+ 
+ /*
+  *  === D-form stores with update ===
+@@ -2325,49 +2330,115 @@ GEN_INTERPRET_LOADSTORE(stwcx_)
+  *  EA = gpr[rA] + gpr[rB], rD = MEM[EA], rA = EA
+  */
+ 
+-GEN_INTERPRET_LOADSTORE(lwzux)
++JITCFlow ppc_opc_gen_lwzux(JITC &jitc) { return gen_ls(jitc, ppc_opc_lwzux, 4, false, false, true, true); }
+ 
+-GEN_INTERPRET_LOADSTORE(lbzux)
++JITCFlow ppc_opc_gen_lbzux(JITC &jitc) { return gen_ls(jitc, ppc_opc_lbzux, 1, false, false, true, true); }
+ 
+-GEN_INTERPRET_LOADSTORE(lhzux)
++JITCFlow ppc_opc_gen_lhzux(JITC &jitc) { return gen_ls(jitc, ppc_opc_lhzux, 2, false, false, true, true); }
+ 
+-GEN_INTERPRET_LOADSTORE(lhaux)
++JITCFlow ppc_opc_gen_lhaux(JITC &jitc) { return gen_ls(jitc, ppc_opc_lhaux, 2, false, true, true, true); }
+ 
+ /*
+  *  === X-form indexed stores with update ===
+  *  EA = gpr[rA] + gpr[rB], MEM[EA] = rS, rA = EA
+  */
+ 
+-GEN_INTERPRET_LOADSTORE(stwux)
++JITCFlow ppc_opc_gen_stwux(JITC &jitc) { return gen_ls(jitc, ppc_opc_stwux, 4, true, false, true, true); }
+ 
+-GEN_INTERPRET_LOADSTORE(stbux)
++JITCFlow ppc_opc_gen_stbux(JITC &jitc) { return gen_ls(jitc, ppc_opc_stbux, 1, true, false, true, true); }
+ 
+-GEN_INTERPRET_LOADSTORE(sthux)
++JITCFlow ppc_opc_gen_sthux(JITC &jitc) { return gen_ls(jitc, ppc_opc_sthux, 2, true, false, true, true); }
+ 
+ /*
+  *  === Byte-reversed load/store ===
+- *  Call the normal asm stub (which byte-swaps BE→LE), then REV the result
+- *  to get the byte-reversed value (or REV before storing).
++ *  jit/0124: gen_ls with the swap inverted (none on an LE host).
+  */
+ 
+-GEN_INTERPRET_LOADSTORE(lwbrx)
++JITCFlow ppc_opc_gen_lwbrx(JITC &jitc) { return gen_ls(jitc, ppc_opc_lwbrx, 4, false, false, false, true, true); }
+ 
+-GEN_INTERPRET_LOADSTORE(lhbrx)
++JITCFlow ppc_opc_gen_lhbrx(JITC &jitc) { return gen_ls(jitc, ppc_opc_lhbrx, 2, false, false, false, true, true); }
+ 
+-GEN_INTERPRET_LOADSTORE(stwbrx)
++JITCFlow ppc_opc_gen_stwbrx(JITC &jitc) { return gen_ls(jitc, ppc_opc_stwbrx, 4, true, false, false, true, true); }
+ 
+-GEN_INTERPRET_LOADSTORE(sthbrx)
++JITCFlow ppc_opc_gen_sthbrx(JITC &jitc) { return gen_ls(jitc, ppc_opc_sthbrx, 2, true, false, false, true, true); }
++
++/*
++ * jit/0124: soft-TLB lookup of EA (r0) for an access of `size` bytes
++ * (1, 2, 4, 8; 16 = only the page is compared, the low 4 bits must be
++ * clear already). Leaves r1 = &tlb[index] and branches to the returned
++ * fixup on a miss; on a hit falls through with r2 = addend.
++ */
++static NativeAddress gen_tlb_lookup(JITC &jitc, int size, bool store)
++{
++    jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
++    jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
++    jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, store ? 4 : 0));
++    jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r0, 0xeff));            /* #0xff0 */
++    if (size < 16) jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r3, 0xf & ~(size - 1)));
++    jitc.asmCMPw(REG_r2, REG_r3);
++    NativeAddress toSlow = jitc.asmBccFixup(CC_NE);
++    jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 8));
++    return toSlow;
++}
+ 
+ /*
+  *  === lmw / stmw — Load/Store Multiple Word ===
+- *  Fully unrolled as individual word read/write stub calls.
+- *  Each stub does its own TLB lookup, but sequential addresses
+- *  within a page will TLB-hit after the first access.
++ *  jit/0124: inline when EA is word-aligned, the whole range lies in one
++ *  page and the TLB hits (tag_w: not a page with translated code): one
++ *  lookup, then an unrolled copy between guest memory and gpr[rD..31].
++ *  Otherwise the interpreter (fills the TLB, takes DSI/alignment).
++ *
++ *    r0 = EA ; TLB lookup (size 4) -> r2 = addend
++ *    ubfx r3, r0, #0, #12 ; cmp r3, #(4096 - 4n) ; bhi slow
++ *    add  r2, r0, r2                 ; host address
++ *    ldr  r3, [r2, #4i] ; rev ; str r3, [r11, #gpr(rD+i)]   (lmw)
++ *    ldr  r3, [r11, #gpr(rS+i)] ; rev ; str r3, [r2, #4i]   (stmw)
+  */
++static JITCFlow gen_lsm(JITC &jitc, ppc_opc_function slow, bool store)
++{
++    int rD, rA;
++    uint32 d;
++    PPC_OPC_TEMPL_D_SImm(jitc.current_opc, rD, rA, d);
++    int n = 32 - rD;
++    jitc.clobberAll();
++    if (rA == 0) {
++        jitc.asmMOV(REG_r0, d);
++    } else {
++        jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rA));
++        if ((sint32)d > 0) jitc.asmADDw(REG_r0, REG_r0, d);
++        else if ((sint32)d < 0) jitc.asmSUBw(REG_r0, REG_r0, (uint32)-(sint32)d);
++    }
++    NativeAddress toSlow = gen_tlb_lookup(jitc, 4, store);
++    jitc.asmUBFXw(REG_r3, REG_r0, 0, 12);
++    jitc.asmCMPw(REG_r3, (uint32)(4096 - 4 * n));
++    NativeAddress toSlow2 = jitc.asmBccFixup(CC_HI);
++    jitc.asmADDw(REG_r2, REG_r0, REG_r2);
++    for (int i = 0; i < n; i++) {
++        if (store) {
++            jitc.asmLDRw_cpu(REG_r3, GPR_OFS(rD + i));
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++            jitc.asmREVw(REG_r3, REG_r3);
++#endif
++            jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r2, 4 * i));
++        } else {
++            jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r2, 4 * i));
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++            jitc.asmREVw(REG_r3, REG_r3);
++#endif
++            jitc.asmSTRw_cpu(REG_r3, GPR_OFS(rD + i));
++        }
++    }
++    NativeAddress toDone = jitc.asmBFixup();
++    jitc.asmResolveFixup(toSlow);
++    jitc.asmResolveFixup(toSlow2);
++    ppc_opc_gen_interpret(jitc, slow);
++    jitc.asmResolveFixup(toDone);
++    return flowContinue;
++}
+ 
+-GEN_INTERPRET_LOADSTORE(lmw)
++JITCFlow ppc_opc_gen_lmw(JITC &jitc) { return gen_lsm(jitc, ppc_opc_lmw, false); }
+ 
+-GEN_INTERPRET_LOADSTORE(stmw)
++JITCFlow ppc_opc_gen_stmw(JITC &jitc) { return gen_lsm(jitc, ppc_opc_stmw, true); }
+ 
+ /*
+  *  === dcbz — Data Cache Block Zero ===
+@@ -2375,7 +2446,30 @@ GEN_INTERPRET_LOADSTORE(stmw)
+  *  Since the 32-byte block is always within a single 4KB page,
+  *  the asm stub does a single TLB lookup then STP XZR,XZR × 2.
+  */
+-GEN_INTERPRET_LOADSTORE(dcbz)
++/* jit/0124: inline when the TLB has a write mapping for the page
++ * (dcbz writes through ppc_write_effective_dword, which fills tag_w) */
++JITCFlow ppc_opc_gen_dcbz(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    (void)rD;
++    jitc.clobberAll();
++    jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rB));
++    if (rA) {
++        jitc.asmLDRw_cpu(REG_r1, GPR_OFS(rA));
++        jitc.asmADDw(REG_r0, REG_r0, REG_r1);
++    }
++    jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r0, REG_r0, 0x1f));
++    NativeAddress toSlow = gen_tlb_lookup(jitc, 16, true);
++    jitc.asmADDw(REG_r2, REG_r0, REG_r2);
++    jitc.asmMOV(REG_r3, (uint32)0);
++    for (int i = 0; i < 8; i++) jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r2, 4 * i));
++    NativeAddress toDone = jitc.asmBFixup();
++    jitc.asmResolveFixup(toSlow);
++    ppc_opc_gen_interpret(jitc, ppc_opc_dcbz);
++    jitc.asmResolveFixup(toDone);
++    return flowContinue;
++}
+ 
+ /*
+  *  === FP double-word loads ===

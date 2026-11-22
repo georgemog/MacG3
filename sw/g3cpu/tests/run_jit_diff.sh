@@ -39,7 +39,7 @@ for cfg in "$DIR"/jd_*.cfg "$DIR"/jm_*.cfg "$DIR"/jl_*.cfg; do
 	[ $rg -eq 0 ] || why="$why gen-rc=$rg"
 	[ $rj -eq 0 ] || why="$why jit-rc=$rj"
 	[ $rl -eq 0 ] || why="$why lockstep-rc=$rl"
-	[ "$(wc -l < "$DIR/$n.gen.regs")" -eq 30 ] || why="$why no-REGS"
+	[ "$(wc -l < "$DIR/$n.gen.regs")" -ge 30 ] || why="$why no-REGS"   # 31 with --mem2 (checksum)
 	cmp -s "$DIR/$n.gen.regs" "$DIR/$n.jit.regs" || why="$why REGS-differ"
 	grep -aq ' 0 mismatches' "$DIR/$n.ls.log" || why="$why lockstep-mismatch"
 	ig=$(grep -a 'guest instructions' "$DIR/$n.gen.log" | awk '{print $2}')

@@ -24,7 +24,14 @@ divwo/divwuo define the divide-by-zero result, so they are safe for both
 oracles: they are not in the default mix but can be named with --only.
 
 Usage: gen_jit_diff_elf.py <out.elf> [--seed N] [--ops N] [--iters N]
-                           [--only OPNAME[,OPNAME...]] [--div] [--no-oe] [--mem]
+                           [--only OPNAME[,OPNAME...]] [--div] [--no-oe] [--mem] [--mem2]
+
+--mem2 (jit/0124-0125) adds the remaining memory ops: lhau, the X-form update
+loads/stores (lwzux ... sthux), byte-reversed (lwbrx, lhbrx, stwbrx, sthbrx),
+lmw/stmw (some crossing a page), dcbz and the FP loads/stores (lfd, lfs,
+stfd, stfs with update and X forms), sets MSR[FP] first and adds one more
+REGS line: a checksum of DATA+0x300..0x4ff, where f0..f31 are stored at the
+end.
 """
 import argparse
 import random
@@ -107,6 +114,17 @@ MEM_D = {'lwz': (32, 4), 'lwzu': (33, 4), 'lbz': (34, 1), 'lbzu': (35, 1), 'lhz'
 MEM_X = {'lwzx': (23, 4), 'lbzx': (87, 1), 'lhzx': (279, 2), 'lhax': (343, 2),
          'stwx': (151, 4), 'stbx': (215, 1), 'sthx': (407, 2)}
 MEM = list(MEM_D) + list(MEM_X)
+# jit/0124-0125: --mem2. name: (opcode or XO, size); X forms: rA = r30 for update
+MEM2_D = {'lhau': (43, 2), 'lfs': (48, 4), 'lfsu': (49, 4), 'lfd': (50, 8), 'lfdu': (51, 8),
+          'stfs': (52, 4), 'stfsu': (53, 4), 'stfd': (54, 8), 'stfdu': (55, 8)}
+MEM2_X = {'lwzux': (55, 4), 'lbzux': (119, 1), 'lhzux': (311, 2), 'lhaux': (375, 2),
+          'stwux': (183, 4), 'stbux': (247, 1), 'sthux': (439, 2),
+          'lwbrx': (534, 4), 'lhbrx': (790, 2), 'stwbrx': (662, 4), 'sthbrx': (918, 2),
+          'lfsx': (535, 4), 'lfsux': (567, 4), 'lfdx': (599, 8), 'lfdux': (631, 8),
+          'stfsx': (663, 4), 'stfsux': (695, 4), 'stfdx': (727, 8), 'stfdux': (759, 8),
+          'dcbz': (1014, 32)}
+MEM2 = list(MEM2_D) + list(MEM2_X) + ['lmw', 'stmw']
+FP_MEM = ('lfs', 'lfd', 'stfs', 'stfd')
 # always OE=1, divide by zero defined: only by name (--only), not in ALL, so
 # the default mix (and every existing seed) is unchanged
 OE_ONLY = {'divwo': 491, 'divwuo': 459}
@@ -118,6 +136,7 @@ def rnd_imm(r):
 
 DIV = False
 MEMOPS = False
+MEMOPS2 = False
 OE = True
 OE_RNG = random.Random(0)
 
@@ -142,6 +161,36 @@ def gen_op(r, name):
         if name.endswith('u'):                                # r30 = base, updated
             return [d_form(14, 30, 28, 0x300), d_form(MEM_D[name][0], reg, 30, off)]
         return [d_form(MEM_D[name][0], reg, 28, 0x300 + off)]
+    if name in ('lmw', 'stmw'):
+        rs = r.choice(REGS)
+        n = 32 - rs
+        if r.randrange(6) == 0:
+            base = 0xff0 - 4 * r.randrange(4)                 # crosses DATA + 0x1000: slow path
+        else:
+            base = 0x300 + 4 * r.randrange((0x100 - 4 * n) // 4 + 1)
+        if name == 'stmw':
+            return [(47 << 26) | (rs << 21) | (28 << 16) | base]
+        # lmw writes rD..r31: keep r28 (DATA) and r31 (loop counter)
+        return [d_form(36, 31, 28, 0x2f0), (46 << 26) | (rs << 21) | (28 << 16) | base] + \
+            li32(28, DATA) + [d_form(32, 31, 28, 0x2f0)]
+    if name in MEM2_D or name in MEM2_X:
+        size = (MEM2_D.get(name) or MEM2_X.get(name))[1]
+        fp = name.startswith(FP_MEM)
+        st = name.startswith('st')
+        reg = r.randrange(32) if fp else (r.choice(SRC) if st else rd)
+        if name == 'dcbz':
+            return [d_form(14, 29, 0, 0x300 + r.randrange(0, 0x100)), xf(0, 28, 29, 1014)]
+        off = r.randrange(0, 0xf0) & ~(min(size, 8) - 1)
+        if size > 1 and r.randrange(6) == 0:
+            off |= r.choice([1, 2, 4]) & (size - 1) or 1       # misaligned: slow path
+        if name in MEM2_X:
+            x = MEM2_X[name][0]
+            if name.endswith('ux'):                           # r30 = base, updated
+                return [d_form(14, 30, 28, 0x300), d_form(14, 29, 0, off), xf(reg, 30, 29, x)]
+            return [d_form(14, 29, 0, 0x300 + off), xf(reg, 28, 29, x)]
+        if name.endswith('u'):
+            return [d_form(14, 30, 28, 0x300), d_form(MEM2_D[name][0], reg, 30, off)]
+        return [d_form(MEM2_D[name][0], reg, 28, 0x300 + off)]
     if name in OE_ONLY:
         return [xo(rd, ra if ra else r.choice(REGS), rb, 1, OE_ONLY[name], r.randint(0, 1))]
     if name in X_LOGIC:
@@ -203,14 +252,31 @@ def gen_op(r, name):
     raise ValueError(name)
 
 
+def checksum_code():
+    """--mem2: f0..f31 to DATA+0x400, then r30 = rotate-xor of the words at
+    DATA+0x300..0x4ff (needs r28 = DATA)."""
+    c = li32(28, DATA)
+    c += [d_form(54, f, 28, 0x400 + 8 * f) for f in range(32)]   # stfd
+    c.append(d_form(14, 30, 0, 0))
+    for off in range(0x300, 0x500, 4):
+        c.append(d_form(32, 29, 28, off))                     # lwz r29
+        c.append(m_form(21, 30, 30, 1, 0, 31, 0))             # rotlwi r30, r30, 1
+        c.append(xf(30, 30, 29, 316))                         # xor r30, r30, r29
+    return c
+
+
 def hexdump_code(nwords):
-    """Store r2..r27, CR, XER, LR, CTR at DATA+0x200, hex them into
-    DATA+0x100 and print one line per value. r28 = DATA."""
+    """Store r2..r27, CR, XER, LR, CTR (and with --mem2 the checksum in r30)
+    at DATA+0x200, hex them into DATA+0x100 and print one line per value.
+    r28 = DATA."""
     c = []
     c += li32(28, DATA)
     slot = 0
     for reg in REGS:
         c.append(d_form(36, reg, 28, 0x200 + 4 * slot))  # stw
+        slot += 1
+    if MEMOPS2:
+        c.append(d_form(36, 30, 28, 0x200 + 4 * slot))
         slot += 1
     for get in ((31 << 26) | (29 << 21) | (19 << 1), mfspr(29, 1), mfspr(29, 8), mfspr(29, 9)):
         c.append(get)
@@ -239,8 +305,13 @@ def build(seed, nops, iters, only):
     global OE_RNG
     r = random.Random(seed)
     OE_RNG = random.Random(seed * 7919 + 0x0e)
-    names = only or [n for n in ALL if DIV or n not in ('divw', 'divwu')] + (MEM * 2 if MEMOPS else [])
-    code = li32(28, DATA) if (MEMOPS or any(n in MEM for n in names)) else []
+    names = only or [n for n in ALL if DIV or n not in ('divw', 'divwu')] + (MEM * 2 if MEMOPS else []) \
+        + (MEM2 * 2 if MEMOPS2 else [])
+    code = li32(28, DATA) if (MEMOPS or MEMOPS2 or any(n in MEM + MEM2 for n in names)) else []
+    if MEMOPS2 or any(n in MEM2 for n in names):
+        # MSR[FP] = 1: mfmsr r29 ; ori r29, r29, 0x2000 ; mtmsr r29
+        code += [(31 << 26) | (29 << 21) | (83 << 1), d_form(24, 29, 29, 0x2000),
+                 (31 << 26) | (29 << 21) | (146 << 1)]
     # initial register values
     for reg in REGS:
         code += li32(reg, r.choice(EDGE + [r.getrandbits(32)] * 3))
@@ -258,10 +329,13 @@ def build(seed, nops, iters, only):
     code.append(d_form(13, 31, 31, 0xffff))
     disp = (body_start - len(code)) * 4
     code.append(bc(4, 2, disp))
-    code += hexdump_code(len(REGS) + 4)
+    if MEMOPS2:
+        code += checksum_code()
+    code += hexdump_code(len(REGS) + 4 + (1 if MEMOPS2 else 0))
     code += [d_form(14, 3, 0, 0), 0x00333304]                 # li r3,0 ; exit
     text = b''.join(struct.pack('>I', w) for w in code)
-    data = bytearray(0x400)
+    # --mem2: lmw/stmw that cross DATA + 0x1000 must stay inside the ELF
+    data = bytearray(0x1100 if (MEMOPS2 or any(n in MEM2 for n in names)) else 0x400)
     data[0:16] = b'0123456789abcdef'
     data[0x100:0x100 + 17] = b'REGS nn ________\n'
     return text, bytes(data)
@@ -292,15 +366,17 @@ def main():
     ap.add_argument('--div', action='store_true', help='add divw/divwu (lock-step oracle only)')
     ap.add_argument('--no-oe', action='store_true', help='OE = 0 everywhere (the pre-jit/0118 ELFs)')
     ap.add_argument('--mem', action='store_true', help='add loads/stores (jit/0122 soft-TLB)')
+    ap.add_argument('--mem2', action='store_true', help='add the jit/0124-0125 memory ops (see above)')
     a = ap.parse_args()
-    global DIV, OE, MEMOPS
+    global DIV, OE, MEMOPS, MEMOPS2
     DIV = a.div
     MEMOPS = a.mem
+    MEMOPS2 = a.mem2
     OE = not a.no_oe
     only = [x for x in a.only.split(',') if x]
     for x in only:
-        if x not in ALL and x not in OE_ONLY and x not in MEM:
-            sys.exit('unknown op %s (known: %s)' % (x, ' '.join(ALL + list(OE_ONLY) + MEM)))
+        if x not in ALL and x not in OE_ONLY and x not in MEM and x not in MEM2:
+            sys.exit('unknown op %s (known: %s)' % (x, ' '.join(ALL + list(OE_ONLY) + MEM + MEM2)))
     text, data = build(a.seed, a.ops, a.iters, only)
     with open(a.out, 'wb') as f:
         f.write(elf(text, data))
