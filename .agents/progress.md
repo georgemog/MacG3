@@ -681,3 +681,20 @@ after the last disk read, only VIA timer/PIC traffic, CurApName "DVD AutoLaunche
 ScrnBase 0x82800700 (BE aperture). Missing menu bar / leftover extension strip = drawing that never reaches the
 frame (suspect Rage Pro 2D engine pattern fills or BE aperture; ragepro_2d.cc has no pattern sources and no
 logging). Rage Pro follow-up, not CPU/boot.
+
+2026-11-21 coordinator: build-box check_series on the 9.2.2 merge passed (native 11/11 + test_bcl, armhf
+generic + jitc_armv7 link; watcher ssh died on a transient "Network is down", the check itself finished).
+Fast-forwarded main to 2a8e566, regenerated sw/g3cpu/patched (50 patches, 2847a2c89f57ab38), pushed with
+explicit refspec on user's OK: origin/main 6a91589..2a8e566. ragepro-pattern session hit the 5-hour usage
+limit; sent it a resume.
+
+2026-11-22 coordinator: started jit-j2-leftovers (jit/0124-0139, owns MiSTer1 for core #1 runs) and jit-j3-fpu
+(jit/0140+) in parallel; split patch ranges so branches stack at merge. User approved switching MiSTer1 off the
+MacQuadra800 core (was loaded 16:05, not by a MacG3 session) to NeXT/MacG3.rbf. Both JIT sessions hit the 5-hour
+usage limit; resume sent. ragepro-pattern done on claude/ragepro-pattern-fill-e333a3 (609bb9d, f041915, unmerged):
+9.2.2 menu bar + desktop drawn; root cause was packed-register/trigger/15bpp/tile-wrap/BE host-data/aperture-swap
+bugs plus sim 64-bit store split, not pattern fills. 4,228 ALMs, timing met. Open: guest divw-by-zero stops
+PearPC generic core in its debugger (ppc_alu.cc:312), needs a CPU fix.
+2026-11-22 coordinator: MiSTer1 setup for core #1 (NeXT core, cpu1 offline, g3mem) done once by jit-j2-leftovers
+under the user's core-switch approval; jit-j3-fpu shares the board via J2's lock and loads no cores itself
+(one owner avoids two sessions swapping cores). J3 so far: JIT 11/11 LE + lock-step 11/11 on Linux, firmware LE+BE8 build.
