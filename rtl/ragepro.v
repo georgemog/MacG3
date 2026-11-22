@@ -813,6 +813,7 @@ reg  [7:0]  v_wbe;
 integer B;
 always @(*) begin : wwin
     reg [2:0] p;
+    p = 3'd0;
     v_wd = 64'd0; v_wbe = 8'd0;
     for (B = 0; B < 4; B = B + 1)
         if (B < r_n) begin

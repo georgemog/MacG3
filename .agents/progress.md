@@ -718,3 +718,14 @@ split). Result: 9.2.2 Finder in the sim with menu bar + Mac OS 9 desktop pattern
 (docs/phase5a/finder-922.png). RTL fit 4,228 ALMs (was 3,544), 66.67 MHz met (setup +4.339, hold +0.054 ns).
 RTL+model lock-step boot: identical frames/VRAM, only transient GUI_STAT busy; stopped later on a guest divw by
 zero (PearPC ppc_alu.cc:312 enters its debugger) - CPU follow-up. All sim runs stopped.
+
+
+2026-11-21 coordinator: user asked to start the Rage Pro pattern task. Started session `ragepro-pattern`
+(local_a8522b97) in its own worktree cut from `claude/codegraph-patched-tree` (not main), because only that
+branch has the 9.2.2 boot fix needed to see the menu bar. Scope: 8x8 mono/colour pattern fills in
+sim/ragepro model + RTL, tb_ragepro vectors, 9.2.2 framebuffer check, build-box fit. No push/merge.
+9.2.2 merge (2a8e566) still waiting on the build-box check_series before fast-forwarding local main.
+2026-11-22 coordinator: merged claude/ragepro-pattern-fill-e333a3 into main (5ce96fa, progress.md union-resolved).
+Default `make` in sim/ then failed: Verilator LATCH on the temp `p` in ragepro.v `wwin` (assigned only inside
+the if); tb_ragepro builds rp its own way and passed. Fixed by initialising p. Clean rebuild rc=0, tb 287/287,
+tb_ragepro both seeds PASS, model test 70/70. No refit: the fix only clears a lint false positive, no logic change.
