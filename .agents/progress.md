@@ -729,3 +729,34 @@ sim/ragepro model + RTL, tb_ragepro vectors, 9.2.2 framebuffer check, build-box 
 Default `make` in sim/ then failed: Verilator LATCH on the temp `p` in ragepro.v `wwin` (assigned only inside
 the if); tb_ragepro builds rp its own way and passed. Fixed by initialising p. Clean rebuild rc=0, tb 287/287,
 tb_ragepro both seeds PASS, model test 70/70. No refit: the fix only clears a lint false positive, no logic change.
+## 2026-11-21 — J2 leftovers session (jit/0124–0139; J3 uses 0140+)
+
+- Baseline re-measured: test_bench Linux JIT (jit/0123) **50.5 MIPS** (2 runs, CPU0, board idle), not the 27.9 in
+  docs/jit_j2.md (that number was taken while the board was shared). MiSTer1 has the MacQuadra800 core loaded
+  (16:05); asked the parent session before switching to NeXT/MacG3 for core #1 runs.
+- Written (WIP tree, scratchpad git): 0124 inline TLB for lmw/stmw (one lookup, whole range in one page), l/st{w,h}brx,
+  *ux update forms, lhau, dcbz, dword TLB fills; 0125 FP loads/stores address path (lfs/stfs conversion stays in C
+  helpers that do exactly what ppc_opc_lfs/stfs do; MSR[FP] tested inline -> slow path); 0126 I-cache sync of exactly
+  the bytes written per translation, pieces < 1 KB apart merged (was: all 512-byte fragments of the page per new
+  entry point); 0127 inline indirect-branch hash (2048 x {EA, native}) for blr/bctr, b/bc out of the page or
+  absolute, page-end fallthrough, flushed with the soft-TLB and on any client-page destroy, never under lock-step;
+  0128 ROM under the JIT (ROM pages translatable, ROM read fast paths + R-only TLB fills, and the phase1/0006-0007
+  750 model the JIT core lacked: exception prefix MSR[IP], 750 SPRs, illegal host-call opcodes in rom flavour,
+  ppc_cpu_reset_750). Bare-metal Makefile: g3cpu_fw_jitrom.bin.
+- gen_jit_diff_elf.py --mem2 + jm_301..310 (all new ops, FP checksum line); run_jit_diff.sh accepts 31 REGS lines.
+  Pitfall: an lmw/stmw crossing DATA+0x1000 must stay inside the ELF (data segment 0x1100 with --mem2).
+- 0127 build: 11/11 x3 (gen/JIT/lock-step), 47/47 old diff set, jm_301..310 REGS equal + lock-step clean.
+- 2026-11-22: real Linux cost found with temporary counters: ppc_link_c() re-patched and cacheflush-synced already
+  linked sites every time they hit jit_link_limit (253,073 syscalls in test_bench; now 200). Folded into 0126.
+  Linux A/B (interleaved, same board state): 0123 48.6/55.9/56.0 -> 0128 58.8/58.6/58.7 MIPS. Remaining gap to
+  bare-metal is the memory system (4 KB pages for guest RAM + TC on Linux vs 1 MB sections), not the JIT.
+- 0128 build: 11/11 x3, 57/57 diff, ROM null bus 20,000 bus accesses identical gen/JIT/lock-step, lock-step 60 s
+  clean on ROM. check_series.sh last on the box: native 11/11, test_bcl, J1-U 249/249, armhf generic + JIT link,
+  147 warnings. Full lock-step test_bench started 2026-11-22 (Linux CPU0). Core #1 runs held: peer session asked
+  to keep the MacQuadra800 core loaded until the user answers.
+- 2026-11-22 (user OK given directly for the core switch): NeXT placeholder core loaded on MiSTer1, cpu1 offline,
+  g3mem loaded, left that way for J3 (told it to share /tmp/macg3-board.lock). Full lock-step test_bench with
+  jit/0100-0128: 1,036,179,152 instructions, 244.4 M blocks, 0 mismatches. Core #1: run-tests 11/11 LE + BE8;
+  test_bench A/B 0123 fw 66.67/66.18 LE, 66.50/66.54 BE8 vs 0128 66.14/66.18 LE, 66.32/66.72 BE8 (unchanged).
+  JIT ROM fw LE + BE8: first 1000 bus accesses identical to the Linux interpreter (the interpreter fw's own
+  trace overruns the g3core log ring). docs/jit_j2.md done. J2 leftovers complete.

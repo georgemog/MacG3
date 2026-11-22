@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 21 Nov 2026 23:36:13 +0000
+Subject: [PATCH] MacG3: jitc_armv7: sync the I-cache only for code actually
+ written
+
+The Linux JIT gap (docs/jit_j2.md "Next" 3): every new entry point
+synced every 512-byte fragment of its client page (one cacheflush
+syscall each on Linux), and ppc_link_c() re-patched and re-synced an
+already linked branch every time the site hit jit_link_limit (once per
+4096 instructions: 253,000 syscalls in test_bench).
+
+- A translation records the pieces it writes (one per fragment it runs
+  through, plus the B that links a full fragment to the next) and syncs
+  them at the end; pieces less than 1 KB apart are merged into one call.
+- ppc_link_c() writes and syncs the slot only when the B changes.
+
+test_bench Linux: 253,073 -> 200 cacheflush calls, 1.12 MB -> 108 KB
+synced.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 43 ++++++++++++++++++++++++++-----
+ src/cpu/cpu_jitc_armv7/jitc.h     |  4 +++
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 11 ++++++--
+ 3 files changed, 49 insertions(+), 9 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 2433576..03dbe83 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -78,13 +78,39 @@ static void *jitcAlloc(uint32 size)
+  * (ported from cpu_jitc_aarch64/jitc.cc, W^X calls removed)
+  * -------------------------------------------------------------------------- */
+ 
+-static void jitcFlushClientPage(ClientPage *cp)
++/*
++ * jit/0126: I-cache sync of exactly the bytes a translation wrote (was:
++ * every 512-byte fragment of the page, once per new entry point; one
++ * cacheflush syscall each on Linux, so a page with 40 fragments cost 40
++ * syscalls per new block). A translation writes one piece per fragment it
++ * runs through (plus the B that links a full fragment to the next); pieces
++ * closer than 1 KB are merged into one call (Phase 0: 3.1 us/KB + 2.4 us
++ * per call on Linux), so a translation is usually one call.
++ */
++#define JITC_FLUSH_MERGE 1024
++
++static void jitcFlushAdd(JITC &jitc, NativeAddress lo, NativeAddress hi)
+ {
+-	TranslationCacheFragment *tcf = cp->tcf_current;
+-	while (tcf) {
+-		platform_sync_icache(tcf->base, FRAGMENT_SIZE);
+-		tcf = tcf->prev;
++	if (hi <= lo) return;
++	if (jitc.flushHi > jitc.flushLo &&
++	    lo <= jitc.flushHi + JITC_FLUSH_MERGE && hi + JITC_FLUSH_MERGE >= jitc.flushLo) {
++		if (lo < jitc.flushLo) jitc.flushLo = lo;
++		if (hi > jitc.flushHi) jitc.flushHi = hi;
++		return;
+ 	}
++	if (jitc.flushHi > jitc.flushLo)
++		platform_sync_icache(jitc.flushLo, (uint32)(jitc.flushHi - jitc.flushLo));
++	jitc.flushLo = lo;
++	jitc.flushHi = hi;
++}
++
++/* the running translation is done: sync what it wrote */
++static void jitcFlushTranslation(JITC &jitc)
++{
++	jitcFlushAdd(jitc, jitc.flushFrom, jitc.currentPage->tcp);
++	if (jitc.flushHi > jitc.flushLo)
++		platform_sync_icache(jitc.flushLo, (uint32)(jitc.flushHi - jitc.flushLo));
++	jitc.flushLo = jitc.flushHi = jitc.flushFrom = NULL;
+ }
+ 
+ static void jitcDestroyFragments(JITC &jitc, TranslationCacheFragment *tcf)
+@@ -311,6 +337,8 @@ static bool jitcEmitNextFragment(JITC &jitc)
+ 		 * always leaves at least 4 bytes, so the B fits at tcp_old. */
+ 		NativeAddress base = jitc.currentPage->tcf_current->base;
+ 		*(uint32 *)tcp_old = arm_b(ARM_CC_AL, (sint32)((base - tcp_old) / 4));
++		jitcFlushAdd(jitc, jitc.flushFrom, tcp_old + 4);   /* jit/0126 */
++		jitc.flushFrom = base;
+ 		jitc.currentPage->tcp = base;
+ 		jitc.currentPage->bytesLeft = FRAGMENT_SIZE;
+ 		return true;
+@@ -331,6 +359,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 
+ 	NativeAddress entry = cp->tcp;
+ 	jitcCreateEntrypoint(cp, ofs);
++	jitc.flushFrom = entry;   /* jit/0126 */
+ 
+ 	byte *physpage;
+ 	ppc_direct_physical_memory_handle(baseaddr, physpage);
+@@ -404,14 +433,14 @@ extern "C" NativeAddress jitcNewPC(JITC &jitc, uint32 entry)
+ 	NativeAddress result;
+ 	if (!cp->tcf_current) {
+ 		result = jitcStartTranslation(jitc, cp, baseaddr, entry & 0xfff);
+-		jitcFlushClientPage(cp);
++		jitcFlushTranslation(jitc);
+ 	} else {
+ 		NativeAddress ep = jitcGetEntrypoint(cp, entry & 0xfff);
+ 		if (ep) {
+ 			result = ep;
+ 		} else {
+ 			result = jitcNewEntrypoint(jitc, cp, baseaddr, entry & 0xfff);
+-			jitcFlushClientPage(cp);
++			jitcFlushTranslation(jitc);
+ 		}
+ 	}
+ 	return result;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index d513ec6..c527ea9 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -151,6 +151,10 @@ struct JITC {
+ 
+ 	ClientPage *LRUpage;
+ 	ClientPage *lastClientPage;	/* jit/0121: page of the last jitcNewPC */
++	/* jit/0126: code written by the running translation that still needs
++	 * an I-cache sync: [flushLo, flushHi) pending, flushFrom = start of the
++	 * piece in the current fragment */
++	NativeAddress flushLo, flushHi, flushFrom;
+ 	ClientPage *MRUpage;
+ 
+ 	TranslationCacheFragment *freeFragmentsList;
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 10e5af9..fe33af3 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -402,8 +402,15 @@ extern "C" NativeAddress ppc_link_c(uint32 ofs, uint32 *site)
+ 		if ((byte *)site >= f->base && (byte *)site < f->base + FRAGMENT_SIZE) { live = true; break; }
+ 	if (code && live && c.pc == ea && c.current_code_base == base) {
+ 		uint32 *slot = (uint32 *)((byte *)site - *site);
+-		*slot = arm_b(ARM_CC_AL, (sint32)(((byte *)code - (byte *)slot) / 4));
+-		platform_sync_icache(slot, 4);
++		uint32 b = arm_b(ARM_CC_AL, (sint32)(((byte *)code - (byte *)slot) / 4));
++		/* jit/0126: a linked site comes here again whenever it hits
++		 * jit_link_limit (every 4096 instructions: 253,000 times in
++		 * test_bench); patch and sync only when the B changes (each sync
++		 * is a cacheflush syscall on Linux) */
++		if (*slot != b) {
++			*slot = b;
++			platform_sync_icache(slot, 4);
++		}
+ 	}
+ #endif
+ 	return code;

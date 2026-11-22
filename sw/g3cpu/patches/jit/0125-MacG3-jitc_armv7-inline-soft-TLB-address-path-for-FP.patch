@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 21 Nov 2026 23:32:35 +0000
+Subject: [PATCH] MacG3: jitc_armv7: inline soft-TLB address path for FP loads
+ and stores
+
+J2 leftovers (docs/jit_j2.md "Next" 1): lfd/lfdu/lfdx/lfdux,
+stfd/stfdu/stfdx/stfdux, lfs/lfsu/lfsx/lfsux, stfs/stfsu/stfsx/stfsux.
+Only the address and TLB path; the FP arithmetic is J3's.
+
+- MSR[FP] is tested inline; clear -> the interpreter, which raises
+  FP unavailable.
+- lfd/stfd: TLB lookup with size 8 (misaligned, i.e. not 8-aligned,
+  misses), two words between guest memory and fpr[n] (REV on an LE host,
+  the uint64 halves swapped for the host order).
+- lfs/stfs: TLB lookup, then jitc_lfs_helper / jitc_stfs_helper (C) do
+  the single <-> double conversion exactly as ppc_opc_lfs/stfs
+  (ppc_fpu_unpack/pack, FPSCR not written), reading/writing the host
+  address; J3 may replace these.
+- Update forms store rA once the access can no longer fail.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 175 +++++++++++++++++++++---------
+ 1 file changed, 124 insertions(+), 51 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index cf03988..b652cca 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2472,60 +2472,133 @@ JITCFlow ppc_opc_gen_dcbz(JITC &jitc)
+ }
+ 
+ /*
+- *  === FP double-word loads ===
+- *  lfd frD, d(rA): frD = MEM64[(rA|0) + d]
+- *  Dword stub: W0 = EA, W9 = pc_ofs → returns X0 = 64-bit value
+- */
+-
+-
+-GEN_INTERPRET_LOADSTORE(lfd)
+-
+-GEN_INTERPRET_LOADSTORE(lfdu)
+-
+-GEN_INTERPRET_LOADSTORE(lfdx)
+-
+-GEN_INTERPRET_LOADSTORE(lfdux)
+-
+-/*
+- *  === FP double-word stores ===
+- *  stfd frS, d(rA): MEM64[(rA|0) + d] = frS
+- *  Dword stub: W0 = EA, X1 = 64-bit value, W9 = pc_ofs
+- */
+-
+-GEN_INTERPRET_LOADSTORE(stfd)
+-
+-GEN_INTERPRET_LOADSTORE(stfdu)
+-
+-GEN_INTERPRET_LOADSTORE(stfdx)
+-
+-GEN_INTERPRET_LOADSTORE(stfdux)
+-
+-/*
+- *  === FP single-precision loads ===
+- *  lfs frD, d(rA): frD = single_to_double(MEM32[(rA|0) + d])
+- *  Read 32-bit word via stub, then FMOV S0,W0 + FCVT D0,S0 to convert
+- *  IEEE single to double and store as 64-bit FPR.
++ *  === FP loads and stores ===
++ *  jit/0125: inline soft-TLB address path (the FP arithmetic is J3's).
++ *
++ *    ldr  r1, [r11, #msr] ; tst r1, #MSR_FP ; beq slow   (FP unavailable)
++ *    r0 = EA ; TLB lookup (size 8 or 4) -> r2 = addend
++ *    lfd:  two words -> fpr[frD] (swapped into a host uint64)
++ *    stfd: fpr[frS] -> two words
++ *    [str r0, rA]                ; update forms (the access cannot fail now)
++ *    lfs:  jitc_lfs_helper(frD, host) reads the word and converts it
++ *          exactly as ppc_opc_lfs (unpack single, to double, pack double)
++ *    stfs: jitc_stfs_helper(frS, host) packs fpr[frS] as ppc_opc_stfs and
++ *          writes the word
++ *  slow: interpreter (FPU check, misaligned/miss/MMIO, DSI).
+  */
++#define FPR_OFS(n) (offsetof(PPC_CPU_State, fpr) + (n) * 8)
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++#define FPR_HI 4
++#define FPR_LO 0
++#else
++#define FPR_HI 0
++#define FPR_LO 4
++#endif
+ 
+-GEN_INTERPRET_LOADSTORE(lfs)
+-
+-GEN_INTERPRET_LOADSTORE(lfsu)
+-
+-GEN_INTERPRET_LOADSTORE(lfsx)
+-
+-GEN_INTERPRET_LOADSTORE(lfsux)
+-
+-/*
+- *  === FP single-precision stores ===
+- *  stfs frS, d(rA): MEM32[(rA|0) + d] = double_to_single(frS)
+- *  Load 64-bit FPR, FCVT S0,D0 to round to single, FMOV W1,S0,
+- *  then write 32-bit word via stub.
+- */
++extern "C" void jitc_lfs_helper(uint32 frD, const byte *host)
++{
++    uint32 w = ppc_word_from_BE(*(const uint32 *)host);
++    ppc_single s;
++    ppc_double d;
++    ppc_fpu_unpack_single(s, w);
++    ppc_fpu_single_to_double(s, d);
++    ppc_fpu_pack_double(gCPU->fpscr, d, gCPU->fpr[frD]);
++}
+ 
+-GEN_INTERPRET_LOADSTORE(stfs)
++extern "C" void jitc_stfs_helper(uint32 frS, byte *host)
++{
++    ppc_double d;
++    ppc_fpu_unpack_double(d, gCPU->fpr[frS]);
++    uint32 s;
++    ppc_fpu_pack_single(gCPU->fpscr, d, s);
++    *(uint32 *)host = ppc_word_to_BE(s);
++}
+ 
+-GEN_INTERPRET_LOADSTORE(stfsu)
++static void gen_fls_ea(JITC &jitc, int rA, int rB, uint32 d, bool xform)
++{
++    if (xform) {
++        jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rB));
++        if (rA) {
++            jitc.asmLDRw_cpu(REG_r1, GPR_OFS(rA));
++            jitc.asmADDw(REG_r0, REG_r0, REG_r1);
++        }
++    } else if (rA == 0) {
++        jitc.asmMOV(REG_r0, d);
++    } else {
++        jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rA));
++        if ((sint32)d > 0) jitc.asmADDw(REG_r0, REG_r0, d);
++        else if ((sint32)d < 0) jitc.asmSUBw(REG_r0, REG_r0, (uint32)-(sint32)d);
++    }
++}
+ 
+-GEN_INTERPRET_LOADSTORE(stfsx)
++static JITCFlow gen_fls(JITC &jitc, ppc_opc_function slow, bool dbl, bool store, bool update, bool xform)
++{
++    int fr, rA, rB = 0;
++    uint32 d = 0;
++    if (xform) {
++        PPC_OPC_TEMPL_X(jitc.current_opc, fr, rA, rB);
++    } else {
++        PPC_OPC_TEMPL_D_SImm(jitc.current_opc, fr, rA, d);
++    }
++    if (update && rA == 0) {
++        ppc_opc_gen_interpret(jitc, slow);      /* invalid form */
++        return flowContinue;
++    }
++    jitc.clobberAll();
++    gen_fls_ea(jitc, rA, rB, d, xform);
++    jitc.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, msr));
++    jitc.asmTSTw_val(REG_r1, MSR_FP);
++    NativeAddress toSlowS = jitc.asmBccFixup(CC_EQ);
++    NativeAddress toSlow = gen_tlb_lookup(jitc, dbl ? 8 : 4, store);
++    jitc.asmADDw(REG_r2, REG_r0, REG_r2);            /* host address */
++    if (dbl) {
++        if (store) {
++            jitc.asmLDRw_cpu(REG_r3, FPR_OFS(fr) + FPR_HI);
++            jitc.asmLDRw_cpu(REG_r1, FPR_OFS(fr) + FPR_LO);
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++            jitc.asmREVw(REG_r3, REG_r3);
++            jitc.asmREVw(REG_r1, REG_r1);
++#endif
++            jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r2, 0));
++            jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r1, REG_r2, 4));
++        } else {
++            jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r2, 0));
++            jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r2, 4));
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++            jitc.asmREVw(REG_r3, REG_r3);
++            jitc.asmREVw(REG_r1, REG_r1);
++#endif
++            jitc.asmSTRw_cpu(REG_r3, FPR_OFS(fr) + FPR_HI);
++            jitc.asmSTRw_cpu(REG_r1, FPR_OFS(fr) + FPR_LO);
++        }
++        if (update) jitc.asmSTRw_cpu(REG_r0, GPR_OFS(rA));
++    } else {
++        if (update) jitc.asmSTRw_cpu(REG_r0, GPR_OFS(rA));
++        jitc.asmMOV(REG_r1, REG_r2);
++        jitc.asmMOV(REG_r0, (uint32)fr);
++        jitc.asmCALL(store ? (NativeAddress)jitc_stfs_helper : (NativeAddress)jitc_lfs_helper);
++    }
++    NativeAddress toDone = jitc.asmBFixup();
++    jitc.asmResolveFixup(toSlowS);
++    jitc.asmResolveFixup(toSlow);
++    ppc_opc_gen_interpret(jitc, slow);
++    jitc.asmResolveFixup(toDone);
++    return flowContinue;
++}
+ 
+-GEN_INTERPRET_LOADSTORE(stfsux)
++JITCFlow ppc_opc_gen_lfd(JITC &jitc)    { return gen_fls(jitc, ppc_opc_lfd,    true,  false, false, false); }
++JITCFlow ppc_opc_gen_lfdu(JITC &jitc)   { return gen_fls(jitc, ppc_opc_lfdu,   true,  false, true,  false); }
++JITCFlow ppc_opc_gen_lfdx(JITC &jitc)   { return gen_fls(jitc, ppc_opc_lfdx,   true,  false, false, true); }
++JITCFlow ppc_opc_gen_lfdux(JITC &jitc)  { return gen_fls(jitc, ppc_opc_lfdux,  true,  false, true,  true); }
++JITCFlow ppc_opc_gen_stfd(JITC &jitc)   { return gen_fls(jitc, ppc_opc_stfd,   true,  true,  false, false); }
++JITCFlow ppc_opc_gen_stfdu(JITC &jitc)  { return gen_fls(jitc, ppc_opc_stfdu,  true,  true,  true,  false); }
++JITCFlow ppc_opc_gen_stfdx(JITC &jitc)  { return gen_fls(jitc, ppc_opc_stfdx,  true,  true,  false, true); }
++JITCFlow ppc_opc_gen_stfdux(JITC &jitc) { return gen_fls(jitc, ppc_opc_stfdux, true,  true,  true,  true); }
++JITCFlow ppc_opc_gen_lfs(JITC &jitc)    { return gen_fls(jitc, ppc_opc_lfs,    false, false, false, false); }
++JITCFlow ppc_opc_gen_lfsu(JITC &jitc)   { return gen_fls(jitc, ppc_opc_lfsu,   false, false, true,  false); }
++JITCFlow ppc_opc_gen_lfsx(JITC &jitc)   { return gen_fls(jitc, ppc_opc_lfsx,   false, false, false, true); }
++JITCFlow ppc_opc_gen_lfsux(JITC &jitc)  { return gen_fls(jitc, ppc_opc_lfsux,  false, false, true,  true); }
++JITCFlow ppc_opc_gen_stfs(JITC &jitc)   { return gen_fls(jitc, ppc_opc_stfs,   false, true,  false, false); }
++JITCFlow ppc_opc_gen_stfsu(JITC &jitc)  { return gen_fls(jitc, ppc_opc_stfsu,  false, true,  true,  false); }
++JITCFlow ppc_opc_gen_stfsx(JITC &jitc)  { return gen_fls(jitc, ppc_opc_stfsx,  false, true,  false, true); }
++JITCFlow ppc_opc_gen_stfsux(JITC &jitc) { return gen_fls(jitc, ppc_opc_stfsux, false, true,  true,  true); }
