@@ -699,3 +699,9 @@ script (j3/bm.sh: run-tests + 5 FP vector images) queued on /tmp/macg3-board.loc
 2026-11-22 J3 stacked on J2 (Linux CPU0, j3/r2): 11/11 JIT + lock-step, FP vectors + FP-bench lock-step 0 mismatches,
 test_bench PASSED 52.84 MIPS exact count. FP bench: J2-only 4.75 -> J2+J3 exact 11.9 (2.5x), fast 40.0 MIPS; exact
 fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's board setup (j3/bm.sh ready).
+
+## 2026-11-22 — J3 core #1 run queued
+
+- MiSTer1 now set up for core #1 by J2 (NeXT core, cpu1 offline, g3mem). J2 asked for `flock /tmp/macg3-board.lock`;
+  kept the parent's no-/tmp rule instead: `j3/q2.sh` waits for J2's core1.sh/p3b g3core runs, then runs `j3/bm.sh`
+  under `/media/fat/macg3/board.lock`. Told J2. Results pending in `/media/fat/macg3/j3/bm/`.
