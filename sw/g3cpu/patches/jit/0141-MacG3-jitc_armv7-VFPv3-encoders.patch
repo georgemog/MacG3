@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000141 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0141] MacG3: jitc_armv7: VFPv3 encoders
+
+VLDR/VSTR, VADD/VSUB/VMUL/VDIV/VSQRT/VABS/VNEG/VMOV .F64, VCMP/VCMPE
+(also against #0), VCVT F32<->F64, VCVT(R).S32.F64, VMOV core <-> D/S,
+VMRS (incl. APSR_nzcv), VMSR; D0-D31 / S0-S31. 115 new J1-U golden
+cases from GNU as (jit_encoder_golden.txt).
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/armv7asm.h | 67 +++++++++++++++++++++++++++++++
+ 1 file changed, 67 insertions(+)
+diff --git a/src/cpu/cpu_jitc_armv7/armv7asm.h b/src/cpu/cpu_jitc_armv7/armv7asm.h
+index 1a144d1..db43a9f 100644
+--- a/src/cpu/cpu_jitc_armv7/armv7asm.h
++++ b/src/cpu/cpu_jitc_armv7/armv7asm.h
+@@ -556,6 +556,73 @@ static inline uint32 arm_pop(unsigned cc, uint16 regs)
+ 	return INSN_TO_LE((cc << 28) | 0x08BD0000u | (uint32)regs);
+ }
+ 
++/* -----------------------------------------------------------------------
++ * VFPv3 (jit/0141, J3). d = D register 0..31, s = S register 0..31.
++ * ----------------------------------------------------------------------- */
++
++#define ARM_VD(d)  ((((uint32)(d) & 16u) << 18) | (((uint32)(d) & 15u) << 12))  /* D:Vd */
++#define ARM_VN(d)  ((((uint32)(d) & 16u) << 3) | (((uint32)(d) & 15u) << 16))   /* N:Vn */
++#define ARM_VM(d)  ((((uint32)(d) & 16u) << 1) | ((uint32)(d) & 15u))           /* M:Vm */
++#define ARM_SD(s)  ((((uint32)(s) & 1u) << 22) | (((uint32)(s) >> 1) << 12))    /* Vd:D */
++#define ARM_SN(s)  ((((uint32)(s) & 1u) << 7) | (((uint32)(s) >> 1) << 16))     /* Vn:N */
++#define ARM_SM(s)  ((((uint32)(s) & 1u) << 5) | ((uint32)(s) >> 1))             /* Vm:M */
++
++/* VLDR/VSTR Dd, [Rn, #+-off], off a multiple of 4 below 1024 */
++static inline uint32 arm_vldr_d(unsigned cc, int d, int Rn, int off)
++{
++	uint32 U = off >= 0 ? 1u : 0u, a = (uint32)(off >= 0 ? off : -off) >> 2;
++	return INSN_TO_LE((cc << 28) | 0x0D100B00u | (U << 23) | ARM_VD(d) | ((uint32)Rn << 16) | (a & 0xffu));
++}
++static inline uint32 arm_vstr_d(unsigned cc, int d, int Rn, int off)
++{
++	uint32 U = off >= 0 ? 1u : 0u, a = (uint32)(off >= 0 ? off : -off) >> 2;
++	return INSN_TO_LE((cc << 28) | 0x0D000B00u | (U << 23) | ARM_VD(d) | ((uint32)Rn << 16) | (a & 0xffu));
++}
++
++static inline uint32 arm_vfp_d3(unsigned cc, uint32 op, int d, int n, int m)
++{ return INSN_TO_LE((cc << 28) | op | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++static inline uint32 arm_vadd_f64(unsigned cc, int d, int n, int m) { return arm_vfp_d3(cc, 0x0E300B00u, d, n, m); }
++static inline uint32 arm_vsub_f64(unsigned cc, int d, int n, int m) { return arm_vfp_d3(cc, 0x0E300B40u, d, n, m); }
++static inline uint32 arm_vmul_f64(unsigned cc, int d, int n, int m) { return arm_vfp_d3(cc, 0x0E200B00u, d, n, m); }
++static inline uint32 arm_vdiv_f64(unsigned cc, int d, int n, int m) { return arm_vfp_d3(cc, 0x0E800B00u, d, n, m); }
++
++static inline uint32 arm_vfp_d2(unsigned cc, uint32 op, int d, int m)
++{ return INSN_TO_LE((cc << 28) | op | ARM_VD(d) | ARM_VM(m)); }
++static inline uint32 arm_vmov_f64(unsigned cc, int d, int m)  { return arm_vfp_d2(cc, 0x0EB00B40u, d, m); }
++static inline uint32 arm_vabs_f64(unsigned cc, int d, int m)  { return arm_vfp_d2(cc, 0x0EB00BC0u, d, m); }
++static inline uint32 arm_vneg_f64(unsigned cc, int d, int m)  { return arm_vfp_d2(cc, 0x0EB10B40u, d, m); }
++static inline uint32 arm_vsqrt_f64(unsigned cc, int d, int m) { return arm_vfp_d2(cc, 0x0EB10BC0u, d, m); }
++static inline uint32 arm_vcmp_f64(unsigned cc, int d, int m)  { return arm_vfp_d2(cc, 0x0EB40B40u, d, m); }
++static inline uint32 arm_vcmpe_f64(unsigned cc, int d, int m) { return arm_vfp_d2(cc, 0x0EB40BC0u, d, m); }
++static inline uint32 arm_vcmp_f64_zero(unsigned cc, int d)    { return arm_vfp_d2(cc, 0x0EB50B40u, d, 0); }
++
++/* conversions */
++static inline uint32 arm_vcvt_f32_f64(unsigned cc, int s, int m)
++{ return INSN_TO_LE((cc << 28) | 0x0EB70BC0u | ARM_SD(s) | ARM_VM(m)); }
++static inline uint32 arm_vcvt_f64_f32(unsigned cc, int d, int s)
++{ return INSN_TO_LE((cc << 28) | 0x0EB70AC0u | ARM_VD(d) | ARM_SM(s)); }
++/* VCVT.S32.F64 Sd, Dm rounds toward zero; VCVTR uses FPSCR.RMode */
++static inline uint32 arm_vcvt_s32_f64(unsigned cc, int s, int m)
++{ return INSN_TO_LE((cc << 28) | 0x0EBD0BC0u | ARM_SD(s) | ARM_VM(m)); }
++static inline uint32 arm_vcvtr_s32_f64(unsigned cc, int s, int m)
++{ return INSN_TO_LE((cc << 28) | 0x0EBD0B40u | ARM_SD(s) | ARM_VM(m)); }
++
++/* core <-> VFP moves */
++static inline uint32 arm_vmov_rr_d(unsigned cc, int Rt, int Rt2, int m)   /* VMOV Rt, Rt2, Dm */
++{ return INSN_TO_LE((cc << 28) | 0x0C500B10u | ((uint32)Rt2 << 16) | ((uint32)Rt << 12) | ARM_VM(m)); }
++static inline uint32 arm_vmov_d_rr(unsigned cc, int m, int Rt, int Rt2)   /* VMOV Dm, Rt, Rt2 */
++{ return INSN_TO_LE((cc << 28) | 0x0C400B10u | ((uint32)Rt2 << 16) | ((uint32)Rt << 12) | ARM_VM(m)); }
++static inline uint32 arm_vmov_r_s(unsigned cc, int Rt, int s)             /* VMOV Rt, Sn */
++{ return INSN_TO_LE((cc << 28) | 0x0E100A10u | ARM_SN(s) | ((uint32)Rt << 12)); }
++static inline uint32 arm_vmov_s_r(unsigned cc, int s, int Rt)             /* VMOV Sn, Rt */
++{ return INSN_TO_LE((cc << 28) | 0x0E000A10u | ARM_SN(s) | ((uint32)Rt << 12)); }
++
++/* FPSCR: VMRS Rt (Rt = 15: APSR_nzcv), VMSR */
++static inline uint32 arm_vmrs(unsigned cc, int Rt)
++{ return INSN_TO_LE((cc << 28) | 0x0EF10A10u | ((uint32)Rt << 12)); }
++static inline uint32 arm_vmsr(unsigned cc, int Rt)
++{ return INSN_TO_LE((cc << 28) | 0x0EE10A10u | ((uint32)Rt << 12)); }
++
+ /* -----------------------------------------------------------------------
+  * Emit helper: write one instruction to a code stream
+  * ----------------------------------------------------------------------- */
+-- 
+2.39.0
+

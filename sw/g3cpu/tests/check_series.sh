@@ -11,7 +11,8 @@
 #   With phase2/* applied, test_bcl (gen_bcl_elf.py: branch-with-link LR
 #   when not taken, phase2/0024) runs after the 11 test ELFs.
 #   With jit/* applied, the J1-U encoder golden test runs too
-#   (jit_encoder_test.sh, host g++).
+#   (jit_encoder_test.sh, host g++), and with jit/0140 the J3 FP unit test
+#   (fpu_ieee_test.sh: interpreter FP functions vs ppc_fpu_model.py).
 #   JIT=1 (default) with jit/* applied: also cross-build the armhf testelf
 #                   with --enable-cpu=jitc_armv7 (compile + link; the ELFs run
 #                   on the board: j1 run_jit.sh) and list -Wall warnings in
@@ -65,6 +66,10 @@ build_and_test() {   # $1 = number of phase1b patches to apply
 	# J1-U: A32 encoder words against the GNU as golden table (host g++)
 	if [ -d "$d/src/src/cpu/cpu_jitc_armv7" ]; then
 		"$HERE/tests/jit_encoder_test.sh" "$d/src" 2>/dev/null
+		# J3: the JIT core's IEEE FP functions against the exact-rational model
+		if [ -f "$d/src/src/cpu/cpu_jitc_armv7/ppc_fpu_ieee.h" ]; then
+			"$HERE/tests/fpu_ieee_test.sh" "$d/src" 60000 1 | tail -1
+		fi
 	fi
 	# armhf (board) build of the same tree, compile only (no qemu on the box)
 	local X=/opt/gcc-linaro-6.5.0-2018.12-x86_64_arm-linux-gnueabihf/bin/arm-linux-gnueabihf-

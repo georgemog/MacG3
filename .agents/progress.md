@@ -681,3 +681,15 @@ after the last disk read, only VIA timer/PIC traffic, CurApName "DVD AutoLaunche
 ScrnBase 0x82800700 (BE aperture). Missing menu bar / leftover extension strip = drawing that never reaches the
 frame (suspect Rage Pro 2D engine pattern fills or BE aperture; ragepro_2d.cc has no pattern sources and no
 logging). Rage Pro follow-up, not CPU/boot.
+
+## 2026-11-22 — J3 session (jit-j3-fpu): ARMv7 JIT floating point in VFPv3, jit/0140–0142
+
+Found: the JIT core's FP interpreter functions (fallback + lock-step oracle) were PearPC's soft FPU, which is not
+IEEE (2–6 % of fadd/fmul results wrong in RN, XX wrong in RP/RM, no FPRF/FI/FX/VX/FEX, record forms fatal), so VFP
+could never match it. Decision: replace the oracle (jit/0140, ppc_fpu_ieee.h: host VFP + exact integer FMA +
+round-to-odd for single, PPC NaN/FPSCR rules; FR not modelled), verified against a new exact-rational Python model
+(ppc_fpu_model.py; 600 k host + 200 k A9 vectors, 0 failures). jit/0141 VFP encoders (364/364 golden), jit/0142
+emitter, exact mode default (PLAN §9 decision 2 closed), fast mode opt-in. Board (Linux, CPU0): 11/11 JIT and
+lock-step, 15 000 FP vectors pass under JIT, lock-step 0 mismatches; FP bench 3.01 → 5.15–5.41 MIPS exact, 8.65
+fast. check_series last OK, mk_patched_tree applies. NOT done: bare-metal core #1 run (Quadra core loaded, needs
+NeXT core; asked the parent session). Generic core still has PearPC's FPU (follow-up). docs/jit_j3.md.

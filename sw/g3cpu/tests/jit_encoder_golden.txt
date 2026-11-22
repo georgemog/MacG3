@@ -249,3 +249,118 @@ e12fff3c	blx r12
 e320f000	nop
 e92d4ff0	push {r4-r11, lr}
 e8bd8ff0	pop {r4-r11, pc}
+ed9b3b00	vldr d3, [r11, #0]
+edcb1b00	vstr d17, [r11, #0]
+ed9b3b02	vldr d3, [r11, #8]
+edcb1b02	vstr d17, [r11, #8]
+ed9b3b22	vldr d3, [r11, #136]
+edcb1b22	vstr d17, [r11, #136]
+ed9b3b60	vldr d3, [r11, #384]
+edcb1b60	vstr d17, [r11, #384]
+ed9b3bff	vldr d3, [r11, #1020]
+edcb1bff	vstr d17, [r11, #1020]
+ed1b3b02	vldr d3, [r11, #-8]
+ed4b1b02	vstr d17, [r11, #-8]
+ed1b3bff	vldr d3, [r11, #-1020]
+ed4b1bff	vstr d17, [r11, #-1020]
+ee310b02	vadd.f64 d0, d1, d2
+ee310b42	vsub.f64 d0, d1, d2
+ee210b02	vmul.f64 d0, d1, d2
+ee810b02	vdiv.f64 d0, d1, d2
+eeb00b42	vmov.f64 d0, d2
+eeb00bc2	vabs.f64 d0, d2
+eeb10b42	vneg.f64 d0, d2
+eeb10bc2	vsqrt.f64 d0, d2
+eeb40b42	vcmp.f64 d0, d2
+eeb40bc2	vcmpe.f64 d0, d2
+eeb50b40	vcmp.f64 d0, #0
+eeb70ae0	vcvt.f64.f32 d0, s1
+eef70bc0	vcvt.f32.f64 s1, d0
+eefd0bc2	vcvt.s32.f64 s1, d2
+eefd0b42	vcvtr.s32.f64 s1, d2
+ec532b10	vmov r2, r3, d0
+ec41cb10	vmov d0, r12, r1
+ee101a90	vmov r1, s1
+ee014a10	vmov s2, r4
+ee3efb0d	vadd.f64 d15, d14, d13
+ee3efb4d	vsub.f64 d15, d14, d13
+ee2efb0d	vmul.f64 d15, d14, d13
+ee8efb0d	vdiv.f64 d15, d14, d13
+eeb0fb4d	vmov.f64 d15, d13
+eeb0fbcd	vabs.f64 d15, d13
+eeb1fb4d	vneg.f64 d15, d13
+eeb1fbcd	vsqrt.f64 d15, d13
+eeb4fb4d	vcmp.f64 d15, d13
+eeb4fbcd	vcmpe.f64 d15, d13
+eeb5fb40	vcmp.f64 d15, #0
+eeb7fac7	vcvt.f64.f32 d15, s14
+eeb77bcf	vcvt.f32.f64 s14, d15
+eebd7bcd	vcvt.s32.f64 s14, d13
+eebd7b4d	vcvtr.s32.f64 s14, d13
+ec532b1f	vmov r2, r3, d15
+ec41cb1f	vmov d15, r12, r1
+ee171a10	vmov r1, s14
+ee064a90	vmov s13, r4
+ee710baf	vadd.f64 d16, d17, d31
+ee710bef	vsub.f64 d16, d17, d31
+ee610baf	vmul.f64 d16, d17, d31
+eec10baf	vdiv.f64 d16, d17, d31
+eef00b6f	vmov.f64 d16, d31
+eef00bef	vabs.f64 d16, d31
+eef10b6f	vneg.f64 d16, d31
+eef10bef	vsqrt.f64 d16, d31
+eef40b6f	vcmp.f64 d16, d31
+eef40bef	vcmpe.f64 d16, d31
+eef50b40	vcmp.f64 d16, #0
+eef70ae8	vcvt.f64.f32 d16, s17
+eef78be0	vcvt.f32.f64 s17, d16
+eefd8bef	vcvt.s32.f64 s17, d31
+eefd8b6f	vcvtr.s32.f64 s17, d31
+ec532b30	vmov r2, r3, d16
+ec41cb30	vmov d16, r12, r1
+ee181a90	vmov r1, s17
+ee0f4a90	vmov s31, r4
+ee70fb20	vadd.f64 d31, d0, d16
+ee70fb60	vsub.f64 d31, d0, d16
+ee60fb20	vmul.f64 d31, d0, d16
+eec0fb20	vdiv.f64 d31, d0, d16
+eef0fb60	vmov.f64 d31, d16
+eef0fbe0	vabs.f64 d31, d16
+eef1fb60	vneg.f64 d31, d16
+eef1fbe0	vsqrt.f64 d31, d16
+eef4fb60	vcmp.f64 d31, d16
+eef4fbe0	vcmpe.f64 d31, d16
+eef5fb40	vcmp.f64 d31, #0
+eef7fac0	vcvt.f64.f32 d31, s0
+eeb70bef	vcvt.f32.f64 s0, d31
+eebd0be0	vcvt.s32.f64 s0, d16
+eebd0b60	vcvtr.s32.f64 s0, d16
+ec532b3f	vmov r2, r3, d31
+ec41cb3f	vmov d31, r12, r1
+ee101a10	vmov r1, s0
+ee084a10	vmov s16, r4
+ee387b89	vadd.f64 d7, d24, d9
+ee387bc9	vsub.f64 d7, d24, d9
+ee287b89	vmul.f64 d7, d24, d9
+ee887b89	vdiv.f64 d7, d24, d9
+eeb07b49	vmov.f64 d7, d9
+eeb07bc9	vabs.f64 d7, d9
+eeb17b49	vneg.f64 d7, d9
+eeb17bc9	vsqrt.f64 d7, d9
+eeb47b49	vcmp.f64 d7, d9
+eeb47bc9	vcmpe.f64 d7, d9
+eeb57b40	vcmp.f64 d7, #0
+eeb77acc	vcvt.f64.f32 d7, s24
+eeb7cbc7	vcvt.f32.f64 s24, d7
+eebdcbc9	vcvt.s32.f64 s24, d9
+eebdcb49	vcvtr.s32.f64 s24, d9
+ec532b17	vmov r2, r3, d7
+ec41cb17	vmov d7, r12, r1
+ee1c1a10	vmov r1, s24
+ee044a90	vmov s9, r4
+aeb02b43	vmovge.f64 d2, d3
+beb02b44	vmovlt.f64 d2, d4
+eef12a10	vmrs r2, fpscr
+eef1fa10	vmrs APSR_nzcv, fpscr
+eee12a10	vmsr fpscr, r2
+1ee1ca10	vmsrne fpscr, r12

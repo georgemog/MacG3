@@ -1,0 +1,770 @@
+From 0000000000000000000000000000000000000142 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0142] MacG3: jitc_armv7: FP arithmetic in VFPv3 (J3)
+
+fadd/fsub/fmul/fdiv and the single forms, the fmadd family, frsp,
+fctiw(z), fcmpu/fcmpo, fmr/fneg/fabs/fnabs, fsel, mffs, mtfsf/mtfsfi/
+mtfsb0/mtfsb1 and the record forms are emitted as VFP code; fsqrt(s),
+fres, frsqrte, mcrfs stay on the interpreter fallback; FP loads and
+stores are unchanged (ppc_mmu.cc).
+
+Exact mode (default, always under lock-step): the inline code finishes
+an op only when it matches the interpreter function bit for bit: no
+FPSCR enable set, no IOC/DZC/OFC/UFC, a normal result, single operands
+representable in single (double op + one rounding is then correct),
+an exact product for the fmadd family. It sets FPRF, FI/XX/FX and
+clears FR; every other case reruns the op in the interpreter function.
+The host RMode word is computed at a block's first FP op and kept in
+gCPU.x87cw until an FPSCR move. Fast mode (MACG3_JIT_FP=fast, Linux
+build only): no checks, no FPSCR status, fmadd = vmul + vadd.
+
+Tests: gen_fpu_elf.py vector ELFs (15 000 vectors from the
+exact-rational model) pass under the JIT and lock-step (0 mismatches);
+11/11 ELFs under the JIT and lock-step. docs/jit_j3.md.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  24 +-
+ src/cpu/cpu_jitc_armv7/ppc_fpu.cc | 548 +++++++++++++++++++++++++++---
+ src/cpu/cpu_jitc_armv7/ppc_fpu.h  |   1 +
+ 3 files changed, 506 insertions(+), 67 deletions(-)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index d8481dc..951375b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -173,35 +173,15 @@ GEN_INTERPRET_LOADSTORE(stfiwx)
+ GEN_INTERPRET(fsqrtsx)
+ GEN_INTERPRET(fresx)
+ GEN_INTERPRET(frsqrtex)
+-GEN_INTERPRET(fctiwx)
++/* fctiwx: native codegen in ppc_fpu.cc (jit/0142) */
+ // fnegx, fmrx — native codegen in ppc_fpu.cc
+ /* mffsx — native codegen in ppc_fpu.cc */
+-// FPSCR-modifying opcodes must reset checkedRounding
++// mtfsb0/1, mtfsf, mtfsfi: native in ppc_fpu.cc (jit/0142), reset checkedRounding
+ JITCFlow ppc_opc_gen_mcrfs(JITC &jitc)
+ {
+ 	ppc_opc_gen_interpret(jitc, ppc_opc_mcrfs);
+ 	return flowContinue;
+ }
+-JITCFlow ppc_opc_gen_mtfsb0x(JITC &jitc)
+-{
+-	ppc_opc_gen_interpret(jitc, ppc_opc_mtfsb0x);
+-	return flowContinue;
+-}
+-JITCFlow ppc_opc_gen_mtfsb1x(JITC &jitc)
+-{
+-	ppc_opc_gen_interpret(jitc, ppc_opc_mtfsb1x);
+-	return flowContinue;
+-}
+-JITCFlow ppc_opc_gen_mtfsfx(JITC &jitc)
+-{
+-	ppc_opc_gen_interpret(jitc, ppc_opc_mtfsfx);
+-	return flowContinue;
+-}
+-JITCFlow ppc_opc_gen_mtfsfix(JITC &jitc)
+-{
+-	ppc_opc_gen_interpret(jitc, ppc_opc_mtfsfix);
+-	return flowContinue;
+-}
+ 
+ /* Misc */
+ /* twi, tw have native gen_ in ppc_alu.cc */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+index 6fc850c..3fc6d5a 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+@@ -804,6 +804,7 @@ static void fpi_arith(PPC_CPU_State &aCPU, int op, bool single)
+ {
+     int frD, frA, frB, frC;
+     PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
++    (void)frD; (void)frA; (void)frB; (void)frC;
+     uint64 a = aCPU.fpr[frA], b = aCPU.fpr[frB], c = aCPU.fpr[frC];
+     uint32 rn = aCPU.fpscr & 3;
+     uint32 exc = 0;
+@@ -910,6 +911,7 @@ static int fpi_move(PPC_CPU_State &aCPU, uint64 andm, uint64 orm, uint64 xorm)
+ {
+     int frD, frA, frB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
++    (void)frD; (void)frA; (void)frB;
+     aCPU.fpr[frD] = ((aCPU.fpr[frB] & andm) | orm) ^ xorm;
+     fpi_post(aCPU, false);
+     return 0;
+@@ -924,6 +926,7 @@ static int fpi_cmp(PPC_CPU_State &aCPU, bool ordered)
+ {
+     int crfD, frA, frB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, crfD, frA, frB);
++    (void)crfD; (void)frA; (void)frB;
+     crfD >>= 2;
+     uint64 a = aCPU.fpr[frA], b = aCPU.fpr[frB];
+     uint32 cc, exc = 0;
+@@ -954,6 +957,7 @@ static int fpi_ctiw(PPC_CPU_State &aCPU, bool rz)
+ {
+     int frD, frA, frB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
++    (void)frD; (void)frA; (void)frB;
+     uint64 b = aCPU.fpr[frB];
+     uint32 r, exc = 0;
+     if (fpi_isnan(b)) {
+@@ -982,6 +986,7 @@ int ppc_opc_frspx(PPC_CPU_State &aCPU)
+ {
+     int frD, frA, frB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
++    (void)frD; (void)frA; (void)frB;
+     uint64 b = aCPU.fpr[frB];
+     if (fpi_isnan(b)) {
+         fpi_commit(aCPU, frD, fpi_nan_result(b, true), fpi_issnan(b) ? FPSCR_VXSNAN : 0, FPI_FPRF_SINGLE);
+@@ -999,6 +1004,7 @@ int ppc_opc_fselx(PPC_CPU_State &aCPU)
+ {
+     int frD, frA, frB, frC;
+     PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
++    (void)frD; (void)frA; (void)frB; (void)frC;
+     uint64 a = aCPU.fpr[frA];
+     bool ge = !fpi_isnan(a) && (fpi_iszero(a) || !(a >> 63));
+     aCPU.fpr[frD] = ge ? aCPU.fpr[frC] : aCPU.fpr[frB];
+@@ -1013,6 +1019,7 @@ static int fpi_root(PPC_CPU_State &aCPU, bool single, bool recip)
+ {
+     int frD, frA, frB, frC;
+     PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
++    (void)frD; (void)frA; (void)frB; (void)frC;
+     uint64 b = aCPU.fpr[frB];
+     int fprf = single ? FPI_FPRF_SINGLE : FPI_FPRF_DOUBLE;
+     if (fpi_isnan(b)) {
+@@ -1047,6 +1054,7 @@ int ppc_opc_fresx(PPC_CPU_State &aCPU)
+     /* fres frD, frB = single(1 / frB): a division with frA = 1.0 */
+     int frD, frA, frB, frC;
+     PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
++    (void)frD; (void)frA; (void)frB; (void)frC;
+     uint64 b = aCPU.fpr[frB];
+     if (fpi_isnan(b)) {
+         fpi_commit(aCPU, frD, fpi_nan_result(b, true), fpi_issnan(b) ? FPSCR_VXSNAN : 0, FPI_FPRF_SINGLE);
+@@ -1071,6 +1079,7 @@ int ppc_opc_mffsx(PPC_CPU_State &aCPU)
+ {
+     int frD, rA, rB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, frD, rA, rB);
++    (void)frD; (void)rA; (void)rB;
+     aCPU.fpr[frD] = FPI_CVT_HI | aCPU.fpscr;
+     fpi_post(aCPU, false);
+     return 0;
+@@ -1088,6 +1097,7 @@ int ppc_opc_mtfsfx(PPC_CPU_State &aCPU)
+     int frB;
+     uint32 fm, FM = 0;
+     PPC_OPC_TEMPL_XFL(aCPU.current_opc, frB, fm);
++    (void)frB; (void)fm;
+     for (int i = 0; i < 8; i++)
+         if (fm & (0x80 >> i)) FM |= 0xf0000000u >> (i * 4);
+     fpi_set_fpscr(aCPU, (uint32)aCPU.fpr[frB], FM);
+@@ -1099,6 +1109,7 @@ int ppc_opc_mtfsfix(PPC_CPU_State &aCPU)
+     int crfD, n1;
+     uint32 imm;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, crfD, n1, imm);
++    (void)crfD; (void)n1; (void)imm;
+     int sh = (7 - (crfD >> 2)) * 4;
+     fpi_set_fpscr(aCPU, (imm >> 1) << sh, 0xfu << sh);
+     return 0;
+@@ -1108,6 +1119,7 @@ int ppc_opc_mtfsb0x(PPC_CPU_State &aCPU)
+ {
+     int crbD, n1, n2;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, crbD, n1, n2);
++    (void)crbD; (void)n1; (void)n2;
+     fpi_set_fpscr(aCPU, 0, 1u << (31 - crbD));
+     return 0;
+ }
+@@ -1116,6 +1128,7 @@ int ppc_opc_mtfsb1x(PPC_CPU_State &aCPU)
+ {
+     int crbD, n1, n2;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, crbD, n1, n2);
++    (void)crbD; (void)n1; (void)n2;
+     uint32 bit = 1u << (31 - crbD);
+     uint32 fx = (bit & FPSCR_EXC_BITS & ~aCPU.fpscr) ? FPSCR_FX : 0;
+     fpi_set_fpscr(aCPU, bit | fx, bit | fx);
+@@ -1128,6 +1141,7 @@ int ppc_opc_mcrfs(PPC_CPU_State &aCPU)
+ {
+     int crfD, crfS, n;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, crfD, crfS, n);
++    (void)crfD; (void)crfS; (void)n;
+     int shs = (7 - (crfS >> 2)) * 4, shd = (7 - (crfD >> 2)) * 4;
+     uint32 fld = (aCPU.fpscr >> shs) & 0xf;
+     aCPU.cr = (aCPU.cr & ~(0xfu << shd)) | (fld << shd);
+@@ -1168,75 +1182,519 @@ int ppc_opc_mcrfs(PPC_CPU_State &aCPU)
+ 
+ 
+ /*
+- * J1: every FPU op runs through the interpreter (GEN_INTERPRET). The native
+- * AArch64 sketches carried over in 0100 (FMADD/FCMP/FCVT on V0-V2) were removed
+- * in jit/0111; the VFP versions are J3 work.
++ * jit/0142 (J3, docs/jit_j3.md): FP arithmetic, conversions, compares,
++ * moves and FPSCR moves in VFPv3. FP loads/stores stay in ppc_mmu.cc.
++ *
++ * No FPR caching: operands come from gCPU.fpr[] with VLDR, results go back
++ * with VSTR (d0-d3, s0 scratch; r0-r3 scratch, r12 untouched so the
++ * immediate helpers stay usable).
++ *
++ * Exact mode (default, always under lock-step): the inline code takes only
++ * the case it can finish bit-exactly like the interpreter functions
++ * (ppc_fpu_ieee.h): no FP exception enabled (FPSCR[VE OE UE ZE XE] = 0),
++ * no invalid/zero-divide/overflow/underflow flag from VFP, a normal result
++ * (single ops: a normal single), single-op operands representable in single
++ * precision (then a double op + one rounding to single is the correctly
++ * rounded single result, 53 >= 2 * 24 + 2), and for the fmadd family an
++ * exact product (then round(p + b) = the fused result; the A9 has no VFMA).
++ * It then sets FPRF = +-normal, FI/XX/FX from the inexact flag and clears
++ * FR. Everything else (NaN, infinity, zero, denormal results, enabled
++ * exceptions, inexact products) runs the interpreter function, which does
++ * the whole operation again from the unchanged operands.
++ *
++ * Every op sets the host FPSCR first: RMode from FPSCR[RN], cumulative
++ * flags cleared, FZ = DN = 0. The RMode word is computed at the first FP op
++ * of a block and kept in gCPU.x87cw (unused by this core) until an FPSCR
++ * move may have changed RN (checkedRounding).
++ *
++ * Fast mode (MACG3_JIT_FP=fast, Linux build only; never under lock-step): the same
++ * VFP code without the checks and without any FPSCR status update; fmadd
++ * is vmul + vadd (two roundings), single ops are a double op + vcvt, NaNs
++ * follow VFP. For measurement and as an option for FP-heavy guests.
+  */
+ 
+-/* fmr frD, frB — copy 64-bit fpr */
+-GEN_INTERPRET(fmrx)
++#include <stdlib.h>
+ 
+-/* fneg frD, frB — negate (flip sign bit 63) */
+-GEN_INTERPRET(fnegx)
+-
+-/* fabs frD, frB — clear sign bit */
+-GEN_INTERPRET(fabsx)
++#define FP_FPR(n)   (offsetof(PPC_CPU_State, fpr) + (n) * 8)
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++#define FP_LO(n)    (FP_FPR(n))
++#define FP_HI(n)    (FP_FPR(n) + 4)
++#else
++#define FP_LO(n)    (FP_FPR(n) + 4)
++#define FP_HI(n)    (FP_FPR(n))
++#endif
++#define FP_FPSCR    offsetof(PPC_CPU_State, fpscr)
++#define FP_CR       offsetof(PPC_CPU_State, cr)
++#define FP_MSR      offsetof(PPC_CPU_State, msr)
++#define FP_RMODE    offsetof(PPC_CPU_State, x87cw)
+ 
+-/* fnabs frD, frB — set sign bit */
+-GEN_INTERPRET(fnabsx)
++static bool fp_fast()
++{
++#if defined(MACG3_JIT_LOCKSTEP) || defined(MACG3_BAREMETAL)
++	return false;	/* lock-step needs the exact oracle; bare-metal: no environment */
++#else
++	static int mode = -1;
++	if (mode < 0) {
++		const char *e = getenv("MACG3_JIT_FP");
++		mode = e && !strcmp(e, "fast");
++		if (mode) cpu_log(CPU_LOG_NOTE, "[MacG3] JIT FP mode: fast (no FPSCR status, fmadd unfused)\n");
++	}
++	return mode != 0;
++#endif
++}
+ 
+-GEN_INTERPRET(faddx)
++static uint32 fp_imm(uint32 v)
++{
++	uint32 e;
++	if (!arm_try_encode_imm12(v, &e)) jitc_error("jit/0142: immediate not encodable");
++	return e;
++}
+ 
+-GEN_INTERPRET(fsubx)
++#define AL ARM_CC_AL
++#define R0 REG_r0
++#define R1 REG_r1
++#define R2 REG_r2
++#define R3 REG_r3
++
++/* forward branches to the slow path */
++struct FpSlow {
++	NativeAddress at[12];
++	int n;
++	FpSlow() : n(0) {}
++	void br(JITC &j, A32Cond cc) { at[n++] = j.asmBccFixup(cc); }
++};
++
++/* r0 = guest FPSCR; host FPSCR = guest RN with the flags clear. Exact
++ * mode: on every op, and any enable bit set -> slow. Fast mode: only at the
++ * first FP op of a block (no flags needed). r1, r2 clobbered. */
++static void fp_mode(JITC &j, FpSlow &s, bool exact)
++{
++	bool first = !j.checkedRounding;
++	j.asmLDRw_cpu(R0, FP_FPSCR);
++	if (first) {
++		/* ARM RMode = (0x9c >> 2 * RN) & 3: RN 0,1,2,3 -> RN, RZ, RP, RM */
++		j.emit32(arm_and_imm(AL, 0, R1, R0, 3));
++		j.emit32(arm_lsl_imm(AL, 0, R1, R1, 1));
++		j.asmMOV(R2, 0x27000000u);
++		j.emit32(arm_lsr_reg(AL, 0, R2, R2, R1));
++		j.emit32(arm_and_imm(AL, 0, R2, R2, fp_imm(0x00c00000u)));
++		j.asmSTRw_cpu(R2, FP_RMODE);
++		j.checkedRounding = true;
++	} else if (exact) {
++		j.asmLDRw_cpu(R2, FP_RMODE);
++	}
++	if (exact) {
++		j.emit32(arm_tst_imm(AL, R0, 0xf8));
++		s.br(j, CC_NE);
++	}
++	if (exact || first) j.emit32(arm_vmsr(AL, R2));
++}
+ 
+-GEN_INTERPRET(fmulx)
++/* CR1 = FPSCR[FX FEX VX OX] (r0 = FPSCR); r1, r2 clobbered */
++static void fp_cr1(JITC &j)
++{
++	j.asmLDRw_cpu(R1, FP_CR);
++	j.emit32(arm_bic_imm(AL, 0, R1, R1, fp_imm(0x0f000000u)));
++	j.emit32(arm_and_imm(AL, 0, R2, R0, fp_imm(0xf0000000u)));
++	j.emit32(arm_orr_reg(AL, 0, R1, R1, R2, ARM_SHIFT_LSR, 4));
++	j.asmSTRw_cpu(R1, FP_CR);
++}
+ 
+-GEN_INTERPRET(fdivx)
++/* r0 = FPSCR, r2 = host flags: inexact -> FI, XX (FX if XX was clear) */
++static void fp_inexact(JITC &j)
++{
++	j.emit32(arm_tst_imm(AL, R2, 0x10));
++	NativeAddress exact = j.asmBccFixup(CC_EQ);
++	j.emit32(arm_tst_imm(AL, R0, fp_imm(FPSCR_XX)));
++	j.emit32(arm_orr_imm(ARM_CC_EQ, 0, R0, R0, fp_imm(FPSCR_FX)));
++	j.emit32(arm_orr_imm(AL, 0, R0, R0, fp_imm(FPSCR_XX)));
++	j.emit32(arm_orr_imm(AL, 0, R0, R0, fp_imm(FPSCR_FI)));
++	j.asmResolveFixup(exact);
++}
+ 
+-GEN_INTERPRET(faddsx)
++/*
++ * Result in d2, r0 = FPSCR: exact mode checks the VFP flags and the class,
++ * then FPRF/FR/FI/XX/FX; stores FPSCR (exact) and frD; Rc -> CR1.
++ */
++static void fp_finish(JITC &j, FpSlow &s, bool exact, bool single, int frD)
++{
++	if (exact) {
++		j.emit32(arm_vmrs(AL, R2));
++		j.emit32(arm_vmov_rr_d(AL, R1, R3, 2));          /* r3 = high word */
++		j.emit32(arm_tst_imm(AL, R2, 0x0f));            /* IOC DZC OFC UFC */
++		s.br(j, CC_NE);
++		if (single) {
++			/* a normal single: biased double exponent 897..1150 */
++			j.asmUBFXw(R1, R3, 20, 11);
++			j.emit32(arm_sub_imm(AL, 0, R1, R1, fp_imm(0x380)));
++			j.emit32(arm_sub_imm(AL, 0, R1, R1, 1));
++			j.emit32(arm_cmp_imm(AL, R1, 253));
++			s.br(j, CC_HI);
++		} else {
++			/* exponent 1..0x7fe: (hi << 1) - 2^21 < 0xffc00000 */
++			j.emit32(arm_lsl_imm(AL, 0, R1, R3, 1));
++			j.emit32(arm_sub_imm(AL, 0, R1, R1, fp_imm(0x00200000u)));
++			j.emit32(arm_cmn_imm(AL, R1, fp_imm(0x00400000u)));
++			s.br(j, CC_CS);
++		}
++		j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(0x0007f000u)));      /* FPRF FR FI */
++		j.emit32(arm_tst_imm(AL, R3, fp_imm(0x80000000u)));
++		j.emit32(arm_orr_imm(ARM_CC_NE, 0, R0, R0, fp_imm(0x8000)));   /* -normal */
++		j.emit32(arm_orr_imm(ARM_CC_EQ, 0, R0, R0, fp_imm(0x4000)));   /* +normal */
++		fp_inexact(j);
++		j.asmSTRw_cpu(R0, FP_FPSCR);
++	}
++	j.emit32(arm_vstr_d(AL, 2, REG_r11, FP_FPR(frD)));
++	if (j.current_opc & PPC_OPC_Rc) fp_cr1(j);
++}
+ 
+-GEN_INTERPRET(fsubsx)
++/* common tail: b done; slow: interpreter function; done */
++static JITCFlow fp_tail(JITC &j, FpSlow &s, ppc_opc_function slow)
++{
++	if (s.n == 0) return flowContinue;
++	NativeAddress done = j.asmBFixup();
++	for (int i = 0; i < s.n; i++) j.asmResolveFixup(s.at[i]);
++	ppc_opc_gen_interpret(j, slow);
++	j.asmResolveFixup(done);
++	return flowContinue;
++}
+ 
+-GEN_INTERPRET(fmulsx)
++/* single-op operands must be single-representable: low 29 bits clear */
++static void fp_single_operands(JITC &j, FpSlow &s, int a, int b, int c)
++{
++	j.asmLDRw_cpu(R1, FP_LO(a));
++	j.asmLDRw_cpu(R3, FP_LO(b));
++	j.emit32(arm_orr_reg(AL, 0, R1, R1, R3, ARM_SHIFT_LSL, 0));
++	if (c >= 0) {
++		j.asmLDRw_cpu(R3, FP_LO(c));
++		j.emit32(arm_orr_reg(AL, 0, R1, R1, R3, ARM_SHIFT_LSL, 0));
++	}
++	j.emit32(arm_lsl_imm(AL, 1, R1, R1, 3));
++	s.br(j, CC_NE);
++}
+ 
+-GEN_INTERPRET(fdivsx)
++enum { FPG_ADD, FPG_SUB, FPG_MUL, FPG_DIV };
+ 
+-GEN_INTERPRET(fmaddx)
++static JITCFlow fp_gen_arith(JITC &j, int op, bool single, ppc_opc_function slow)
++{
++	int frD, frA, frB, frC;
++	PPC_OPC_TEMPL_A(j.current_opc, frD, frA, frB, frC);
++	(void)frD; (void)frA; (void)frB; (void)frC;
++	bool exact = !fp_fast();
++	int y = op == FPG_MUL ? frC : frB;
++	j.clobberAll();
++	FpSlow s;
++	fp_mode(j, s, exact);
++	if (single && exact) fp_single_operands(j, s, frA, y, -1);
++	j.emit32(arm_vldr_d(AL, 0, REG_r11, FP_FPR(frA)));
++	j.emit32(arm_vldr_d(AL, 1, REG_r11, FP_FPR(y)));
++	switch (op) {
++	case FPG_ADD: j.emit32(arm_vadd_f64(AL, 2, 0, 1)); break;
++	case FPG_SUB: j.emit32(arm_vsub_f64(AL, 2, 0, 1)); break;
++	case FPG_MUL: j.emit32(arm_vmul_f64(AL, 2, 0, 1)); break;
++	case FPG_DIV: j.emit32(arm_vdiv_f64(AL, 2, 0, 1)); break;
++	}
++	if (single) {
++		j.emit32(arm_vcvt_f32_f64(AL, 0, 2));
++		j.emit32(arm_vcvt_f64_f32(AL, 2, 0));
++	}
++	fp_finish(j, s, exact, single, frD);
++	return fp_tail(j, s, slow);
++}
+ 
+-GEN_INTERPRET(fmsubx)
++/* fmadd family: d2 = +-(frA * frC +- frB) */
++static JITCFlow fp_gen_fused(JITC &j, bool sub, bool neg, bool single, ppc_opc_function slow)
++{
++	int frD, frA, frB, frC;
++	PPC_OPC_TEMPL_A(j.current_opc, frD, frA, frB, frC);
++	(void)frD; (void)frA; (void)frB; (void)frC;
++	bool exact = !fp_fast();
++	j.clobberAll();
++	FpSlow s;
++	fp_mode(j, s, exact);
++	if (single && exact) fp_single_operands(j, s, frA, frB, frC);
++	j.emit32(arm_vldr_d(AL, 0, REG_r11, FP_FPR(frA)));
++	j.emit32(arm_vldr_d(AL, 1, REG_r11, FP_FPR(frC)));
++	j.emit32(arm_vldr_d(AL, 3, REG_r11, FP_FPR(frB)));
++	j.emit32(arm_vmul_f64(AL, 2, 0, 1));
++	if (exact && !single) {
++		/* the product must be exact (single operands: 48 bits, always) */
++		j.emit32(arm_vmrs(AL, R2));
++		j.emit32(arm_tst_imm(AL, R2, 0x1f));
++		s.br(j, CC_NE);
++	}
++	j.emit32(sub ? arm_vsub_f64(AL, 2, 2, 3) : arm_vadd_f64(AL, 2, 2, 3));
++	if (single) {
++		if (exact) {
++			/* the double sum must be exact too: one rounding, to single */
++			j.emit32(arm_vmrs(AL, R2));
++			j.emit32(arm_tst_imm(AL, R2, 0x1f));
++			s.br(j, CC_NE);
++		}
++		j.emit32(arm_vcvt_f32_f64(AL, 0, 2));
++		j.emit32(arm_vcvt_f64_f32(AL, 2, 0));
++	}
++	if (neg) j.emit32(arm_vneg_f64(AL, 2, 2));        /* after rounding, as the 750 */
++	fp_finish(j, s, exact, single, frD);
++	return fp_tail(j, s, slow);
++}
+ 
+-GEN_INTERPRET(fnmaddx)
++JITCFlow ppc_opc_gen_faddx(JITC &j)   { return fp_gen_arith(j, FPG_ADD, false, ppc_opc_faddx); }
++JITCFlow ppc_opc_gen_fsubx(JITC &j)   { return fp_gen_arith(j, FPG_SUB, false, ppc_opc_fsubx); }
++JITCFlow ppc_opc_gen_fmulx(JITC &j)   { return fp_gen_arith(j, FPG_MUL, false, ppc_opc_fmulx); }
++JITCFlow ppc_opc_gen_fdivx(JITC &j)   { return fp_gen_arith(j, FPG_DIV, false, ppc_opc_fdivx); }
++JITCFlow ppc_opc_gen_faddsx(JITC &j)  { return fp_gen_arith(j, FPG_ADD, true, ppc_opc_faddsx); }
++JITCFlow ppc_opc_gen_fsubsx(JITC &j)  { return fp_gen_arith(j, FPG_SUB, true, ppc_opc_fsubsx); }
++JITCFlow ppc_opc_gen_fmulsx(JITC &j)  { return fp_gen_arith(j, FPG_MUL, true, ppc_opc_fmulsx); }
++JITCFlow ppc_opc_gen_fdivsx(JITC &j)  { return fp_gen_arith(j, FPG_DIV, true, ppc_opc_fdivsx); }
++JITCFlow ppc_opc_gen_fmaddx(JITC &j)  { return fp_gen_fused(j, false, false, false, ppc_opc_fmaddx); }
++JITCFlow ppc_opc_gen_fmsubx(JITC &j)  { return fp_gen_fused(j, true, false, false, ppc_opc_fmsubx); }
++JITCFlow ppc_opc_gen_fnmaddx(JITC &j) { return fp_gen_fused(j, false, true, false, ppc_opc_fnmaddx); }
++JITCFlow ppc_opc_gen_fnmsubx(JITC &j) { return fp_gen_fused(j, true, true, false, ppc_opc_fnmsubx); }
++JITCFlow ppc_opc_gen_fmaddsx(JITC &j) { return fp_gen_fused(j, false, false, true, ppc_opc_fmaddsx); }
++JITCFlow ppc_opc_gen_fmsubsx(JITC &j) { return fp_gen_fused(j, true, false, true, ppc_opc_fmsubsx); }
++JITCFlow ppc_opc_gen_fnmaddsx(JITC &j) { return fp_gen_fused(j, false, true, true, ppc_opc_fnmaddsx); }
++JITCFlow ppc_opc_gen_fnmsubsx(JITC &j) { return fp_gen_fused(j, true, true, true, ppc_opc_fnmsubsx); }
++
++/* frsp frD, frB: one rounding to single */
++JITCFlow ppc_opc_gen_frspx(JITC &j)
++{
++	int frD, frA, frB;
++	PPC_OPC_TEMPL_X(j.current_opc, frD, frA, frB);
++	(void)frD; (void)frA; (void)frB;
++	bool exact = !fp_fast();
++	j.clobberAll();
++	FpSlow s;
++	fp_mode(j, s, exact);
++	j.emit32(arm_vldr_d(AL, 0, REG_r11, FP_FPR(frB)));
++	j.emit32(arm_vcvt_f32_f64(AL, 0, 0));
++	j.emit32(arm_vcvt_f64_f32(AL, 2, 0));
++	fp_finish(j, s, exact, true, frD);
++	return fp_tail(j, s, ppc_opc_frspx);
++}
+ 
+-GEN_INTERPRET(fnmsubx)
++/* fctiw / fctiwz: frD = 0xfff80000 : int32. VCVT saturates and sets IOC on
++ * NaN and out-of-range values: slow path (VXCVI) in both modes, because VFP
++ * gives 0 for a NaN where the 750 gives 0x80000000. */
++static JITCFlow fp_gen_ctiw(JITC &j, bool rz, ppc_opc_function slow)
++{
++	int frD, frA, frB;
++	PPC_OPC_TEMPL_X(j.current_opc, frD, frA, frB);
++	(void)frD; (void)frA; (void)frB;
++	bool exact = !fp_fast();
++	j.clobberAll();
++	FpSlow s;
++	fp_mode(j, s, exact);
++	j.emit32(arm_vldr_d(AL, 0, REG_r11, FP_FPR(frB)));
++	j.emit32(rz ? arm_vcvt_s32_f64(AL, 0, 0) : arm_vcvtr_s32_f64(AL, 0, 0));
++	j.emit32(arm_vmrs(AL, R2));
++	j.emit32(arm_tst_imm(AL, R2, 0x01));
++	s.br(j, CC_NE);
++	if (exact) {
++		j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(FPSCR_FR | FPSCR_FI)));
++		fp_inexact(j);
++		j.asmSTRw_cpu(R0, FP_FPSCR);
++	}
++	j.emit32(arm_vmov_r_s(AL, R1, 0));
++	j.asmMOV(R3, 0xfff80000u);
++	j.asmSTRw_cpu(R1, FP_LO(frD));
++	j.asmSTRw_cpu(R3, FP_HI(frD));
++	if (j.current_opc & PPC_OPC_Rc) fp_cr1(j);
++	return fp_tail(j, s, slow);
++}
++JITCFlow ppc_opc_gen_fctiwx(JITC &j)  { return fp_gen_ctiw(j, false, ppc_opc_fctiwx); }
++JITCFlow ppc_opc_gen_fctiwzx(JITC &j) { return fp_gen_ctiw(j, true, ppc_opc_fctiwzx); }
+ 
+-GEN_INTERPRET(fmaddsx)
++/* fcmpu / fcmpo crfD, frA, frB: unordered (NaN) -> slow path (VXSNAN/VXVC) */
++static JITCFlow fp_gen_cmp(JITC &j, ppc_opc_function slow)
++{
++	int crfD, frA, frB;
++	PPC_OPC_TEMPL_X(j.current_opc, crfD, frA, frB);
++	(void)crfD; (void)frA; (void)frB;
++	int sh = (7 - (crfD >> 2)) * 4;
++	j.clobberAll();
++	FpSlow s;
++	j.emit32(arm_vldr_d(AL, 0, REG_r11, FP_FPR(frA)));
++	j.emit32(arm_vldr_d(AL, 1, REG_r11, FP_FPR(frB)));
++	j.emit32(arm_vcmp_f64(AL, 0, 1));
++	j.emit32(arm_vmrs(AL, 15));                       /* APSR_nzcv */
++	s.br(j, CC_VS);
++	j.emit32(arm_mov_imm(AL, 0, R1, 8));              /* FL */
++	j.emit32(arm_mov_imm(ARM_CC_GT, 0, R1, 4));       /* FG */
++	j.emit32(arm_mov_imm(ARM_CC_EQ, 0, R1, 2));       /* FE */
++	j.asmLDRw_cpu(R0, FP_FPSCR);
++	j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(0xf000)));
++	j.emit32(arm_orr_reg(AL, 0, R0, R0, R1, ARM_SHIFT_LSL, 12));
++	j.asmSTRw_cpu(R0, FP_FPSCR);
++	j.asmLDRw_cpu(R2, FP_CR);
++	j.emit32(arm_bic_imm(AL, 0, R2, R2, fp_imm(0xfu << sh)));
++	j.emit32(arm_orr_reg(AL, 0, R2, R2, R1, ARM_SHIFT_LSL, sh));
++	j.asmSTRw_cpu(R2, FP_CR);
++	return fp_tail(j, s, slow);
++}
++JITCFlow ppc_opc_gen_fcmpu(JITC &j) { return fp_gen_cmp(j, ppc_opc_fcmpu); }
++JITCFlow ppc_opc_gen_fcmpo(JITC &j) { return fp_gen_cmp(j, ppc_opc_fcmpo); }
+ 
+-GEN_INTERPRET(fmsubsx)
++/* fmr, fneg, fabs, fnabs: integer ops on the high word, FPSCR untouched */
++enum { FPM_MR, FPM_NEG, FPM_ABS, FPM_NABS };
++static JITCFlow fp_gen_move(JITC &j, int kind)
++{
++	int frD, frA, frB;
++	PPC_OPC_TEMPL_X(j.current_opc, frD, frA, frB);
++	(void)frD; (void)frA; (void)frB;
++	j.clobberAll();
++	j.asmLDRw_cpu(R1, FP_LO(frB));
++	j.asmLDRw_cpu(R3, FP_HI(frB));
++	uint32 sign = fp_imm(0x80000000u);
++	if (kind == FPM_NEG) j.emit32(arm_eor_imm(AL, 0, R3, R3, sign));
++	if (kind == FPM_ABS) j.emit32(arm_bic_imm(AL, 0, R3, R3, sign));
++	if (kind == FPM_NABS) j.emit32(arm_orr_imm(AL, 0, R3, R3, sign));
++	j.asmSTRw_cpu(R1, FP_LO(frD));
++	j.asmSTRw_cpu(R3, FP_HI(frD));
++	if (j.current_opc & PPC_OPC_Rc) {
++		j.asmLDRw_cpu(R0, FP_FPSCR);
++		fp_cr1(j);
++	}
++	return flowContinue;
++}
++JITCFlow ppc_opc_gen_fmrx(JITC &j)   { return fp_gen_move(j, FPM_MR); }
++JITCFlow ppc_opc_gen_fnegx(JITC &j)  { return fp_gen_move(j, FPM_NEG); }
++JITCFlow ppc_opc_gen_fabsx(JITC &j)  { return fp_gen_move(j, FPM_ABS); }
++JITCFlow ppc_opc_gen_fnabsx(JITC &j) { return fp_gen_move(j, FPM_NABS); }
+ 
+-GEN_INTERPRET(fnmaddsx)
++/* fsel frD, frA, frC, frB: frA >= 0 (ordered; -0 counts) ? frC : frB */
++JITCFlow ppc_opc_gen_fselx(JITC &j)
++{
++	int frD, frA, frB, frC;
++	PPC_OPC_TEMPL_A(j.current_opc, frD, frA, frB, frC);
++	(void)frD; (void)frA; (void)frB; (void)frC;
++	j.clobberAll();
++	j.emit32(arm_vldr_d(AL, 0, REG_r11, FP_FPR(frA)));
++	j.emit32(arm_vldr_d(AL, 1, REG_r11, FP_FPR(frC)));
++	j.emit32(arm_vldr_d(AL, 2, REG_r11, FP_FPR(frB)));
++	j.emit32(arm_vcmp_f64_zero(AL, 0));
++	j.emit32(arm_vmrs(AL, 15));
++	j.emit32(arm_vmov_f64(ARM_CC_GE, 2, 1));
++	j.emit32(arm_vstr_d(AL, 2, REG_r11, FP_FPR(frD)));
++	if (j.current_opc & PPC_OPC_Rc) {
++		j.asmLDRw_cpu(R0, FP_FPSCR);
++		fp_cr1(j);
++	}
++	return flowContinue;
++}
+ 
+-GEN_INTERPRET(fnmsubsx)
++/* mffs frD: frD = 0xfff80000 : FPSCR */
++JITCFlow ppc_opc_gen_mffsx(JITC &j)
++{
++	int frD, rA, rB;
++	PPC_OPC_TEMPL_X(j.current_opc, frD, rA, rB);
++	(void)frD; (void)rA; (void)rB;
++	j.clobberAll();
++	j.asmLDRw_cpu(R0, FP_FPSCR);
++	j.asmMOV(R3, 0xfff80000u);
++	j.asmSTRw_cpu(R0, FP_LO(frD));
++	j.asmSTRw_cpu(R3, FP_HI(frD));
++	if (j.current_opc & PPC_OPC_Rc) fp_cr1(j);
++	return flowContinue;
++}
+ 
+-/* fsqrt frD, frB */
+-GEN_INTERPRET(fsqrtx)
++/*
++ * FPSCR moves. r0 = new FPSCR (FEX/VX not yet valid): recompute VX and FEX
++ * like fpi_summary(); a set FEX with MSR[FE0|FE1] means an FP-enabled
++ * program exception: the interpreter function raises it (slow path,
++ * FPSCR not yet stored). RN may have changed: next FP op recomputes RMode.
++ */
++static JITCFlow fp_fpscr_store(JITC &j, FpSlow &s, ppc_opc_function slow)
++{
++	j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(FPSCR_FEX | FPSCR_VX)));
++	j.asmMOV(R1, FPSCR_VX_BITS);
++	j.emit32(arm_tst_reg(AL, R0, R1));
++	j.emit32(arm_orr_imm(ARM_CC_NE, 0, R0, R0, fp_imm(FPSCR_VX)));
++	j.emit32(arm_dp_reg(AL, 0x0u, 0, R0, R1, R0, ARM_SHIFT_LSR, 22));   /* and r1, r0, r0, lsr #22 */
++	j.emit32(arm_tst_imm(AL, R1, 0xf8));
++	j.emit32(arm_orr_imm(ARM_CC_NE, 0, R0, R0, fp_imm(FPSCR_FEX)));
++	NativeAddress ok = j.asmBccFixup(CC_EQ);
++	j.asmLDRw_cpu(R1, FP_MSR);
++	j.emit32(arm_tst_imm(AL, R1, fp_imm(MSR_FE0 | MSR_FE1)));
++	s.br(j, CC_NE);
++	j.asmResolveFixup(ok);
++	j.asmSTRw_cpu(R0, FP_FPSCR);
++	if (j.current_opc & PPC_OPC_Rc) fp_cr1(j);
++	JITCFlow f = fp_tail(j, s, slow);
++	j.checkedRounding = false;
++	return f;
++}
+ 
+-/* frsp frD, frB — round double to single precision */
+-GEN_INTERPRET(frspx)
++/* bits mtfsf/mtfsfi/mtfsb* may write: not FEX, VX */
++#define FP_WMASK(m) ((m) & ~(uint32)(FPSCR_FEX | FPSCR_VX))
+ 
+-/* fctiwz frD, frB — convert double to int32, round toward zero */
+-GEN_INTERPRET(fctiwzx)
++JITCFlow ppc_opc_gen_mtfsfx(JITC &j)
++{
++	int frB;
++	uint32 fm, FM = 0;
++	PPC_OPC_TEMPL_XFL(j.current_opc, frB, fm);
++	(void)frB; (void)fm;
++	for (int i = 0; i < 8; i++)
++		if (fm & (0x80 >> i)) FM |= 0xf0000000u >> (i * 4);
++	FM = FP_WMASK(FM);
++	j.clobberAll();
++	FpSlow s;
++	j.asmLDRw_cpu(R0, FP_FPSCR);
++	j.asmLDRw_cpu(R3, FP_LO(frB));
++	j.asmMOV(R2, FM);
++	j.emit32(arm_bic_reg(AL, 0, R0, R0, R2));
++	j.emit32(arm_and_reg(AL, 0, R3, R3, R2));
++	j.emit32(arm_orr_reg(AL, 0, R0, R0, R3, ARM_SHIFT_LSL, 0));
++	return fp_fpscr_store(j, s, ppc_opc_mtfsfx);
++}
+ 
+-/* fsel frD, frA, frC, frB — if frA >= 0.0 then frC else frB */
+-GEN_INTERPRET(fselx)
++JITCFlow ppc_opc_gen_mtfsfix(JITC &j)
++{
++	int crfD, n1;
++	uint32 imm;
++	PPC_OPC_TEMPL_X(j.current_opc, crfD, n1, imm);
++	(void)crfD; (void)n1; (void)imm;
++	int sh = (7 - (crfD >> 2)) * 4;
++	uint32 m = FP_WMASK(0xfu << sh), v = ((imm >> 1) << sh) & m;
++	j.clobberAll();
++	FpSlow s;
++	j.asmLDRw_cpu(R0, FP_FPSCR);
++	if (m) j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(m)));
++	if (v) j.emit32(arm_orr_imm(AL, 0, R0, R0, fp_imm(v)));
++	return fp_fpscr_store(j, s, ppc_opc_mtfsfix);
++}
+ 
+-/* fcmpu crfD, frA, frB — floating compare unordered */
+-GEN_INTERPRET(fcmpu)
++JITCFlow ppc_opc_gen_mtfsb0x(JITC &j)
++{
++	int crbD, n1, n2;
++	PPC_OPC_TEMPL_X(j.current_opc, crbD, n1, n2);
++	(void)crbD; (void)n1; (void)n2;
++	uint32 bit = FP_WMASK(1u << (31 - crbD));
++	j.clobberAll();
++	FpSlow s;
++	j.asmLDRw_cpu(R0, FP_FPSCR);
++	if (bit) j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(bit)));
++	return fp_fpscr_store(j, s, ppc_opc_mtfsb0x);
++}
+ 
+-/* fcmpo crfD, frA, frB — floating compare ordered */
+-GEN_INTERPRET(fcmpo)
++JITCFlow ppc_opc_gen_mtfsb1x(JITC &j)
++{
++	int crbD, n1, n2;
++	PPC_OPC_TEMPL_X(j.current_opc, crbD, n1, n2);
++	(void)crbD; (void)n1; (void)n2;
++	uint32 bit = FP_WMASK(1u << (31 - crbD));
++	j.clobberAll();
++	FpSlow s;
++	j.asmLDRw_cpu(R0, FP_FPSCR);
++	if (bit & FPSCR_EXC_BITS) {
++		/* an exception bit going 0 -> 1 sets FX */
++		j.emit32(arm_tst_imm(AL, R0, fp_imm(bit)));
++		j.emit32(arm_orr_imm(ARM_CC_EQ, 0, R0, R0, fp_imm(FPSCR_FX)));
++	}
++	if (bit) j.emit32(arm_orr_imm(AL, 0, R0, R0, fp_imm(bit)));
++	return fp_fpscr_store(j, s, ppc_opc_mtfsb1x);
++}
+ 
+-/* mffs frD — Move From FPSCR
+- * fpr[frD] = (uint64)fpscr (zero-extended to 64 bits in low word)
+- * mffs. (Rc=1) updates CR1 — fall back to interpreter for that.
+- */
+-GEN_INTERPRET(mffsx)
++/* not translated: the interpreter functions (rare or not on the 750) */
++GEN_INTERPRET(fsqrtx)
++/* fsqrtsx, fresx, frsqrtex: interpreter, in ppc_dec.cc */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.h b/src/cpu/cpu_jitc_armv7/ppc_fpu.h
+index d493653..dd40133 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.h
+@@ -736,6 +736,7 @@ JITCFlow ppc_opc_gen_fnmaddsx(JITC &jitc);
+ JITCFlow ppc_opc_gen_fnmsubsx(JITC &jitc);
+ JITCFlow ppc_opc_gen_fsqrtx(JITC &jitc);
+ JITCFlow ppc_opc_gen_frspx(JITC &jitc);
++JITCFlow ppc_opc_gen_fctiwx(JITC &jitc);   /* jit/0142 */
+ JITCFlow ppc_opc_gen_fctiwzx(JITC &jitc);
+ JITCFlow ppc_opc_gen_fselx(JITC &jitc);
+ JITCFlow ppc_opc_gen_fcmpu(JITC &jitc);
+-- 
+2.39.0
+

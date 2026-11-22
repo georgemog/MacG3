@@ -1,0 +1,1574 @@
+From 0000000000000000000000000000000000000140 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH 0140] MacG3: jitc_armv7: IEEE-754 FP interpreter functions (J3 oracle)
+
+The JIT core's FP interpreter functions are the JIT's fallback and the
+lock-step oracle. They were PearPC's software FPU, which is not IEEE:
+the aligner drops sticky bits (2-6 % of fadd/fmul results wrong in
+round-to-nearest), XX is set only when rounding moves, single results
+are rounded twice, FPRF/FI/FX/VX/FEX are never set, NaN payloads are
+lost, x/0 sets VXIDI, and every record form, fres, fsqrts, mcrfs,
+mffs. and mtfs*. stop the emulator. VFP results cannot match that.
+
+ppc_fpu_ieee.h: + - * / and conversions on the host VFP (vmsr rounding
+mode, vmrs flags: the instructions the JIT emits; C99 fenv on other
+hosts for the unit test), an exact integer fused multiply-add (the A9
+has no VFMA), round-to-odd before rounding to single, PowerPC NaN and
+invalid-operation rules, and the FPSCR model: FPRF, FI, XX, sticky
+exceptions, FX, VX/FEX summaries, VE/ZE result suppression, the
+FP-enabled program exception, CR1 for Rc = 1, fctiw/mffs high word
+0xfff80000. FR is not modelled (cleared); OE/UE do not wrap the
+exponent; NI is ignored. mffs/mtfsf/mtfsfi/mtfsb0/mtfsb1/mcrfs move
+from ppc_alu.cc to ppc_fpu.cc. docs/jit_j3.md.
+
+Test: sw/g3cpu/tests/fpu_ieee_test.sh against the exact-rational model
+ppc_fpu_model.py (600 k vectors host, 200 k on the A9), 0 failures.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc     | 104 +--
+ src/cpu/cpu_jitc_armv7/ppc_fpu.cc     | 909 +++++++++-----------------
+ src/cpu/cpu_jitc_armv7/ppc_fpu_ieee.h | 412 ++++++++++++
+ 3 files changed, 739 insertions(+), 686 deletions(-)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 8d2fb76..0743684 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3055,15 +3055,7 @@ int ppc_opc_mcrf(PPC_CPU_State &aCPU)
+     return 0;
+ }
+ 
+-/*
+- *	mcrfs		Move to Condition Register from FPSCR
+- *	.562
+- */
+-int ppc_opc_mcrfs(PPC_CPU_State &aCPU)
+-{
+-    PPC_OPC_ERR("mcrfs unimplemented.\n");
+-    return 0;
+-}
++/* mcrfs: jit/0140, ppc_fpu.cc */
+ 
+ /*
+  *	mcrxr		Move to Condition Register from XER
+@@ -3096,22 +3088,7 @@ int ppc_opc_mfcr(PPC_CPU_State &aCPU)
+     return 0;
+ }
+ 
+-/*
+- *	mffs		Move from FPSCR
+- *	.565
+- */
+-int ppc_opc_mffsx(PPC_CPU_State &aCPU)
+-{
+-    int frD, rA, rB;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, frD, rA, rB);
+-    PPC_OPC_ASSERT(rA == 0 && rB == 0);
+-    aCPU.fpr[frD] = aCPU.fpscr;
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_OPC_ERR("mffs. unimplemented.\n");
+-    }
+-    return 0;
+-}
++/* mffsx: jit/0140, ppc_fpu.cc */
+ 
+ /*
+  *	mfmsr		Move from Machine State Register
+@@ -3337,82 +3314,13 @@ int ppc_opc_mtcrf(PPC_CPU_State &aCPU)
+     return 0;
+ }
+ 
+-/*
+- *	mtfsb0x		Move to FPSCR Bit 0
+- *	.577
+- */
+-int ppc_opc_mtfsb0x(PPC_CPU_State &aCPU)
+-{
+-    int crbD, n1, n2;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, crbD, n1, n2);
+-    if (crbD != 1 && crbD != 2) {
+-        aCPU.fpscr &= ~(1 << (31 - crbD));
+-    }
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_OPC_ERR("mtfsb0. unimplemented.\n");
+-    }
+-    return 0;
+-}
++/* mtfsb0x: jit/0140, ppc_fpu.cc */
+ 
+-/*
+- *	mtfsb1x		Move to FPSCR Bit 1
+- *	.578
+- */
+-int ppc_opc_mtfsb1x(PPC_CPU_State &aCPU)
+-{
+-    int crbD, n1, n2;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, crbD, n1, n2);
+-    if (crbD != 1 && crbD != 2) {
+-        aCPU.fpscr |= 1 << (31 - crbD);
+-    }
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_OPC_ERR("mtfsb1. unimplemented.\n");
+-    }
+-    return 0;
+-}
++/* mtfsb1x: jit/0140, ppc_fpu.cc */
+ 
+-/*
+- *	mtfsfx		Move to FPSCR Fields
+- *	.579
+- */
+-int ppc_opc_mtfsfx(PPC_CPU_State &aCPU)
+-{
+-    int frB;
+-    uint32 fm, FM;
+-    PPC_OPC_TEMPL_XFL(aCPU.current_opc, frB, fm);
+-    FM = ((fm & 0x80) ? 0xf0000000 : 0) | ((fm & 0x40) ? 0x0f000000 : 0) | ((fm & 0x20) ? 0x00f00000 : 0) |
+-         ((fm & 0x10) ? 0x000f0000 : 0) | ((fm & 0x08) ? 0x0000f000 : 0) | ((fm & 0x04) ? 0x00000f00 : 0) |
+-         ((fm & 0x02) ? 0x000000f0 : 0) | ((fm & 0x01) ? 0x0000000f : 0);
+-    aCPU.fpscr = (aCPU.fpr[frB] & FM) | (aCPU.fpscr & ~FM);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_OPC_ERR("mtfsf. unimplemented.\n");
+-    }
+-    return 0;
+-}
++/* mtfsfx: jit/0140, ppc_fpu.cc */
+ 
+-/*
+- *	mtfsfix		Move to FPSCR Field Immediate
+- *	.580
+- */
+-int ppc_opc_mtfsfix(PPC_CPU_State &aCPU)
+-{
+-    int crfD, n1;
+-    uint32 imm;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, crfD, n1, imm);
+-    crfD >>= 2;
+-    imm >>= 1;
+-    crfD = 7 - crfD;
+-    aCPU.fpscr &= ppc_cmp_and_mask[crfD];
+-    aCPU.fpscr |= imm << (crfD * 4);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_OPC_ERR("mtfsfi. unimplemented.\n");
+-    }
+-    return 0;
+-}
++/* mtfsfix: jit/0140, ppc_fpu.cc */
+ 
+ /*
+  *	mtmsr		Move to Machine State Register
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+index 0d88a3b..6fc850c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+@@ -24,6 +24,8 @@
+ #include "ppc_dec.h"
+ #include "ppc_fpu.h"
+ #include "ppc_opc.h"
++#include "ppc_exc.h"
++#include "ppc_fpu_ieee.h"
+ 
+ // .121
+ #define PPC_FPR_TYPE2(a, b) (((a) << 8) | (b))
+@@ -753,654 +755,385 @@ double ppc_fpu_get_double(ppc_double &d)
+ 
+ 
+ /*
+- *	fabsx		Floating Absolute Value
+- *	.484
++ *	jit/0140: IEEE-754 interpreter functions (ppc_fpu_ieee.h, docs/jit_j3.md).
++ *	They are the JIT's fallback for every FP case the inline VFP code does
++ *	not take, and the lock-step oracle, so the inline code mirrors them
++ *	bit for bit (result, FPSCR, CR1).
+  */
+-int ppc_opc_fabsx(PPC_CPU_State &aCPU)
++
++/* CR1 for Rc = 1, then the FP-enabled program exception (FEX with
++ * MSR[FE0|FE1] != 0; SRR0 = this instruction, as the 750's precise mode) */
++static void fpi_post(PPC_CPU_State &aCPU, bool can_trap = true)
+ {
+-    int frD, frA, frB;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
+-    PPC_OPC_ASSERT(frA == 0);
+-    aCPU.fpr[frD] = aCPU.fpr[frB] & ~FPU_SIGN_BIT;
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fabs.\n");
+-    }
+-	return 0;
++    if (aCPU.current_opc & PPC_OPC_Rc)
++        aCPU.cr = (aCPU.cr & 0xf0ffffff) | ((aCPU.fpscr >> 4) & 0x0f000000);
++    if (can_trap && (aCPU.fpscr & FPSCR_FEX) && (aCPU.msr & (MSR_FE0 | MSR_FE1)))
++        ppc_exception(aCPU, PPC_EXC_PROGRAM, PPC_EXC_PROGRAM_FLOAT);
+ }
+-/*
+- *	faddx		Floating Add (Double-Precision)
+- *	.485
+- */
+-int ppc_opc_faddx(PPC_CPU_State &aCPU)
++
++enum { FPI_FPRF_NONE = 0, FPI_FPRF_DOUBLE = 1, FPI_FPRF_SINGLE = 2 };
++
++/* write the result (unless an enabled invalid/zero-divide suppresses it),
++ * FPRF, FI (in exc), clear FR, merge the sticky bits */
++static void fpi_commit(PPC_CPU_State &aCPU, int frD, uint64 res, uint32 exc, int fprf)
+ {
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frC == 0);
+-    ppc_double A, B, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    if (A.s != B.s && A.type == ppc_fpr_Inf && B.type == ppc_fpr_Inf) {
+-        aCPU.fpscr |= FPSCR_VXISI;
+-    }
+-    ppc_fpu_add(aCPU.fpscr, D, A, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fadd.\n");
+-    }
+-	return 0;
++    uint32 f = aCPU.fpscr;
++    bool suppress = ((exc & FPSCR_VX_BITS) && (f & FPSCR_VXVE)) || ((exc & FPSCR_ZX) && (f & FPSCR_VXZE));
++    f &= ~(FPSCR_FR | FPSCR_FI);
++    if (!suppress) {
++        aCPU.fpr[frD] = res;
++        if (fprf != FPI_FPRF_NONE)
++            f = (f & ~FPRF_MASK) | fpi_fprf(res, fprf == FPI_FPRF_SINGLE);
++        f |= exc & FPSCR_FI;
++    }
++    aCPU.fpscr = fpi_merge(f, exc & ~FPSCR_FI);
++    fpi_post(aCPU);
+ }
+-/*
+- *	faddsx		Floating Add Single
+- *	.486
+- */
+-int ppc_opc_faddsx(PPC_CPU_State &aCPU)
++
++enum { FPI_ADD, FPI_SUB, FPI_MUL, FPI_DIV, FPI_MADD, FPI_MSUB, FPI_NMADD, FPI_NMSUB };
++
++/* NaN operand: VXSNAN for a signalling one, result = first NaN of A, B, C
++ * quieted (single: fraction cut to 23 bits) */
++static inline uint64 fpi_nan_result(uint64 n, bool single)
++{
++    n |= FPI_QBIT;
++    return single ? (n & 0xffffffffe0000000ULL) : n;
++}
++
++static void fpi_arith(PPC_CPU_State &aCPU, int op, bool single)
+ {
+     int frD, frA, frB, frC;
+     PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frC == 0);
+-    ppc_double A, B, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    if (A.s != B.s && A.type == ppc_fpr_Inf && B.type == ppc_fpr_Inf) {
+-        aCPU.fpscr |= FPSCR_VXISI;
++    uint64 a = aCPU.fpr[frA], b = aCPU.fpr[frB], c = aCPU.fpr[frC];
++    uint32 rn = aCPU.fpscr & 3;
++    uint32 exc = 0;
++    bool fused = op >= FPI_MADD;
++    bool usesB = op != FPI_MUL, usesC = op == FPI_MUL || fused;
++    bool neg = op == FPI_NMADD || op == FPI_NMSUB;
++    bool subB = op == FPI_MSUB || op == FPI_NMSUB;
++    bool imz = usesC && ((fpi_isinf(a) && fpi_iszero(c)) || (fpi_iszero(a) && fpi_isinf(c)));
++    int fprf = single ? FPI_FPRF_SINGLE : FPI_FPRF_DOUBLE;
++
++    if (fpi_isnan(a) || (usesB && fpi_isnan(b)) || (usesC && fpi_isnan(c))) {
++        if (fpi_issnan(a) || (usesB && fpi_issnan(b)) || (usesC && fpi_issnan(c)))
++            exc |= FPSCR_VXSNAN;
++        if (fused && imz) exc |= FPSCR_VXIMZ;   /* inf * 0 + NaN */
++        uint64 n = fpi_isnan(a) ? a : (usesB && fpi_isnan(b)) ? b : c;
++        fpi_commit(aCPU, frD, fpi_nan_result(n, single), exc, fprf);
++        return;
++    }
++    switch (op) {
++    case FPI_ADD:
++    case FPI_SUB:
++        if (fpi_isinf(a) && fpi_isinf(b) && ((((a ^ b) >> 63) != 0) != (op == FPI_SUB)))
++            exc |= FPSCR_VXISI;
++        break;
++    case FPI_MUL:
++        if (imz) exc |= FPSCR_VXIMZ;
++        break;
++    case FPI_DIV:
++        if (fpi_isinf(a) && fpi_isinf(b)) exc |= FPSCR_VXIDI;
++        else if (fpi_iszero(a) && fpi_iszero(b)) exc |= FPSCR_VXZDZ;
++        else if (fpi_iszero(b) && !fpi_isinf(a)) exc |= FPSCR_ZX;
++        break;
++    default:
++        if (imz) exc |= FPSCR_VXIMZ;
++        else if ((fpi_isinf(a) || fpi_isinf(c)) && fpi_isinf(b)
++                 && ((((a ^ c) >> 63) != 0) != ((((b >> 63) != 0)) != subB)))
++            exc |= FPSCR_VXISI;
++        break;
+     }
+-    ppc_fpu_add(aCPU.fpscr, D, A, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double_as_single(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fadds.\n");
++    if (exc & FPSCR_VX_BITS) {
++        fpi_commit(aCPU, frD, FPI_DEFNAN, exc, fprf);
++        return;
++    }
++    uint32 h;
++    uint64 res;
++    if (!fused) {
++        double x = fpi_dbl(a), y = fpi_dbl(op == FPI_MUL ? c : b), r = 0;
++        /* single: round to odd (toward zero + sticky lsb), then once to single */
++        fpi_host_begin(single ? FPSCR_RN_ZERO : rn);
++        switch (op) {
++        case FPI_ADD: r = fpi_add(x, y); break;
++        case FPI_SUB: r = fpi_sub(x, y); break;
++        case FPI_MUL: r = fpi_mul(x, y); break;
++        case FPI_DIV: r = fpi_div(x, y); break;
++        }
++        h = fpi_host_flags();
++        if (single) {
++            /* an exact zero difference takes its sign from the guest mode */
++            if (fpi_iszero(fpi_bits(r)) && op <= FPI_SUB) {
++                fpi_host_begin(rn);
++                r = op == FPI_ADD ? fpi_add(x, y) : fpi_sub(x, y);
++            }
++            r = fpi_odd_to_single(fpi_make_odd(r, h), rn, h);
++        }
++        res = fpi_bits(r);
++    } else {
++        uint64 bb = subB ? b ^ FPI_SIGN : b;
++        if (fpi_isinf(a) || fpi_isinf(c)) {
++            res = ((a ^ c) & FPI_SIGN) | 0x7ff0000000000000ULL;
++            h = 0;
++        } else if (fpi_isinf(bb)) {
++            res = bb;
++            h = 0;
++        } else {
++            double r = fpi_fma_exact(a, c, bb, single ? 4 : (int)rn, h, rn == FPSCR_RN_MINF);
++            if (single) r = fpi_odd_to_single(r, rn, h);
++            res = fpi_bits(r);
++        }
++        if (neg) res ^= FPI_SIGN;
+     }
+-	return 0;
++    exc |= fpi_flags_exc(h);
++    fpi_commit(aCPU, frD, res, exc, fprf);
+ }
+-/*
+- *	fcmpo		Floating Compare Ordered
+- *	.488
+- */
+-static uint32 ppc_fpu_cmp_and_mask[8] = {
+-    0xfffffff0, 0xffffff0f, 0xfffff0ff, 0xffff0fff, 0xfff0ffff, 0xff0fffff, 0xf0ffffff, 0x0fffffff,
+-};
+-int ppc_opc_fcmpo(PPC_CPU_State &aCPU)
++
++int ppc_opc_faddx(PPC_CPU_State &aCPU)    { fpi_arith(aCPU, FPI_ADD, false);   return 0; }
++int ppc_opc_faddsx(PPC_CPU_State &aCPU)   { fpi_arith(aCPU, FPI_ADD, true);    return 0; }
++int ppc_opc_fsubx(PPC_CPU_State &aCPU)    { fpi_arith(aCPU, FPI_SUB, false);   return 0; }
++int ppc_opc_fsubsx(PPC_CPU_State &aCPU)   { fpi_arith(aCPU, FPI_SUB, true);    return 0; }
++int ppc_opc_fmulx(PPC_CPU_State &aCPU)    { fpi_arith(aCPU, FPI_MUL, false);   return 0; }
++int ppc_opc_fmulsx(PPC_CPU_State &aCPU)   { fpi_arith(aCPU, FPI_MUL, true);    return 0; }
++int ppc_opc_fdivx(PPC_CPU_State &aCPU)    { fpi_arith(aCPU, FPI_DIV, false);   return 0; }
++int ppc_opc_fdivsx(PPC_CPU_State &aCPU)   { fpi_arith(aCPU, FPI_DIV, true);    return 0; }
++int ppc_opc_fmaddx(PPC_CPU_State &aCPU)   { fpi_arith(aCPU, FPI_MADD, false);  return 0; }
++int ppc_opc_fmaddsx(PPC_CPU_State &aCPU)  { fpi_arith(aCPU, FPI_MADD, true);   return 0; }
++int ppc_opc_fmsubx(PPC_CPU_State &aCPU)   { fpi_arith(aCPU, FPI_MSUB, false);  return 0; }
++int ppc_opc_fmsubsx(PPC_CPU_State &aCPU)  { fpi_arith(aCPU, FPI_MSUB, true);   return 0; }
++int ppc_opc_fnmaddx(PPC_CPU_State &aCPU)  { fpi_arith(aCPU, FPI_NMADD, false); return 0; }
++int ppc_opc_fnmaddsx(PPC_CPU_State &aCPU) { fpi_arith(aCPU, FPI_NMADD, true);  return 0; }
++int ppc_opc_fnmsubx(PPC_CPU_State &aCPU)  { fpi_arith(aCPU, FPI_NMSUB, false); return 0; }
++int ppc_opc_fnmsubsx(PPC_CPU_State &aCPU) { fpi_arith(aCPU, FPI_NMSUB, true);  return 0; }
++
++/* fmr, fneg, fabs, fnabs: bit operations, FPSCR untouched */
++static int fpi_move(PPC_CPU_State &aCPU, uint64 andm, uint64 orm, uint64 xorm)
+ {
+-    int crfD, frA, frB;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, crfD, frA, frB);
+-    crfD >>= 2;
+-    ppc_double A, B;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    uint32 cmp;
+-    if (A.type == ppc_fpr_NaN || B.type == ppc_fpr_NaN) {
+-        aCPU.fpscr |= FPSCR_VXSNAN;
+-        /*if (bla)*/ aCPU.fpscr |= FPSCR_VXVC;
+-        cmp = 1;
+-    } else {
+-        cmp = ppc_fpu_compare(A, B);
+-    }
+-    crfD = 7 - crfD;
+-    aCPU.fpscr &= ~0x1f000;
+-    aCPU.fpscr |= (cmp << 12);
+-    aCPU.cr &= ppc_fpu_cmp_and_mask[crfD];
+-    aCPU.cr |= (cmp << (crfD * 4));
+-	return 0;
++    int frD, frA, frB;
++    PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
++    aCPU.fpr[frD] = ((aCPU.fpr[frB] & andm) | orm) ^ xorm;
++    fpi_post(aCPU, false);
++    return 0;
+ }
+-/*
+- *	fcmpu		Floating Compare Unordered
+- *	.489
+- */
+-int ppc_opc_fcmpu(PPC_CPU_State &aCPU)
++int ppc_opc_fmrx(PPC_CPU_State &aCPU)   { return fpi_move(aCPU, ~0ULL, 0, 0); }
++int ppc_opc_fnegx(PPC_CPU_State &aCPU)  { return fpi_move(aCPU, ~0ULL, 0, FPI_SIGN); }
++int ppc_opc_fabsx(PPC_CPU_State &aCPU)  { return fpi_move(aCPU, ~FPI_SIGN, 0, 0); }
++int ppc_opc_fnabsx(PPC_CPU_State &aCPU) { return fpi_move(aCPU, ~0ULL, FPI_SIGN, 0); }
++
++/* fcmpu / fcmpo: FPCC and CR field; C, FR, FI unchanged */
++static int fpi_cmp(PPC_CPU_State &aCPU, bool ordered)
+ {
+     int crfD, frA, frB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, crfD, frA, frB);
+     crfD >>= 2;
+-    ppc_double A, B;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    uint32 cmp;
+-    if (A.type == ppc_fpr_NaN || B.type == ppc_fpr_NaN) {
+-        aCPU.fpscr |= FPSCR_VXSNAN;
+-        cmp = 1;
++    uint64 a = aCPU.fpr[frA], b = aCPU.fpr[frB];
++    uint32 cc, exc = 0;
++    if (fpi_isnan(a) || fpi_isnan(b)) {
++        cc = 1;
++        if (fpi_issnan(a) || fpi_issnan(b)) {
++            exc |= FPSCR_VXSNAN;
++            if (ordered && !(aCPU.fpscr & FPSCR_VXVE)) exc |= FPSCR_VXVC;
++        } else if (ordered) {
++            exc |= FPSCR_VXVC;
++        }
+     } else {
+-        cmp = ppc_fpu_compare(A, B);
+-    }
+-    crfD = 7 - crfD;
+-    aCPU.fpscr &= ~0x1f000;
+-    aCPU.fpscr |= (cmp << 12);
+-    aCPU.cr &= ppc_fpu_cmp_and_mask[crfD];
+-    aCPU.cr |= (cmp << (crfD * 4));
+-	return 0;
+-}
+-/*
+- *	fctiwx		Floating Convert to Integer Word
+- *	.492
+- */
+-int ppc_opc_fctiwx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
+-    PPC_OPC_ASSERT(frA == 0);
+-    ppc_double B;
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    aCPU.fpr[frD] = ppc_fpu_double_to_int(aCPU.fpscr, B);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fctiw.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fctiwzx		Floating Convert to Integer Word with Round toward Zero
+- *	.493
+- */
+-int ppc_opc_fctiwzx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
+-    PPC_OPC_ASSERT(frA == 0);
+-    uint32 oldfpscr = aCPU.fpscr;
+-    aCPU.fpscr &= ~3;
+-    aCPU.fpscr |= 1;
+-    ppc_double B;
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    aCPU.fpr[frD] = ppc_fpu_double_to_int(aCPU.fpscr, B);
+-    aCPU.fpscr = oldfpscr;
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fctiwz.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fdivx		Floating Divide (Double-Precision)
+- *	.494
+- */
+-int ppc_opc_fdivx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frC == 0);
+-    ppc_double A, B, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    if (A.type == ppc_fpr_zero && B.type == ppc_fpr_zero) {
+-        aCPU.fpscr |= FPSCR_VXZDZ;
+-    }
+-    if (A.type == ppc_fpr_Inf && B.type == ppc_fpr_Inf) {
+-        aCPU.fpscr |= FPSCR_VXIDI;
+-    }
+-    if (B.type == ppc_fpr_zero && A.type != ppc_fpr_zero) {
+-        // FIXME::
+-        aCPU.fpscr |= FPSCR_VXIDI;
+-    }
+-    ppc_fpu_div(D, A, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fdiv.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fdivsx		Floating Divide Single
+- *	.495
+- */
+-int ppc_opc_fdivsx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frC == 0);
+-    ppc_double A, B, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    if (A.type == ppc_fpr_zero && B.type == ppc_fpr_zero) {
+-        aCPU.fpscr |= FPSCR_VXZDZ;
+-    }
+-    if (A.type == ppc_fpr_Inf && B.type == ppc_fpr_Inf) {
+-        aCPU.fpscr |= FPSCR_VXIDI;
+-    }
+-    if (B.type == ppc_fpr_zero && A.type != ppc_fpr_zero) {
+-        // FIXME::
+-        aCPU.fpscr |= FPSCR_VXIDI;
+-    }
+-    ppc_fpu_div(D, A, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double_as_single(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fdivs.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fmaddx		Floating Multiply-Add (Double-Precision)
+- *	.496
+- */
+-int ppc_opc_fmaddx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    ppc_double A, B, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    ppc_fpu_mul_add(aCPU.fpscr, D, A, C, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fmadd.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fmaddx		Floating Multiply-Add Single
+- *	.497
+- */
+-int ppc_opc_fmaddsx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    ppc_double A, B, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    ppc_fpu_mul_add(aCPU.fpscr, D, A, C, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double_as_single(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fmadds.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fmrx		Floating Move Register
+- *	.498
+- */
+-int ppc_opc_fmrx(PPC_CPU_State &aCPU)
+-{
+-    int frD, rA, frB;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, frD, rA, frB);
+-    PPC_OPC_ASSERT(rA == 0);
+-    aCPU.fpr[frD] = aCPU.fpr[frB];
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fmr.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fmsubx		Floating Multiply-Subtract (Double-Precision)
+- *	.499
+- */
+-int ppc_opc_fmsubx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    ppc_double A, B, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    B.s ^= 1;
+-    ppc_fpu_mul_add(aCPU.fpscr, D, A, C, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fmsub.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fmsubsx		Floating Multiply-Subtract Single
+- *	.500
+- */
+-int ppc_opc_fmsubsx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    ppc_double A, B, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    B.s ^= 1;
+-    ppc_fpu_mul_add(aCPU.fpscr, D, A, C, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double_as_single(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fmsubs.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fmulx		Floating Multiply (Double-Precision)
+- *	.501
+- */
+-int ppc_opc_fmulx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frB == 0);
+-    ppc_double A, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    if ((A.type == ppc_fpr_Inf && C.type == ppc_fpr_zero) || (A.type == ppc_fpr_zero && C.type == ppc_fpr_Inf)) {
+-        aCPU.fpscr |= FPSCR_VXIMZ;
+-    }
+-    ppc_fpu_mul(D, A, C);
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fmul.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fmulsx		Floating Multiply Single
+- *	.502
+- */
+-int ppc_opc_fmulsx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frB == 0);
+-    ppc_double A, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    if ((A.type == ppc_fpr_Inf && C.type == ppc_fpr_zero) || (A.type == ppc_fpr_zero && C.type == ppc_fpr_Inf)) {
+-        aCPU.fpscr |= FPSCR_VXIMZ;
+-    }
+-    ppc_fpu_mul(D, A, C);
+-    aCPU.fpscr |= ppc_fpu_pack_double_as_single(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fmuls.\n");
+-    }
+-	return 0;
++        double x = fpi_dbl(a), y = fpi_dbl(b);
++        cc = x < y ? 8 : x > y ? 4 : 2;
++    }
++    uint32 f = (aCPU.fpscr & ~0xf000u) | (cc << 12);
++    aCPU.fpscr = fpi_merge(f, exc);
++    int sh = (7 - crfD) * 4;
++    aCPU.cr = (aCPU.cr & ~(0xfu << sh)) | (cc << sh);
++    fpi_post(aCPU);
++    return 0;
+ }
+-/*
+- *	fnabsx		Floating Negative Absolute Value
+- *	.503
+- */
+-int ppc_opc_fnabsx(PPC_CPU_State &aCPU)
++int ppc_opc_fcmpu(PPC_CPU_State &aCPU) { return fpi_cmp(aCPU, false); }
++int ppc_opc_fcmpo(PPC_CPU_State &aCPU) { return fpi_cmp(aCPU, true); }
++
++/* fctiw / fctiwz: frD = 0xfff80000 : int32; FPRF unchanged (undefined) */
++static int fpi_ctiw(PPC_CPU_State &aCPU, bool rz)
+ {
+     int frD, frA, frB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
+-    PPC_OPC_ASSERT(frA == 0);
+-    aCPU.fpr[frD] = aCPU.fpr[frB] | FPU_SIGN_BIT;
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fnabs.\n");
++    uint64 b = aCPU.fpr[frB];
++    uint32 r, exc = 0;
++    if (fpi_isnan(b)) {
++        exc = FPSCR_VXCVI | (fpi_issnan(b) ? FPSCR_VXSNAN : 0);
++        r = 0x80000000;
++    } else {
++        fpi_host_begin(rz ? FPSCR_RN_ZERO : (aCPU.fpscr & 3));
++        sint32 v = fpi_to_int(fpi_dbl(b), rz);
++        uint32 h = fpi_host_flags();
++        if (h & FPH_IOC) {
++            exc = FPSCR_VXCVI;
++            r = (b >> 63) ? 0x80000000 : 0x7fffffff;
++        } else {
++            r = (uint32)v;
++            if (h & FPH_IXC) exc = FPSCR_XX | FPSCR_FI;
++        }
+     }
+-	return 0;
++    fpi_commit(aCPU, frD, FPI_CVT_HI | r, exc, FPI_FPRF_NONE);
++    return 0;
+ }
+-/*
+- *	fnegx		Floating Negate
+- *	.504
+- */
+-int ppc_opc_fnegx(PPC_CPU_State &aCPU)
++int ppc_opc_fctiwx(PPC_CPU_State &aCPU)  { return fpi_ctiw(aCPU, false); }
++int ppc_opc_fctiwzx(PPC_CPU_State &aCPU) { return fpi_ctiw(aCPU, true); }
++
++/* frsp: one rounding to single in the current mode */
++int ppc_opc_frspx(PPC_CPU_State &aCPU)
+ {
+     int frD, frA, frB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
+-    PPC_OPC_ASSERT(frA == 0);
+-    aCPU.fpr[frD] = aCPU.fpr[frB] ^ FPU_SIGN_BIT;
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fneg.\n");
+-    }
+-	return 0;
+-}
+-/*
+- *	fnmaddx		Floating Negative Multiply-Add (Double-Precision) 
+- *	.505
+- */
+-int ppc_opc_fnmaddx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    ppc_double A, B, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    ppc_fpu_mul_add(aCPU.fpscr, D, A, C, B);
+-    D.s ^= 1;
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fnmadd.\n");
++    uint64 b = aCPU.fpr[frB];
++    if (fpi_isnan(b)) {
++        fpi_commit(aCPU, frD, fpi_nan_result(b, true), fpi_issnan(b) ? FPSCR_VXSNAN : 0, FPI_FPRF_SINGLE);
++        return 0;
+     }
+-	return 0;
++    fpi_host_begin(aCPU.fpscr & 3);
++    float f = fpi_to_single(fpi_dbl(b));
++    uint32 h = fpi_host_flags();
++    fpi_commit(aCPU, frD, fpi_bits(fpi_from_single(f)), fpi_flags_exc(h), FPI_FPRF_SINGLE);
++    return 0;
+ }
+-/*
+- *	fnmaddsx	Floating Negative Multiply-Add Single
+- *	.506
+- */
+-int ppc_opc_fnmaddsx(PPC_CPU_State &aCPU)
++
++/* fsel: frA >= 0 (not NaN, -0 counts) ? frC : frB; FPSCR untouched */
++int ppc_opc_fselx(PPC_CPU_State &aCPU)
+ {
+     int frD, frA, frB, frC;
+     PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    ppc_double A, B, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    ppc_fpu_mul_add(aCPU.fpscr, D, A, C, B);
+-    D.s ^= 1;
+-    aCPU.fpscr |= ppc_fpu_pack_double_as_single(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fnmadds.\n");
+-    }
+-	return 0;
++    uint64 a = aCPU.fpr[frA];
++    bool ge = !fpi_isnan(a) && (fpi_iszero(a) || !(a >> 63));
++    aCPU.fpr[frD] = ge ? aCPU.fpr[frC] : aCPU.fpr[frB];
++    fpi_post(aCPU, false);
++    return 0;
+ }
+-/*
+- *	fnmsubx		Floating Negative Multiply-Subtract (Double-Precision)
+- *	.507
+- */
+-int ppc_opc_fnmsubx(PPC_CPU_State &aCPU)
++
++/* fsqrt(s) (not on the 750: decoded for PearPC compatibility), fres,
++ * frsqrte (estimates: the exact quotient / root, which is within the
++ * 750's 1/4096 bound) */
++static int fpi_root(PPC_CPU_State &aCPU, bool single, bool recip)
+ {
+     int frD, frA, frB, frC;
+     PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    ppc_double A, B, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    B.s ^= 1;
+-    ppc_fpu_mul_add(aCPU.fpscr, D, A, C, B);
+-    D.s ^= 1;
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fnmsub.\n");
++    uint64 b = aCPU.fpr[frB];
++    int fprf = single ? FPI_FPRF_SINGLE : FPI_FPRF_DOUBLE;
++    if (fpi_isnan(b)) {
++        fpi_commit(aCPU, frD, fpi_nan_result(b, single), fpi_issnan(b) ? FPSCR_VXSNAN : 0, fprf);
++        return 0;
+     }
+-	return 0;
+-}
+-/*
+- *	fnmsubsx	Floating Negative Multiply-Subtract Single
+- *	.508
+- */
+-int ppc_opc_fnmsubsx(PPC_CPU_State &aCPU)
+-{
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    ppc_double A, B, C, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    ppc_fpu_unpack_double(C, aCPU.fpr[frC]);
+-    B.s ^= 1;
+-    ppc_fpu_mul_add(aCPU.fpscr, D, A, C, B);
+-    D.s ^= 1;
+-    aCPU.fpscr |= ppc_fpu_pack_double_as_single(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fnmsubs.\n");
++    if ((b >> 63) && !fpi_iszero(b)) {
++        fpi_commit(aCPU, frD, FPI_DEFNAN, FPSCR_VXSQRT, fprf);
++        return 0;
+     }
+-	return 0;
++    uint32 exc = 0;
++    if (recip && fpi_iszero(b)) exc |= FPSCR_ZX;
++    fpi_host_begin(aCPU.fpscr & 3);
++    double r = fpi_sqrt(fpi_dbl(b));
++    if (recip) r = fpi_div(1.0, r);
++    uint32 h = fpi_host_flags();
++    if (single) {
++        fpi_host_begin(aCPU.fpscr & 3);
++        r = fpi_from_single(fpi_to_single(r));
++        h |= fpi_host_flags();
++    }
++    exc |= fpi_flags_exc(h);
++    fpi_commit(aCPU, frD, fpi_bits(r), exc, fprf);
++    return 0;
+ }
+-/*
+- *	fresx		Floating Reciprocal Estimate Single
+- *	.509
+- */
++int ppc_opc_fsqrtx(PPC_CPU_State &aCPU)   { return fpi_root(aCPU, false, false); }
++int ppc_opc_fsqrtsx(PPC_CPU_State &aCPU)  { return fpi_root(aCPU, true, false); }
++int ppc_opc_frsqrtex(PPC_CPU_State &aCPU) { return fpi_root(aCPU, false, true); }
++
+ int ppc_opc_fresx(PPC_CPU_State &aCPU)
+ {
++    /* fres frD, frB = single(1 / frB): a division with frA = 1.0 */
+     int frD, frA, frB, frC;
+     PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frA == 0 && frC == 0);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fres.\n");
++    uint64 b = aCPU.fpr[frB];
++    if (fpi_isnan(b)) {
++        fpi_commit(aCPU, frD, fpi_nan_result(b, true), fpi_issnan(b) ? FPSCR_VXSNAN : 0, FPI_FPRF_SINGLE);
++        return 0;
+     }
+-    PPC_FPU_ERR("fres\n");
+-	return 0;
++    uint32 exc = fpi_iszero(b) ? FPSCR_ZX : 0;
++    fpi_host_begin(FPSCR_RN_ZERO);
++    double r = fpi_div(1.0, fpi_dbl(b));
++    uint32 h = fpi_host_flags();
++    r = fpi_odd_to_single(fpi_make_odd(r, h), aCPU.fpscr & 3, h);
++    exc |= fpi_flags_exc(h);
++    fpi_commit(aCPU, frD, fpi_bits(r), exc, FPI_FPRF_SINGLE);
++    return 0;
+ }
++
+ /*
+- *	frspx		Floating Round to Single
+- *	.511
++ * FPSCR moves (were in ppc_alu.cc). mtfsf/mtfsfi never set FX implicitly
++ * (only from the source when field 0 is written); mtfsb1 of an exception
++ * bit sets FX; FEX and VX are always recomputed and cannot be written.
+  */
+-int ppc_opc_frspx(PPC_CPU_State &aCPU)
++int ppc_opc_mffsx(PPC_CPU_State &aCPU)
+ {
+-    int frD, frA, frB;
+-    PPC_OPC_TEMPL_X(aCPU.current_opc, frD, frA, frB);
+-    PPC_OPC_ASSERT(frA == 0);
+-    ppc_double B;
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    aCPU.fpscr |= ppc_fpu_pack_double_as_single(aCPU.fpscr, B, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("frsp.\n");
+-    }
+-	return 0;
++    int frD, rA, rB;
++    PPC_OPC_TEMPL_X(aCPU.current_opc, frD, rA, rB);
++    aCPU.fpr[frD] = FPI_CVT_HI | aCPU.fpscr;
++    fpi_post(aCPU, false);
++    return 0;
+ }
+-/*
+- *	frsqrtex	Floating Reciprocal Square Root Estimate
+- *	.512
+- */
+-int ppc_opc_frsqrtex(PPC_CPU_State &aCPU)
++
++static void fpi_set_fpscr(PPC_CPU_State &aCPU, uint32 val, uint32 mask)
+ {
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frA == 0 && frC == 0);
+-    ppc_double B;
+-    ppc_double D;
+-    ppc_double E;
+-    ppc_double Q;
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    aCPU.fpscr |= ppc_fpu_sqrt(aCPU.fpscr, Q, B);
+-    E.type = ppc_fpr_norm;
+-    E.s = 0;
+-    E.e = 0;
+-    E.m = 0x80000000000000ULL;
+-    ppc_fpu_div(D, E, Q);
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("frsqrte.\n");
+-    }
+-	return 0;
++    mask &= ~(FPSCR_FEX | FPSCR_VX);
++    aCPU.fpscr = fpi_summary((aCPU.fpscr & ~mask) | (val & mask));
++    fpi_post(aCPU);
+ }
+-/*
+- *	fselx		Floating Select
+- *	.514
+- */
+-int ppc_opc_fselx(PPC_CPU_State &aCPU)
++
++int ppc_opc_mtfsfx(PPC_CPU_State &aCPU)
+ {
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    ppc_double A;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    if (A.type == ppc_fpr_NaN || (A.type != ppc_fpr_zero && A.s)) {
+-        aCPU.fpr[frD] = aCPU.fpr[frB];
+-    } else {
+-        aCPU.fpr[frD] = aCPU.fpr[frC];
+-    }
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fsel.\n");
+-    }
+-	return 0;
++    int frB;
++    uint32 fm, FM = 0;
++    PPC_OPC_TEMPL_XFL(aCPU.current_opc, frB, fm);
++    for (int i = 0; i < 8; i++)
++        if (fm & (0x80 >> i)) FM |= 0xf0000000u >> (i * 4);
++    fpi_set_fpscr(aCPU, (uint32)aCPU.fpr[frB], FM);
++    return 0;
+ }
+-/*
+- *	fsqrtx		Floating Square Root (Double-Precision)
+- *	.515
+- */
+-int ppc_opc_fsqrtx(PPC_CPU_State &aCPU)
++
++int ppc_opc_mtfsfix(PPC_CPU_State &aCPU)
+ {
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frA == 0 && frC == 0);
+-    ppc_double B;
+-    ppc_double D;
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    ppc_fpu_sqrt(aCPU.fpscr, D, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fsqrt.\n");
+-    }
+-	return 0;
++    int crfD, n1;
++    uint32 imm;
++    PPC_OPC_TEMPL_X(aCPU.current_opc, crfD, n1, imm);
++    int sh = (7 - (crfD >> 2)) * 4;
++    fpi_set_fpscr(aCPU, (imm >> 1) << sh, 0xfu << sh);
++    return 0;
+ }
+-/*
+- *	fsqrtsx		Floating Square Root Single
+- *	.515
+- */
+-int ppc_opc_fsqrtsx(PPC_CPU_State &aCPU)
++
++int ppc_opc_mtfsb0x(PPC_CPU_State &aCPU)
+ {
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frA == 0 && frC == 0);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fsqrts.\n");
+-    }
+-    PPC_FPU_ERR("fsqrts\n");
+-	return 0;
++    int crbD, n1, n2;
++    PPC_OPC_TEMPL_X(aCPU.current_opc, crbD, n1, n2);
++    fpi_set_fpscr(aCPU, 0, 1u << (31 - crbD));
++    return 0;
+ }
+-/*
+- *	fsubx		Floating Subtract (Double-Precision)
+- *	.517
+- */
+-int ppc_opc_fsubx(PPC_CPU_State &aCPU)
++
++int ppc_opc_mtfsb1x(PPC_CPU_State &aCPU)
+ {
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frC == 0);
+-    ppc_double A, B, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    if (B.type != ppc_fpr_NaN) {
+-        B.s ^= 1;
+-    }
+-    if (A.s != B.s && A.type == ppc_fpr_Inf && B.type == ppc_fpr_Inf) {
+-        aCPU.fpscr |= FPSCR_VXISI;
+-    }
+-    ppc_fpu_add(aCPU.fpscr, D, A, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fsub.\n");
+-    }
+-	return 0;
++    int crbD, n1, n2;
++    PPC_OPC_TEMPL_X(aCPU.current_opc, crbD, n1, n2);
++    uint32 bit = 1u << (31 - crbD);
++    uint32 fx = (bit & FPSCR_EXC_BITS & ~aCPU.fpscr) ? FPSCR_FX : 0;
++    fpi_set_fpscr(aCPU, bit | fx, bit | fx);
++    return 0;
+ }
+-/*
+- *	fsubsx		Floating Subtract Single
+- *	.518
+- */
+-int ppc_opc_fsubsx(PPC_CPU_State &aCPU)
++
++/* mcrfs crfD, crfS: CR field = FPSCR field, then clear its sticky
++ * exception bits (FX, OX, UX, ZX, XX, VX*); FEX/VX recomputed */
++int ppc_opc_mcrfs(PPC_CPU_State &aCPU)
+ {
+-    int frD, frA, frB, frC;
+-    PPC_OPC_TEMPL_A(aCPU.current_opc, frD, frA, frB, frC);
+-    PPC_OPC_ASSERT(frC == 0);
+-    ppc_double A, B, D;
+-    ppc_fpu_unpack_double(A, aCPU.fpr[frA]);
+-    ppc_fpu_unpack_double(B, aCPU.fpr[frB]);
+-    if (B.type != ppc_fpr_NaN) {
+-        B.s ^= 1;
+-    }
+-    if (A.s != B.s && A.type == ppc_fpr_Inf && B.type == ppc_fpr_Inf) {
+-        aCPU.fpscr |= FPSCR_VXISI;
+-    }
+-    ppc_fpu_add(aCPU.fpscr, D, A, B);
+-    aCPU.fpscr |= ppc_fpu_pack_double_as_single(aCPU.fpscr, D, aCPU.fpr[frD]);
+-    if (aCPU.current_opc & PPC_OPC_Rc) {
+-        // update cr1 flags
+-        PPC_FPU_ERR("fsubs.\n");
+-    }
+-	return 0;
++    int crfD, crfS, n;
++    PPC_OPC_TEMPL_X(aCPU.current_opc, crfD, crfS, n);
++    int shs = (7 - (crfS >> 2)) * 4, shd = (7 - (crfD >> 2)) * 4;
++    uint32 fld = (aCPU.fpscr >> shs) & 0xf;
++    aCPU.cr = (aCPU.cr & ~(0xfu << shd)) | (fld << shd);
++    uint32 clr = (0xfu << shs) & (FPSCR_FX | FPSCR_EXC_BITS);
++    aCPU.fpscr = fpi_summary(aCPU.fpscr & ~clr);
++    return 0;
+ }
+ 
+ /*
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu_ieee.h b/src/cpu/cpu_jitc_armv7/ppc_fpu_ieee.h
+new file mode 100644
+index 0000000..c1d236b
+--- /dev/null
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu_ieee.h
+@@ -0,0 +1,412 @@
++/*
++ *	PearPC / MacG3
++ *	ppc_fpu_ieee.h  --  IEEE-754 PowerPC floating point for the ARMv7 JIT core
++ *
++ *	jit/0140 (docs/jit_j3.md). Replaces PearPC's software FPU (ppc_fpu.h
++ *	ppc_double/ppc_quadro) in this core's interpreter functions, which are
++ *	the JIT's fallback and the lock-step oracle. PearPC's soft FPU dropped
++ *	sticky bits (2-6 % of fadd/fmul results wrong in round-to-nearest),
++ *	set XX only when rounding moved, never set FPRF/FI/FX/VX/FEX, lost NaN
++ *	payloads and stopped on every record form. The JIT computes with VFP,
++ *	so the oracle has to be IEEE: the host's own VFP for + - * / and
++ *	conversions (vmsr/vmrs for the rounding mode and the flags, the same
++ *	instructions the JIT emits), an exact integer fused multiply-add (the
++ *	Cortex-A9 has no VFMA), and the PowerPC rules for NaNs, invalid
++ *	operations and the FPSCR.
++ *
++ *	FPSCR model (exact mode):
++ *	  - FPRF = class of the result (single-precision class for single ops),
++ *	    FI = this op was inexact, XX |= FI, OX/UX/ZX/VX* sticky,
++ *	    FX when an exception bit goes 0 -> 1, VX and FEX are summaries.
++ *	  - FR is not modelled: arithmetic ops clear it (no Mac OS code reads it;
++ *	    finding it costs a second operation in round-toward-zero).
++ *	  - Underflow: UX when the result is tiny before rounding and inexact
++ *	    (UE = 0 rule). OE/UE = 1 do not wrap the exponent (deviation); VE/ZE
++ *	    = 1 suppress the result as on hardware; FEX with MSR[FE0|FE1] raises
++ *	    the FP-enabled program exception.
++ *	  - NI (non-IEEE mode) is ignored.
++ *
++ *	This file is included by ppc_fpu.cc and by the host unit test
++ *	(sw/g3cpu/tests/fpu_ieee_test.cc), so it only needs uint32/uint64 and
++ *	the FPSCR_* constants.
++ */
++
++#ifndef __PPC_FPU_IEEE_H__
++#define __PPC_FPU_IEEE_H__
++
++#include <string.h>
++
++/* host flag bits, ARM FPSCR cumulative-flag layout on every host */
++#define FPH_IOC 0x01u
++#define FPH_DZC 0x02u
++#define FPH_OFC 0x04u
++#define FPH_UFC 0x08u
++#define FPH_IXC 0x10u
++
++/* PPC RN (0 near, 1 zero, 2 +inf, 3 -inf) -> ARM RMode (0 RN, 1 RP, 2 RM, 3 RZ) */
++static inline uint32 fpi_arm_rmode(uint32 rn)
++{
++	rn &= 3;
++	return ((rn & 1) << 1) | ((rn ^ (rn >> 1)) & 1);
++}
++
++#if defined(__arm__)
++
++static inline void fpi_host_begin(uint32 rn)
++{
++	uint32 v = fpi_arm_rmode(rn) << 22;
++	asm volatile("vmsr fpscr, %0" : : "r"(v) : "memory");
++}
++static inline uint32 fpi_host_flags()
++{
++	uint32 v;
++	asm volatile("vmrs %0, fpscr" : "=r"(v) : : "memory");
++	return v & 0x1f;
++}
++#define FPI_BINOP(name, insn) \
++static inline double name(double a, double b) \
++{ double r; asm volatile(insn " %P0, %P1, %P2" : "=w"(r) : "w"(a), "w"(b) : "memory"); return r; }
++FPI_BINOP(fpi_add, "vadd.f64")
++FPI_BINOP(fpi_sub, "vsub.f64")
++FPI_BINOP(fpi_mul, "vmul.f64")
++FPI_BINOP(fpi_div, "vdiv.f64")
++#undef FPI_BINOP
++static inline double fpi_sqrt(double a)
++{ double r; asm volatile("vsqrt.f64 %P0, %P1" : "=w"(r) : "w"(a) : "memory"); return r; }
++static inline float fpi_to_single(double a)
++{ float r; asm volatile("vcvt.f32.f64 %0, %P1" : "=t"(r) : "w"(a) : "memory"); return r; }
++static inline double fpi_from_single(float a)
++{ double r; asm volatile("vcvt.f64.f32 %P0, %1" : "=w"(r) : "t"(a) : "memory"); return r; }
++/* float -> int32 in the current mode (vcvtr) or toward zero (vcvt) */
++static inline sint32 fpi_to_int(double a, bool rz)
++{
++	float t; sint32 r;
++	if (rz) asm volatile("vcvt.s32.f64 %0, %P1" : "=t"(t) : "w"(a) : "memory");
++	else    asm volatile("vcvtr.s32.f64 %0, %P1" : "=t"(t) : "w"(a) : "memory");
++	memcpy(&r, &t, 4);
++	return r;
++}
++
++#else	/* host unit test (x86-64, AArch64): C99 fenv */
++
++/* The A9 (and the 750) detect underflow before rounding; x86 SSE after.
++ * The host path makes up the difference: a result that rounded to the
++ * smallest normal is checked again with the exact FMA (add, sub, mul) or
++ * against the unrounded double (to single). Division: not corrected. */
++#include <fenv.h>
++#include <math.h>
++static uint32 fpi_host_rn;
++static inline double fpi_fma_exact(uint64 a, uint64 c, uint64 b, int mode, uint32 &flags, bool rm);
++static inline uint64 fpi_bits(double d);
++static inline void fpi_host_begin(uint32 rn)
++{
++	static const int m[4] = {FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD};
++	fpi_host_rn = rn & 3;
++	fesetround(m[rn & 3]);
++	feclearexcept(FE_ALL_EXCEPT);
++}
++static inline uint32 fpi_host_flags()
++{
++	int e = fetestexcept(FE_ALL_EXCEPT);
++	return ((e & FE_INVALID) ? FPH_IOC : 0) | ((e & FE_DIVBYZERO) ? FPH_DZC : 0)
++	     | ((e & FE_OVERFLOW) ? FPH_OFC : 0) | ((e & FE_UNDERFLOW) ? FPH_UFC : 0)
++	     | ((e & FE_INEXACT) ? FPH_IXC : 0);
++}
++static inline double fpi_tiny_fix(double r, double a, double c, double b)
++{
++	if (fabs(r) == 0x1p-1022 && fetestexcept(FE_INEXACT) && !fetestexcept(FE_UNDERFLOW)) {
++		uint32 f;
++		fpi_fma_exact(fpi_bits(a), fpi_bits(c), fpi_bits(b), (int)fpi_host_rn, f, fpi_host_rn == 3);
++		if (f & FPH_UFC) feraiseexcept(FE_UNDERFLOW);
++	}
++	return r;
++}
++static inline double fpi_add(double a, double b) { volatile double x = a, y = b; volatile double r = x + y; return fpi_tiny_fix(r, a, 1.0, b); }
++static inline double fpi_sub(double a, double b) { volatile double x = a, y = b; volatile double r = x - y; return fpi_tiny_fix(r, a, 1.0, -b); }
++static inline double fpi_mul(double a, double b) { volatile double x = a, y = b; volatile double r = x * y; return fpi_tiny_fix(r, a, b, 0.0); }
++static inline double fpi_div(double a, double b) { volatile double x = a, y = b; volatile double r = x / y; return r; }
++static inline float fpi_to_single(double a)
++{
++	volatile double x = a;
++	volatile float r = (float)x;
++	if (x != 0 && fabs(x) < 0x1p-126 && (double)r != x) feraiseexcept(FE_UNDERFLOW);
++	return r;
++}
++static inline double fpi_from_single(float a) { volatile float x = a; volatile double r = x; return r; }
++static inline double fpi_sqrt(double a) { volatile double x = a; volatile double r = sqrt(x); return r; }
++/* like vcvt/vcvtr: saturate and raise invalid when out of range (not NaN) */
++static inline sint32 fpi_to_int(double a, bool rz)
++{
++	volatile double x = a;
++	double t = rz ? trunc(x) : nearbyint(x);
++	if (t > 2147483647.0 || t < -2147483648.0) {
++		feraiseexcept(FE_INVALID);
++		return t > 0 ? 0x7fffffff : (sint32)0x80000000;
++	}
++	if (t != x) feraiseexcept(FE_INEXACT);
++	return (sint32)t;
++}
++
++#endif
++
++static inline uint64 fpi_bits(double d) { uint64 u; memcpy(&u, &d, 8); return u; }
++static inline double fpi_dbl(uint64 u) { double d; memcpy(&d, &u, 8); return d; }
++static inline uint32 fpi_sbits(float f) { uint32 u; memcpy(&u, &f, 4); return u; }
++
++#define FPI_SIGN   0x8000000000000000ULL
++#define FPI_QBIT   0x0008000000000000ULL
++#define FPI_DEFNAN 0x7ff8000000000000ULL
++/* fctiw/fctiwz and mffs: the 750 leaves frD[0:31] undefined; real parts
++ * (and the Gekko) return 0xfff80000, as do Dolphin and the JIT */
++#define FPI_CVT_HI 0xfff8000000000000ULL
++
++static inline bool fpi_isnan(uint64 x)  { return (x & ~FPI_SIGN) > 0x7ff0000000000000ULL; }
++static inline bool fpi_issnan(uint64 x) { return fpi_isnan(x) && !(x & FPI_QBIT); }
++static inline bool fpi_isinf(uint64 x)  { return (x & ~FPI_SIGN) == 0x7ff0000000000000ULL; }
++static inline bool fpi_iszero(uint64 x) { return (x & ~FPI_SIGN) == 0; }
++
++/* FPRF codes (already shifted to FPSCR bits 16:12) */
++#define FPRF_QNAN   0x11000u
++#define FPRF_NINF   0x09000u
++#define FPRF_NNORM  0x08000u
++#define FPRF_NDEN   0x18000u
++#define FPRF_NZERO  0x12000u
++#define FPRF_PZERO  0x02000u
++#define FPRF_PDEN   0x14000u
++#define FPRF_PNORM  0x04000u
++#define FPRF_PINF   0x05000u
++#define FPRF_MASK   0x1f000u
++
++/* class of a double; single = classify as single precision (the value is
++ * single-representable, written as a double) */
++static inline uint32 fpi_fprf(uint64 x, bool single)
++{
++	bool neg = x >> 63;
++	uint32 e = (x >> 52) & 0x7ff;
++	if (e == 0x7ff) {
++		if (x & 0x000fffffffffffffULL) return FPRF_QNAN;
++		return neg ? FPRF_NINF : FPRF_PINF;
++	}
++	if (fpi_iszero(x)) return neg ? FPRF_NZERO : FPRF_PZERO;
++	bool den = single ? (e < 1023 - 126) : (e == 0);
++	if (den) return neg ? FPRF_NDEN : FPRF_PDEN;
++	return neg ? FPRF_NNORM : FPRF_PNORM;
++}
++
++/* FPSCR exception bits for the FX rule (OX..VXVC, VXSOFT, VXSQRT, VXCVI) */
++#define FPSCR_EXC_BITS 0x1ff80700u
++#define FPSCR_VX_BITS  0x01f80700u
++
++/* recompute VX and FEX (FEX: an exception bit whose enable is set) */
++static inline uint32 fpi_summary(uint32 f)
++{
++	f &= ~(FPSCR_VX | FPSCR_FEX);
++	if (f & FPSCR_VX_BITS) f |= FPSCR_VX;
++	if ((f >> 22) & f & 0xf8) f |= FPSCR_FEX;
++	return f;
++}
++
++/* merge new exception bits: sticky, FX on a 0 -> 1 transition, summaries */
++static inline uint32 fpi_merge(uint32 f, uint32 exc)
++{
++	if (exc & ~f & FPSCR_EXC_BITS) f |= FPSCR_FX;
++	return fpi_summary(f | exc);
++}
++
++/* host flags of an arithmetic result -> PPC OX/UX/XX + FI */
++static inline uint32 fpi_flags_exc(uint32 h)
++{
++	uint32 e = 0;
++	if (h & FPH_OFC) e |= FPSCR_OX;
++	if (h & FPH_UFC) e |= FPSCR_UX;
++	if (h & (FPH_IXC | FPH_OFC)) e |= FPSCR_XX | FPSCR_FI;	/* overflow is inexact */
++	return e;
++}
++
++/* ------------------------------------------------------------------------
++ * Exact fused multiply-add: round(a * c + b) with one rounding.
++ * mode: 0 near, 1 zero, 2 +inf, 3 -inf (PPC RN), 4 = round to odd
++ * (toward zero, then lsb |= inexact; used before a rounding to single).
++ * Finite operands only (the caller handles NaN, infinity, invalid).
++ * Returns the double and host-style flags (OFC, UFC, IXC).
++ * ------------------------------------------------------------------------ */
++
++/* 128-bit unsigned arithmetic without __int128 (not on 32-bit ARM) */
++struct fpi_u128 { uint64 hi, lo; };
++static inline fpi_u128 u128(uint64 hi, uint64 lo) { fpi_u128 r; r.hi = hi; r.lo = lo; return r; }
++static inline bool u128_zero(fpi_u128 x) { return !(x.hi | x.lo); }
++static inline int u128_cmp(fpi_u128 a, fpi_u128 b)
++{
++	if (a.hi != b.hi) return a.hi < b.hi ? -1 : 1;
++	if (a.lo != b.lo) return a.lo < b.lo ? -1 : 1;
++	return 0;
++}
++static inline fpi_u128 u128_add(fpi_u128 a, fpi_u128 b)
++{ fpi_u128 r; r.lo = a.lo + b.lo; r.hi = a.hi + b.hi + (r.lo < a.lo); return r; }
++static inline fpi_u128 u128_sub(fpi_u128 a, fpi_u128 b)
++{ fpi_u128 r; r.lo = a.lo - b.lo; r.hi = a.hi - b.hi - (a.lo < b.lo); return r; }
++static inline fpi_u128 u128_shl(fpi_u128 x, int k)	/* 0 <= k < 128 */
++{
++	if (k == 0) return x;
++	if (k >= 64) return u128(x.lo << (k - 64), 0);
++	return u128((x.hi << k) | (x.lo >> (64 - k)), x.lo << k);
++}
++static inline fpi_u128 u128_shr(fpi_u128 x, int k)	/* 0 <= k < 128 */
++{
++	if (k == 0) return x;
++	if (k >= 64) return u128(0, x.hi >> (k - 64));
++	return u128(x.hi >> k, (x.lo >> k) | (x.hi << (64 - k)));
++}
++static inline fpi_u128 u128_low(fpi_u128 x, int k)	/* x mod 2^k, 0 < k < 128 */
++{
++	if (k >= 64) return u128(k == 64 ? 0 : x.hi & ((1ULL << (k - 64)) - 1), x.lo);
++	return u128(0, x.lo & ((1ULL << k) - 1));
++}
++static inline fpi_u128 u128_mul(uint64 a, uint64 b)
++{
++	uint64 a0 = (uint32)a, a1 = a >> 32, b0 = (uint32)b, b1 = b >> 32;
++	uint64 p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
++	uint64 mid = (p00 >> 32) + (uint32)p01 + (uint32)p10;
++	fpi_u128 r;
++	r.lo = (mid << 32) | (uint32)p00;
++	r.hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
++	return r;
++}
++static inline int fpi_bitlen128(fpi_u128 x)
++{
++	if (x.hi) return 128 - __builtin_clzll(x.hi);
++	return x.lo ? 64 - __builtin_clzll(x.lo) : 0;
++}
++
++/* finite x = m * 2^e, m < 2^53 */
++static inline void fpi_decompose(uint64 x, uint64 &m, int &e)
++{
++	int be = (x >> 52) & 0x7ff;
++	m = x & 0x000fffffffffffffULL;
++	if (be) { m |= 1ULL << 52; e = be - 1075; } else { e = -1074; }
++}
++
++/* round the exact value (R + eps*sticky) * 2^E, sign s, to a double */
++static inline double fpi_round_pack(bool s, fpi_u128 R, bool sticky, int E, int mode, uint32 &flags)
++{
++	int L = fpi_bitlen128(R);	/* R != 0 */
++	int q = E + L - 53;		/* exponent of the result's lsb */
++	bool tiny = (E + L - 1) < -1022;
++	if (q < -1074) q = -1074;
++	int sh = q - E;
++	uint64 m;
++	bool inexact, up = false;
++	if (sh <= 0) {
++		m = u128_shl(R, -sh).lo;
++		inexact = sticky;	/* sticky implies sh > 0 in practice */
++	} else {
++		bool gt, eq;
++		if (sh >= 128) {	/* R < 2^126 < half: below half an lsb */
++			m = 0; inexact = true; gt = eq = false;
++		} else {
++			m = u128_shr(R, sh).lo;
++			fpi_u128 rem = u128_low(R, sh), half = u128_shl(u128(0, 1), sh - 1);
++			int c = u128_cmp(rem, half);
++			inexact = !u128_zero(rem) || sticky;
++			gt = c > 0 || (c == 0 && sticky);
++			eq = c == 0 && !sticky;
++		}
++		switch (mode) {
++		case 0: up = gt || (eq && (m & 1)); break;
++		case 1: break;
++		case 2: up = inexact && !s; break;
++		case 3: up = inexact && s; break;
++		case 4: if (inexact) m |= 1; break;
++		}
++	}
++	m += up;
++	if (m == (1ULL << 53)) { m >>= 1; q++; }
++	flags = 0;
++	if (inexact) flags |= FPH_IXC;
++	if (tiny && inexact) flags |= FPH_UFC;
++	uint64 sign = s ? FPI_SIGN : 0;
++	/* value = m * 2^q, m < 2^53 */
++	if (m >= (1ULL << 52)) {
++		int be = q + 1075;
++		if (be >= 0x7ff) {
++			flags |= FPH_OFC | FPH_IXC;
++			bool inf = mode == 0 || (mode == 2 && !s) || (mode == 3 && s);
++			return fpi_dbl(sign | (inf ? 0x7ff0000000000000ULL : 0x7fefffffffffffffULL));
++		}
++		return fpi_dbl(sign | ((uint64)be << 52) | (m & 0x000fffffffffffffULL));
++	}
++	return fpi_dbl(sign | m);	/* denormal (q == -1074) or zero */
++}
++
++static inline double fpi_fma_exact(uint64 a, uint64 c, uint64 b, int mode, uint32 &flags, bool rm)
++{
++	/* rm: the guest mode is round to -inf (sign of an exact zero sum) */
++	flags = 0;
++	bool sp = (a ^ c) >> 63, sb = b >> 63;
++	if (fpi_iszero(a) || fpi_iszero(c)) {
++		if (fpi_iszero(b)) {	/* (+-0) + (+-0) */
++			bool s = (sp == sb) ? sp : rm;
++			return fpi_dbl(s ? FPI_SIGN : 0);
++		}
++		return fpi_dbl(b);	/* exact */
++	}
++	uint64 ma, mc, mb; int ea, ec, eb;
++	fpi_decompose(a, ma, ea);
++	fpi_decompose(c, mc, ec);
++	fpi_u128 P = u128_mul(ma, mc);
++	int Ep = ea + ec;
++	if (fpi_iszero(b))
++		return fpi_round_pack(sp, P, false, Ep, mode, flags);
++	fpi_decompose(b, mb, eb);
++	fpi_u128 B = u128(0, mb);
++	/* X = operand with the larger top bit */
++	int topP = Ep + fpi_bitlen128(P), topB = eb + fpi_bitlen128(B);
++	fpi_u128 X, Y; int Ex, Ey; bool sx, sy;
++	if (topP >= topB) { X = P; Ex = Ep; sx = sp; Y = B; Ey = eb; sy = sb; }
++	else              { X = B; Ex = eb; sx = sb; Y = P; Ey = Ep; sy = sp; }
++	int lx = fpi_bitlen128(X);
++	X = u128_shl(X, 124 - lx); Ex -= (124 - lx);
++	bool sticky = false;
++	if (Ey >= Ex) {
++		Y = u128_shl(Y, Ey - Ex);	/* top(Y) <= top(X), so it fits */
++	} else {
++		int d = Ex - Ey;
++		if (d >= 128) { sticky = !u128_zero(Y); Y = u128(0, 0); }
++		else { sticky = !u128_zero(u128_low(Y, d)); Y = u128_shr(Y, d); }
++	}
++	fpi_u128 R; bool s = sx;
++	if (sx == sy) {
++		R = u128_add(X, Y);
++	} else {
++		if (u128_cmp(X, Y) >= 0) {
++			R = u128_sub(X, Y);
++			/* exact value is R + (1 - frac): R - 1 + eps */
++			if (sticky) R = u128_sub(R, u128(0, 1));
++		} else {			/* only without sticky (Y aligned exactly) */
++			R = u128_sub(Y, X); s = sy;
++		}
++		if (u128_zero(R) && !sticky)
++			return fpi_dbl(rm ? FPI_SIGN : 0);
++	}
++	return fpi_round_pack(s, R, sticky, Ex, mode, flags);
++}
++
++/* round-to-odd double -> single in the guest mode: the correct single
++ * rounding of the exact value (53 >= 24 + 2) */
++static inline double fpi_odd_to_single(double odd, uint32 rn, uint32 &h)
++{
++	fpi_host_begin(rn);
++	float f = fpi_to_single(odd);
++	h = fpi_host_flags();
++	return fpi_from_single(f);
++}
++
++/* round-to-odd of a host op: toward zero, lsb |= inexact */
++static inline double fpi_make_odd(double r, uint32 h)
++{
++	uint64 u = fpi_bits(r);
++	if ((h & FPH_IXC) && !fpi_isinf(u) && !fpi_isnan(u)) u |= 1;
++	return fpi_dbl(u);
++}
++
++#endif /* __PPC_FPU_IEEE_H__ */
+-- 
+2.39.0
+
