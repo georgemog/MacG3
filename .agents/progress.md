@@ -789,3 +789,11 @@ fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's boa
 - Stacked J2+J3 firmware on core #1: run-tests 11/11 LE and BE8; FP vector images fs_1/fv_1–4 REGS 00 = 0 on both.
   First LE pass hit `Device or resource busy` because a J2 job (still on the /tmp lock) ran core #1 at the same time;
   LE rerun alone was clean. Lesson: the two lock files do not exclude each other — sessions must share one lock.
+
+2026-11-22 coordinator: merged J2 leftovers (37b3727) and J3 FPU (b7919a1), progress.md union-resolved; 58 patches
+apply; build-box check_series passed (native 11/11 + test_bcl, J1-U 364/364, fpu_ieee 60000/0, armhf generic + JIT
+link, 80 warnings). main fast-forwarded to a8c551b (adds docs/PROGRESS_2026-11-22.md checklist), not pushed.
+Lesson: `ssh host 'pgrep -f check_series.sh'` matches the remote bash -c command line itself, so it always reports
+running; use `pgrep -f "[c]heck_series.sh"` or test the log/exit file instead. Started sessions divw-by-zero
+(phase2/0026, jit/0129, sim only) and hps-disks (phase2 0027+, jit 0130-0139, fpga/rtl + MiSTer1, asks user before
+core loads).
