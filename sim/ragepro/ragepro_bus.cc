@@ -30,9 +30,14 @@ static FILE       *trace = nullptr;
 enum { IMPL_MODEL, IMPL_RTL, IMPL_BOTH };
 static int  impl = IMPL_MODEL;
 static bool model_irq = false;
+static bool rtl_irq = true;          /* MACG3_RAGEPRO_RTL_IRQ=0: RTL interrupt not passed on (debug) */
 
 /* lock-step statistics (IMPL_BOTH) */
 static unsigned long ls_acc, ls_rd, ls_bad, ls_masked, ls_vcmp, ls_vbad, ls_since;
+static int ls_cpu = 0;               /* MACG3_RAGEPRO_LS_CPU: rtl (0), model-stat (1: GUI/FIFO_STAT from the model), model (2: every read) */
+static unsigned long ls_print = 20;  /* MACG3_RAGEPRO_LS_PRINT: mismatches printed (with pc and r24 = 68k pc) */
+uint32_t ppc_cpu_get_pc(int cpu);    /* PearPC, C++ linkage */
+uint32_t ppc_cpu_get_gpr(int cpu, int i);
 
 int ragepro_bus_init(void)
 {
@@ -51,10 +56,16 @@ int ragepro_bus_init(void)
         rp->set_monitor(6, 0x2B);
     if ((e = getenv("MACG3_RAGEPRO_TRACE")) && *e) trace = fopen(e, "w");
     model_irq = (e = getenv("MACG3_RAGEPRO_IRQ")) && *e == '1';
+    if ((e = getenv("MACG3_RAGEPRO_RTL_IRQ")) && *e == '0') { rtl_irq = false; fprintf(stderr, "[ragepro] RTL interrupt disconnected\n"); }
     if ((e = getenv("MACG3_RAGEPRO_IMPL")) && *e) {
         if (!strcmp(e, "rtl")) impl = IMPL_RTL;
         else if (!strcmp(e, "both")) impl = IMPL_BOTH;
         else if (strcmp(e, "model")) fprintf(stderr, "[ragepro] MACG3_RAGEPRO_IMPL=%s unknown, using the model\n", e);
+    }
+    if ((e = getenv("MACG3_RAGEPRO_LS_PRINT")) && *e) ls_print = strtoul(e, nullptr, 0);
+    if ((e = getenv("MACG3_RAGEPRO_LS_CPU")) && *e) {
+        ls_cpu = !strcmp(e, "model-stat") ? 1 : !strcmp(e, "model") ? 2 : 0;
+        if (ls_cpu) fprintf(stderr, "[ragepro] lock-step: CPU reads %s from the model\n", ls_cpu == 1 ? "GUI_STAT/FIFO_STAT" : "every register");
     }
     if (impl != IMPL_MODEL) {
         if ((mb << 20) != RAGEPRO_RTL_VRAM) {
@@ -158,8 +169,9 @@ static uint32_t lanes(uint32_t d, uint32_t off, int n)
 
 /* the model takes the access the RTL just acknowledged; compare */
 static void lockstep(int cfg, int io, int we, uint32_t addr, uint32_t wdata, int size,
-                     uint32_t rdata, int devsel)
+                     uint32_t &rdata_cpu, int devsel)
 {
+    const uint32_t rdata = rdata_cpu;
     ++ls_acc;
     uint32_t off = 0;
     bool isreg = !cfg && rp->reg_offset(io != 0, addr, off);
@@ -181,11 +193,15 @@ static void lockstep(int cfg, int io, int we, uint32_t addr, uint32_t wdata, int
             mask = m2;
         }
         if ((vm ^ rdata) & mask) bad = true;
+        /* debug: hand the CPU the model's value instead of the RTL's */
+        if (ls_cpu == 2 || (ls_cpu == 1 && isreg && ((off & ~3u) == R_GUI_STAT || (off & ~3u) == R_FIFO_STAT)))
+            rdata_cpu = vm;
     }
-    if (bad && ++ls_bad <= 20)
-        fprintf(stderr, "[ragepro] lock-step MISMATCH %c%c%d %08x %08x: model %s%08x rtl %s%08x\n",
+    if (bad && ++ls_bad <= ls_print)
+        fprintf(stderr, "[ragepro] lock-step MISMATCH %c%c%d %08x %08x: model %s%08x rtl %s%08x pc=%08x r24=%08x\n",
                 cfg ? 'C' : io ? 'I' : 'M', we ? 'W' : 'R', size, addr, wdata,
-                sel ? "" : "(abort) ", vm, devsel ? "" : "(abort) ", rdata);
+                sel ? "" : "(abort) ", vm, devsel ? "" : "(abort) ", rdata,
+                ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 24));
     if (++ls_since >= 4096 && rtl->idle()) { ls_since = 0; vram_check("periodic"); }
 }
 
@@ -218,12 +234,12 @@ int ragepro_bus_clock(uint64_t time_ns, int req, int cfg, int io, int we, uint32
 
     rtl->set_pci(req, cfg, io, we, addr, wdata, size);
     int ack = rtl->clock();
-    *irq = rtl->irq();
+    *irq = rtl_irq ? rtl->irq() : 0;
     if (!ack) return 0;
     *rdata = rtl->pci_rdata();
     *devsel = rtl->pci_devsel();
     if (impl == IMPL_BOTH)
-        lockstep(cfg, io, we, addr, wdata, size, *rdata, *devsel);
+        lockstep(cfg, io, we, addr, wdata, size, *rdata, *devsel);   /* may replace *rdata (MACG3_RAGEPRO_LS_CPU) */
     else if (trace)
         fprintf(trace, "%c%c%d %0*x %08x\n", cfg ? 'C' : io ? 'I' : 'M', we ? 'W' : 'R', size, cfg ? 2 : 8,
                 cfg ? (addr & 0xFF) : addr, we ? wdata : *rdata);

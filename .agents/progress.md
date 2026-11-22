@@ -809,3 +809,18 @@ frame dump's cursor did not visibly move, so motion is unproven. run4 (model) te
 2026-11-22 divw-by-zero: run4 (model): keyboard OK (Cmd-N -> untitled folder), button OK, mouse motion NOT applied
 (MTemp=RawMouse=Mouse=(15,15) after +240 px of deltas) - ADB follow-up. Write-up docs/debug_922_crash.md §13. All sim
 runs stopped; board/box idle. Open: RTL GUI_STAT stop (traced run proposed), ADB mouse motion.
+2026-11-22 divw-by-zero traced RTL run (run5, MMIO trace from disk 11700, mismatches with pc/r24): mismatches are
+GUI_STAT busy (0x007f0001) read at pc 0086cef0 (driver "engine idle?" poll: busy -> return 0, caller retries) from
+disk 11 884, plus post-crash garbage. Crash ~disk 13 030: 68k code copies Pascal "Recent Applications" to
+0xfffffeaa (NULL-0x156), then 68k stack writes at 0xfffffdxx; card bus errors (lowercase trace lines) only from
+13 341, after. Added sim debug switches in ragepro_bus.cc: MACG3_RAGEPRO_LS_PRINT (count, now with pc/r24),
+MACG3_RAGEPRO_LS_CPU=model-stat|model (CPU takes the model's value). run6/run7 test cause vs timing.
+2026-11-22 divw-by-zero: run6 (CPU gets model GUI/FIFO_STAT) and run7 (CPU gets every read from the model) both still
+crash at 13 340 with the same NK line -> register read values are NOT the cause. Remaining difference: card IRQ
+(model run has MACG3_RAGEPRO_IRQ off by default; RTL drives pci_irq) and access latency. Added
+MACG3_RAGEPRO_RTL_IRQ=0 (debug); run8 = model + IRQ on, run9 = RTL with IRQ disconnected.
+2026-11-22 divw-by-zero: run8 (model, MACG3_RAGEPRO_IRQ=1) reaches the Finder (17 082): card VBL interrupt alone is not the trigger. run9 (RTL, IRQ off) pending.
+2026-11-22 divw-by-zero: run9 (RTL, MACG3_RAGEPRO_RTL_IRQ=0) reaches the Finder (17 082). With run6-8: the RTL-only
+9.2.2 crash is triggered by the RTL card interrupt, not by register values/latency; the model's interrupt
+(MACG3_RAGEPRO_IRQ=1) is fine. Next = compare RTL vs model irq timing (Rage Pro RTL task). docs/debug_922_crash.md §13.1.
+Debug switches committed (LS_PRINT, LS_CPU, RTL_IRQ); tb_ragepro PASS. All sims stopped.

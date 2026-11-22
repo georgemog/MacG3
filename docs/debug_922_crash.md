@@ -456,3 +456,32 @@ once only its FIFO is draining.
 `mouse` deltas the pointer and the click stay at the top left, and the RAM dump has `MTemp` = `RawMouse` =
 `Mouse` = (15,15) — the deltas never reach the Cursor Device Manager. `rtl/cuda_via.v` answers Talk R0 with
 `{~btn, dy[6:0]}`, `{1, dx[6:0]}` on autopoll; why 9.2.2 ignores the motion is open (ADB follow-up).
+
+### 13.1 Isolating the RTL-only stop (2026-11-22)
+
+New sim debug switches (`sim/ragepro/ragepro_bus.cc`): `MACG3_RAGEPRO_LS_PRINT=<n>` prints up to n lock-step
+mismatches (default 20), now with the PPC pc and r24 (68k PC); `MACG3_RAGEPRO_LS_CPU=model-stat|model` hands the CPU
+the model's value for GUI_STAT/FIFO_STAT, or for every read, while the RTL still runs; `MACG3_RAGEPRO_RTL_IRQ=0`
+disconnects the RTL's interrupt.
+
+Traced run (MMIO trace from disk request 11 700, `MACG3_SIM_TRACE_DISK`): all GUI_STAT mismatches come from one driver
+routine at `0086ced4` — `lwbrx GUI_STAT; clrlwi. r0,r0,31; bne busy` — an "engine idle?" check that returns 0 when
+busy (the caller retries); harmless. The crash is at about request 13 030: 68k code copies the Pascal string
+"Recent Applications" to `0xfffffeaa` (a NULL handle/pointer minus 0x156), then pushes on a 68k stack below 0
+(`0xfffffdxx`), and the blue task dies at `6806d3a4`. Card bus errors in the trace (`r4/w4 827f…`, `cpu_err`) start
+only at 13 341, after the crash, from a driver loop writing junk to CRTC_INT_CNTL.
+
+| Run | Card | CPU reads | Card IRQ | Result |
+|---|---|---|---|---|
+| run6 | RTL + model | GUI/FIFO_STAT from the model | RTL | crash at 13 340 |
+| run7 | RTL + model | every register from the model | RTL | crash at 13 340 |
+| run8 | model | model | model (`MACG3_RAGEPRO_IRQ=1`) | **Finder** (17 082) |
+| run9 | RTL + model | RTL | **disconnected** | **Finder** (17 082) |
+
+So the RTL-only stop is caused by the **RTL's interrupt** (CRTC VBLANK/VLINE via `pci_irq`), not by register
+values or access latency. The model's interrupt, with the same `irq = (bit2 & bit1) | (bit4 & bit3)` rule, does not
+trigger it; the model only sets VBLANK_INT when polled (every 256 clocks or on a CRTC_INT_CNTL read), the RTL from
+its CRTC. Next (Rage Pro RTL work): log both cards' irq edges and CRTC_INT_CNTL accesses with sim time and compare
+rate/phase/ack-to-deassert; check whether the RTL raises an interrupt the driver did not enable (e.g. VLINE with
+CRTC_VLINE_CRNT from reset) or re-asserts right after the w1c ack; then which interrupt-time code path in the
+guest leaves the NULL handle behind.
