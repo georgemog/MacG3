@@ -798,3 +798,14 @@ three-way + 11/11 gen/JIT/lock-step; pre-fix binaries fail it (gen SIGFPE, JIT 8
 jl_* three-way. Sim 9.2.2 RTL lock-step: no divw stop; passes Disk First Aid alert (Return) to 13 273 reads/68
 writes, then screen shows the ROM mini-debugger box (">" prompt): new guest stop, under investigation. Rage Pro
 lock-step: frames identical, 20 read mismatches at 827fff38 (model 00008000, rtl 01007f00) from ~request 11 830.
+2026-11-22 divw-by-zero: run1 (RTL both) NK log ends "Blue task terminated ... srr1/0 00025072 6806d3a4 lr 6806e740"
+(the ">" box = ROM mini-debugger; ADB typing not echoed). Paired rerun with a scratch build logging every /0 divide:
+model-only reaches 16 975 reads/108 writes (Finder, as before); RTL-both stops again at exactly 13 273/68 and
+neither run divides by zero. So the new stop is RTL-specific and deterministic, not the divw result. Suspect: RTL
+GUI_STAT (0x338) read 01007f00 vs model 00008000 while rtl->idle() is true (not masked; CPU gets the RTL value).
+2026-11-22 divw-by-zero: RTL run2 confirms the same "Blue task terminated" at 6806d3a4 (deterministic). Model-only run3
+reaches the Finder (17 083 reads); ADB click on the Apple menu opens it (Finder takes mouse button input); the
+frame dump's cursor did not visibly move, so motion is unproven. run4 (model) tests motion to the Special menu + Cmd-N.
+2026-11-22 divw-by-zero: run4 (model): keyboard OK (Cmd-N -> untitled folder), button OK, mouse motion NOT applied
+(MTemp=RawMouse=Mouse=(15,15) after +240 px of deltas) - ADB follow-up. Write-up docs/debug_922_crash.md §13. All sim
+runs stopped; board/box idle. Open: RTL GUI_STAT stop (traced run proposed), ADB mouse motion.

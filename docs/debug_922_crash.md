@@ -425,3 +425,34 @@ screen are drawing that does not reach the displayed frame — the desktop-patte
 done by the ATI driver, very likely through the 2D engine (`sim/ragepro/ragepro_2d.cc` does solid fill, blit and
 host data, no pattern sources, and logs nothing for unhandled operations) or through the BE aperture. Not
 verified; it belongs to the Rage Pro work (`docs/phase5a.md`), not to the CPU or the boot path.
+
+## 13. RTL lock-step boot after the divide fix (2026-11-22)
+
+The Rage Pro RTL lock-step boot (`MACG3_RAGEPRO_IMPL=both`) had stopped on a guest `divw` by zero (PearPC
+single-step at `ppc_alu.cc:312`). phase2/0026 + jit/0129 (`docs/phase2.md` §10) make divide by zero non-trapping
+in both cores. Runs (SCSI, `bye`, Return on the Disk First Aid alert, build `build_x86.sh` with 0026; a scratch
+build that also logged every zero divisor / `0x80000000 / -1`):
+
+| Run | Card | Result |
+|---|---|---|
+| run1 | RTL + model | no `divw` stop; alert at 9 110 requests (RTL and model frames identical), Return; then **13 273 reads / 68 writes** and disk idle; screen: desktop pattern, empty menu bar strip, ROM mini-debugger box (`>`); NK log: **"Blue task terminated - no exception handler registered - srr1/0 00025072 6806d3a4 lr 6806e740"** |
+| run2 | RTL + model, divide logging | identical stop (13 273 / 68, same NK line): deterministic. **No divide by zero logged** |
+| run3, run4 | model only, divide logging | Finder (16 975–17 101 reads, 108 writes), as before 0026. No divide by zero logged |
+
+So the new RTL-only stop is not the divide result (no divide by zero happens in that run at all; the `divw` of the
+pattern-fill session's run was itself on an RTL-timing path). The only card-side difference the lock-step reports
+is **`GUI_STAT` (BE aperture `0x827fff38`, register 0x338)**: the CPU gets the RTL value `0x007f0001` (bit 0 =
+engine active, 127 FIFO entries free: one register write still queued) where the model always answers
+`0x00800000` (idle, 128 free). The check masks `GUI_STAT`/`FIFO_STAT` only while `rtl->idle()` is false at
+compare time, so reads that land as the FIFO drains count as mismatches (370–388 per run, first ~request 11 830,
+after Done; only the first 20 are printed). "Busy, 127 free" is legal hardware behaviour, so either the driver
+mishandles it (a path the model never exercises) or the RTL's busy window is longer/odd. Not yet shown which read
+leads to the 68k exception. Next: an RTL run logging PC/LR/value of every `GUI_STAT`/`FIFO_STAT` read and every
+mismatch from ~request 11 800; disassemble the reader from the RAM dump; cross-check by making the RTL report idle
+once only its FIFO is draining.
+
+**Finder input (model-only runs, `MACG3_SIM_ADB=-`):** keyboard works (⌘N made "untitled folder"); the mouse
+**button** works (a click opens the Apple menu at the pointer); mouse **motion does not**: after +240 px of
+`mouse` deltas the pointer and the click stay at the top left, and the RAM dump has `MTemp` = `RawMouse` =
+`Mouse` = (15,15) — the deltas never reach the Cursor Device Manager. `rtl/cuda_via.v` answers Talk R0 with
+`{~btn, dy[6:0]}`, `{1, dx[6:0]}` on autopoll; why 9.2.2 ignores the motion is open (ADB follow-up).
