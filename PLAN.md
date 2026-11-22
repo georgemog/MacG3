@@ -480,7 +480,9 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 ~~JIT timing~~ — decided: ARMv7 JIT early, parallel Track C (2026-11-10).
 
 1. RAM size default (64 MB vs 256 MB — ACP/DDR region sizing).
-2. JIT FP mode default: fast (mul+add) vs precise FMA helper.
+2. ~~JIT FP mode default~~ — decided 2026-11-22 (J3, `docs/jit_j3.md`): **exact** (IEEE results, full FPSCR
+   model, fused fmadd via an exact integer FMA when the product is inexact); fast mode (vmul + vadd, no FPSCR status)
+   stays an opt-in (`MACG3_JIT_FP=fast`, Linux build).
 3. VRAM backing: SDRAM board (default) vs DDR3 (higher 32 bpp modes).
 4. ~~Bare-metal host byte order~~ — decided 2026-11-12 (Phase 1b exit, `docs/phase1b.md`): **BE8 for the product
    firmware** (+3.3 % over LE, no PearPC changes), LE for the Linux dev build; the JIT emitter supports both through

@@ -219,6 +219,41 @@ int main()
 	T(arm_push(ARM_CC_AL, 0x4ff0), "push {r4-r11, lr}");
 	T(arm_pop(ARM_CC_AL, 0x8ff0), "pop {r4-r11, pc}");
 
+	/* --- VFPv3 (jit/0141, J3) ---------------------------------------------- */
+	int voff[] = {0, 8, 136, 384, 1020, -8, -1020};
+	for (int o : voff) {
+		T(arm_vldr_d(ARM_CC_AL, 3, 11, o), "vldr d3, [r11, #%d]", o);
+		T(arm_vstr_d(ARM_CC_AL, 17, 11, o), "vstr d17, [r11, #%d]", o);
+	}
+	int vr[][3] = {{0, 1, 2}, {15, 14, 13}, {16, 17, 31}, {31, 0, 16}, {7, 24, 9}};
+	for (auto &v : vr) {
+		T(arm_vadd_f64(ARM_CC_AL, v[0], v[1], v[2]), "vadd.f64 d%d, d%d, d%d", v[0], v[1], v[2]);
+		T(arm_vsub_f64(ARM_CC_AL, v[0], v[1], v[2]), "vsub.f64 d%d, d%d, d%d", v[0], v[1], v[2]);
+		T(arm_vmul_f64(ARM_CC_AL, v[0], v[1], v[2]), "vmul.f64 d%d, d%d, d%d", v[0], v[1], v[2]);
+		T(arm_vdiv_f64(ARM_CC_AL, v[0], v[1], v[2]), "vdiv.f64 d%d, d%d, d%d", v[0], v[1], v[2]);
+		T(arm_vmov_f64(ARM_CC_AL, v[0], v[2]), "vmov.f64 d%d, d%d", v[0], v[2]);
+		T(arm_vabs_f64(ARM_CC_AL, v[0], v[2]), "vabs.f64 d%d, d%d", v[0], v[2]);
+		T(arm_vneg_f64(ARM_CC_AL, v[0], v[2]), "vneg.f64 d%d, d%d", v[0], v[2]);
+		T(arm_vsqrt_f64(ARM_CC_AL, v[0], v[2]), "vsqrt.f64 d%d, d%d", v[0], v[2]);
+		T(arm_vcmp_f64(ARM_CC_AL, v[0], v[2]), "vcmp.f64 d%d, d%d", v[0], v[2]);
+		T(arm_vcmpe_f64(ARM_CC_AL, v[0], v[2]), "vcmpe.f64 d%d, d%d", v[0], v[2]);
+		T(arm_vcmp_f64_zero(ARM_CC_AL, v[0]), "vcmp.f64 d%d, #0", v[0]);
+		T(arm_vcvt_f64_f32(ARM_CC_AL, v[0], v[1]), "vcvt.f64.f32 d%d, s%d", v[0], v[1]);
+		T(arm_vcvt_f32_f64(ARM_CC_AL, v[1], v[0]), "vcvt.f32.f64 s%d, d%d", v[1], v[0]);
+		T(arm_vcvt_s32_f64(ARM_CC_AL, v[1], v[2]), "vcvt.s32.f64 s%d, d%d", v[1], v[2]);
+		T(arm_vcvtr_s32_f64(ARM_CC_AL, v[1], v[2]), "vcvtr.s32.f64 s%d, d%d", v[1], v[2]);
+		T(arm_vmov_rr_d(ARM_CC_AL, 2, 3, v[0]), "vmov r2, r3, d%d", v[0]);
+		T(arm_vmov_d_rr(ARM_CC_AL, v[0], 12, 1), "vmov d%d, r12, r1", v[0]);
+		T(arm_vmov_r_s(ARM_CC_AL, 1, v[1]), "vmov r1, s%d", v[1]);
+		T(arm_vmov_s_r(ARM_CC_AL, v[2], 4), "vmov s%d, r4", v[2]);
+	}
+	T(arm_vmov_f64(ARM_CC_GE, 2, 3), "vmovge.f64 d2, d3");
+	T(arm_vmov_f64(ARM_CC_LT, 2, 4), "vmovlt.f64 d2, d4");
+	T(arm_vmrs(ARM_CC_AL, 2), "vmrs r2, fpscr");
+	T(arm_vmrs(ARM_CC_AL, 15), "vmrs APSR_nzcv, fpscr");
+	T(arm_vmsr(ARM_CC_AL, 2), "vmsr fpscr, r2");
+	T(arm_vmsr(ARM_CC_NE, 12), "vmsrne fpscr, r12");
+
 	fprintf(stderr, "%d encoder cases\n", ncase);
 	return 0;
 }

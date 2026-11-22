@@ -760,3 +760,32 @@ tb_ragepro both seeds PASS, model test 70/70. No refit: the fix only clears a li
   test_bench A/B 0123 fw 66.67/66.18 LE, 66.50/66.54 BE8 vs 0128 66.14/66.18 LE, 66.32/66.72 BE8 (unchanged).
   JIT ROM fw LE + BE8: first 1000 bus accesses identical to the Linux interpreter (the interpreter fw's own
   trace overruns the g3core log ring). docs/jit_j2.md done. J2 leftovers complete.
+## 2026-11-22 — J3 session (jit-j3-fpu): ARMv7 JIT floating point in VFPv3, jit/0140–0142
+
+Found: the JIT core's FP interpreter functions (fallback + lock-step oracle) were PearPC's soft FPU, which is not
+IEEE (2–6 % of fadd/fmul results wrong in RN, XX wrong in RP/RM, no FPRF/FI/FX/VX/FEX, record forms fatal), so VFP
+could never match it. Decision: replace the oracle (jit/0140, ppc_fpu_ieee.h: host VFP + exact integer FMA +
+round-to-odd for single, PPC NaN/FPSCR rules; FR not modelled), verified against a new exact-rational Python model
+(ppc_fpu_model.py; 600 k host + 200 k A9 vectors, 0 failures). jit/0141 VFP encoders (364/364 golden), jit/0142
+emitter, exact mode default (PLAN §9 decision 2 closed), fast mode opt-in. Board (Linux, CPU0): 11/11 JIT and
+lock-step, 15 000 FP vectors pass under JIT, lock-step 0 mismatches; FP bench 3.01 → 5.15–5.41 MIPS exact, 8.65
+fast. check_series last OK, mk_patched_tree applies. NOT done: bare-metal core #1 run (Quadra core loaded, needs
+NeXT core; asked the parent session). Generic core still has PearPC's FPU (follow-up). docs/jit_j3.md.
+2026-11-22 J3: stacks on J2 jit/0124-0128 (no fuzz, check_series last rc=0 on the merged tree, merge conflict only in
+progress.md). MiSTer1 belongs to J2 for core #1 (J2 loads NeXT); stacked Linux re-run (j3/run2.sh) and core #1 LE/BE8
+script (j3/bm.sh: run-tests + 5 FP vector images) queued on /tmp/macg3-board.lock / handed to J2.
+2026-11-22 J3 stacked on J2 (Linux CPU0, j3/r2): 11/11 JIT + lock-step, FP vectors + FP-bench lock-step 0 mismatches,
+test_bench PASSED 52.84 MIPS exact count. FP bench: J2-only 4.75 -> J2+J3 exact 11.9 (2.5x), fast 40.0 MIPS; exact
+fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's board setup (j3/bm.sh ready).
+
+## 2026-11-22 — J3 core #1 run queued
+
+- MiSTer1 now set up for core #1 by J2 (NeXT core, cpu1 offline, g3mem). J2 asked for `flock /tmp/macg3-board.lock`;
+  kept the parent's no-/tmp rule instead: `j3/q2.sh` waits for J2's core1.sh/p3b g3core runs, then runs `j3/bm.sh`
+  under `/media/fat/macg3/board.lock`. Told J2. Results pending in `/media/fat/macg3/j3/bm/`.
+
+## 2026-11-22 — J3 bare-metal core #1 results
+
+- Stacked J2+J3 firmware on core #1: run-tests 11/11 LE and BE8; FP vector images fs_1/fv_1–4 REGS 00 = 0 on both.
+  First LE pass hit `Device or resource busy` because a J2 job (still on the /tmp lock) ran core #1 at the same time;
+  LE rerun alone was clean. Lesson: the two lock files do not exclude each other — sessions must share one lock.
