@@ -77,7 +77,7 @@ localparam [2:0] PH_DOUT = 3'b000, PH_DIN = 3'b001, PH_CMD = 3'b010, PH_STAT = 3
 localparam [2:0] G_INQ = 3'd0, G_SENSE = 3'd1, G_MS6 = 3'd2, G_MS10 = 3'd3, G_CAP = 3'd4, G_TOC = 3'd5;
 
 /* ---------------- sector buffer ---------------- */
-reg [15:0] sbuf [0:BUFW-1];
+(* ramstyle = "M10K, no_rw_check" *) reg [15:0] sbuf [0:BUFW-1];
 wire [11:0] a_addr;
 reg  [15:0] a_q;
 reg  [12:0] a_qaddr;
@@ -96,8 +96,11 @@ always @(posedge clk) begin
     a_qaddr <= {a_we, a_addr};
 end
 always @(posedge clk) begin
-    if (blk_buf_we) sbuf[blk_buf_addr] <= blk_buf_wdata;
-    blk_buf_rdata <= sbuf[blk_buf_addr];
+    if (blk_buf_we) begin
+        sbuf[blk_buf_addr] <= blk_buf_wdata;
+        blk_buf_rdata      <= blk_buf_wdata;     /* new data: M10K TDP read-during-write */
+    end else
+        blk_buf_rdata <= sbuf[blk_buf_addr];
 end
 
 reg [3:0]  st;

@@ -101,7 +101,7 @@ localparam [3:0] ST_IDLE = 4'd0, ST_DELAY = 4'd1, ST_IDENT = 4'd2, ST_FETCH = 4'
                  ST_STORE = 4'd8, ST_GEOM = 4'd9;
 
 /* ---------------- sector buffer ---------------- */
-reg [15:0] sbuf [0:BUFW-1];
+(* ramstyle = "M10K, no_rw_check" *) reg [15:0] sbuf [0:BUFW-1];
 reg [11:0] a_addr;                 /* port A read address (combinational mux) */
 reg [15:0] a_q;                    /* sbuf[a_addr] of the previous clock */
 reg [12:0] a_qaddr;
@@ -120,8 +120,11 @@ always @(posedge clk) begin
     a_qaddr <= {a_we, a_addr};
 end
 always @(posedge clk) begin
-    if (blk_buf_we) sbuf[blk_buf_addr] <= blk_buf_wdata;
-    blk_buf_rdata <= sbuf[blk_buf_addr];
+    if (blk_buf_we) begin
+        sbuf[blk_buf_addr] <= blk_buf_wdata;
+        blk_buf_rdata      <= blk_buf_wdata;     /* new data: M10K TDP read-during-write */
+    end else
+        blk_buf_rdata <= sbuf[blk_buf_addr];
 end
 
 /* ---------------- task file ---------------- */
