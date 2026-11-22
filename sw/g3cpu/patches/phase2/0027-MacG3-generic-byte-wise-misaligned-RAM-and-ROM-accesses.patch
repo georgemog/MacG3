@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000027 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 22 Nov 2026 18:40:00 +0000
+Subject: [PATCH 0027] MacG3: generic: byte-wise misaligned RAM and ROM accesses
+
+With the mister backend and mister_ram=devmem (boards without g3mem.ko),
+guest RAM and the ROM copy are a /dev/mem mapping outside the kernel's
+RAM, which ARM maps strongly-ordered: an unaligned host load or store
+there raises SIGBUS. Mac OS 8.6 hit it right after `bye` (68k emulator,
+misaligned word load near the top of RAM, guest r3=07f5df82).
+
+The physical half/word/dword accessors now go byte by byte when the
+address is misaligned (half: odd, word/dword: not a multiple of 4); the
+aligned paths are unchanged. AltiVec qword accesses are 16-byte aligned
+by the architecture and are left alone.
+---
+diff --git a/src/cpu/cpu_generic/ppc_mmu.cc b/src/cpu/cpu_generic/ppc_mmu.cc
+index 7c85c37..d014d7a 100644
+--- a/src/cpu/cpu_generic/ppc_mmu.cc
++++ b/src/cpu/cpu_generic/ppc_mmu.cc
+@@ -474,15 +474,34 @@ inline int FASTCALL ppc_read_physical_qword(uint32 addr, Vector_t &result)
+ 	return ppc_io_read128(addr, (uint128 *)&result);	/* no AltiVec on 750 */
+ }
+ 
++/*
++ * MacG3: guest RAM and the ROM copy may be strongly-ordered memory (mister
++ * backend, mister_ram=devmem: /dev/mem outside the kernel's RAM), where an
++ * unaligned host load/store faults (SIGBUS). Misaligned guest accesses go
++ * byte by byte; aligned ones keep the direct path.
++ */
++static inline uint64 macg3_ld_be(const byte *p, int n)
++{
++	uint64 v = 0;
++	for (int i = 0; i < n; i++) v = (v << 8) | p[i];
++	return v;
++}
++static inline void macg3_st_be(byte *p, uint64 v, int n)
++{
++	for (int i = n - 1; i >= 0; i--) { p[i] = (byte)v; v >>= 8; }
++}
++
+ inline int FASTCALL ppc_read_physical_dword(uint32 addr, uint64 &result)
+ {
+ 	if (addr < gMemorySize) {
+ 		// big endian
+-		result = ppc_dword_from_BE(*((uint64*)(gMemory+addr)));
++		if (addr & 3) result = macg3_ld_be(gMemory + addr, 8);
++		else result = ppc_dword_from_BE(*((uint64*)(gMemory+addr)));
+ 		return PPC_MMU_OK;
+ 	}
+ 	if (addr - gBusRomPA < gBusRomSize) {
+-		result = ppc_dword_from_BE(*((uint64*)(gBusRom+addr-gBusRomPA)));
++		if (addr & 3) result = macg3_ld_be(gBusRom + addr - gBusRomPA, 8);
++		else result = ppc_dword_from_BE(*((uint64*)(gBusRom+addr-gBusRomPA)));
+ 		return PPC_MMU_OK;
+ 	}
+ 	return bus_read(addr, result, 8);
+@@ -492,11 +511,13 @@ inline int FASTCALL ppc_read_physical_word(uint32 addr, uint32 &result)
+ {
+ 	if (addr < gMemorySize) {
+ 		// big endian
+-		result = ppc_word_from_BE(*((uint32*)(gMemory+addr)));
++		if (addr & 3) result = (uint32)macg3_ld_be(gMemory + addr, 4);
++		else result = ppc_word_from_BE(*((uint32*)(gMemory+addr)));
+ 		return PPC_MMU_OK;
+ 	}
+ 	if (addr - gBusRomPA < gBusRomSize) {
+-		result = ppc_word_from_BE(*((uint32*)(gBusRom+addr-gBusRomPA)));
++		if (addr & 3) result = (uint32)macg3_ld_be(gBusRom + addr - gBusRomPA, 4);
++		else result = ppc_word_from_BE(*((uint32*)(gBusRom+addr-gBusRomPA)));
+ 		return PPC_MMU_OK;
+ 	}
+ 	uint64 r;
+@@ -509,11 +530,13 @@ inline int FASTCALL ppc_read_physical_half(uint32 addr, uint16 &result)
+ {
+ 	if (addr < gMemorySize) {
+ 		// big endian
+-		result = ppc_half_from_BE(*((uint16*)(gMemory+addr)));
++		if (addr & 1) result = (uint16)macg3_ld_be(gMemory + addr, 2);
++		else result = ppc_half_from_BE(*((uint16*)(gMemory+addr)));
+ 		return PPC_MMU_OK;
+ 	}
+ 	if (addr - gBusRomPA < gBusRomSize) {
+-		result = ppc_half_from_BE(*((uint16*)(gBusRom+addr-gBusRomPA)));
++		if (addr & 1) result = (uint16)macg3_ld_be(gBusRom + addr - gBusRomPA, 2);
++		else result = ppc_half_from_BE(*((uint16*)(gBusRom+addr-gBusRomPA)));
+ 		return PPC_MMU_OK;
+ 	}
+ 	uint64 r;
+@@ -667,7 +690,8 @@ inline int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
+ {
+ 	if (addr < gMemorySize) {
+ 		// big endian
+-		*((uint64*)(gMemory+addr)) = ppc_dword_to_BE(data);
++		if (addr & 3) macg3_st_be(gMemory + addr, data, 8);
++		else *((uint64*)(gMemory+addr)) = ppc_dword_to_BE(data);
+ 		return PPC_MMU_OK;
+ 	}
+ 	if (bus_write(addr, data, 8) == BUS_OK) {
+@@ -681,7 +705,8 @@ inline int FASTCALL ppc_write_physical_word(uint32 addr, uint32 data)
+ {
+ 	if (addr < gMemorySize) {
+ 		// big endian
+-		*((uint32*)(gMemory+addr)) = ppc_word_to_BE(data);
++		if (addr & 3) macg3_st_be(gMemory + addr, data, 4);
++		else *((uint32*)(gMemory+addr)) = ppc_word_to_BE(data);
+ 		return PPC_MMU_OK;
+ 	}
+ 	return bus_write(addr, data, 4);
+@@ -691,7 +716,8 @@ inline int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
+ {
+ 	if (addr < gMemorySize) {
+ 		// big endian
+-		*((uint16*)(gMemory+addr)) = ppc_half_to_BE(data);
++		if (addr & 1) macg3_st_be(gMemory + addr, data, 2);
++		else *((uint16*)(gMemory+addr)) = ppc_half_to_BE(data);
+ 		return PPC_MMU_OK;
+ 	}
+ 	return bus_write(addr, data, 2);
