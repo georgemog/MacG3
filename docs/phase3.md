@@ -305,8 +305,10 @@ chime check by ear. **Result 2026-11-21: the user heard the startup chime** (run
 - Merged to `main` 2026-11-20 with the boot-disk and Rage Pro tracks: `macg3_fpga.v` ties off the new `disk_*`/`scsi_*`/`cd_*`
   block-device ports and the `pci_*` target port (`RAGEPRO_PRESENT=0`: no Rage Pro on the board yet); `files.qip` adds
   `ata.v`/`scsi_disk.v`. Re-fit after the merge (2026-11-20): **16 115 ALMs (38 %)**, setup `clk_sys` +1.243 ns, HDMI PLL +0.602,
-  hold ≥ +0.237 ns, 0 errors; the tied-off ATA/SCSI/CD models are mostly pruned. Not loaded on the board. Serving disk
-  images from the HPS is open.
+  hold ≥ +0.237 ns, 0 errors; the tied-off ATA/SCSI/CD models are mostly pruned. ~~Serving disk images from the HPS~~:
+  section 6 (hps_io + g3disk, 2026-11-22).
+- Boot blocker on MiSTer2 (section 6): Time Manager livelock with the slow devmem interpreter; JIT Linux build does not
+  see `mister_ram=devmem` ROM/RAM as memory. Run on core #1 (bare-metal JIT, g3mem) next.
 
 ## 6. Disk images from the HPS (2026-11-22, seam v3.3)
 
@@ -371,3 +373,37 @@ Software: `sw/g3cpu/tools/g3disk` (`g3disk -s macos922.img [-a ata.img] [-c cd.i
 are kept in memory unless `-w`); `g3core adb tap|down|up CODE…`, `g3core adb mouse DX DY [BTN]`.
 Bench: `make -C sim tb_blk` (seam + `macg3_blk` + three stand-in drives through LW AXI transactions: config,
 single/burst fill and drain on each unit, byte order, ACK rules, ADB strobes; 6751 checks).
+
+### Board results (2026-11-22, core `38aca2ed…` = `MacG3_hpsdisk.rbf`, MiSTer2)
+
+Fit: **20 346 / 41 910 ALMs (49 %)**, 27 146 registers, 95 RAM blocks (was 16 370 ALMs / 71 M10K with the drives
+pruned); setup `clk_sys` **+0.683 ns**, HDMI PLL +0.372, `h2f_user0_clk` +3.886; hold ≥ +0.206 ns; 0 errors. Getting
+there took three RTL fixes in the now-unpruned drives: one address per sector-buffer port (above), the host port in
+new-data read-during-write form + `ramstyle "M10K, no_rw_check"` (Quartus 17 otherwise built 222 k registers and the
+box's 3.9 GB ran out), and the ATA CHS→LBA multiply + range check pipelined over three clocks (it was −5.78 ns);
+an ATA command now starts 5 clocks after its command-register write, BSY meanwhile.
+
+MiSTer2 has no `g3mem.ko` (kernel 6.18) and one Linux CPU (`maxcpus=1`), so the CPU ran as a Linux process with
+`--mister-ram=devmem` (guest RAM uncached, strongly ordered). Core loaded with `load_core macg3_86ata.mgl` (MGL
+`<file type="s" index="0|1">`: Mac OS 8.6 image on SCSI ID 0 and IDE0); `g3disk --status` showed both drives present
+with the image's exact size (1 300 128 sectors).
+
+| Check | Result |
+|---|---|
+| Sectors through Main_MiSTer / hps_io (`g3disk --ata-read`, IDE0 PIO from Linux, no guest CPU) | 256 × 1-sector requests in 0.057 s (~4 500 req/s), 128 at the end of the image, read past the end → IDNF (error 10); **byte-identical to the file** |
+| Sectors through the LW helper (`g3disk -a img`, same probe) | 256 in 0.120 s, byte-identical; the unit returns to hps_io when the helper exits |
+| ROM → OF → `bye`, interpreter (`ppc-gen`, phase2/0027) | chime (51 928 frames, 0 DMA errors), OF `ok` in 18 s, `bye`, Toolbox and the NanoKernel 68k emulator start |
+| Same, ARMv7 JIT Linux build (jit/0100–0142) | no OF output: 931 620 bus timeouts on ROM-range PAs and 198.7 M accesses below `0xC4000000`, so the JIT Linux build does not treat the devmem ROM/RAM as memory. **JIT + `mister_ram=devmem` gap**, not disks |
+| Interpreter before phase2/0027 | SIGBUS right after `bye`: misaligned host loads on the strongly-ordered RAM (68k emulator); then a `memmove` at a page end. Fixed in phase2/0027 (byte-wise misaligned physical accesses, byte copies in the page-crossing and dma paths) |
+| Interpreter with phase2/0027, host or icount timebase | **first blocker**: no SCSI request; after ~2 min the guest livelocks in the ROM Time Manager (68k PC `ffc3476c`, r24): it reprograms VIA T2 (`$1D4`+`$1000`/`$1200`), finds the time left ≤ 0, adds one `$B30` quantum and loops; each pass of the emulated loop takes longer in real VIA time than the quantum, so it never catches up. The sim never sees this (RTL time advances with the CPU there; the same image makes 610 SCSI requests within 100 s of `bye`) |
+
+So the board reads sectors from an SD image through both hosts. On MiSTer2 the boot stops before the disk because the
+guest CPU (interpreter, uncached RAM, half of one A9 at Main_MiSTer's side) is too slow for the free-running VIA timer.
+Next: the intended setup, the bare-metal JIT on core #1 with cached g3mem RAM (MiSTer1), and the JIT + devmem gap if
+MiSTer2 is to run the JIT as a Linux process.
+
+Board notes: after a long uptime MiSTer2's Main_MiSTer was SCHED_FIFO 48 (fresh boot: SCHED_OTHER); RT throttling
+then left 50 ms/s for everything else (sector service exactly 1 s/request, ppc 2–5 % CPU). A SCHED_FIFO busy-poll above
+it (my probe, `chrt -f 50`) made the board drop off the network until a power cycle. Never busy-poll at RT priority on
+these boards. Copying images to the SD: 0.2–0.4 MB/s (exFAT `sync` mount, ssh or socat), so a 4 GB image is hours;
+use a card reader.

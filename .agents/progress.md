@@ -834,3 +834,7 @@ fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's boa
   not see the devmem ROM/RAM as memory -> JIT+mister-devmem integration gap (not disks). Interpreter: OF ok in 18 s,
   bye, Toolbox 68k emulator runs, then SIGBUS (unaligned host access, devmem = strongly-ordered). phase2/0027: byte-wise
   misaligned physical accesses + byte copies in page-crossing/dma paths. Re-run run86d in progress.
+- 2026-11-22 19:30 MiSTer2 first blocker pinned: interpreter (0027) boots ROM -> OF ok -> bye -> Toolbox, then livelocks in
+  the ROM Time Manager (68k PC ffc3476c via new full-GPR crash dump): VIA T2 reprogram loop never catches up because one
+  emulated pass costs more real VIA time than the $B30 quantum. Same with --timebase=icount (VIA is real-time RTL).
+  Not a disk/RTL bug; needs the fast CPU (bare-metal JIT, g3mem, MiSTer1). docs/phase3.md section 6 written.
