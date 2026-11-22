@@ -789,3 +789,12 @@ fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's boa
 - Stacked J2+J3 firmware on core #1: run-tests 11/11 LE and BE8; FP vector images fs_1/fv_1–4 REGS 00 = 0 on both.
   First LE pass hit `Device or resource busy` because a J2 job (still on the /tmp lock) ran core #1 at the same time;
   LE rerun alone was clean. Lesson: the two lock files do not exclude each other — sessions must share one lock.
+2026-11-22 divw-by-zero session: phase2/0026 (generic: ppc_concrete_sem.h div_s/div_u + divwx/divwux no SINGLESTEP)
+and jit/0129 (jitc_armv7 interpreter divwx/divwux, which the JIT calls via GEN_INTERPRET). Values = Dolphin's Gekko
+choice (750CXe derivative): divw /0 or 0x80000000/-1 -> rA<0 ? 0xffffffff : 0; divwu /0 -> 0; OE=1 OV+SO; CR0 from
+rD. Same as phase2/0021 divwo. DingusPPC (G4: 0) noted as the alternative. New self-checking gen_div_elf.py (272
+cases: rD, XER, CR): test_div in check_series, jd_div in the J1-D set. Box check_series last rc=0; board 59/59
+three-way + 11/11 gen/JIT/lock-step; pre-fix binaries fail it (gen SIGFPE, JIT 83). run_jit_diff.sh now checks
+jl_* three-way. Sim 9.2.2 RTL lock-step: no divw stop; passes Disk First Aid alert (Return) to 13 273 reads/68
+writes, then screen shows the ROM mini-debugger box (">" prompt): new guest stop, under investigation. Rage Pro
+lock-step: frames identical, 20 read mismatches at 827fff38 (model 00008000, rtl 01007f00) from ~request 11 830.

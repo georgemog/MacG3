@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 22 Nov 2026 12:00:00 +0000
+Subject: [PATCH] MacG3: jitc_armv7: divw/divwu by zero and 0x80000000 / -1 as the generic core
+
+The JIT runs divwx and divwux through its interpreter functions
+(GEN_INTERPRET, jit/0113). Those called SINGLESTEP and left rD unchanged
+on a zero divisor, and __aeabi_idiv gave 0x80000000 for 0x80000000 / -1.
+They now produce the phase2/0026 values (Dolphin's Gekko choice: divw
+0xffffffff if rA < 0 else 0; divwu 0), as ppc_opc_divwox/divwuox
+(jit/0118) already did, so the JIT, lock-step and the generic core agree.
+Test: sw/g3cpu/tests/gen_div_elf.py.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 25 +++++++++++++------------
+ 1 file changed, 13 insertions(+), 12 deletions(-)
+
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -2074,15 +2074,19 @@ JITCFlow ppc_opc_gen_mcrxr(JITC &jitc)
+  */
+ int ppc_opc_divwx(PPC_CPU_State &aCPU)
+ {
++    /* jit/0129: as phase2/0026 (cpu_generic via ppc_concrete_sem.h div_s):
++     * a 750 does not trap; by zero or 0x80000000 / -1, rD = 0xffffffff if
++     * rA is negative, else 0 (Dolphin's Gekko choice), as ppc_opc_divwox.
++     * Before, a zero divisor left rD unchanged (SINGLESTEP) and the ARM
++     * __aeabi_idiv gave 0x80000000 for 0x80000000 / -1. */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    if (!aCPU.gpr[rB]) {
+-        PPC_ALU_WARN("division by zero @%08x\n", aCPU.pc);
+-        SINGLESTEP("");
++    sint32 a = (sint32)aCPU.gpr[rA];
++    sint32 b = (sint32)aCPU.gpr[rB];
++    if (b == 0 || (a == (sint32)0x80000000 && b == -1)) {
++        aCPU.gpr[rD] = a < 0 ? 0xffffffff : 0;
+     } else {
+-        sint32 a = aCPU.gpr[rA];
+-        sint32 b = aCPU.gpr[rB];
+-        aCPU.gpr[rD] = a / b;
++        aCPU.gpr[rD] = (uint32)(a / b);
+     }
+     if (aCPU.current_opc & PPC_OPC_Rc) {
+         ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+@@ -2114,14 +2118,11 @@ int ppc_opc_divwox(PPC_CPU_State &aCPU)
+  */
+ int ppc_opc_divwux(PPC_CPU_State &aCPU)
+ {
++    /* jit/0129: as phase2/0026: by zero, rD = 0 (as ppc_opc_divwuox) */
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_XO(aCPU.current_opc, rD, rA, rB);
+-    if (!aCPU.gpr[rB]) {
+-        PPC_ALU_WARN("division by zero @%08x\n", aCPU.pc);
+-        SINGLESTEP("");
+-    } else {
+-        aCPU.gpr[rD] = aCPU.gpr[rA] / aCPU.gpr[rB];
+-    }
++    uint32 b = aCPU.gpr[rB];
++    aCPU.gpr[rD] = b ? aCPU.gpr[rA] / b : 0;
+     if (aCPU.current_opc & PPC_OPC_Rc) {
+         ppc_update_cr0(aCPU, aCPU.gpr[rD]);
+     }

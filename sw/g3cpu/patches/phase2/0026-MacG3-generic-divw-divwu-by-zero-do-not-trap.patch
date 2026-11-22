@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 22 Nov 2026 12:00:00 +0000
+Subject: [PATCH] MacG3: generic: divw/divwu by zero and 0x80000000 / -1 do not trap
+
+PearPC's divwx and divwux called SINGLESTEP (the debugger) on a zero
+divisor, and the concrete semantics divided anyway (SIGFPE on an x86
+host; __aeabi_idiv on ARM). A 750 does not trap: rD is undefined, OE=1
+sets XER[OV|SO] and the Rc form sets CR0 from the result. Mac OS 9.2.2
+on the Rage Pro RTL in the Verilator sim executes such a divw and
+stopped at ppc_alu.cc:312.
+
+The values are Dolphin's for the Gekko, a 750CXe derivative
+(Source/Core/Core/PowerPC/Interpreter/Interpreter_Integer.cpp,
+Interpreter::divwx/divwux): divw by zero or 0x80000000 / -1 gives
+0xffffffff if rA is negative, else 0; divwu by zero gives 0. The OE=1
+forms (phase2/0021) already used them. DingusPPC (cpu/ppc/ppcopcodes.cpp)
+gives 0 for both divw cases on a G4, so the choice is 750-specific.
+ppc_concrete_sem.h div_s/div_u now return them, so divw, divw., divwu
+and divwu. share one definition. Test: sw/g3cpu/tests/gen_div_elf.py
+(test_div in check_series.sh). The JIT core's copies: jit/0129.
+
+Signed-off-by: Nigel Shearman <nigel.shearman@googlemail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/cpu/cpu_generic/ppc_alu.cc | 23 +++++++++--------------
+ src/cpu/ppc_concrete_sem.h     | 15 ++++++++++++++-
+ 2 files changed, 23 insertions(+), 15 deletions(-)
+
+--- a/src/cpu/cpu_generic/ppc_alu.cc
++++ b/src/cpu/cpu_generic/ppc_alu.cc
+@@ -281,12 +281,9 @@ void ppc_opc_crxor()
+ 
+ void ppc_opc_divwx()
+ {
+-    int rD, rA, rB;
+-    PPC_OPC_TEMPL_XO(gCPU.current_opc, rD, rA, rB);
+-    if (!gCPU.gpr[rB]) {
+-        PPC_ALU_WARN("division by zero @%08x\n", gCPU.pc);
+-        SINGLESTEP("");
+-    }
++    /* phase2/0026: a 750 does not trap on a zero divisor (or on
++     * 0x80000000 / -1); rD gets the value chosen in ppc_concrete_sem.h
++     * div_s, which ppc_opc_divwox matches. */
+     SEM;
+     ppc_sem_divwx(s, gCPU.current_opc);
+ }
+@@ -298,19 +295,17 @@ void ppc_opc_divwox()
+     sint32 a = (sint32)gCPU.gpr[rA];
+     sint32 b = (sint32)gCPU.gpr[rB];
+     bool ov = (b == 0) || (a == (sint32)0x80000000 && b == -1);
+-    /* rD is undefined on overflow (PEM); 750: 0 or -1 by the dividend's sign */
++    /* rD is undefined on overflow (PEM); 750: 0 or -1 by the dividend's sign
++     * (Dolphin's Gekko choice, see ppc_concrete_sem.h div_s, phase2/0026) */
+     gCPU.gpr[rD] = ov ? (a < 0 ? 0xffffffff : 0) : (uint32)(a / b);
+     ppc_xo_finish(rD, ov);
+ }
+ 
+ void ppc_opc_divwux()
+ {
+-    int rD, rA, rB;
+-    PPC_OPC_TEMPL_XO(gCPU.current_opc, rD, rA, rB);
+-    if (!gCPU.gpr[rB]) {
+-        PPC_ALU_WARN("division by zero @%08x\n", gCPU.pc);
+-        SINGLESTEP("");
+-    }
++    /* phase2/0026: a 750 does not trap on a zero divisor; rD gets the
++     * value chosen in ppc_concrete_sem.h div_u (0), which ppc_opc_divwuox
++     * matches. */
+     SEM;
+     ppc_sem_divwux(s, gCPU.current_opc);
+ }
+@@ -321,7 +316,7 @@ void ppc_opc_divwuox()
+     PPC_OPC_TEMPL_XO(gCPU.current_opc, rD, rA, rB);
+     uint32 a = gCPU.gpr[rA];
+     uint32 b = gCPU.gpr[rB];
+-    /* rD is undefined on overflow (PEM) */
++    /* rD is undefined on overflow (PEM); 0 as ppc_concrete_sem.h div_u */
+     gCPU.gpr[rD] = b ? a / b : 0;
+     ppc_xo_finish(rD, b == 0);
+ }
+--- a/src/cpu/ppc_concrete_sem.h
++++ b/src/cpu/ppc_concrete_sem.h
+@@ -262,13 +262,26 @@ template <typename CPU> struct ConcreteSemantics {
+         return (uint32)(r >> 32);
+     }
+ 
++    /*
++     * MacG3 (phase2/0026): divw/divwu by zero and divw 0x80000000 / -1.
++     * The architecture leaves rD undefined; a 750 does not trap. We use
++     * Dolphin's choice for the Gekko (a 750CXe derivative; Dolphin
++     * Interpreter_Integer.cpp, Interpreter::divwx/divwux): divw gives
++     * 0xffffffff if rA is negative, else 0; divwu by zero gives 0. The
++     * OE=1 forms (cpu_generic ppc_opc_divwox/divwuox, phase2/0021) already
++     * use these values and set XER[OV|SO]. Without the guard x86 hosts
++     * take SIGFPE here, and ARM's __aeabi_idiv returns 0x80000000 / 0.
++     */
+     Value div_s(Value a, Value b)
+     {
++        if (b == 0 || (a == 0x80000000 && b == 0xffffffff)) {
++            return ((sint32)a < 0) ? 0xffffffff : 0;
++        }
+         return (uint32)((sint32)a / (sint32)b);
+     }
+     Value div_u(Value a, Value b)
+     {
+-        return a / b;
++        return b ? a / b : 0;
+     }
+ 
+     Value shl(Value a, Value sh)

@@ -7,9 +7,10 @@
 # lock-step build; PASS when all three exit 0, the lock-step run reports
 # "0 mismatches", the REGS lines (every GPR, CR, XER, LR, CTR at the end) of
 # the JIT equal the interpreter's and the instruction counts are equal.
-# <dir>/jl_*.cfg (made with --div: divw/divwu, on which the generic core
-# warns and single-steps for divide by zero) run only the JIT and the
-# lock-step build.
+# <dir>/jl_*.cfg (made with --div: divw/divwu) run the same three-way check
+# since phase2/0026 + jit/0129 (both cores define divide by zero the same
+# way). JL_LOCKSTEP_ONLY=1 runs them on the JIT and the lock-step build only,
+# for binaries from before those patches (the generic core single-stepped).
 #
 # Usage: sh run_jit_diff.sh <ppc-generic> <ppc-jit> <ppc-jit-lockstep> <dir> [timeout]
 #   e.g. cd /media/fat/macg3 && sh ls/run_jit_diff.sh ls/ppc-gen ls/ppc-jit ls/ppc-ls ls/diff 600
@@ -19,7 +20,7 @@ p=0; f=0
 for cfg in "$DIR"/jd_*.cfg "$DIR"/jm_*.cfg "$DIR"/jl_*.cfg; do
 	[ -e "$cfg" ] || continue
 	n=$(basename "$cfg" .cfg)
-	if [ "${n#jl_}" != "$n" ]; then
+	if [ "${n#jl_}" != "$n" ] && [ "${JL_LOCKSTEP_ONLY:-0}" = 1 ]; then
 		timeout "$T" taskset -c 0 "$JIT" --headless "$cfg" > "$DIR/$n.jit.log" 2>&1; rj=$?
 		timeout "$T" taskset -c 0 "$LS" --headless "$cfg" > "$DIR/$n.ls.log" 2>&1; rl=$?
 		why=""
