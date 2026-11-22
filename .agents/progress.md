@@ -824,3 +824,13 @@ fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's boa
   the image). Same situation on any board where Linux keeps one CPU (MiSTer1 with cpu1 given to core #1).
   Lesson: never busy-poll at RT prio above Main_MiSTer on these boards (my FIFO-50 probe made MiSTer2 drop ssh).
 - 2026-11-22 ~16:35: MiSTer2 stopped answering ping/ssh after my SCHED_FIFO-50 busy-poll probe (chrt -f 50 g3disk --ata-read) and has not come back in 20+ min; needs a power cycle by the user. My error: RT busy-poll on a single-CPU board.
+- 2026-11-22 18:10: MiSTer2 power-cycled by the user. After a fresh boot Main_MiSTer is SCHED_OTHER (also with our core
+  loaded) and the CPU ~45 % idle: the FIFO-48 state before was left over from the earlier 17 h uptime, not inherent.
+  Board probe (no guest CPU): hps_io 256 x 1-sector reads in 0.057 s (~4,500 req/s), 128 at the image end OK, past
+  end -> IDNF; g3disk/LW 256 in 0.120 s; data byte-identical to the image; unit returns to hps_io when g3disk exits.
+  8.6 boot (Linux JIT, hps_io SCSI) run86b started, ppc ~42 % CPU.
+- 2026-11-22 18:20-18:50 MiSTer2 boots (Linux process, devmem RAM, hps_io SCSI 8.6): JIT (jit/0128 build) never
+  prints OF: 931,620 bus timeouts on ROM-range PAs and 198.7 M accesses below 0xC4000000, i.e. the JIT Linux build does
+  not see the devmem ROM/RAM as memory -> JIT+mister-devmem integration gap (not disks). Interpreter: OF ok in 18 s,
+  bye, Toolbox 68k emulator runs, then SIGBUS (unaligned host access, devmem = strongly-ordered). phase2/0027: byte-wise
+  misaligned physical accesses + byte copies in page-crossing/dma paths. Re-run run86d in progress.
