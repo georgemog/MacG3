@@ -693,3 +693,6 @@ emitter, exact mode default (PLAN §9 decision 2 closed), fast mode opt-in. Boar
 lock-step, 15 000 FP vectors pass under JIT, lock-step 0 mismatches; FP bench 3.01 → 5.15–5.41 MIPS exact, 8.65
 fast. check_series last OK, mk_patched_tree applies. NOT done: bare-metal core #1 run (Quadra core loaded, needs
 NeXT core; asked the parent session). Generic core still has PearPC's FPU (follow-up). docs/jit_j3.md.
+2026-11-22 J3: stacks on J2 jit/0124-0128 (no fuzz, check_series last rc=0 on the merged tree, merge conflict only in
+progress.md). MiSTer1 belongs to J2 for core #1 (J2 loads NeXT); stacked Linux re-run (j3/run2.sh) and core #1 LE/BE8
+script (j3/bm.sh: run-tests + 5 FP vector images) queued on /tmp/macg3-board.lock / handed to J2.

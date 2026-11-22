@@ -110,6 +110,7 @@ All on MiSTer1, Linux, `taskset -c 0`, binaries from `jit/0142` (`b-jit`, `b-ls`
 | `check_series.sh last` (box) | series applies, native 11/11, test_bcl, J1-U 364/364, fpu_ieee_test 60 k (new step), armhf generic + JIT link, 80 `-Wall` warnings in `cpu_jitc_armv7/` (was 147: PearPC's FPU code is gone; none in J3 code) |
 | `mk_patched_tree.sh` | applies (53 patches); tree identical to the development tree |
 | firmware `make jit` | LE and BE8 images build |
+| on top of J2 `jit/0124–0128` (branch `claude/jit-j2-leftovers-317131`) | 0140–0142 apply without fuzz; `check_series.sh last` on the merged tree rc = 0 (same results); JIT + lock-step + firmware LE/BE8 build; branch merge conflicts only in `.agents/progress.md` |
 
 Queued, not yet run (behind J2's 4 h lock-step on the shared board lock): lock-step of the benchmark kernel
 (`gen_fpu_elf.py --bench 50000`, inline and fallback paths mixed) and a `test_bench` regression run with the J3
