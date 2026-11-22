@@ -695,7 +695,7 @@ int main()
         CHECK(ok && same(buf, 14) && wait_nbsy() == 0x50, "READ MULTIPLE block 2");
         /* WRITE SECTORS LBA 20 (overlay), read back; image file unchanged */
         wr(areg(2), 1, 1); wr(areg(3), 20, 1); wr(areg(7), 0x30, 1);
-        CHECK(rd(areg(0x16), 1) == 0x58, "WRITE SECTORS: DRQ for the first block");
+        CHECK(wait_nbsy() == 0x58, "WRITE SECTORS: DRQ for the first block (after BSY)");
         for (int k = 0; k < 256; ++k) wr(areg(0), (uint32_t)(0xA500 + k), 2);
         CHECK(wait_nbsy() == 0x50 && sim_top_poll_irq(4) == 1, "WRITE SECTORS done with INTRQ");
         rd(areg(7), 1);
