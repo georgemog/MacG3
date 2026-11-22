@@ -696,3 +696,6 @@ NeXT core; asked the parent session). Generic core still has PearPC's FPU (follo
 2026-11-22 J3: stacks on J2 jit/0124-0128 (no fuzz, check_series last rc=0 on the merged tree, merge conflict only in
 progress.md). MiSTer1 belongs to J2 for core #1 (J2 loads NeXT); stacked Linux re-run (j3/run2.sh) and core #1 LE/BE8
 script (j3/bm.sh: run-tests + 5 FP vector images) queued on /tmp/macg3-board.lock / handed to J2.
+2026-11-22 J3 stacked on J2 (Linux CPU0, j3/r2): 11/11 JIT + lock-step, FP vectors + FP-bench lock-step 0 mismatches,
+test_bench PASSED 52.84 MIPS exact count. FP bench: J2-only 4.75 -> J2+J3 exact 11.9 (2.5x), fast 40.0 MIPS; exact
+fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's board setup (j3/bm.sh ready).

@@ -112,9 +112,10 @@ All on MiSTer1, Linux, `taskset -c 0`, binaries from `jit/0142` (`b-jit`, `b-ls`
 | firmware `make jit` | LE and BE8 images build |
 | on top of J2 `jit/0124–0128` (branch `claude/jit-j2-leftovers-317131`) | 0140–0142 apply without fuzz; `check_series.sh last` on the merged tree rc = 0 (same results); JIT + lock-step + firmware LE/BE8 build; branch merge conflicts only in `.agents/progress.md` |
 
-Queued, not yet run (behind J2's 4 h lock-step on the shared board lock): lock-step of the benchmark kernel
-(`gen_fpu_elf.py --bench 50000`, inline and fallback paths mixed) and a `test_bench` regression run with the J3
-JIT (`/media/fat/macg3/j3/run2.sh`, results in `j3/r2/`).
+Stacked on J2 `jit/0124–0128` (`j3/r2`, same board, Linux CPU0): 11/11 under the JIT and lock-step (0 mismatches),
+all five vector ELFs pass under the JIT and lock-step (0 mismatches), lock-step of the benchmark kernel
+(`--bench 50000`: 100,030 blocks, 2,051,015 instructions, inline and fallback paths mixed) 0 mismatches,
+`test_bench` PASSED with the exact count 1,036,179,152 at 52.84 MIPS.
 
 Not run: bare-metal core #1 (`g3core run-tests`, LE/BE8). MiSTer1 had the MacQuadra800 core loaded with CPU1
 online; core #1 needs a core that leaves the DDR carve-out alone (NeXT), and loading cores was out of scope here.
@@ -132,8 +133,16 @@ identical checksums in every run.
 | **JIT J3, exact mode** | 15.9 / 15.1 s | **5.15 / 5.41** (1.8×) |
 | JIT J3, fast mode | 9.5 s | 8.65 / 8.63 (2.9×) |
 
-In exact mode 6 of the 25 FP ops still take the fallback on every iteration (the fmadd family with an inexact
-product, fmadds with an inexact sum); the 15 FP loads/stores are interpreter fallbacks in every build (J2). Fast
+Stacked on J2 `jit/0124–0128` (FP loads/stores now inline too):
+
+| Build | Time | MIPS |
+|---|---|---|
+| J2 `jit/0128` (FP = interpreter fallback) | 17.3 s | 4.75 |
+| **J2 + J3, exact mode** | 6.9 s | **11.84 / 11.97** (2.5×) |
+| J2 + J3, fast mode | 2.05 s | 40.02 / 40.06 (8.4×) |
+
+With the loads/stores inline the gap between the modes is 3.4×: in exact mode 6 of the 25 FP ops still take the fallback on every iteration (the fmadd family with an inexact
+product, fmadds with an inexact sum); the 15 FP loads/stores are interpreter fallbacks in the J3-only builds (inline with J2's 0125). Fast
 mode is 1.6× faster than exact on this kernel, almost all of it from the fused ops; for Mac OS boot code (rare
 FP, mostly conversions and compares) the difference is negligible, so exact stays the default. A faster exact
 FMA (inline Dekker product + round-to-odd sum, or a direct helper call without the interpreter prologue) is the
@@ -141,6 +150,8 @@ next speed step if FP-heavy applications need it.
 
 ## 7. Follow-ups
 
+- Faster exact fmadd when the product is inexact (now a full interpreter fallback: 6 of 25 ops in the FP
+  bench, the 3.4× exact/fast gap): Dekker product inline + exact-sum check, or a direct helper call.
 - Port `ppc_fpu_ieee.h` to the generic core (it still has PearPC's FPU; the 11 ELFs pass on both, the FP vectors
   only on the JIT core).
 - FPR cache in d8–d15; inline FP loads/stores (J2's soft-TLB, `lfd/stfd/lfs/stfs`).
