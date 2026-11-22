@@ -12,7 +12,7 @@
 
 RageProRTL::RageProRTL(uint32_t vram_size)
     : v(new Vragepro), m_vram(vram_size, 0), m_cyc(0), m_lat(1),
-      m_busy(false), m_wait(0), m_words(0), m_addr(0), m_we(false),
+      m_busy_pct(0), m_rng(0x12345678u),
       m_x(0), m_y(0), m_cw(0), m_fw(0), m_fh(0), m_de_q(false), m_in_frame(false),
       m_nframes(0), m_underflow(0)
 {
@@ -30,15 +30,15 @@ RageProRTL::~RageProRTL()
 void RageProRTL::reset()
 {
     v->pci_req = 0;
-    v->vr_ack = 0;
-    v->vr_rvalid = 0;
+    v->ddr_busy = 0;
+    v->ddr_dout_ready = 0;
     v->rst_n = 0;
     v->clk = 0;
     v->eval();
     for (int i = 0; i < 4; ++i) { v->clk = 1; v->eval(); v->clk = 0; v->eval(); }
     v->rst_n = 1;
     v->eval();
-    m_busy = false;
+    m_rq.clear();
 }
 
 void RageProRTL::set_sense(uint8_t s, uint8_t e) { v->sense_std = s & 7; v->sense_ext = e & 0x3F; }
@@ -59,38 +59,50 @@ int  RageProRTL::pci_devsel() const { return v->pci_devsel; }
 int  RageProRTL::irq() const { return v->irq; }
 bool RageProRTL::idle() const { return v->dbg_idle; }
 bool RageProRTL::quiet() const { return v->dbg_quiet; }
-bool RageProRTL::hd_wait() const { return v->dbg_quiet && !v->dbg_idle; }
+bool RageProRTL::hd_wait() const { return v->dbg_hd_wait; }
 
-/* VRAM port: decided after a posedge, presented for the next one */
-void RageProRTL::vram_serve()
+/* Avalon port. VRAM_BASE is 0 in the sim build (sim/Makefile), so the qword
+   address indexes the array directly. */
+void RageProRTL::ddr_take()
 {
-    v->vr_ack = 0;
-    v->vr_rvalid = 0;
-    if (!m_busy) {
-        if (!v->vr_req) return;
-        m_busy  = true;
-        m_wait  = m_lat;
-        m_addr  = v->vr_addr;
-        m_we    = v->vr_we;
-        m_words = m_we ? 0 : (v->vr_len ? v->vr_len : 16);
-    }
-    if (m_wait > 0 && --m_wait > 0) return;
+    if (v->ddr_busy || !(v->ddr_rd || v->ddr_we)) return;
     uint32_t sz = (uint32_t)m_vram.size();
-    if (m_we) {
-        uint32_t a = m_addr * 4u, d = v->vr_wdata, be = v->vr_be;
-        for (int k = 0; k < 4; ++k)
-            if ((be >> k) & 1 && a + k < sz) m_vram[a + k] = (uint8_t)(d >> (8 * k));
-        v->vr_ack = 1;
-        m_busy = false;
-        return;
+    uint32_t qa = v->ddr_addr;
+    if (v->ddr_we) {
+        uint64_t d = v->ddr_din;
+        uint32_t be = v->ddr_be;
+        for (int k = 0; k < 8; ++k) {
+            uint64_t a = (uint64_t)qa * 8u + k;
+            if ((be >> k) & 1 && a < sz) m_vram[a] = (uint8_t)(d >> (8 * k));
+        }
+    } else {
+        uint32_t n = v->ddr_burstcnt ? v->ddr_burstcnt : 256;
+        m_rq.push_back(Rd{qa, n, m_cyc + (uint64_t)m_lat});
     }
-    if (v->vr_req) v->vr_ack = 1;            /* command phase still open: ack with word 0 */
-    uint32_t a = m_addr * 4u, d = 0;
-    for (int k = 0; k < 4; ++k) d |= (uint32_t)(a + k < sz ? m_vram[a + k] : 0) << (8 * k);
-    v->vr_rdata  = d;
-    v->vr_rvalid = 1;
-    ++m_addr;
-    if (--m_words == 0) m_busy = false;
+}
+
+void RageProRTL::ddr_drive()
+{
+    v->ddr_dout_ready = 0;
+    if (!m_rq.empty() && m_cyc >= m_rq.front().t) {
+        Rd &r = m_rq.front();
+        uint32_t sz = (uint32_t)m_vram.size();
+        uint64_t d = 0;
+        for (int k = 0; k < 8; ++k) {
+            uint64_t a = (uint64_t)r.qaddr * 8u + k;
+            d |= (uint64_t)(a < sz ? m_vram[a] : 0) << (8 * k);
+        }
+        v->ddr_dout = d;
+        v->ddr_dout_ready = 1;
+        ++r.qaddr;
+        if (--r.n == 0) m_rq.erase(m_rq.begin());
+    }
+    int busy = 0;
+    if (m_busy_pct) {
+        m_rng = m_rng * 1103515245u + 12345u;
+        busy = (int)((m_rng >> 16) % 100) < m_busy_pct;
+    }
+    v->ddr_busy = busy;
 }
 
 void RageProRTL::capture()
@@ -127,11 +139,12 @@ void RageProRTL::capture()
 
 int RageProRTL::clock()
 {
+    ddr_take();
     v->clk = 1;
     v->eval();
     ++m_cyc;
     capture();
-    vram_serve();
+    ddr_drive();
     v->clk = 0;
     v->eval();
     return v->pci_ack;

@@ -65,6 +65,7 @@ int ragepro_bus_init(void)
             rtl = new RageProRTL(mb << 20);
             rtl->set_sense((uint8_t)s, (uint8_t)x);
             if ((e = getenv("MACG3_RAGEPRO_VRAM_LAT")) && atoi(e) > 0) rtl->set_vram_latency(atoi(e));
+            if ((e = getenv("MACG3_RAGEPRO_VRAM_BUSY")) && atoi(e) > 0) rtl->set_vram_busy(atoi(e));
             fprintf(stderr, "[ragepro] card: RTL%s, %u MB VRAM\n", impl == IMPL_BOTH ? " + model in lock step" : "", mb);
         }
     }

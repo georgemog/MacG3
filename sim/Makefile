@@ -52,9 +52,11 @@ CPP_SRCS := sim_top.cpp
 # change; sim_top.cpp picks model or RTL at run time (MACG3_RAGEPRO_IMPL).
 RP_DIR   := $(VOBJ_DIR)/rp
 RP_VRAM  ?= 2097152
-RP_SRCS  := $(RTL_DIR)/ragepro.v $(RTL_DIR)/ragepro_2d.v $(RTL_DIR)/ragepro_crtc.v $(RTL_DIR)/ragepro_ram.v
-RP_VFLAGS := --cc --Mdir $(RP_DIR) --prefix Vragepro --top-module ragepro -I$(RTL_DIR) \
-             -GVRAM_SIZE=$(RP_VRAM) -O3 -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-INITIALDLY
+RP_BURST ?= 32
+RP_SRCS  := $(RTL_DIR)/ragepro_sys.v $(RTL_DIR)/ragepro.v $(RTL_DIR)/ragepro_2d.v $(RTL_DIR)/ragepro_crtc.v \
+            $(RTL_DIR)/ragepro_ram.v $(RTL_DIR)/ragepro_vram.v
+RP_VFLAGS := --cc --Mdir $(RP_DIR) --prefix Vragepro --top-module ragepro_sys -I$(RTL_DIR) \
+             -GVRAM_SIZE=$(RP_VRAM) -GSCAN_BURST=$(RP_BURST) -GVRAM_BASE=0 -O3 -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-INITIALDLY
 
 .PHONY: all verilate clean sim tb tb_ragepro
 
@@ -103,7 +105,7 @@ $(VOBJ_DIR)/tb_ragepro: tb/tb_ragepro.cpp $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/li
 		$(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libverilated.a
 
 tb_ragepro: $(VOBJ_DIR)/tb_ragepro
-	cd $(VOBJ_DIR) && ./tb_ragepro -q synth 1 3000 && ./tb_ragepro -q -l 5 synth 2 3000
+	cd $(VOBJ_DIR) && ./tb_ragepro -q -l 24 -b 25 synth 1 3000 && ./tb_ragepro -q -l 5 -b 10 synth 2 3000
 
 # P2-1 block checks on the Verilated top (no g3cpu needed)
 $(VOBJ_DIR)/tb_blocks: tb/tb_blocks.cpp $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/libVmacg3_top.a

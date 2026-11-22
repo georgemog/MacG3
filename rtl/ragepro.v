@@ -45,7 +45,7 @@
  *
  * VRAM port: one transaction at a time. vr_req is held with
  * vr_we/addr/wdata/be/len until a one-clock vr_ack; a write is complete
- * with the ack, a read of vr_len words (1..8, consecutive word addresses)
+ * with the ack, a read of vr_len words (1..SCAN_BURST, consecutive word addresses)
  * returns them on vr_rvalid/vr_rdata (at or after the ack). Data is
  * little-endian: byte k of the word = VRAM byte addr*4+k.
  *
@@ -57,7 +57,8 @@
 module ragepro #(
     parameter VRAM_SIZE = 2*1024*1024,    /* 2, 4 or 6 MB */
     parameter PIX_NUM   = 9,              /* pixel clock = clk * PIX_NUM / PIX_DEN */
-    parameter PIX_DEN   = 20
+    parameter PIX_DEN   = 20,
+    parameter SCAN_BURST = 8              /* scanout read burst, words (1..32) */
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -82,7 +83,7 @@ module ragepro #(
     output wire [20:0] vr_addr,
     output wire [31:0] vr_wdata,
     output wire [3:0]  vr_be,
-    output wire [3:0]  vr_len,
+    output wire [5:0]  vr_len,
     input  wire        vr_ack,
     input  wire        vr_rvalid,
     input  wire [31:0] vr_rdata,
@@ -632,7 +633,7 @@ assign irq = (int_cntl[2] & int_cntl[1]) | (int_cntl[4] & int_cntl[3]);
 /* ------------------------------------------------------------------ */
 wire        c_vr_req;
 wire [20:0] c_vr_addr;
-wire [3:0]  c_vr_len;
+wire [5:0]  c_vr_len;
 reg         c_vr_done, c_vr_rvalid;
 
 reg         b_vr_req, b_vr_we;
@@ -643,7 +644,7 @@ reg         b_vr_done, b_vr_rvalid;
 
 reg  [1:0]  a_own;              /* 0 none, 1 crtc, 2 bus, 3 engine */
 reg         a_cmd;              /* command not yet acked */
-reg  [3:0]  a_left;             /* read words still to come */
+reg  [5:0]  a_left;             /* read words still to come */
 reg         a_we;
 
 assign vr_req   = a_cmd;
@@ -651,9 +652,9 @@ assign vr_we    = (a_own == 2'd2) ? b_vr_we : (a_own == 2'd3) ? e_vr_we : 1'b0;
 assign vr_addr  = (a_own == 2'd1) ? c_vr_addr : (a_own == 2'd2) ? b_vr_addr : e_vr_addr;
 assign vr_wdata = (a_own == 2'd2) ? b_vr_wdata : e_vr_wdata;
 assign vr_be    = (a_own == 2'd2) ? b_vr_be : (a_own == 2'd3) ? e_vr_be : 4'hF;
-assign vr_len   = (a_own == 2'd1) ? c_vr_len : 4'd1;
+assign vr_len   = (a_own == 2'd1) ? c_vr_len : 6'd1;
 
-wire a_fin = (a_own != 2'd0) && ((a_we && a_cmd && vr_ack) || (!a_we && vr_rvalid && a_left == 4'd1));
+wire a_fin = (a_own != 2'd0) && ((a_we && a_cmd && vr_ack) || (!a_we && vr_rvalid && a_left == 6'd1));
 always @(*) begin
     c_vr_done   = a_fin && a_own == 2'd1;
     b_vr_done   = a_fin && a_own == 2'd2;
@@ -665,14 +666,14 @@ end
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-        a_own <= 2'd0; a_cmd <= 1'b0; a_left <= 4'd0; a_we <= 1'b0;
+        a_own <= 2'd0; a_cmd <= 1'b0; a_left <= 6'd0; a_we <= 1'b0;
     end else if (a_own == 2'd0) begin
         if (c_vr_req)      begin a_own <= 2'd1; a_cmd <= 1'b1; a_we <= 1'b0;     a_left <= c_vr_len; end
-        else if (b_vr_req) begin a_own <= 2'd2; a_cmd <= 1'b1; a_we <= b_vr_we;  a_left <= 4'd1; end
-        else if (e_vr_req) begin a_own <= 2'd3; a_cmd <= 1'b1; a_we <= e_vr_we;  a_left <= 4'd1; end
+        else if (b_vr_req) begin a_own <= 2'd2; a_cmd <= 1'b1; a_we <= b_vr_we;  a_left <= 6'd1; end
+        else if (e_vr_req) begin a_own <= 2'd3; a_cmd <= 1'b1; a_we <= e_vr_we;  a_left <= 6'd1; end
     end else begin
         if (a_cmd && vr_ack) a_cmd <= 1'b0;
-        if (vr_rvalid && !a_we) a_left <= a_left - 4'd1;
+        if (vr_rvalid && !a_we) a_left <= a_left - 6'd1;
         if (a_fin) a_own <= 2'd0;
     end
 end
@@ -692,7 +693,7 @@ wire [23:0] pal_rdata;
 wire [10:0] vline;
 wire        in_vblank;
 
-ragepro_crtc #(.VRAM_SIZE(VRAM_SIZE)) u_crtc (
+ragepro_crtc #(.VRAM_SIZE(VRAM_SIZE), .BURST(SCAN_BURST)) u_crtc (
     .clk(clk), .rst_n(rst_n), .pix_ce(pix_ce),
     .h_total_disp(s_h_total), .h_sync(s_h_sync), .v_total_disp(s_v_total), .v_sync(s_v_sync),
     .off_pitch(s_off_pitch), .gen_cntl(s_gen_cntl), .dac_8bit(s_dac_8bit), .dac_mask(dac_mask),

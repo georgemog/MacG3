@@ -6,8 +6,12 @@
  * the scanned-out frame of the RTL is compared with the model's dump.
  *
  * Usage:
- *   tb_ragepro [-v vram_mb] [-l vram_latency] [-q] synth [seed] [ops]
- *   tb_ragepro [-v vram_mb] [-l vram_latency] [-q] trace <rp.trace> [...]
+ *   tb_ragepro [-v vram_mb] [-l vram_latency] [-b busy_pct] [-q] synth [seed] [ops]
+ *   tb_ragepro [-v vram_mb] [-l vram_latency] [-b busy_pct] [-q] trace <rp.trace> [...]
+ *
+ * The RTL is rtl/ragepro_sys.v (card + DDR3 VRAM controller); -l is the
+ * Avalon read latency in clocks (command to first qword), -b the percentage
+ * of clocks with DDRAM_BUSY asserted (random).
  *
  * Trace files: MACG3_RAGEPRO_TRACE output of a sim run ("CR4 00 02105047",
  * "MW4 827ffc7c 00080000", "IR1 00000479 00000030"); the recorded read
@@ -675,7 +679,13 @@ static int run_perf()
         W(R_DST_OFF_PITCH, (640 / 8) << 22); W(R_SRC_OFF_PITCH, (640 / 8) << 22);
         W(R_SC_LEFT, 0); W(R_SC_RIGHT, 4095); W(R_SC_TOP, 0); W(R_SC_BOTTOM, 4095);
         W(R_DP_WRITE_MASK, 0xFFFFFFFFu); W(R_DST_CNTL, 3);
-        printf(" pix width %u:\n", pw);
+        uint64_t f0 = R->frames();
+        while (R->frames() < f0 + 2) R->clock();       /* settle on the new mode */
+        uint64_t u0 = R->underflows(); f0 = R->frames();
+        while (R->frames() < f0 + 2) R->clock();
+        printf(" pix width %u: scanout underflows over 2 idle frames: %llu\n", pw,
+               (unsigned long long)(R->underflows() - u0));
+        u0 = R->underflows();
         W(R_DP_MIX, 0x00070007); W(R_DP_SRC, 0x100); W(R_DP_FRGD_CLR, 0x12345678);
         W(R_DST_X, 0); W(R_DST_Y, 0); mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 480u);
         timed("fill 640x480, copy", 640 * 480);
@@ -690,6 +700,7 @@ static int run_perf()
         mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 16u);
         for (uint32_t i = 0; i < 16 * 20; ++i) W(R_HOST_DATA0, rnd());
         timed("mono expand 640x16 (text)", 640 * 16);
+        printf("  scanout underflows while drawing: %llu\n", (unsigned long long)(R->underflows() - u0));
     }
     return 0;
 }
@@ -698,15 +709,16 @@ int main(int argc, char **argv)
 {
     Verilated::commandArgs(argc, argv);
     uint32_t mb = 2;
-    int lat = 1;
+    int lat = 1, busy = 0;
     int i = 1;
     for (; i < argc && argv[i][0] == '-'; ++i) {
         if (!strcmp(argv[i], "-v") && i + 1 < argc) mb = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-l") && i + 1 < argc) lat = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-b") && i + 1 < argc) busy = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-q")) quiet_mode = true;
     }
     if (i >= argc) {
-        fprintf(stderr, "usage: %s [-v mb] [-l lat] [-q] synth [seed] [ops] | trace <file>...\n", argv[0]);
+        fprintf(stderr, "usage: %s [-v mb] [-l lat] [-b busy%%] [-q] synth [seed] [ops] | trace <file>...\n", argv[0]);
         return 1;
     }
     M = new RagePro;
@@ -715,6 +727,7 @@ int main(int argc, char **argv)
     R = new RageProRTL(mb << 20);
     R->set_sense(6, 0x2B);
     R->set_vram_latency(lat);
+    R->set_vram_busy(busy);
     if (R->vram_size() != M->vram_size()) { fprintf(stderr, "tb: VRAM size mismatch (RTL built for another size?)\n"); }
 
     if (!strcmp(argv[i], "synth")) {

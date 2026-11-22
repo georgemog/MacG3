@@ -3,8 +3,9 @@
 //  MacG3 -- Power Macintosh G3 (Beige) for MiSTer, Phase 3 core.
 //
 //  The PowerPC runs in software on HPS core #1 (bare-metal g3cpu firmware);
-//  this core holds the chipset (rtl/macg3_top.v) behind the HPS bridges.
-//  See docs/phase3.md.
+//  this core holds the chipset (rtl/macg3_top.v) behind the HPS bridges,
+//  and the ATI Rage Pro (rtl/ragepro_sys.v: VRAM in DDR3 on DDRAM_*, pixel
+//  stream to the sys/ video path). See docs/phase3.md, docs/phase5.md.
 //
 //  This program is free software; you can redistribute it and/or modify it
 //  under the terms of the GNU General Public License as published by the Free
@@ -23,7 +24,6 @@ assign USER_OUT = '1;
 assign {UART_RTS, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
-assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
 
 assign VGA_SL = 0;
 assign VGA_F1 = 0;
@@ -69,8 +69,8 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 
 ///////////////////////   CLOCKS   ///////////////////////////////
 
-wire clk_sys;     // 66.67 MHz: chipset, HPS bridges
-wire clk_vid;     // 25 MHz: status screen
+wire clk_sys;     // 66.67 MHz: chipset, HPS bridges, Rage Pro (pixel clock = clk_sys*9/20)
+wire clk_vid;     // 25 MHz: unused since the Rage Pro drives the video
 wire pll_locked;
 pll pll
 (
@@ -88,11 +88,31 @@ wire reset = RESET | status[0] | buttons[1] | ~pll_locked;
 wire [15:0] snd_l, snd_r;
 wire        snd_stb;
 wire        led_irq, led_act;
+wire        pix_stb, pix_de, pix_hs, pix_vs;
+wire  [7:0] pix_r, pix_g, pix_b;
+
+assign DDRAM_CLK = clk_sys;
 
 macg3_fpga macg3
 (
 	.clk(clk_sys),
 	.reset(reset),
+	.ddr_addr(DDRAM_ADDR),
+	.ddr_burstcnt(DDRAM_BURSTCNT),
+	.ddr_rd(DDRAM_RD),
+	.ddr_we(DDRAM_WE),
+	.ddr_din(DDRAM_DIN),
+	.ddr_be(DDRAM_BE),
+	.ddr_busy(DDRAM_BUSY),
+	.ddr_dout(DDRAM_DOUT),
+	.ddr_dout_ready(DDRAM_DOUT_READY),
+	.pix_stb(pix_stb),
+	.pix_r(pix_r),
+	.pix_g(pix_g),
+	.pix_b(pix_b),
+	.pix_de(pix_de),
+	.pix_hs(pix_hs),
+	.pix_vs(pix_vs),
 	.audio_l(snd_l),
 	.audio_r(snd_r),
 	.audio_stb(snd_stb),
@@ -110,34 +130,18 @@ assign AUDIO_R = aud_r;
 assign LED_USER = led_act;
 assign LED_DISK = {1'b0, led_irq};
 
-///////////////////////   VIDEO (640x480 status screen)  /////////
+///////////////////////   VIDEO: Rage Pro CRTC   //////////////
 
-reg  [9:0] hc, vc;
-reg        hs, vs, de;
-always @(posedge clk_vid) begin
-	hc <= (hc == 10'd799) ? 10'd0 : hc + 10'd1;
-	if (hc == 10'd799) vc <= (vc == 10'd524) ? 10'd0 : vc + 10'd1;
-	hs <= ~(hc >= 10'd656 && hc < 10'd752);
-	vs <= ~(vc >= 10'd490 && vc < 10'd492);
-	de <= (hc < 10'd640) && (vc < 10'd480);
-end
-
-reg [1:0] irq_v, act_v;
-always @(posedge clk_vid) begin irq_v <= {irq_v[0], led_irq}; act_v <= {act_v[0], led_act}; end
-
-// Beige-grey screen; top strip shows chipset activity (green) and IRQ (amber)
-wire strip = vc < 10'd16;
-wire [7:0] r = strip ? (hc < 320 ? 8'd0 : (irq_v[1] ? 8'd255 : 8'd40)) : 8'd168;
-wire [7:0] g = strip ? (hc < 320 ? (act_v[1] ? 8'd220 : 8'd40) : (irq_v[1] ? 8'd170 : 8'd40)) : 8'd164;
-wire [7:0] b = strip ? 8'd30 : 8'd150;
-
-assign CLK_VIDEO = clk_vid;
-assign CE_PIXEL  = 1'b1;
-assign VGA_DE    = de;
-assign VGA_HS    = hs;
-assign VGA_VS    = vs;
-assign VGA_R     = de ? r : 8'd0;
-assign VGA_G     = de ? g : 8'd0;
-assign VGA_B     = de ? b : 8'd0;
+// One pixel per pix_stb (about every 2.2 clk_sys); the CRTC holds R/G/B/DE/
+// HS/VS between strobes. Sync polarity follows the CRTC registers;
+// sys_top's sync_fix normalises it for ascal / the analog output.
+assign CLK_VIDEO = clk_sys;
+assign CE_PIXEL  = pix_stb;
+assign VGA_DE    = pix_de;
+assign VGA_HS    = pix_hs;
+assign VGA_VS    = pix_vs;
+assign VGA_R     = pix_r;
+assign VGA_G     = pix_g;
+assign VGA_B     = pix_b;
 
 endmodule
