@@ -88,7 +88,9 @@ Hardware to build in RTL:
   as a separate trace-diff emulator (see §7).
 - **FIFO and status:** `FIFO_STAT` (128-entry command FIFO on the Rage Pro) and `GUI_STAT` busy/idle must behave
   plausibly in both the model and the RTL, because every driver polls them; wrong timing hangs drivers or corrupts their state.
-- **VRAM backing = MiSTer SDRAM add-on board** (dedicated, no DDR3 contention, deterministic scanout). 6 MB is the
+- **VRAM backing = DDR3** (decided 2026-11-22, `docs/phase5.md` "VRAM backing"): 6 MB at DDR PA `0x3C000000`
+  on the f2sdram `DDRAM_*` port, no SDRAM board needed. The SDRAM-board text below was the original plan.
+- *(original plan)* VRAM backing = MiSTer SDRAM add-on board (dedicated, no DDR3 contention, deterministic scanout). 6 MB is the
   Beige maximum; the controller is sized for 8 MB (Rage Pro limit) so the size is a build/config option.
   - Bandwidth: 16-bit SDRAM @ ~133 MHz ≈ 266 MB/s peak. 1024×768×16bpp@60 = ~94 MB/s scanout → fine;
     1024×768×32bpp ≈ 189 MB/s → too tight with 2D engine and CPU traffic. v1: 32 bpp up to 800×600, 16 bpp up to
@@ -141,9 +143,9 @@ Key decisions:
    emulator then needs no byte swaps at all.
 2. **All DMA masters go through the ACP** (F2H AXI → Accelerator Coherency Port) so DBDMA descriptor fetches, ATA
    buffers, sound and 2D-engine reads/writes are coherent with the A9 caches. No software cache maintenance.
-3. **6 MB VRAM in the MiSTer SDRAM module**, owned by the Rage Pro block (scanout, 2D engine, CPU aperture).
-   ARM reaches it through the H2F bridge (posted writes). DDR3-backed VRAM (write-combining mapping for the ARM,
-   F2SDRAM scanout) kept as a build option for high-colour/high-res modes (see §2a).
+3. **6 MB VRAM in DDR3** (PA `0x3C000000`, f2sdram `DDRAM_*` port; decided 2026-11-22, was the SDRAM module),
+   owned by the Rage Pro block (scanout, 2D engine, CPU aperture). ARM reaches it through the H2F bridge and the
+   card (posted writes); the HPS can also read the region directly (VRAM dumps).
 4. **ROM copied to DDR at boot** and fetched directly by the emulator (ROM code is hot): 4 MB at `0xFFC00000`.
    Grackle still decodes ROM space for completeness; writes go to FPGA.
 5. **Everything else is MMIO over the H2F bridge.** A single `bus_read/bus_write(pa, size)` replaces
@@ -483,7 +485,9 @@ No CPU in fabric, so timing pressure is moderate; the risk is DDR3 contention (A
 2. ~~JIT FP mode default~~ — decided 2026-11-22 (J3, `docs/jit_j3.md`): **exact** (IEEE results, full FPSCR
    model, fused fmadd via an exact integer FMA when the product is inexact); fast mode (vmul + vadd, no FPSCR status)
    stays an opt-in (`MACG3_JIT_FP=fast`, Linux build).
-3. VRAM backing: SDRAM board (default) vs DDR3 (higher 32 bpp modes).
+3. ~~VRAM backing~~ — decided 2026-11-22 (`docs/phase5.md` "VRAM backing"): **DDR3** through the f2sdram
+   `DDRAM_*` port, 6 MB at PA `0x3C000000` (works on every DE10-Nano, HPS-readable for dumps, 64-bit bursts);
+   the SDRAM board is not used.
 4. ~~Bare-metal host byte order~~ — decided 2026-11-12 (Phase 1b exit, `docs/phase1b.md`): **BE8 for the product
    firmware** (+3.3 % over LE, no PearPC changes), LE for the Linux dev build; the JIT emitter supports both through
    one load/store macro and stores BE8 opcodes byte-swapped.

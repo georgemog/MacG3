@@ -4,7 +4,11 @@
  * Core #1 reaches the chipset through the HPS-to-FPGA bridge at
  * 0xC0000000. Guest MMIO PA >= 0xC4000000 is mapped 1:1 at
  * PA - 0x04000000, i.e. bridge offset = PA - 0xC4000000; this module adds
- * 0xC4000000 back (docs/phase3.md section 2).
+ * 0xC4000000 back (docs/phase3.md section 2). The first 64 MB of the
+ * window (bridge offset < 0x04000000, which would be the unused guest
+ * PCI memory 0xC4000000-0xC7FFFFFF) instead carry guest PCI memory
+ * 0x80000000-0x83FFFFFF, where Open Firmware puts the Rage Pro BARs:
+ * guest PA = 0x80000000 + offset (docs/phase5.md "Board").
  *
  * Value contract: the value of a 1/2/4-byte access is the little-endian
  * integer held in the byte lanes of that access (wdata >> 8*addr[1:0]).
@@ -21,7 +25,7 @@
  * external abort would take down core #1.
  */
 module macg3_h2f #(
-    parameter integer TIMEOUT = 64
+    parameter integer TIMEOUT = 4194303    /* ~63 ms: a Rage Pro register read waits for the 2D engine */
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -76,7 +80,10 @@ localparam [2:0] S_IDLE = 3'd0, S_WDATA = 3'd1, S_WBUS = 3'd2, S_WDRAIN = 3'd3,
 reg [2:0]  st;
 reg [1:0]  lane;          /* addr[1:0] of the access */
 reg [3:0]  beats;         /* remaining beats after the current one */
-reg [7:0]  tmo;
+reg [21:0] tmo;
+function [31:0] guest_pa(input [29:0] off);
+    guest_pa = (off[29:26] == 4'd0) ? {6'b100000, off[25:0]} : {2'b00, off} + 32'hC4000000;
+endfunction
 reg        prefer_rd;
 
 /* size from AXI size, clamped to a word */
@@ -116,7 +123,7 @@ always @(posedge clk or negedge rst_n) begin
         cpu_size  <= 2'd2;
         lane      <= 2'd0;
         beats     <= 4'd0;
-        tmo       <= 8'd0;
+        tmo       <= 22'd0;
         prefer_rd <= 1'b0;
         acc_stb   <= 1'b0;
         tmo_stb   <= 1'b0;
@@ -133,10 +140,10 @@ always @(posedge clk or negedge rst_n) begin
                 rid       <= arid;
                 beats     <= arlen;
                 lane      <= araddr[1:0];
-                cpu_addr  <= {2'b00, araddr} + 32'hC4000000;
+                cpu_addr  <= guest_pa(araddr);
                 cpu_size  <= sz(arsize);
                 cpu_re    <= 1'b1;
-                tmo       <= 8'd0;
+                tmo       <= 22'd0;
                 acc_stb   <= 1'b1;
                 prefer_rd <= 1'b0;
                 st        <= S_RBUS;
@@ -145,7 +152,7 @@ always @(posedge clk or negedge rst_n) begin
                 bid       <= awid;
                 beats     <= awlen;
                 lane      <= awaddr[1:0];
-                cpu_addr  <= {2'b00, awaddr} + 32'hC4000000;
+                cpu_addr  <= guest_pa(awaddr);
                 cpu_size  <= sz(awsize);
                 wready    <= 1'b1;
                 prefer_rd <= 1'b1;
@@ -163,15 +170,15 @@ always @(posedge clk or negedge rst_n) begin
                 else wready <= 1'b1;
             end else begin
                 cpu_we  <= 1'b1;
-                tmo     <= 8'd0;
+                tmo     <= 22'd0;
                 acc_stb <= 1'b1;
                 st      <= S_WBUS;
             end
         end
 
         S_WBUS: begin
-            tmo <= tmo + 8'd1;
-            if (cpu_ack || tmo == TIMEOUT[7:0]) begin
+            tmo <= tmo + 22'd1;
+            if (cpu_ack || tmo == TIMEOUT[21:0]) begin
                 cpu_we  <= 1'b0;
                 tmo_stb <= !cpu_ack;
                 if (beats == 4'd0) begin
@@ -199,8 +206,8 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         S_RBUS: begin
-            tmo <= tmo + 8'd1;
-            if (cpu_ack || tmo == TIMEOUT[7:0]) begin
+            tmo <= tmo + 22'd1;
+            if (cpu_ack || tmo == TIMEOUT[21:0]) begin
                 cpu_re  <= 1'b0;
                 tmo_stb <= !cpu_ack;
                 rdata   <= cpu_ack ? (cpu_rdata << {lane, 3'b000}) : 32'hFFFFFFFF;

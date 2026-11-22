@@ -49,6 +49,7 @@ localparam CONF_STR = {
 	"-,CPU runs on HPS core #1;",
 	"-,Console: /dev/ttyS1 115200;",
 	"-;",
+	"O[2:1],Video,Rage Pro,Debug strip,Test bars;",
 	"T[0],Reset chipset;",
 	"R[0],Reset chipset and close OSD;",
 	"V,v",`BUILD_DATE
@@ -88,7 +89,7 @@ wire reset = RESET | status[0] | buttons[1] | ~pll_locked;
 wire [15:0] snd_l, snd_r;
 wire        snd_stb;
 wire        led_irq, led_act;
-wire        pix_stb, pix_de, pix_hs, pix_vs;
+wire        pix_stb, pix_de, pix_hs, pix_vs, pix_sof, pix_uf;
 wire  [7:0] pix_r, pix_g, pix_b;
 
 assign DDRAM_CLK = clk_sys;
@@ -113,6 +114,8 @@ macg3_fpga macg3
 	.pix_de(pix_de),
 	.pix_hs(pix_hs),
 	.pix_vs(pix_vs),
+	.pix_sof(pix_sof),
+	.pix_uf(pix_uf),
 	.audio_l(snd_l),
 	.audio_r(snd_r),
 	.audio_stb(snd_stb),
@@ -135,13 +138,48 @@ assign LED_DISK = {1'b0, led_irq};
 // One pixel per pix_stb (about every 2.2 clk_sys); the CRTC holds R/G/B/DE/
 // HS/VS between strobes. Sync polarity follows the CRTC registers;
 // sys_top's sync_fix normalises it for ascal / the analog output.
+// Bring-up diagnostics (OSD "Video"): per-frame flags of the card's stream in
+// a 16-line strip over the top of the picture, or colour bars on the card's
+// own timing. Strip, left to right in 80-pixel blocks: frame toggle (white /
+// grey), scanout underflow in the last frame (red), a non-black pixel in the
+// last frame (green), the CRTC interrupt line (yellow), chipset activity (cyan).
+reg        de_q, uf_f, nb_f, uf_l, nb_l, ftog;
+reg [11:0] dx, dy;
+always @(posedge clk_sys) if (pix_stb) begin
+	de_q <= pix_de;
+	if (pix_de) dx <= de_q ? dx + 12'd1 : 12'd0;
+	if (de_q && !pix_de) dy <= dy + 12'd1;
+	if (pix_uf) uf_f <= 1'b1;
+	if (pix_de && (pix_r | pix_g | pix_b) != 8'd0) nb_f <= 1'b1;
+	if (pix_sof) begin
+		dy <= 12'd0; ftog <= ~ftog;
+		uf_l <= uf_f; nb_l <= nb_f; uf_f <= 1'b0; nb_f <= 1'b0;
+	end
+end
+wire [11:0] dxx = (pix_de && !de_q) ? 12'd0 : dx + 12'd1;
+wire        strip = status[2:1] == 2'd1 && dy < 12'd16;
+wire  [2:0] blk = dxx < 12'd80 ? 3'd0 : dxx < 12'd160 ? 3'd1 : dxx < 12'd240 ? 3'd2 :
+                  dxx < 12'd320 ? 3'd3 : dxx < 12'd400 ? 3'd4 : 3'd5;
+reg   [23:0] sc;
+always @(*) case (blk)
+	3'd0: sc = ftog ? 24'hFFFFFF : 24'h606060;
+	3'd1: sc = uf_l ? 24'hFF0000 : 24'h200000;
+	3'd2: sc = nb_l ? 24'h00FF00 : 24'h002000;
+	3'd3: sc = led_irq ? 24'hFFFF00 : 24'h202000;
+	3'd4: sc = led_act ? 24'h00FFFF : 24'h002020;
+	default: sc = 24'h000040;
+endcase
+wire  [2:0] bar = dxx[9:7];
+wire [23:0] bc = {{8{bar[2]}}, {8{bar[1]}}, {8{bar[0]}}};
+wire [23:0] rgb = !pix_de ? 24'h0 : status[2:1] == 2'd2 ? bc : strip ? sc : {pix_r, pix_g, pix_b};
+
 assign CLK_VIDEO = clk_sys;
 assign CE_PIXEL  = pix_stb;
 assign VGA_DE    = pix_de;
 assign VGA_HS    = pix_hs;
 assign VGA_VS    = pix_vs;
-assign VGA_R     = pix_r;
-assign VGA_G     = pix_g;
-assign VGA_B     = pix_b;
+assign VGA_R     = rgb[23:16];
+assign VGA_G     = rgb[15:8];
+assign VGA_B     = rgb[7:0];
 
 endmodule

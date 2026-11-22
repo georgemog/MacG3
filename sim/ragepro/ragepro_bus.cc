@@ -231,9 +231,25 @@ int ragepro_bus_clock(uint64_t time_ns, int req, int cfg, int io, int we, uint32
     return 1;
 }
 
+/* raw VRAM next to a frame dump (<name>.vram): the reference for board VRAM
+   dumps (docs/phase5.md "Board"); the RTL's VRAM when the RTL runs */
+static void dump_vram(const char *path)
+{
+    std::string p(path);
+    size_t dot = p.rfind(".ppm");
+    p = (dot != std::string::npos ? p.substr(0, dot) : p) + ".vram";
+    const uint8_t *m = impl == IMPL_MODEL ? rp->vram() : rtl->vram();
+    uint32_t n = impl == IMPL_MODEL ? rp->vram_size() : rtl->vram_size();
+    FILE *f = fopen(p.c_str(), "wb");
+    if (!f) return;
+    fwrite(m, 1, n, f);
+    fclose(f);
+}
+
 int ragepro_dump_ppm(const char *path)
 {
     if (!rp) return -1;
+    dump_vram(path);
     if (impl == IMPL_MODEL) return rp->dump_ppm(path) ? 0 : -1;
     if (impl == IMPL_RTL) return rtl->dump_ppm(path) ? 0 : -1;
     /* both: the model's image at path, the RTL's next to it, compared */

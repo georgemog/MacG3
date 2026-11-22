@@ -33,6 +33,8 @@ module macg3_fpga (
     output wire        pix_de,
     output wire        pix_hs,
     output wire        pix_vs,
+    output wire        pix_sof,
+    output wire        pix_uf,            /* scanout FIFO underflow (debug) */
 
     output wire [15:0] audio_l,
     output wire [15:0] audio_r,
@@ -238,8 +240,8 @@ ragepro_sys #(
     .ddr_din(ddr_din), .ddr_be(ddr_be), .ddr_busy(ddr_busy),
     .ddr_dout(ddr_dout), .ddr_dout_ready(ddr_dout_ready),
     .pix_stb(pix_stb), .pix_r(pix_r), .pix_g(pix_g), .pix_b(pix_b),
-    .pix_de(pix_de), .pix_hs(pix_hs), .pix_vs(pix_vs), .pix_sof(),
-    .dbg_idle(), .dbg_quiet(), .dbg_hd_wait(), .dbg_underflow()
+    .pix_de(pix_de), .pix_hs(pix_hs), .pix_vs(pix_vs), .pix_sof(pix_sof),
+    .dbg_idle(), .dbg_quiet(), .dbg_hd_wait(), .dbg_underflow(pix_uf)
 );
 
 /* ------------------------------------------------------------------ */

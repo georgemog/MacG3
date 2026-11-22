@@ -797,3 +797,14 @@ Lesson: `ssh host 'pgrep -f check_series.sh'` matches the remote bash -c command
 running; use `pgrep -f "[c]heck_series.sh"` or test the log/exit file instead. Started sessions divw-by-zero
 (phase2/0026, jit/0129, sim only) and hps-disks (phase2 0027+, jit 0130-0139, fpga/rtl + MiSTer1, asks user before
 core loads).
+2026-11-22 ragepro-board: VRAM backing decided with the user = DDR3 (6 MB at PA 0x3C000000, DDRAM_*/f2sdram),
+not the SDRAM board. rtl/ragepro_vram.v (posted qword writes, read bursts) + rtl/ragepro_sys.v (card+controller,
+Verilated top and fpga unit); scanout bursts 32 words. tb_ragepro: Avalon latency/busy model (-l/-b), both seeds
+PASS; bench quiet/idle must also wait for a posted write in the Avalon command register (otherwise false VRAM
+diffs). make tb 287/287. 32 bpp 640x480 scanout underflows at lat 30 (one burst in flight) - open. Found: H2F
+window only reached guest PA >= 0xC4000000; OF puts Rage Pro BARs at 0x81000000 -> macg3_h2f maps bridge offset
+<64 MB to guest 0x80000000-0x83FFFFFF, timeout 64 -> ~63 ms; bus_bm.cc routes it (Linux mister backend not yet).
+Fit (MacG3-rpboard): 20,007 ALMs (48 %), 86 M10K, 38 DSP, timing met (clk_sys setup +0.950, worst +0.370 HDMI
+PLL, hold +0.226). MiSTer1: OF ok, bye, board VRAM (memdump tool: dd on /dev/mem fails above lowmem) shows grey
+desktop + disk icon, 281/307200 visible bytes differ from the sim dump (blink phase etc.). Screen confirmation
+from the user pending.

@@ -188,10 +188,87 @@ ENGINE2 set-ups like the driver's, `DST_WIDTH` triggers, composites, packed/alig
 aperture swap); seeds 3–12 at 20k ops clean; mutations of the RTL (pattern bit order, tile rotation, host byte
 alignment) are caught. `tb` 287/287.
 
+## Board: the card in the MiSTer core (2026-11-22)
+
+Branch `claude/ragepro-board-4f90be`. `RAGEPRO_PRESENT=1` in `fpga/rtl/macg3_fpga.v`.
+
+### VRAM backing: DDR3 (decided)
+
+6 MB of VRAM live in **DDR3 at PA `0x3C000000`**, reached through the MiSTer `DDRAM_*` port (HPS f2sdram, 64-bit
+Avalon, clocked by `clk_sys`). Not the SDRAM add-on board (PLAN §9.3 closed). Why:
+
+- it works on every DE10-Nano; the SDRAM board becomes optional;
+- the HPS sees VRAM at the same physical address, so board VRAM dumps are one `dd` from `/dev/mem`, and a later
+  direct ARM framebuffer path is possible;
+- bandwidth: one f2sdram port at 66.67 MHz × 8 bytes = 533 MB/s per direction; DDR3-800 × 32 bit = 3.2 GB/s for
+  the whole HPS. Needs: 640×480 @ the CRTC's 30 MHz pixel clock is 30 / 60 / 120 MB/s during the active line at
+  8 / 16 / 32 bpp, about 0.3 of that on average. The A9s (g3cpu runs mostly from L1/L2), the ACP DMA (DBDMA, audio)
+  and `ascal` (8 MB at `0x20000000`, its output read rate) share the controller; together far below its capacity;
+- latency is the cost (tens of clocks per read, variable): scanout reads in 32-word bursts into the CRTC's 512-word
+  FIFO, so one 640-pixel 16 bpp line (320 words) is 10 bursts.
+
+Region choice: Linux owns `0x00000000–0x1FEFFFFF` (`mem=511M`; `memmap=513M$511M` reserves the rest),
+`ascal` uses `0x20000000–0x217FFFFF`, the g3cpu firmware sits at `0x24000000`, g3mem (ROM copy, IRQ word, guest
+RAM) `0x27000000–0x2FFFFFFF` (guest RAM up to 256 MB would end at `0x38000000`). `0x3C000000–0x3C5FFFFF` is free
+in all of them. (The Menu core zeroes `0x24000000–0x3FFFFFFF`; it never runs together with this core.)
+
+### VRAM controller (`rtl/ragepro_vram.v`) and `rtl/ragepro_sys.v`
+
+The card keeps its one-transaction VRAM port; its arbiter already orders scanout > CPU aperture > 2D engine, so
+the controller has one command port:
+
+- write: one word with byte enables → one 64-bit Avalon write (burst 1, the word's lanes). Posted: acked when
+  registered; the next command waits until Avalon has taken it. The Avalon port is in order, so later reads see it.
+- read of 1–32 words → one Avalon burst of ⌈(addr[0] + len) / 2⌉ qwords; words go back one a clock through a
+  32-qword FIFO; an odd start skips the first low half, an even end drops the last high half.
+- scanout bursts: new card parameter `SCAN_BURST` (8 before; 32 on the board and in the sim build), `vr_len` /
+  CRTC `m_len` 6 bits, FIFO room check `512 − (SCAN_BURST + 4)`.
+
+`ragepro_sys` = card + controller; it is the Verilated top in the sim (`sim/Makefile`, `RP_BURST`, `VRAM_BASE=0`) and
+the unit in `fpga/`. Its `dbg_idle`/`dbg_quiet` also wait for a write still held in the Avalon command register
+(the card counts a write done at its ack; only a direct look at VRAM, as the bench does, can tell).
+
+Sim memory model (`ragepro_rtl.cc`): serves the Avalon port from the VRAM array; a read burst's first qword
+arrives `lat` clocks after the command (`-l`, `MACG3_RAGEPRO_VRAM_LAT`), the rest one a clock; `DDRAM_BUSY` is
+asserted on a random `busy` percent of the clocks (`-b`, `MACG3_RAGEPRO_VRAM_BUSY`).
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `make -C sim tb_ragepro` (seed 1 `-l 24 -b 25`, seed 2 `-l 5 -b 10`, 3,000 ops) | both PASS: 0 mismatches, VRAM 4,263 / 471 compares 0 differ, 18 frames identical |
+| seeds 1/3 at `-l 1 -b 50`, `-l 40 -b 50`, `-l 4/8/24 -b 0` | all PASS |
+| `tb_ragepro perf -l 30 -b 30`: scanout underflows at 640×480 | 8 bpp 0, 16 bpp 0 (idle and while the engine draws); **32 bpp underflows** (needs ~120 MB/s in the active line with one burst in flight) |
+| `make tb` | 287/287 |
+| ROM → OF → `bye`, RTL card, 6 MB, `lat 24 busy 20` (x86 co-sim) | POST programs the card; grey desktop, flashing "?" disk and arrow after `bye` (`docs/phase5a/after-bye-ddr.png`); VRAM dump `*.vram` next to each frame dump |
+
+Engine cost of the latency (`perf -l 30 -b 30`, clocks per pixel, 8 / 16 / 32 bpp): fill copy 11.6 / 16.2 / 41.7,
+xor fill 39 / 59 / 101, blit 42 / 63 / 101 (vs 8–25 at latency 1). One read in flight per engine pixel; the
+word-wide engine (left item 2) is the fix.
+
+### Integration (`fpga/`)
+
+- `fpga/rtl/macg3_fpga.v`: `ragepro_sys` on the `macg3_top` `pci_*` port, reset with the chipset, monitor sense
+  13" RGB (6 / 0x2B) as in the sim; `pci_irq` (VBLANK/VLINE) → `macg3_top` → Heathrow PIC source 22.
+- `fpga/MacG3.sv`: `DDRAM_*` to the controller (`DDRAM_CLK = clk_sys`); video = the CRTC stream:
+  `CLK_VIDEO = clk_sys`, `CE_PIXEL = pix_stb` (pixel clock `clk_sys × 9/20` ≈ 30 MHz; 640×480 with the ROM's
+  800×525 totals = 71 Hz), R/G/B/DE/HS/VS held between strobes; `sys_top`'s `sync_fix` normalises the sync polarity
+  for `ascal` and the analog output. The old status screen is gone.
+- `fpga/rtl/macg3_h2f.v`: **PCI memory window.** The H2F window only carried guest PA ≥ `0xC4000000`; Open
+  Firmware puts the Rage Pro BARs at `0x81000000` (BAR0, 16 MB) and nearby. Bridge offsets `0–0x03FFFFFF` (would
+  be guest `0xC4000000–0xC7FFFFFF`, unused PCI memory) now carry guest `0x80000000–0x83FFFFFF`. Timeout 64 →
+  4,194,303 clocks (~63 ms): register and framebuffer reads wait until the card's FIFO is empty and the engine idle
+  (a full-screen fill at DDR latency takes ~50 ms).
+- `sw/g3cpu/platform/baremetal/bus_bm.cc`: guest `0x80000000–0x83FFFFFF` → host `PA + 0x40000000` (H2F
+  `0xC0000000+`). The Linux-process `mister` backend (`phase2/0025`) still reads PCI memory as all-ones: not changed.
+- Pixel clock from the PLL registers: **not done** (left item 4). The card would need a divider from the PLL
+  values to an NCO step, and modes above `clk_sys/2` (e.g. 1024×768@75, 78.75 MHz) cannot run with one pixel per
+  clock enable; `ascal` rescales any rate, so the fixed 30 MHz is fine for HDMI.
+
 ## Left / next
 
-1. SDRAM-board controller for the VRAM port (6 MB of the 32 MB board), then `fpga/` integration (card next to
-   `macg3_top`, `pci_irq`, pixel stream into `ascal`) — a later hardware step with the Phase 3 session.
+1. ~~VRAM controller and `fpga/` integration~~ — done 2026-11-22, DDR3 (§ Board). Left there: Linux `mister`
+   backend PCI window, 32 bpp scanout bandwidth (two bursts in flight), pixel clock from the PLL.
 2. 2D throughput (word-wide fill/blit, read bursts).
 3. Trace the OS's accelerated paths once 8.x/9.x boot past the extensions; replay with `tb_ragepro trace`; check the
    model's engine semantics against real mach64 behaviour there (e.g. `DP_MONO_SRC` vs the model's
