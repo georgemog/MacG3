@@ -8,7 +8,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 
 | | MiSTer1 | MiSTer2 |
 |---|---|---|
-| Host | `root@mister` (192.168.1.31) | `root@192.168.1.96` (`mister2.broadband`) |
+| Host | `root@mister` (always use the hostname) | `root@mister2` (always use the hostname) |
 | Used by (2026-11) | Rage Pro board work | HPS disks / Mac OS boot |
 | Kernel (`uname -r`) | `5.15.1` (MiSTer-v5.15) | `6.18.38-MiSTer` (MiSTer-v6.18, built 2026-09-12 at about `6a581bac4`) |
 | Module vermagic | `5.15.1 SMP mod_unload ARMv7 p2v8` | `6.18.38-MiSTer SMP mod_unload ARMv7 p2v8` |

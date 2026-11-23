@@ -1185,3 +1185,7 @@ MiSTer2 handed to the combined-fit session ("MiSTer2 free"); its new core drops 
 b9d77fa RTL + cuda_via.v fix = main 344be22 RTL, git diff b9d77fa..344be22 -- rtl fpga is only cuda_via.v; 23,876
 ALMs, timing met). Backups: MiSTer1 macg3/backup/MacG3_f1563869.rbf, MiSTer2 macg3/backup/MacG3_f1563869.rbf. Takes
 effect at the next core load; OSD load still doesn't start core #1.
+
+2026-11-23 coordinator: user rule — reach the boards by hostname only: MiSTer1 `root@mister`, MiSTer2 `root@mister2`
+(both verified), never by IP (the saved key for 192.168.1.31 is stale). boards.md, HANDOVER_2026-11-23.md,
+HANDOFF_ragepro_board.md updated; history docs and older log entries left as written.

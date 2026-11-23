@@ -5,7 +5,7 @@ Full write-up: `docs/phase5.md` § "Board: the card in the MiSTer core". Session
 
 ## Result
 
-- MiSTer1 (`root@mister`, 192.168.1.31) runs the MacG3 core with the Rage Pro RTL: ROM → POST programs the card →
+- MiSTer1 (`root@mister`) runs the MacG3 core with the Rage Pro RTL: ROM → POST programs the card →
   OF `ok` → `bye` → **grey desktop, flashing "?" disk and arrow cursor on HDMI** (user-confirmed, photo
   `docs/phase5a/board-hdmi.webp`).
 - Board VRAM after `bye` is reproducible (md5 `310209c3…`) and matches the RTL co-sim except the "?" blink phase
