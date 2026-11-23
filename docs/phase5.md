@@ -198,7 +198,7 @@ Branch `claude/ragepro-board-4f90be`. `RAGEPRO_PRESENT=1` in `fpga/rtl/macg3_fpg
 Avalon, clocked by `clk_sys`). Not the SDRAM add-on board (PLAN §9.3 closed). Why:
 
 - it works on every DE10-Nano; the SDRAM board becomes optional;
-- the HPS sees VRAM at the same physical address, so board VRAM dumps are one `dd` from `/dev/mem`, and a later
+- the HPS sees VRAM at the same physical address, so board VRAM dumps are one `memdump` of `/dev/mem` (see Bring-up), and a later
   direct ARM framebuffer path is possible;
 - bandwidth: one f2sdram port at 66.67 MHz × 8 bytes = 533 MB/s per direction; DDR3-800 × 32 bit = 3.2 GB/s for
   the whole HPS. Needs: 640×480 @ the CRTC's 30 MHz pixel clock is 30 / 60 / 120 MB/s during the active line at
@@ -258,11 +258,11 @@ clocks (`wait_clocks()`), as the board's H2F bridge does; other unmapped address
 - `fpga/rtl/macg3_fpga.v`: `ragepro_sys` on the `macg3_top` `pci_*` port, reset with the chipset, monitor sense
   13" RGB (6 / 0x2B) as in the sim; `pci_irq` (VBLANK/VLINE) → `macg3_top` → Heathrow PIC source 22.
 - `fpga/MacG3.sv`: `DDRAM_*` to the controller (`DDRAM_CLK = clk_sys`); video = the CRTC stream:
-  `CLK_VIDEO = clk_sys`, `CE_PIXEL = pix_stb` (pixel clock `clk_sys × 9/20` ≈ 30 MHz; 640×480 with the ROM's
-  800×525 totals = 71 Hz), R/G/B/DE/HS/VS held between strobes; `sys_top`'s `sync_fix` normalises the sync polarity
+  `CLK_VIDEO = clk_sys`, `CE_PIXEL = pix_stb` (pixel clock `clk_sys × 9/20` ≈ 30 MHz; 640×480 with the totals
+  the ROM programs, 864×525, = 66 Hz), R/G/B/DE/HS/VS held between strobes; `sys_top`'s `sync_fix` normalises the sync polarity
   for `ascal` and the analog output. The old status screen is gone.
 - `fpga/rtl/macg3_h2f.v`: **PCI memory window.** The H2F window only carried guest PA ≥ `0xC4000000`; Open
-  Firmware puts the Rage Pro BARs at `0x81000000` (BAR0, 16 MB) and nearby. Bridge offsets `0–0x03FFFFFF` (would
+  Firmware puts the Rage Pro BARs there (on the board BAR0 = `0x82000000`, 16 MB). Bridge offsets `0–0x03FFFFFF` (would
   be guest `0xC4000000–0xC7FFFFFF`, unused PCI memory) now carry guest `0x80000000–0x83FFFFFF`. Timeout 64 →
   4,194,303 clocks (~63 ms): register and framebuffer reads wait until the card's FIFO is empty and the engine idle
   (a full-screen fill at DDR latency takes ~50 ms).
@@ -309,8 +309,8 @@ for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdum
   same core showed the picture right after the user power-cycled the board.
 - **Test step: power-cycle the board before judging video output** (a `load_core` is not enough), then check
   that the Menu core's picture is steady before loading MacG3.
-- Other pitfalls met: After a reboot `g3mem` is not
-  loaded and CPU1 is online: the script now does both. Live card registers from Linux: `devmem 0xC27FFCxx`
+- After a reboot `g3mem` is not loaded and CPU1 is online: the script now does both (MiSTer1 needs its
+  5.15 `g3mem.ko`, `/media/fat/macg3/p3b/`; MiSTer2's 6.18 module is not interchangeable). Live card registers from Linux: `devmem 0xC27FFCxx`
   (H2F window, values byte-swapped); config space: write the byte-swapped CF8 word to `0xFAC00000`, read
   `0xFAE00000`.
 - OSD option "Video" (`fpga/MacG3.sv`): Rage Pro / debug strip (per-frame flags: frame toggle, scanout
@@ -319,8 +319,11 @@ for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdum
 
 ## Left / next
 
-1. ~~VRAM controller and `fpga/` integration~~ — done 2026-11-22, DDR3 (§ Board). Left there: Linux `mister`
-   backend PCI window, 32 bpp scanout bandwidth (two bursts in flight), pixel clock from the PLL.
+1. ~~VRAM controller and `fpga/` integration~~ — done 2026-11-22/23, DDR3, Toolbox screen on HDMI (§ Board).
+   Left there: Linux `mister` backend PCI window (`phase2/0025`); 32 bpp scanout bandwidth (two bursts in
+   flight); the VBLANK interrupt stays pending on the board after `bye` (`CRTC_INT_CNTL` 0x17, IRQ LED on: the
+   guest does not ack it; check the IRQ mirror → PIC source 22 path and the guest handler); the JIT ROM firmware
+   with the card (only the interpreter firmware was run); 9.2.2 from a disk on the board once `hps-disks` lands.
 2. 2D throughput (word-wide fill/blit, read bursts).
 3. Trace the OS's accelerated paths once 8.x/9.x boot past the extensions; replay with `tb_ragepro trace`; check the
    model's engine semantics against real mach64 behaviour there (e.g. `DP_MONO_SRC` vs the model's
