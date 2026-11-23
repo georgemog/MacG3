@@ -173,6 +173,27 @@ static void tr_note(const char *what, uint32_t v)
 }
 static uint64_t    sim_time = 0;
 static uint32_t    irq_state = 0;
+static uint64_t sim_time_now(void) { return sim_time; }
+static uint32_t irq_now(void) { return top ? top->irq_out : 0; }
+/* MACG3_SIM_PCWIN=<lo>:<hi>: debug aid, on each poll with r24 (the 68k PC in
+   the Mac OS 68k emulator) in [lo, hi) print r8-r23 (68k D0-D7, A0-A7) */
+static void pcwin_sample(void)
+{
+    static int init = -1;
+    static uint32_t lo, hi;
+    if (init < 0) {
+        const char *e = getenv("MACG3_SIM_PCWIN");
+        init = e && sscanf(e, "%x:%x", &lo, &hi) == 2;
+    }
+    if (!init) return;
+    uint32_t r24 = ppc_cpu_get_gpr(0, 24);
+    if (r24 < lo || r24 >= hi) return;
+    fprintf(stderr, "[sim] pcwin t=%llu pc=%08x r24=%08x d=", (unsigned long long)sim_time, ppc_cpu_get_pc(0), r24);
+    for (int i = 8; i < 16; ++i) fprintf(stderr, "%08x%c", ppc_cpu_get_gpr(0, i), i == 15 ? ' ' : ',');
+    fprintf(stderr, "a=");
+    for (int i = 16; i < 24; ++i) fprintf(stderr, "%08x%c", ppc_cpu_get_gpr(0, i), i == 23 ? '\n' : ',');
+}
+static void rr_dump(uint32_t pa, uint32_t data);
 
 /* ------------------------------------------------------------------ */
 /* Guest memory for the DBDMA master (PearPC globals, C++ linkage)       */
@@ -882,6 +903,7 @@ int sim_top_write(uint32_t pa, uint64_t data, int size)
         return r != BUS_OK ? r : sim_top_write(pa + 4, data & 0xFFFFFFFFu, 4);
     }
 
+    if (pa >= 0xFFF00000u) rr_dump(pa, (uint32_t)data);
     top->cpu_addr = pa;
     top->cpu_wdata= (uint32_t)(data & 0xFFFFFFFF);
     top->cpu_we   = 1;
@@ -899,6 +921,53 @@ int sim_top_write(uint32_t pa, uint64_t data, int size)
     bus_idle();
     tick();
     return BUS_OK;
+}
+
+
+/* MACG3_SIM_REGRING=<n>: debug aid, keep the last n poll samples (every 64
+   instructions: pc, r1, r23 = 68k A7, r24 = 68k PC, sim clock, IRQ line) and
+   print them on the first CPU write at or above 0xfff00000 (a stray store
+   into the ROM window, e.g. through a NULL 68k stack pointer). */
+struct RegSample { uint64_t t; uint32_t pc, r1, a[8], r24, ca5; uint8_t irq; };
+static std::vector<RegSample> rr_buf;
+static size_t rr_pos = 0;
+static bool rr_done = false;
+static long post_left = -1;           /* MACG3_SIM_POSTLOG=<n>: polls logged after the stray write */
+static uint64_t sim_time_now(void);
+static uint32_t irq_now(void);
+static void rr_sample(void)
+{
+    static int init = -1;
+    if (init < 0) {
+        const char *e = getenv("MACG3_SIM_REGRING");
+        init = e && atoi(e) > 0;
+        if (init) rr_buf.resize((size_t)atoi(e));
+    }
+    if (!init || rr_done) return;
+    RegSample &s = rr_buf[rr_pos++ % rr_buf.size()];
+    s.t = sim_time_now(); s.pc = ppc_cpu_get_pc(0); s.r1 = ppc_cpu_get_gpr(0, 1);
+    for (int i = 0; i < 8; ++i) s.a[i] = ppc_cpu_get_gpr(0, 16 + i);
+    s.r24 = ppc_cpu_get_gpr(0, 24); s.irq = (uint8_t)irq_now();
+    s.ca5 = gMemory && gMemorySize > 0x908 ? (uint32_t)gMemory[0x904] << 24 | gMemory[0x905] << 16 | gMemory[0x906] << 8 | gMemory[0x907] : 0;
+}
+static void rr_dump(uint32_t pa, uint32_t data)
+{
+    if (post_left < 0) {
+        const char *e = getenv("MACG3_SIM_POSTLOG");
+        post_left = e ? atol(e) : 0;
+        if (post_left) fprintf(stderr, "[sim] postlog: stray write %08x at t=%llu\n", pa, (unsigned long long)sim_time);
+    }
+    if (rr_buf.empty() || rr_done) return;
+    rr_done = true;
+    fprintf(stderr, "[sim] regring: write %08x <- %08x at pc=%08x r23=%08x r24=%08x; last %zu polls:\n", pa, data,
+            ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 23), ppc_cpu_get_gpr(0, 24), rr_pos < rr_buf.size() ? rr_pos : rr_buf.size());
+    size_t n = rr_buf.size(), start = rr_pos < n ? 0 : rr_pos - n;
+    for (size_t i = start; i < rr_pos; ++i) {
+        const RegSample &s = rr_buf[i % n];
+        fprintf(stderr, "[sim] rr t=%llu irq=%u pc=%08x r1=%08x r24=%08x CurA5=%08x r16-23=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+                (unsigned long long)s.t, s.irq, s.pc, s.r1, s.r24, s.ca5,
+                s.a[0], s.a[1], s.a[2], s.a[3], s.a[4], s.a[5], s.a[6], s.a[7]);
+    }
 }
 
 /* MACG3_SIM_WATCH=<pa>[,<pa>...]: debug aid, the 32-bit word at each guest
@@ -940,12 +1009,37 @@ uint32_t sim_top_poll_irq(uint32_t clocks)
 {
     if (!top) return 0;
     pc_sample();
+    rr_sample();
+    pcwin_sample();
+    if (post_left > 0) {
+        --post_left;
+        fprintf(stderr, "[sim] pl %08x %08x %08x %08x\n", ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 24),
+                ppc_cpu_get_gpr(0, 1), (unsigned)irq_state);
+    }
     watch_check();
     bus_idle();
+    /* MACG3_SIM_BUSCLK=tb: the bus clocks the CPU's MMIO accesses took since
+       the last poll count against this poll's timebase-derived budget, so
+       device time stays at 4 bus clocks per TB tick (debug) */
+    static int busclk_tb = -1;
+    static uint64_t poll_mark = 0, debt = 0;
+    if (busclk_tb < 0) {
+        const char *e = getenv("MACG3_SIM_BUSCLK");
+        busclk_tb = e && !strcmp(e, "tb");
+        if (busclk_tb) fprintf(stderr, "[sim] bus clocks of MMIO accesses count against the timebase\n");
+        poll_mark = sim_time;
+    }
+    if (busclk_tb) {
+        debt += sim_time - poll_mark;
+        uint32_t pay = debt < clocks ? (uint32_t)debt : clocks;
+        debt -= pay;
+        clocks -= pay;
+    }
     for (uint32_t i = 0; i < clocks; ++i) {
         tick();
         sim_top_escc_drain();
     }
+    poll_mark = sim_time;
     console_feed();
     adb_poll();
     if (fb_req) { fb_req = 0; fb_dump("usr", ++fb_usr); }

@@ -1079,3 +1079,22 @@ tb_blk: m_stb/m_pa bench ports, IDE0-only/neighbour/clear/VERSION checks.
 2026-11-23 ata-counter: full Quartus compile (box ~/Development/MacG3-ata): 23,891 ALMs (main 23,794, +97), clk_sys
 setup +0.587 ns (main +0.821; seed noise range), hold +0.258, all clocks positive. Sims: make -C sim, tb 287/287,
 tb_ragepro PASS, tb_blk 6815/6815. Not merged, not pushed, no board run.
+2026-11-23 922-rtl-card: RTL access latency pre-crash 1-15 clocks (no stall >=16 up to the alert), so wait-for-idle
+is not stalling the CPU materially. Model + MACG3_RAGEPRO_IRQ=1 with constant ack delay 4/8/12 and with random 1-15
+(new MODEL_LAT=rand) all pass 13 341 / reach the Finder: plain latency is not the trigger. New debug MACG3_SIM_REGRING
+(poll-sample ring dumped on first CPU write >= 0xfff00000): the crash is 68k code at 0x914712 (creator 'C&Jp' extension,
+MPW A5 world) doing GetResource/HLock then move.w 4(a4),-$21c(a5) with A5 = 0. MACG3_SIM_BUSCLK=tb (MMIO clocks count
+against the TB budget) breaks the OF console ("syntax error"), abandoned. Next: when A5 becomes 0 (ring with A regs).
+Rule from coordinator: max 3 ppc sims on the Mac at once.
+2026-11-23 922-rtl-card: crash code identified = Apple Menu Options INIT (prefs "Apple Menu Options Prefs", types
+'C&Jp'/'CDAA'). Its prefs validator fails in the RTL run (prefs on disk are valid: CDAA=3, counts 10/10/10), so it
+deletes/recreates prefs through A5 glue (0x90f4e0) that loads A5 from 0x90eab8 before the INIT has stored it (latent
+extension bug) -> A5=0 -> writes at 0xfffffdxx. Disk request stream identical model vs RTL up to the crash. Next:
+MACG3_SIM_PCWIN register dumps inside the validator on both cards to see why it fails (open error vs data).
+2026-11-23 922-rtl-card: correction: PCWIN dumps show the model run takes the same Apple Menu Options path with A5 = 0
+(writes into the ROM window, ignored): latent extension bug present in both runs, NOT the RTL divergence. The INIT
+loads 0x30 bytes higher in the RTL run (heap layout already differs). Next: MACG3_SIM_POSTLOG logs pc/r24 every poll
+after that common stray write on both cards, to diff and find the real fork before the blue-task termination.
+2026-11-23 922-rtl-card: usage limit hit. Committed debug switches + docs 13.3. Not done: the real RTL/model fork
+(heap +0x30 before Apple Menu Options INIT; RTL-only 68k pages 0x4dxxx/0x20bxxx/0x42axxx after it), any RTL change,
+tb runs, Quartus fit. Run dirs in this session's scratchpad (rtl-pl, m-pl, rtl-pw, m-pw).
