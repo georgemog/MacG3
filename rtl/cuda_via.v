@@ -767,12 +767,20 @@ always @(posedge clk or negedge rst_n) begin
             if (out_count != 5'd0) treq_timer <= D_TREQ;
         end
 
+        /* Unsolicited packets (autopoll, one-second) start only once the host
+         * has read SR after the previous SR interrupt (!ifr[2]). Otherwise, at
+         * the end of a transaction, the idle dummy flag and the new packet's
+         * flag can both be set before a slow host reads SR once (ROM Cuda
+         * Manager ffc0a1dc..ffc0a1e4, an interrupt in between): that read
+         * clears both, TREQ stays asserted with no SR interrupt, and the next
+         * send waits for TREQ forever (9.2.2 board stall, docs/debug_922_crash.md
+         * section 14). */
         /* ---------------- ADB autopoll (unsolicited) ----------------
          * When idle like the one-second packets, and before them: mouse,
          * then keyboard; a device with data answers Talk R0 in a
          * [0, 0xC0, cmd, data] packet. */
         if (poll_due && cuda_live && old_tip && treq_n && treq_timer == 8'd0 &&
-            sr_timer == 8'd0 && out_count == 5'd0 && in_count == 6'd0 && !process_pending) begin
+            sr_timer == 8'd0 && !ifr[2] && out_count == 5'd0 && in_count == 6'd0 && !process_pending) begin
             poll_due = 1'b0;
             if (autopoll) begin
                 out_buf[0] = PKT_ADB;
@@ -806,7 +814,7 @@ always @(posedge clk or negedge rst_n) begin
          * [1, 0, 3, rtc]; mode 2: [1, 0, 3]; mode 3: [3] (tick). TREQ is
          * asserted and an SR interrupt draws the host's attention. */
         if (sec_tick && cuda_live && old_tip && treq_n && treq_timer == 8'd0 &&
-            sr_timer == 8'd0 && out_count == 5'd0 && in_count == 6'd0 && !process_pending) begin
+            sr_timer == 8'd0 && !ifr[2] && out_count == 5'd0 && in_count == 6'd0 && !process_pending) begin
             sec_tick   = 1'b0;
             out_pos    = 5'd0;
             open_ended = 1'b0;

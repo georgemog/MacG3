@@ -515,3 +515,65 @@ RTL's per-access stall (histogram of req→ack clocks, longest stalls with pc) a
 real mach64 does (framebuffer reads while the engine draws are not held off by the chip; QuickDraw waits for idle
 itself), and either narrow the RTL's wait-for-idle to what the hardware does or speed up the engine; then find the
 guest race (68k code storing "Recent Applications" through a NULL handle at ~request 13 030).
+
+## 14. Board stall after disk I/O stops: Cuda SR interrupt swallowed by a slow host (2026-11-23)
+
+**Symptom** (MiSTer1, merged core main `b9d77fa`, seam v3.4, image on SCSI ID 0 via Main_MiSTer): the interpreter run
+stopped at the "Welcome to Mac OS" splash (255 s), the JIT run on the desktop during Disk First Aid (281 s). Disk DMA
+flat, 0 DMA errors, MMIO rising (up to ~300 k/s), `LAST_PA` = VIA. The sim reaches the Finder on the same image.
+
+**State at the stall** (guest paused with `g3core doorbell 2`, registers through the H2F window, guest PA − 0x04000000):
+- VIA port B `0x30`: TIP negated, BYTEACK high, **TREQ asserted** (PB3 = 0); IFR SR flag clear, IER `0xA4` (T2 + SR).
+- Guest r24 (68k PC in the NanoKernel emulator) `FFC09FA8..FFC09FC6` / `FFC0A07E..`: ROM Cuda Manager *send*. The loop
+  waits for TREQ negated and the busy flag clear; between tries it polls IFR.SR itself only when the caller has 68k
+  interrupts masked (`FFC0A07E`). First run: level 0 (only ORB reads); second run: level 7 (IFR polls, VIA T2 flag left
+  pending, so PIC level 18 stays high with no new edge in Mac OS mode and no further VIA interrupts).
+- So Cuda has a packet (TREQ asserted) but no SR interrupt announces it, and the host never reads it.
+
+**Proof** — firmware device ring (`bus_bm.cc`, below), second stall, t0 = host writes ORB `0x38` (TIP + BYTEACK negated)
+at 68k `FFC0A1DC`, ending a Cuda → host packet:
+
+| t − t0 | Event |
+|---|---|
+| +2.6 µs | host polls IFR (`FFC0A1E2`): `40` |
+| +61 µs | RTL fires the idle dummy SR flag (`D_IDLE_SR`); IFR `C4`, irq ↑; PPC takes the VIA interrupt (NK PIC ack ~80 µs) |
+| ~+90 µs | RTL had started the due one-second packet right after the dummy (`sr_timer == 0`): TREQ asserted, its SR flag set 29 µs later (`D_ASYNC_SR`) |
+| +220 µs | host's single SR read (`FFC0A1E4`) — irq ↑ again at that access, then level 0: **one read cleared both flags** |
+| after | `W IFR 01`, then only Time Manager / PIC traffic; Cuda never read again; the next send loops forever |
+
+The ROM reads SR exactly once after seeing the flag. A real G3 does that within ~1 µs; the board CPU (JIT ~11 MIPS
+through the 68k emulator, plus the NK interrupt it takes on that same flag) needs ~150 µs, longer than the 29 µs
+between the two flags. In the sim, devices advance with guest instructions, so the window never opens.
+
+**Fix** (`rtl/cuda_via.v`): autopoll and one-second packets start only when `!ifr[2]` — after the host has read SR for
+the previous SR interrupt. Bench: `tb_blocks` "slow host" case (one-second packet due while a transaction is open,
+SR read 20 000 clocks after the dummy flag): old RTL fails "TREQ asserted with no SR interrupt to announce it",
+new RTL `tb` **292/292**.
+
+**Not this**: interrupt delivery (ring shows PIC acks and Time Manager running normally up to the stall), MESH/DBDMA
+(channel stopped, MESH idle, completion interrupts acked), the disk host.
+
+**Debug ring** (kept in the firmware, both cores): `bus_bm.cc` logs guest accesses to the PIC, VIA, MESH and DBDMA ch 0
+plus IRQ-word changes into uncached memory after the mailbox (PA `0x27F10000`): ring 0 all (4096), ring 1 Cuda only
+(port B/SR/ACR/IER/DDRB + IFR SR-bit changes, 16384) at `+0x10010`, ring 2 disk only (16384) at `+0x50020`. Each: 16-byte
+header (magic `RING`, entries written, size), 16-byte entries (info, data, global timer >> 8, guest r24). Reads that
+repeat the register's last value are folded into the next entry's count. Read with `memdump 27F10000 90030 f`
+(`read()` on `/dev/mem` fails there; `memdump` maps it). Board helper: `/media/fat/macg3/p922/watch.sh` dumps it when
+the MMIO rate jumps.
+
+Also seen: `run922.sh`'s `bye` + CR is sometimes lost (OF serial input drops pasted bytes, docs/jit_real_core.md);
+`run922r.sh` resends CR if no disk DMA after 8 s. Reading MESH/DBDMA/VIA registers from Linux with `devmem` while the
+guest runs has side effects (T1CL/T2CL reads clear IFR flags, MESH FIFO pops) and unmapped offsets cost 63 ms H2F
+timeouts (`MMIO_TMO`).
+
+**Board result with the fix** (2026-11-23 evening): core = main `b9d77fa` RTL + this `cuda_via.v` change, fit
+**23,876 ALMs**, timing met (clk_sys setup +1.248 ns, HDMI PLL +0.278 ns, worst hold +0.185 ns), RBF md5 `a3ab2e9a…`,
+on MiSTer1 as `/media/fat/macg3/p922/MacG3_cudafix.rbf` (`macg3_922fix.mgl`, `run922f.sh`; `_Computer/MacG3.rbf` left
+as it was). JIT firmware (`g3cpu_fw_jitrom_ring2_be8.bin`: main + jit-real-core + ring), same USB image (already
+carrying Disk First Aid writes): past both earlier stop points, disk boot done at ~830 s (DMA_CNT 0x12984BC), then the
+**Finder**: menu bar (clock, Finder, File/Edit/View/Window/Special/Help), Control Strip, desktop icons on HDMI;
+guest low memory MBarHeight 20, DSErrCode 0, CurApName "Control Strip Extension". Logs in `p922/fix1/`.
+
+Open (not blocking): `DMA_ERR` counts 9 in that run (first at ~470 s, `DMA_ERR_PA` `0xF3014050` = a DBDMA access
+aimed at the AWACS registers, most likely the sound channel's descriptor/buffer address); boot is slow at JIT ~11 MIPS
+through the 68k emulator (~14 min to the Finder).

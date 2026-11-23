@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000144 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 14:00:00 +0000
+Subject: [PATCH 0144] MacG3: jitc_armv7: lock-step validator builds into the
+ bare-metal firmware
+
+The core #1 firmware has no PearPC disassembler (debug/ppcdis.h needs the
+hosted C++ library). With MACG3_BAREMETAL the mismatch report prints the
+instruction words as .long instead. With the firmware's stdio/stdlib shims
+(getenv: none, so checking is always on) this builds g3cpu_fw_jitromls.bin
+(make jitls): the JIT ROM firmware with every block replayed by the
+interpreter, for bisecting JIT bugs on the real MacG3 core.
+---
+ src/cpu/cpu_jitc_armv7/jitc_lockstep.cc | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+index d1c6fae..beb208a 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+@@ -30,7 +30,9 @@
+ #include "system/types.h"
+ #include "system/arch/sysendian.h"
+ #include "cpu/cpu_platform.h"
++#ifndef MACG3_BAREMETAL   /* jit/0144: no disassembler in the core #1 firmware */
+ #include "debug/ppcdis.h"
++#endif
+ #include "ppc_cpu.h"
+ #include "ppc_dec.h"
+ #include "ppc_mmu.h"
+@@ -259,6 +261,10 @@ static void reportFieldDiffs(const PPC_CPU_State &jit, const PPC_CPU_State &ref)
+ 
+ static void disasm(uint32 pc, uint32 opc, char *out, size_t outlen)
+ {
++#ifdef MACG3_BAREMETAL
++	(void)pc;
++	snprintf(out, outlen, ".long 0x%08x", opc);
++#else
+ 	PPCDisassembler dis(PPC_MODE_32);
+ 	CPU_ADDR addr;
+ 	addr.addr32.offset = pc;
+@@ -266,6 +272,7 @@ static void disasm(uint32 pc, uint32 opc, char *out, size_t outlen)
+ 	byte code[4] = { (byte)(opc >> 24), (byte)(opc >> 16), (byte)(opc >> 8), (byte)opc };
+ 	strncpy(out, dis.str(dis.decode(code, 4, addr), 0), outlen - 1);
+ 	out[outlen - 1] = 0;
++#endif
+ }
+ 
+ static void reportState(const char *what, const PPC_CPU_State &s)

@@ -10,7 +10,9 @@
 #                   phase5/* and jit/* are applied only on top of the complete phase1b series.
 #   With phase2/* applied, test_bcl (gen_bcl_elf.py: branch-with-link LR
 #   when not taken, phase2/0024) and test_div (gen_div_elf.py: divw/divwu
-#   by zero and 0x80000000 / -1, phase2/0026) run after the 11 test ELFs.
+#   by zero and 0x80000000 / -1, phase2/0026) run after the 11 test ELFs,
+#   and test_smc (gen_smc_elf.py: self-modifying code next to data, the
+#   architected result the JIT's jit/0120 + jit/0143 SMC tracking must give).
 #   With jit/* applied, the J1-U encoder golden test runs too
 #   (jit_encoder_test.sh, host g++), and with jit/0140 the J3 FP unit test
 #   (fpu_ieee_test.sh: interpreter FP functions vs ppc_fpu_model.py).
@@ -56,8 +58,9 @@ build_and_test() {   # $1 = number of phase1b patches to apply
 	# exit code = failed cases); only once phase2 is applied
 	# phase2/0026: divw/divwu by zero and 0x80000000 / -1 (gen_div_elf.py,
 	# same self-checking scheme: exit code = failed checks)
+	# jit/0143: gen_smc_elf.py, self-modifying code (same scheme)
 	if [ "$n" -eq "$N" ]; then
-		for t in bcl div; do
+		for t in bcl div smc; do
 		( cd "$d/nat-testelf" &&
 		  python3 "$HERE/tests/gen_${t}_elf.py" test/test_$t.elf >/dev/null &&
 		  sed "s/test_branch_loop/test_$t/" test/test_branch_loop.cfg > test/test_$t.cfg &&

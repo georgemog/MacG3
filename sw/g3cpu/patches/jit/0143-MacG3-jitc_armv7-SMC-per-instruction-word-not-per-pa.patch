@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000143 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 12:00:00 +0000
+Subject: [PATCH 0143] MacG3: jitc_armv7: SMC per instruction word, not per page
+
+On the real MacG3 core the JIT ROM firmware never reached Open Firmware's
+`ok`: once OF ran from RAM the JIT fell from ~15 to ~0.5 MIPS (per 2M
+guest instructions: 590,000 dispatches, 220,000 translations, 15,000
+page drops). Open Firmware is Forth and keeps a variable's data cell
+right after its code field (mflr r18; bl dovar; .long value), and
+jit/0120 dropped every translation of a page on any store into it.
+
+ClientPage::xlated has one bit per instruction word some translation was
+made from (set while translating, cleared with the page). A store into a
+code page (ppc_write_physical_*; the soft-TLB fast path never writes code
+pages) now calls jitcSmcStore(pa, size), which drops the page only if the
+store covers a translated word, else counts it in gJitcSmcDataStores and
+leaves the page translated (its stores keep the checking slow path). A
+store that crosses into the next page checks that page too (gJitcCodePage
+gets one spare entry for the last byte's page). DMA writes through ppc_dma_write still
+drop whole pages. icbi drops the page only if its 32-byte block holds a
+translated word (a flush loop in the page it flushes kept dropping its
+own code); FPGA DMA into guest RAM (ACP) is unseen and leaves the bits
+set, so icbi after a disk read still drops stale translations.
+
+Test: sw/g3cpu/tests/gen_smc_elf.py (data next to code, translated word
+rewritten by stw/sth/stb, never-translated words written then run, a
+misaligned stw across a page boundary into translated code).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 49 +++++++++++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.h     |  7 +++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 10 ++++++-
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 13 ++++----
+ 4 files changed, 70 insertions(+), 9 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 7de30c9..4b81c25 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -235,6 +235,7 @@ static void jitcTlbPurgeWrites(uint32 pa_page)
+ 	}
+ }
+ uint64 gJitcSmcInvalidations = 0;
++uint64 gJitcSmcDataStores = 0;   /* jit/0143: stores into code pages that missed the code */
+ 
+ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp)
+ {
+@@ -242,6 +243,7 @@ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp)
+ 	if (cp->baseaddress < gMemorySize) gJitcCodePage[cp->baseaddress >> 12] = 0;
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+ 	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
++	memset(cp->xlated, 0, sizeof cp->xlated);   /* jit/0143 */
+ 	cp->tcf_current = NULL;
+ 	jitc.clientPages[jitcPageIndex(cp->baseaddress)] = NULL;
+ }
+@@ -286,6 +288,47 @@ extern "C" void jitcInvalidatePA(uint32 pa)
+ 	jitcDestroyAndFreeClientPage(jitc, cp);
+ }
+ 
++/*
++ * jit/0143: SMC per word. Open Firmware (Forth) keeps a variable's data
++ * cell right after its code field (mflr r18; bl dovar; .long value), so
++ * a page-granular check threw the page's translations away on every
++ * variable store: on the real core the JIT ROM firmware fell to about
++ * 0.5 MIPS once OF ran from RAM (220,000 translations and 15,000 page
++ * drops per 2M instructions) and never reached `ok`. Now a store drops
++ * the page only if it covers an instruction word some translation was
++ * made from (ClientPage::xlated). The page stays a code page, so its
++ * stores keep taking the slow path that checks. A store that crosses
++ * into the next page checks that page too.
++ */
++extern "C" void jitcSmcStore(uint32 pa, uint32 size)
++{
++	JITC &jitc = *gCPU->jitc;
++	for (;;) {
++		uint32 page = pa >> 12;
++		uint32 ofs = pa & 0xfff;
++		uint32 n = size < 4096 - ofs ? size : 4096 - ofs;
++		if (gJitcCodePage[page]) {
++			ClientPage *cp = jitc.clientPages[page];
++			if (!cp) {
++				gJitcCodePage[page] = 0;
++			} else {
++				bool hit = false;
++				for (uint32 w = ofs >> 2; w <= (ofs + n - 1) >> 2; w++)
++					if (cp->xlated[w >> 5] & (1u << (w & 31))) { hit = true; break; }
++				if (hit) {
++					gJitcSmcInvalidations++;
++					jitcDestroyAndFreeClientPage(jitc, cp);
++				} else {
++					gJitcSmcDataStores++;
++				}
++			}
++		}
++		if (n == size || pa + n >= gMemorySize) return;
++		pa += n;
++		size -= n;
++	}
++}
++
+ static TranslationCacheFragment *jitcGetFragment(JITC &jitc)
+ {
+ 	TranslationCacheFragment *tcf = jitc.freeFragmentsList;
+@@ -433,6 +476,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	jitc.checkedVector = false;
+ 
+ 	while (1) {
++		cp->xlated[ofs >> 7] |= 1u << ((ofs >> 2) & 31);   /* jit/0143 */
+ 		jitc.current_opc = ppc_word_from_BE(*(uint32 *)&physpage[ofs]);
+ 		jitcDebugLogNewInstruction(jitc);
+ 
+@@ -533,8 +577,9 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	gJitcRamPages = maxPages;   /* jit/0128: then the ROM pages */
+ 	clientPages = (ClientPage **)jitcAlloc((maxPages + JITC_ROM_PAGES) * sizeof(ClientPage *));
+ 	memset(clientPages, 0, (maxPages + JITC_ROM_PAGES) * sizeof(ClientPage *));
+-	gJitcCodePage = (byte *)jitcAlloc(maxPages);
+-	memset(gJitcCodePage, 0, maxPages);
++	/* jit/0143: one spare entry, JITC_SMC_CHECK reads the page of a store's last byte */
++	gJitcCodePage = (byte *)jitcAlloc(maxPages + 1);
++	memset(gJitcCodePage, 0, maxPages + 1);
+ 	gJitcTlb = (JitcTlbEntry *)jitcAlloc(JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+ 	memset(gJitcTlb, 0, JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+ 	gJitcIbHash = (JitcIbEntry *)jitcAlloc(JITC_IB_ENTRIES * sizeof(JitcIbEntry));
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 9d4fd82..393f7c1 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -103,6 +103,9 @@ struct TranslationCacheFragment {
+ 
+ struct ClientPage {
+ 	NativeAddress entrypoints[1024];
++	/* jit/0143: one bit per guest instruction word of the page that some
++	 * translation was made from (SMC tracking per word, not per page) */
++	uint32 xlated[32];
+ 	TranslationCacheFragment *tcf_current;
+ 	uint32 baseaddress;
+ 	uint   bytesLeft;
+@@ -413,6 +416,10 @@ extern "C" void jitcTlbFlush();
+ void jitcTlbFillR(uint32 ea, uint32 pa);
+ void jitcTlbFillW(uint32 ea, uint32 pa);
+ extern "C" void jitcInvalidatePA(uint32 pa);
++/* jit/0143: a store of size bytes at pa hit a page with translated code:
++ * drop the page only if the store covers a word that was translated */
++extern "C" void jitcSmcStore(uint32 pa, uint32 size);
++extern uint64 gJitcSmcInvalidations, gJitcSmcDataStores;
+ /* jit/0128: pa is in RAM or in the boot ROM window (translatable) */
+ bool jitcCodePA(uint32 pa);
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 5a646df..6ba042f 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3017,11 +3017,19 @@ int ppc_opc_icbi(PPC_CPU_State &aCPU)
+     if (!aCPU.jitc) {
+         return 0;
+     }
++    /* jit/0143: only if the block (32 bytes on the 750) holds translated
++     * words: a flush loop in the same page as the code it flushes would
++     * otherwise drop its own page on every icbi. DMA (the FPGA writes
++     * guest RAM through the ACP, unseen) leaves the xlated bits set, so
++     * icbi after a disk read still drops stale translations. */
+     uint32 pageIndex = pa >> 12;
+     JITC &jitc = *aCPU.jitc;
+     ClientPage *cp = jitc.clientPages[pageIndex];
+     if (cp) {
+-        jitcDestroyAndFreeClientPage(jitc, cp);
++        uint32 w = (pa & 0xfe0) >> 2;   /* 8 words, inside one xlated[] element */
++        if ((cp->xlated[w >> 5] >> (w & 31)) & 0xff) {
++            jitcDestroyAndFreeClientPage(jitc, cp);
++        }
+     }
+     return 0;
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index da42554..426c18b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -143,8 +143,9 @@ extern "C" uint32 ppc_effective_to_physical_code_c(PPC_CPU_State *cpu, uint32 ea
+  * load/store fallbacks leave the block right after the helper, and freed
+  * fragments are reused only when the dispatcher translates.
+  */
+-#define JITC_SMC_CHECK(pa) \
+-    do { if (__builtin_expect(gJitcCodePage[(pa) >> 12] != 0, 0)) jitcInvalidatePA(pa); } while (0)
++#define JITC_SMC_CHECK(pa, size) \
++    do { if (__builtin_expect(gJitcCodePage[(pa) >> 12] != 0 || gJitcCodePage[((pa) + (size) - 1) >> 12] != 0, 0)) \
++             jitcSmcStore(pa, size); } while (0)
+ 
+ byte *gMemory = NULL;
+ uint32 gMemorySize;
+@@ -782,7 +783,7 @@ int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
+ {
+     if (addr < gMemorySize - 7) {
+         JITC_LS_WRITE(addr, 8);
+-        JITC_SMC_CHECK(addr);
++        JITC_SMC_CHECK(addr, 8);
+         *((uint64 *)&gMemory[addr]) = ppc_dword_to_BE(data);
+         return PPC_MMU_OK;
+     }
+@@ -798,7 +799,7 @@ int FASTCALL ppc_write_physical_word(uint32 addr, uint32 data)
+ {
+     if (addr < gMemorySize) {
+         JITC_LS_WRITE(addr, 4);
+-        JITC_SMC_CHECK(addr);
++        JITC_SMC_CHECK(addr, 4);
+         *((uint32 *)(gMemory + addr)) = ppc_word_to_BE(data);
+         return PPC_MMU_OK;
+     }
+@@ -810,7 +811,7 @@ int FASTCALL ppc_write_physical_half(uint32 addr, uint16 data)
+ {
+     if (addr < gMemorySize) {
+         JITC_LS_WRITE(addr, 2);
+-        JITC_SMC_CHECK(addr);
++        JITC_SMC_CHECK(addr, 2);
+         *((uint16 *)(gMemory + addr)) = ppc_half_to_BE(data);
+         return PPC_MMU_OK;
+     }
+@@ -822,7 +823,7 @@ int FASTCALL ppc_write_physical_byte(uint32 addr, uint8 data)
+ {
+     if (addr < gMemorySize) {
+         JITC_LS_WRITE(addr, 1);
+-        JITC_SMC_CHECK(addr);
++        JITC_SMC_CHECK(addr, 1);
+         gMemory[addr] = data;
+         return PPC_MMU_OK;
+     }
