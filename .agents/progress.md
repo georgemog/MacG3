@@ -1004,3 +1004,11 @@ at 0x27F0008C): 0x27700000 is padded by g3core's ROM window load, and a devmem w
 a stale L2 line cached by core #1. With all non-branch op groups interpreted (mask 0xff) 8.6 still bombs
 (DSErrCode 3): not the native ALU/ld-st/FP code. Next masks: 0x100 branches, 0x200 system ops, 0x400 no IB hash
 and no link patching.
+2026-11-23 jit-real-core: 8.6 under the JIT reaches the Finder. Cause of DSErrCode 3: FPGA DBDMA writes guest RAM via
+the ACP, unseen by the JIT, so translations of pages overwritten by disk reads stayed live (live mask: page-granular
+SMC still bombed; flushing all translations every 2^20 instructions got past it). Fix in bus_bm.cc: snoop DBDMA
+RUN/WAKE writes, walk the descriptor program, drop translations of INPUT buffers (weak jitcInvalidatePA). Boot to the
+last disk request: JIT ~110 s vs interpreter ~212 s (disk service now dominates). Core #1 check with the final fw:
+run-tests 11/11 interp+JIT LE/BE8, test_bench JIT 69.2/69.1 MIPS, OF ok 4 s (interp 8 s). Serial paste: FPGA got all
+231 bytes, 0 overruns, but OF echoes ~25 (JIT) / ~31 (interp): not CPU-speed bound. docs/jit_real_core.md.
+Follow-up: same snoop in the Linux mister backend (phase2/0025).

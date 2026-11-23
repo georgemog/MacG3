@@ -92,11 +92,12 @@ write-back cacheable"), `g3core` holds/releases core #1 the same way as on 5.15.
 | `test_bench`, JIT (1,036,179,152 instructions) | **69.27 MIPS** | **69.01 MIPS** |
 | `test_bench`, interpreter | 7.66 MIPS | 7.54 MIPS |
 | ROM → OF, interpreter ROM firmware (`g3cpu_fw_rom`), `--bus mister` | ` ok` after 7 s, `printenv` table | ` ok` after 7 s, `printenv` table |
-| ROM → OF, JIT ROM firmware (`g3cpu_fw_jitrom`) | **no ttyS1 output in 45 s** | **same** |
+| ROM → OF, JIT ROM firmware (`g3cpu_fw_jitrom`) | no ttyS1 output in 45 s; **since jit/0143: ` ok` after 4 s** | same; **since jit/0143: 4 s** |
 
-The JIT ROM firmware has only been checked against the null bus (first 1000 accesses identical,
-`.agents/progress.md` 2026-11-22); it has never reached OF against the real MacG3 core on either board. Open item, not
-a board difference. Not yet checked on MiSTer2: the `maxcpus=1` product boot (needs Computer → MacG3 picked in the OSD).
+The JIT ROM firmware's "hang" was a slowdown to ~0.5 MIPS (page-granular SMC against Open Firmware's Forth
+variables), fixed by jit/0143; with it and the DBDMA snoop in `bus_bm.cc` the JIT boots Mac OS 8.6 from the SD card to
+the Finder (docs/jit_real_core.md). Not yet checked on MiSTer2: the `maxcpus=1` product boot (needs Computer → MacG3
+picked in the OSD).
 
 ## 5. Board gotchas
 
