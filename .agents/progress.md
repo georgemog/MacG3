@@ -798,11 +798,55 @@ running; use `pgrep -f "[c]heck_series.sh"` or test the log/exit file instead. S
 (phase2/0026, jit/0129, sim only) and hps-disks (phase2 0027+, jit 0130-0139, fpga/rtl + MiSTer1, asks user before
 core loads).
 
+2026-11-22 divw-by-zero session: phase2/0026 (generic: ppc_concrete_sem.h div_s/div_u + divwx/divwux no SINGLESTEP)
+and jit/0129 (jitc_armv7 interpreter divwx/divwux, which the JIT calls via GEN_INTERPRET). Values = Dolphin's Gekko
+choice (750CXe derivative): divw /0 or 0x80000000/-1 -> rA<0 ? 0xffffffff : 0; divwu /0 -> 0; OE=1 OV+SO; CR0 from
+rD. Same as phase2/0021 divwo. DingusPPC (G4: 0) noted as the alternative. New self-checking gen_div_elf.py (272
+cases: rD, XER, CR): test_div in check_series, jd_div in the J1-D set. Box check_series last rc=0; board 59/59
+three-way + 11/11 gen/JIT/lock-step; pre-fix binaries fail it (gen SIGFPE, JIT 83). run_jit_diff.sh now checks
+jl_* three-way. Sim 9.2.2 RTL lock-step: no divw stop; passes Disk First Aid alert (Return) to 13 273 reads/68
+writes, then screen shows the ROM mini-debugger box (">" prompt): new guest stop, under investigation. Rage Pro
+lock-step: frames identical, 20 read mismatches at 827fff38 (model 00008000, rtl 01007f00) from ~request 11 830.
+
+2026-11-22 divw-by-zero: run1 (RTL both) NK log ends "Blue task terminated ... srr1/0 00025072 6806d3a4 lr 6806e740"
+(the ">" box = ROM mini-debugger; ADB typing not echoed). Paired rerun with a scratch build logging every /0 divide:
+model-only reaches 16 975 reads/108 writes (Finder, as before); RTL-both stops again at exactly 13 273/68 and
+neither run divides by zero. So the new stop is RTL-specific and deterministic, not the divw result. Suspect: RTL
+GUI_STAT (0x338) read 01007f00 vs model 00008000 while rtl->idle() is true (not masked; CPU gets the RTL value).
+
+2026-11-22 divw-by-zero: RTL run2 confirms the same "Blue task terminated" at 6806d3a4 (deterministic). Model-only run3
+reaches the Finder (17 083 reads); ADB click on the Apple menu opens it (Finder takes mouse button input); the
+frame dump's cursor did not visibly move, so motion is unproven. run4 (model) tests motion to the Special menu + Cmd-N.
+
+2026-11-22 divw-by-zero: run4 (model): keyboard OK (Cmd-N -> untitled folder), button OK, mouse motion NOT applied
+(MTemp=RawMouse=Mouse=(15,15) after +240 px of deltas) - ADB follow-up. Write-up docs/debug_922_crash.md §13. All sim
+runs stopped; board/box idle. Open: RTL GUI_STAT stop (traced run proposed), ADB mouse motion.
+
+2026-11-22 divw-by-zero traced RTL run (run5, MMIO trace from disk 11700, mismatches with pc/r24): mismatches are
+GUI_STAT busy (0x007f0001) read at pc 0086cef0 (driver "engine idle?" poll: busy -> return 0, caller retries) from
+disk 11 884, plus post-crash garbage. Crash ~disk 13 030: 68k code copies Pascal "Recent Applications" to
+0xfffffeaa (NULL-0x156), then 68k stack writes at 0xfffffdxx; card bus errors (lowercase trace lines) only from
+13 341, after. Added sim debug switches in ragepro_bus.cc: MACG3_RAGEPRO_LS_PRINT (count, now with pc/r24),
+MACG3_RAGEPRO_LS_CPU=model-stat|model (CPU takes the model's value). run6/run7 test cause vs timing.
+
+2026-11-22 divw-by-zero: run6 (CPU gets model GUI/FIFO_STAT) and run7 (CPU gets every read from the model) both still
+crash at 13 340 with the same NK line -> register read values are NOT the cause. Remaining difference: card IRQ
+(model run has MACG3_RAGEPRO_IRQ off by default; RTL drives pci_irq) and access latency. Added
+MACG3_RAGEPRO_RTL_IRQ=0 (debug); run8 = model + IRQ on, run9 = RTL with IRQ disconnected.
+
+2026-11-22 divw-by-zero: run8 (model, MACG3_RAGEPRO_IRQ=1) reaches the Finder (17 082): card VBL interrupt alone is not the trigger. run9 (RTL, IRQ off) pending.
+
+2026-11-22 divw-by-zero: run9 (RTL, MACG3_RAGEPRO_RTL_IRQ=0) reaches the Finder (17 082). With run6-8: the RTL-only
+9.2.2 crash is triggered by the RTL card interrupt, not by register values/latency; the model's interrupt
+(MACG3_RAGEPRO_IRQ=1) is fine. Next = compare RTL vs model irq timing (Rage Pro RTL task). docs/debug_922_crash.md §13.1.
+Debug switches committed (LS_PRINT, LS_CPU, RTL_IRQ); tb_ragepro PASS. All sims stopped.
+
 2026-11-23 coordinator: recommended next order to the user: merge claude/divw-by-zero-bde651 (done, tested); user
 checks MiSTer1 HDMI (black on old core too -> video output path, not the card); VBLANK timing fix (divw session,
 now running); set MiSTer2 up for core #1 (g3mem + carve-out) so hps-disks and ragepro-board stop competing for
 MiSTer1; JIT bug routing uncached RAM/ROM to the FPGA bus; then register caching. ragepro-board: lock-step
 mismatches were the sim harness's 32-clock read timeout, not the card.
+
 2026-11-23 coordinator: Rage Pro RTL showed the Toolbox grey desktop + "?" disk on MiSTer1 HDMI only after a power
 cycle; earlier black was board video state after many core reloads -> power-cycle before judging video (relayed to
 ragepro-board). Started mister2-core1 (user asked): done, 8900fcd on claude/mister2-core1-65f434 (g3mem.ko for kernel
@@ -816,3 +860,15 @@ crashes at ~13,341 req — needs card IRQs + RTL access timing), hps-disks (hps_
 0027/0028, 8.6 boots from SD on MiSTer2 core #1), ragepro-board (DDR3 VRAM, card in board core, grey desktop on
 HDMI), mister2-core1 (MiSTer2 set up, JIT 69 MIPS; JIT ROM fw hangs before OF on the real core), boot-disk docs,
 recursing-cartwright (11-20 alt Phase 3, 21,813 ALMs — likely superseded). ~17 merged-branch worktrees to prune.
+
+2026-11-23 divw-by-zero (item 1, RTL interrupt): rtl/ragepro.v queued CRTC_INT_CNTL writes in the 16-entry FIFO and
+made its reads wait for engine idle, so an interrupt ack during a blit left irq up (mach64 queues only draw-engine
+regs). Added a direct path (B_INTW write, read via B_RREG2) + tb_ragepro check_int_direct (old RTL fails: read
+stalls, irq stays after ack; new passes 12 seeds; tb 287/287). But run10 (9.2.2 RTL lock-step with it) still dies at
+13 341, same NK line: real deviation, not the cause. Added MACG3_RAGEPRO_RTL_IRQ=model (debug). run11 = RTL card with
+the model's irq timing, run12 = impl=rtl without lock-step.
+
+2026-11-23 divw-by-zero: run11 (RTL card, irq line from model timing) and run12 (impl=rtl, no lock-step) both crash at
+13 341. Crash needs card interrupts AND RTL access timing (reads/FB wait for engine idle; engine not instant).
+Values, irq phase, harness ruled out. Next: per-access stall histogram, narrow RTL wait-for-idle to mach64 behaviour.
+INT_CNTL direct path kept (real deviation, bench check). docs/debug_922_crash.md 13.2.

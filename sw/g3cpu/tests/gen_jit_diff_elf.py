@@ -17,11 +17,13 @@ Two oracles:
 OE=1 forms (addo, subfeo., mullwo, ...; jit/0118 in the JIT core,
 phase2/0021 in the generic core) are chosen for one XO op in four. The choice
 comes from its own random stream, so with --no-oe a seed gives exactly the
-pre-0118 ELF (OE = 0 everywhere). The generic core warns and single-steps on
-divide by zero in divw/divwu, so those are left out unless --div is given;
-such ELFs are for the lock-step oracle only, name them jl_*. The OE forms
-divwo/divwuo define the divide-by-zero result, so they are safe for both
-oracles: they are not in the default mix but can be named with --only.
+pre-0118 ELF (OE = 0 everywhere). divw/divwu are left out unless --div is
+given (name such ELFs jl_*): before phase2/0026 + jit/0129 the generic core
+single-stepped on divide by zero and the JIT left rD unchanged. Both now give
+the same defined result (gen_div_elf.py), so jl_* ELFs are valid for both
+oracles; they stay out of the default mix so existing seeds keep their ELFs.
+The OE forms divwo/divwuo are not in the default mix but can be named with
+--only.
 
 Usage: gen_jit_diff_elf.py <out.elf> [--seed N] [--ops N] [--iters N]
                            [--only OPNAME[,OPNAME...]] [--div] [--no-oe] [--mem] [--mem2]
@@ -363,7 +365,7 @@ def main():
     ap.add_argument('--ops', type=int, default=400, help='random ops in the loop body')
     ap.add_argument('--iters', type=int, default=2000, help='loop iterations')
     ap.add_argument('--only', default='', help='comma-separated op names (default: all)')
-    ap.add_argument('--div', action='store_true', help='add divw/divwu (lock-step oracle only)')
+    ap.add_argument('--div', action='store_true', help='add divw/divwu (jl_* ELFs)')
     ap.add_argument('--no-oe', action='store_true', help='OE = 0 everywhere (the pre-jit/0118 ELFs)')
     ap.add_argument('--mem', action='store_true', help='add loads/stores (jit/0122 soft-TLB)')
     ap.add_argument('--mem2', action='store_true', help='add the jit/0124-0125 memory ops (see above)')

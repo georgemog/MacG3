@@ -9,7 +9,8 @@
 #   all:            the same after each phase1b patch in turn (slow); phase2/*,
 #                   phase5/* and jit/* are applied only on top of the complete phase1b series.
 #   With phase2/* applied, test_bcl (gen_bcl_elf.py: branch-with-link LR
-#   when not taken, phase2/0024) runs after the 11 test ELFs.
+#   when not taken, phase2/0024) and test_div (gen_div_elf.py: divw/divwu
+#   by zero and 0x80000000 / -1, phase2/0026) run after the 11 test ELFs.
 #   With jit/* applied, the J1-U encoder golden test runs too
 #   (jit_encoder_test.sh, host g++), and with jit/0140 the J3 FP unit test
 #   (fpu_ieee_test.sh: interpreter FP functions vs ppc_fpu_model.py).
@@ -53,15 +54,19 @@ build_and_test() {   # $1 = number of phase1b patches to apply
 	( cd "$d/nat-testelf" && test/run_tests.sh ./src/ppc 60 )
 	# phase2/0024: bc/bclr/bcctr with LK=1 set LR when not taken (self-checking,
 	# exit code = failed cases); only once phase2 is applied
+	# phase2/0026: divw/divwu by zero and 0x80000000 / -1 (gen_div_elf.py,
+	# same self-checking scheme: exit code = failed checks)
 	if [ "$n" -eq "$N" ]; then
+		for t in bcl div; do
 		( cd "$d/nat-testelf" &&
-		  python3 "$HERE/tests/gen_bcl_elf.py" test/test_bcl.elf >/dev/null &&
-		  sed 's/test_branch_loop/test_bcl/' test/test_branch_loop.cfg > test/test_bcl.cfg &&
-		  if timeout 60 ./src/ppc --headless test/test_bcl.cfg >test/test_bcl.log 2>&1; then
-			echo "test_bcl                 PASS"
+		  python3 "$HERE/tests/gen_${t}_elf.py" test/test_$t.elf >/dev/null &&
+		  sed "s/test_branch_loop/test_$t/" test/test_branch_loop.cfg > test/test_$t.cfg &&
+		  if timeout 60 ./src/ppc --headless test/test_$t.cfg >test/test_$t.log 2>&1; then
+			printf '%-25sPASS\n' "test_$t"
 		  else
-			echo "test_bcl                 FAIL ($(grep -a '^REGS 00' test/test_bcl.log) failed cases)"; exit 1
-		  fi )
+			echo "test_$t                 FAIL ($(grep -a '^REGS 00' test/test_$t.log) failed cases)"; exit 1
+		  fi ) || return 1
+		done
 	fi
 	# J1-U: A32 encoder words against the GNU as golden table (host g++)
 	if [ -d "$d/src/src/cpu/cpu_jitc_armv7" ]; then

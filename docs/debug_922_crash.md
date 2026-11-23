@@ -425,3 +425,93 @@ screen are drawing that does not reach the displayed frame — the desktop-patte
 done by the ATI driver, very likely through the 2D engine (`sim/ragepro/ragepro_2d.cc` does solid fill, blit and
 host data, no pattern sources, and logs nothing for unhandled operations) or through the BE aperture. Not
 verified; it belongs to the Rage Pro work (`docs/phase5a.md`), not to the CPU or the boot path.
+
+## 13. RTL lock-step boot after the divide fix (2026-11-22)
+
+The Rage Pro RTL lock-step boot (`MACG3_RAGEPRO_IMPL=both`) had stopped on a guest `divw` by zero (PearPC
+single-step at `ppc_alu.cc:312`). phase2/0026 + jit/0129 (`docs/phase2.md` §10) make divide by zero non-trapping
+in both cores. Runs (SCSI, `bye`, Return on the Disk First Aid alert, build `build_x86.sh` with 0026; a scratch
+build that also logged every zero divisor / `0x80000000 / -1`):
+
+| Run | Card | Result |
+|---|---|---|
+| run1 | RTL + model | no `divw` stop; alert at 9 110 requests (RTL and model frames identical), Return; then **13 273 reads / 68 writes** and disk idle; screen: desktop pattern, empty menu bar strip, ROM mini-debugger box (`>`); NK log: **"Blue task terminated - no exception handler registered - srr1/0 00025072 6806d3a4 lr 6806e740"** |
+| run2 | RTL + model, divide logging | identical stop (13 273 / 68, same NK line): deterministic. **No divide by zero logged** |
+| run3, run4 | model only, divide logging | Finder (16 975–17 101 reads, 108 writes), as before 0026. No divide by zero logged |
+
+So the new RTL-only stop is not the divide result (no divide by zero happens in that run at all; the `divw` of the
+pattern-fill session's run was itself on an RTL-timing path). The only card-side difference the lock-step reports
+is **`GUI_STAT` (BE aperture `0x827fff38`, register 0x338)**: the CPU gets the RTL value `0x007f0001` (bit 0 =
+engine active, 127 FIFO entries free: one register write still queued) where the model always answers
+`0x00800000` (idle, 128 free). The check masks `GUI_STAT`/`FIFO_STAT` only while `rtl->idle()` is false at
+compare time, so reads that land as the FIFO drains count as mismatches (370–388 per run, first ~request 11 830,
+after Done; only the first 20 are printed). "Busy, 127 free" is legal hardware behaviour, so either the driver
+mishandles it (a path the model never exercises) or the RTL's busy window is longer/odd. Not yet shown which read
+leads to the 68k exception. Next: an RTL run logging PC/LR/value of every `GUI_STAT`/`FIFO_STAT` read and every
+mismatch from ~request 11 800; disassemble the reader from the RAM dump; cross-check by making the RTL report idle
+once only its FIFO is draining.
+
+**Finder input (model-only runs, `MACG3_SIM_ADB=-`):** keyboard works (⌘N made "untitled folder"); the mouse
+**button** works (a click opens the Apple menu at the pointer); mouse **motion does not**: after +240 px of
+`mouse` deltas the pointer and the click stay at the top left, and the RAM dump has `MTemp` = `RawMouse` =
+`Mouse` = (15,15) — the deltas never reach the Cursor Device Manager. `rtl/cuda_via.v` answers Talk R0 with
+`{~btn, dy[6:0]}`, `{1, dx[6:0]}` on autopoll; why 9.2.2 ignores the motion is open (ADB follow-up).
+
+### 13.1 Isolating the RTL-only stop (2026-11-22)
+
+New sim debug switches (`sim/ragepro/ragepro_bus.cc`): `MACG3_RAGEPRO_LS_PRINT=<n>` prints up to n lock-step
+mismatches (default 20), now with the PPC pc and r24 (68k PC); `MACG3_RAGEPRO_LS_CPU=model-stat|model` hands the CPU
+the model's value for GUI_STAT/FIFO_STAT, or for every read, while the RTL still runs; `MACG3_RAGEPRO_RTL_IRQ=0`
+disconnects the RTL's interrupt.
+
+Traced run (MMIO trace from disk request 11 700, `MACG3_SIM_TRACE_DISK`): all GUI_STAT mismatches come from one driver
+routine at `0086ced4` — `lwbrx GUI_STAT; clrlwi. r0,r0,31; bne busy` — an "engine idle?" check that returns 0 when
+busy (the caller retries); harmless. The crash is at about request 13 030: 68k code copies the Pascal string
+"Recent Applications" to `0xfffffeaa` (a NULL handle/pointer minus 0x156), then pushes on a 68k stack below 0
+(`0xfffffdxx`), and the blue task dies at `6806d3a4`. Card bus errors in the trace (`r4/w4 827f…`, `cpu_err`) start
+only at 13 341, after the crash, from a driver loop writing junk to CRTC_INT_CNTL.
+
+| Run | Card | CPU reads | Card IRQ | Result |
+|---|---|---|---|---|
+| run6 | RTL + model | GUI/FIFO_STAT from the model | RTL | crash at 13 340 |
+| run7 | RTL + model | every register from the model | RTL | crash at 13 340 |
+| run8 | model | model | model (`MACG3_RAGEPRO_IRQ=1`) | **Finder** (17 082) |
+| run9 | RTL + model | RTL | **disconnected** | **Finder** (17 082) |
+
+So the RTL-only stop is caused by the **RTL's interrupt** (CRTC VBLANK/VLINE via `pci_irq`), not by register
+values or access latency. The model's interrupt, with the same `irq = (bit2 & bit1) | (bit4 & bit3)` rule, does not
+trigger it; the model only sets VBLANK_INT when polled (every 256 clocks or on a CRTC_INT_CNTL read), the RTL from
+its CRTC. Next (Rage Pro RTL work): log both cards' irq edges and CRTC_INT_CNTL accesses with sim time and compare
+rate/phase/ack-to-deassert; check whether the RTL raises an interrupt the driver did not enable (e.g. VLINE with
+CRTC_VLINE_CRNT from reset) or re-asserts right after the w1c ack; then which interrupt-time code path in the
+guest leaves the NULL handle behind.
+
+### 13.2 Interrupt ack fix, and what is left (2026-11-23)
+
+`rtl/ragepro.v` queued `CRTC_INT_CNTL` writes in the 16-entry command FIFO and made its reads wait for the engine to
+go idle, so an interrupt ack written during a blit did not take effect, and the line stayed up after the handler
+returned. On the mach64 only draw-engine registers are queued. Fixed: `CRTC_INT_CNTL` has a direct bus path (`B_INTW`
+write, read through `B_RREG2` like GUI_STAT). Bench: `tb_ragepro` `check_int_direct` (end of every synth run, RTL only)
+acks VBLANK_INT mid-fill and reads INT_CNTL mid-fill; the old RTL fails it (read stalls until idle, irq still up after
+the ack), the new one passes (seeds 1–12); `make tb` 287/287.
+
+It was not this crash. Run matrix (9.2.2, SCSI, `bye`, Return on Done; new switch `MACG3_RAGEPRO_RTL_IRQ=model` =
+interrupt line from the model's timing):
+
+| Run | Card | Interrupt | Result |
+|---|---|---|---|
+| run8 | model | model | Finder (17 082) |
+| run9 | RTL + model | none (`RTL_IRQ=0`) | Finder (17 082) |
+| run7 | RTL + model, CPU reads the model's values | RTL | crash at 13 340 |
+| run10 | RTL with the direct INT_CNTL path | RTL | crash at 13 341 |
+| run11 | RTL + model | model's timing (`RTL_IRQ=model`) | crash at 13 341 |
+| run12 | RTL only (`IMPL=rtl`) | RTL | crash at 13 341 |
+
+The crash needs card interrupts **and** the RTL card's access timing; register values, interrupt phase and the
+lock-step harness are ruled out. What the RTL does that the model does not: every register read and framebuffer
+access waits until the FIFO is empty and the engine idle, and the engine takes real time (the model is instant),
+so the CPU stalls inside PCI accesses and interrupts land at different points of the guest's code. Next: measure the
+RTL's per-access stall (histogram of req→ack clocks, longest stalls with pc) around the crash; compare with what a
+real mach64 does (framebuffer reads while the engine draws are not held off by the chip; QuickDraw waits for idle
+itself), and either narrow the RTL's wait-for-idle to what the hardware does or speed up the engine; then find the
+guest race (68k code storing "Recent Applications" through a NULL handle at ~request 13 030).

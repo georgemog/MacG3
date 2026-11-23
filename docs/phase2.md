@@ -429,3 +429,50 @@ Narrowing the 9.2.2 stop (scratch CPU instrumentation, not committed):
   boot (`MACG3_SIM_ADB`, KeyMap `$178` = `00008000`) VMInit is skipped and the same call fails the same way.
 - Next (see `docs/handover_boot_disk.md` §4): why that call computes the range `ffffffe4..00043fe4`; identify kernel call 2 of the `$FE06` interface and why it fails here (it may depend on hardware the
   kernel probes or on a CPU-core gap), e.g. by logging the kernel's dispatch for that call.
+
+## 10. Divide by zero (phase2/0026, jit/0129, 2026-11-22)
+
+With the Rage Pro RTL backing the card (`MACG3_RAGEPRO_IMPL=both`), the 9.2.2 boot executed a `divw` with a zero
+divisor and PearPC's generic core entered its single-step debugger (`ppc_alu.cc:312`: `divwx`/`divwux` called
+`SINGLESTEP` on `rB == 0`). The concrete semantics (`ppc_concrete_sem.h` `div_s`/`div_u`) would then have divided
+anyway — SIGFPE on an x86 host for `/0` and for `0x80000000 / -1`, `__aeabi_idiv`'s own values on ARM. A 750 does
+not trap: the PEM leaves rD undefined, OE=1 sets XER[OV] and XER[SO], and the Rc form sets CR0 from whatever went
+into rD (with SO from XER).
+
+Values chosen (identical in the generic core and the JIT core's interpreter functions):
+
+| Instruction | Case | rD | XER (OE=1 only) | CR0 (Rc=1) |
+|---|---|---|---|---|
+| `divw[o][.]` | `rB = 0`, or `rA = 0x80000000, rB = -1` | `0xffffffff` if rA < 0, else `0` | OV = 1, SO = 1 | from rD; SO = XER[SO] |
+| `divwu[o][.]` | `rB = 0` | `0` | OV = 1, SO = 1 | from rD; SO = XER[SO] |
+| all | otherwise | quotient (truncated) | OV = 0, SO kept | from rD |
+| OE=0 forms | any | as above | unchanged | as above |
+
+Source: **Dolphin**, the Gekko emulator — the Gekko is a 750CXe derivative, so this is the most 750-specific
+published choice (`Source/Core/Core/PowerPC/Interpreter/Interpreter_Integer.cpp`, `Interpreter::divwx`: "if (a < 0)
+… UINT32_MAX; else … 0" for both overflow cases; `Interpreter::divwux`: 0). phase2/0021's `divwo`/`divwuo` already
+used these values, so the OE=0 and OE=1 forms now agree. For comparison, DingusPPC (`cpu/ppc/ppcopcodes.cpp`,
+`ppc_divw`/`ppc_divwu`) gives 0 for both `divw` cases ("tested on G4") and 601-specific values (rA < 0 ? 1 : −1;
+`0x80000000`; `divwu` −1) — the result is implementation-specific, and the 750 user's manual only says
+"undefined". Guest code that divides by zero ignores the result anyway; what matters for MacG3 is that the
+generic core, the JIT and lock-step all agree and nothing traps.
+
+- **phase2/0026**: `div_s`/`div_u` in `ppc_concrete_sem.h` return these values (covers `divw`, `divw.`, `divwu`,
+  `divwu.` through the shared semantics); `ppc_opc_divwx`/`divwux` no longer call `SINGLESTEP`.
+- **jit/0129**: the JIT emits `divwx`/`divwux` as interpreter calls (`GEN_INTERPRET`, no SDIV/UDIV on the
+  Cortex-A9); those `cpu_jitc_armv7/ppc_alu.cc` functions had the same `SINGLESTEP` and left rD unchanged on `/0`,
+  and gave `0x80000000` for `0x80000000 / -1`. Now as the generic core. Lock-step compares the JIT against those
+  same interpreter functions, so it could not see the difference; the self-checking test does.
+- **Test**: `sw/g3cpu/tests/gen_div_elf.py` — divw/divwu × OE × Rc × 17 operand pairs × starting XER (clear,
+  SO|OV|CA), 272 cases, each checking rD, the whole XER and the whole CR against the table; exit code = failed
+  checks. `test_div` in `check_series.sh` (native generic), `jd_div` in the J1-D set (`mk_jit_diff_set.sh`).
+- `run_jit_diff.sh` now runs the `jl_*` (`--div`) ELFs three-way as well (generic, JIT, lock-step);
+  `JL_LOCKSTEP_ONLY=1` restores the old JIT + lock-step-only check for pre-0026 binaries.
+
+| Check (2026-11-22) | Result |
+|---|---|
+| Box `check_series.sh … last` (phase0 → jit/0142 incl. 0026, 0129) | native 11/11, `test_bcl` PASS, **`test_div` PASS**, J1-U 364/364, FP vectors 60 000/0 failures, armhf generic + `jitc_armv7` link, 80 JIT warnings (none in the changed functions); rc 0 |
+| `mk_patched_tree.sh` | applies (60 patches) |
+| MiSTer1 Linux (cpu0, no core change), `run_jit_diff.sh` generic / JIT / lock-step | **59/59** (30 `jd_<s>`, `jd_bcl/srawi/mcrxr/oe`, new **`jd_div`**, 20 `jm_`, 4 `jl_`); `jd_div` + `jl_101–104` also 5/5 three-way |
+| 11 test ELFs on the board, generic / JIT / lock-step | 11/11 each |
+| `jd_div` with the pre-fix board binaries (`ls/ppc-gen`, `ls/ppc-jitp`) | generic: "division by zero", single-step, SIGFPE (rc 136); JIT: exit 83 (83 failed checks) — the test catches both |
