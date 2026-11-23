@@ -24,6 +24,7 @@ set_global_assignment -name VERILOG_FILE rtl/macg3_seam.v
 set_global_assignment -name VERILOG_FILE rtl/macg3_uart.v
 set_global_assignment -name VERILOG_FILE rtl/macg3_blk.v
 set_global_assignment -name VERILOG_FILE rtl/macg3_hpsdisk.v
+set_global_assignment -name VERILOG_FILE rtl/macg3_ps2adb.v
 set_global_assignment -name VERILOG_FILE rtl/macg3_fpga.v
 set_global_assignment -name QIP_FILE rtl/pll.qip
 set_global_assignment -name SDC_FILE MacG3.sdc
