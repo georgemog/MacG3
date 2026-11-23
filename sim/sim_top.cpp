@@ -69,6 +69,19 @@ double sc_time_stamp() { return 0; }
 
 /* Maximum clocks to wait for ack (should be <= 8 for combinatorial) */
 #define MAX_WAIT_CLOCKS 32
+/* PCI memory / I/O cycles go to the Rage Pro, which always acks (a master
+   abort included), but a register or framebuffer access waits until its
+   write FIFO has drained and the VRAM port is free: far more than 32 clocks
+   behind a 2D operation or a scanout burst. Give them as long as the board's
+   H2F bridge does (fpga/rtl/macg3_h2f.v TIMEOUT); a short timeout here makes
+   the card's late ack answer the next access instead. */
+#define PCI_WAIT_CLOCKS 4194304
+static int wait_clocks(uint32_t pa)
+{
+    bool pcimem = pa >= 0x80000000u && pa < 0xFE000000u && !(pa >= 0xF3000000u && pa < 0xF4000000u);
+    bool pciio  = pa >= 0xFE000000u && pa < 0xFEC00000u;
+    return (pcimem || pciio) ? PCI_WAIT_CLOCKS : MAX_WAIT_CLOCKS;
+}
 
 static Vmacg3_top *top = nullptr;
 static const char *con_in = nullptr;   /* console input, see console_feed() */
@@ -841,7 +854,7 @@ int sim_top_read(uint32_t pa, uint64_t *data, int size)
     top->eval();
 
     /* Clock until ack */
-    for (int i = 0; i < MAX_WAIT_CLOCKS; ++i) {
+    for (int i = 0, n = wait_clocks(pa); i < n; ++i) {
         tick();
         sim_top_escc_drain();
         if (top->cpu_ack) {
@@ -877,7 +890,7 @@ int sim_top_write(uint32_t pa, uint64_t data, int size)
     top->eval();
     bool acked = false;
 
-    for (int i = 0; i < MAX_WAIT_CLOCKS; ++i) {
+    for (int i = 0, n = wait_clocks(pa); i < n; ++i) {
         tick();
         sim_top_escc_drain();
         if (top->cpu_ack) { acked = !top->cpu_err; break; }

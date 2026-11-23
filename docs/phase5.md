@@ -240,11 +240,18 @@ asserted on a random `busy` percent of the clocks (`-b`, `MACG3_RAGEPRO_VRAM_BUS
 | seeds 1/3 at `-l 1 -b 50`, `-l 40 -b 50`, `-l 4/8/24 -b 0` | all PASS |
 | `tb_ragepro perf -l 30 -b 30`: scanout underflows at 640×480 | 8 bpp 0, 16 bpp 0 (idle and while the engine draws); **32 bpp underflows** (needs ~120 MB/s in the active line with one burst in flight) |
 | `make tb` | 287/287 |
+| Whole run `MACG3_RAGEPRO_IMPL=both`, ROM → OF → `bye` → "?" disk, 32-word bursts, `lat 24 busy 20` | 401,567 accesses, 129,168 reads (81,851 masked), **0 mismatches**, 100 VRAM compares 0 differ, frames identical |
 | ROM → OF → `bye`, RTL card, 6 MB, `lat 24 busy 20` (x86 co-sim) | POST programs the card; grey desktop, flashing "?" disk and arrow after `bye` (`docs/phase5a/after-bye-ddr.png`); VRAM dump `*.vram` next to each frame dump |
 
 Engine cost of the latency (`perf -l 30 -b 30`, clocks per pixel, 8 / 16 / 32 bpp): fill copy 11.6 / 16.2 / 41.7,
 xor fill 39 / 59 / 101, blit 42 / 63 / 101 (vs 8–25 at latency 1). One read in flight per engine pixel; the
 word-wide engine (left item 2) is the fix.
+
+Sim harness fix found on the way: `sim_top.cpp` faked a master abort after 32 clocks without `cpu_ack`. A card
+register read waits until the write FIFO has drained; behind a 32-word scanout burst that took longer, the sim
+aborted, and the card's late ack then answered the *next* access (the lock-step run showed the RTL "one read
+ahead" after `bye`; 8-word bursts and `main` were clean). PCI memory/I/O accesses now wait up to 4,194,304
+clocks (`wait_clocks()`), as the board's H2F bridge does; other unmapped addresses keep 32.
 
 ### Integration (`fpga/`)
 
@@ -289,7 +296,8 @@ for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdum
 - POST programs the card; OF `ok` after 10 s; `bye` accepted. Card BARs (read from config space through
   Grackle from Linux): BAR0 `0x82000000`, I/O BAR `0x400`, command 0x0006. CRTC after `bye`: 640×480 8 bpp,
   totals 864×525, offset 0x480, pitch 640, `CRTC_EN`; palette loaded; VBLANK interrupt enabled.
-- **HDMI: grey desktop and flashing "?" disk, confirmed by the user 2026-11-23.**
+- **HDMI: grey desktop and flashing "?" disk, confirmed by the user 2026-11-23** (photo of the monitor, arrow
+  cursor top left, rounded corners): ![board HDMI](phase5a/board-hdmi.webp)
 - VRAM after `bye` (md5 `310209c3…`, the same in three runs) vs the RTL co-sim's dump (`MACG3_SIM_FBDUMP` →
   `*.vram`, latency 24, busy 20 %): 281 of the 307,200 visible bytes differ; 107 of them in the disk icon
   (x 288–351, y 224–255: the "?" blink phase), the rest at the screen corners and isolated pixels. Rendered board
