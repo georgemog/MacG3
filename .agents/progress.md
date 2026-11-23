@@ -993,3 +993,9 @@ instruction: the guest bombed, restart alert polls the VIA). A forced page-granu
 OF in 120 s (useless). Next: bare-metal lock-step JIT ROM firmware (new Makefile target `jitls`, stdio/stdlib
 shims for jitc_lockstep.cc) to find the block; interpreter run for a DSErrCode baseline. The hps-disk core has no
 video card (RAGEPRO_PRESENT=0), so a full desktop needs the merged Rage Pro + disks core.
+2026-11-23 jit-real-core (stopped at usage limit): interpreter 8.6 on the same hps-disk core reached the Finder
+(CurApName Finder, MBarHeight 20, DSErrCode 0, 240 s, 6.1 MIPS), so the JIT's DSErrCode 3 is a JIT bug.
+Bare-metal lock-step: timebase=host gives a false mftb mismatch; timebase=icount runs ~0.2 MIPS (too slow for 8.6).
+Next (in progress): opcode-group interpreter-fallback mask (debug, scratch mask.py; mask word at PA 0x27700000,
+magic 0x6d61736b at +4; board script /media/fat/macg3/jitrc/mrun.sh MASK TAG) to bisect the miscompile.
+Not done: 8.6 under JIT, serial paste check, docs/jit_j2-style doc.
