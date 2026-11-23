@@ -15,6 +15,10 @@ guest RAM, 128 MB.
 | `run-tests` 11/11, LE + BE8 (core #1) | yes | yes |
 | `test_bench` (1,036,179,152 instructions) | 7.53 / 7.74 MIPS | **69.22 / 69.06 MIPS** |
 
+Linux process on MiSTer2 CPU0 (jit/0100–0144): 11/11 ELFs generic, JIT and JIT lock-step; differential set
+**60/60** (`mk_jit_diff_set.sh`, now with `jd_smc`). `check_series.sh last` on the box: native 11/11, test_bcl,
+test_div, test_smc, J1-U 364/364, fpu_ieee 60000/0, armhf generic + JIT link, 80 warnings.
+
 The 8.6 boot is about 1.9× faster, not 9×: after the CPU fix, disk service (Main_MiSTer / hps_io, ~35 requests/s
 during the boot) dominates. The hps-disk core has no video card (`RAGEPRO_PRESENT=0`); "Finder" is read from guest
 low memory (`/dev/mem` at 0x28000000: CurApName 0x910, MBarHeight 0xBAA, DSErrCode 0xAF0), not seen on screen.

@@ -1012,3 +1012,5 @@ last disk request: JIT ~110 s vs interpreter ~212 s (disk service now dominates)
 run-tests 11/11 interp+JIT LE/BE8, test_bench JIT 69.2/69.1 MIPS, OF ok 4 s (interp 8 s). Serial paste: FPGA got all
 231 bytes, 0 overruns, but OF echoes ~25 (JIT) / ~31 (interp): not CPU-speed bound. docs/jit_real_core.md.
 Follow-up: same snoop in the Linux mister backend (phase2/0025).
+2026-11-23 jit-real-core: Linux on MiSTer2 CPU0: 11/11 generic / JIT / lock-step, diff set 60/60 (with jd_smc).
+MiSTer2 handed to the combined-fit session ("MiSTer2 free"); its new core drops the macg3_86.mgl mounts.
