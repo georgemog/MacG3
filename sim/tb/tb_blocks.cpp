@@ -1012,6 +1012,54 @@ int main()
     clocks(66820000 + 1000000);
     CHECK(rd(VREG(vB), 1) & TREQ, "no one-second packet when off");
 
+    /* Slow host (board, 9.2.2 stall): a one-second packet falls due while a
+       transaction is open. The host ends it (TIP + BYTEACK negated), sees the
+       idle dummy SR flag, but reads SR only ~300 us later (an interrupt in
+       between), as the ROM Cuda Manager does at ffc0a1dc..ffc0a1e4. The one
+       SR read must not swallow the SR interrupt of the next packet: Cuda may
+       start an unsolicited packet only after the previous flag was read. */
+    {
+        CHECK(cuda_send_recv({0x01, 0x1B, 0x03}, r) && r.size() >= 3, "ONE_SECOND_MODE 3 (slow host)");
+        /* READ_PRAM, open-ended, held open across a one-second tick */
+        wr(VREG(vACR), rd(VREG(vACR), 1) | 0x10, 1);
+        wr(VREG(vSR), 0x01, 1);
+        wr(VREG(vB), rd(VREG(vB), 1) & ~TIP, 1);
+        bool ok = wait_sr();
+        rd(VREG(vSR), 1);
+        for (uint8_t b : {0x07, 0x00, 0x10}) {
+            wr(VREG(vSR), b, 1);
+            wr(VREG(vB), rd(VREG(vB), 1) ^ BACK, 1);
+            ok = ok && wait_sr();
+            rd(VREG(vSR), 1);
+        }
+        wr(VREG(vACR), rd(VREG(vACR), 1) & ~0x10, 1);
+        wr(VREG(vB), rd(VREG(vB), 1) | TIP | BACK, 1);
+        ok = ok && wait_sr();
+        rd(VREG(vSR), 1);
+        int k = 0;
+        while ((rd(VREG(vB), 1) & TREQ) && ++k < 2000) clocks(200);
+        wr(VREG(vB), rd(VREG(vB), 1) & ~TIP, 1);
+        for (int i = 0; i < 4; ++i) {
+            ok = ok && wait_sr();
+            rd(VREG(vSR), 1);
+            wr(VREG(vB), rd(VREG(vB), 1) ^ BACK, 1);
+        }
+        clocks(66820000 + 1000000);                      /* tick falls due, transaction open */
+        wr(VREG(vB), rd(VREG(vB), 1) | TIP | BACK, 1);   /* end of transaction */
+        ok = ok && wait_sr();                            /* idle dummy flag seen ... */
+        clocks(20000);                                   /* ... SR read ~300 us later */
+        rd(VREG(vSR), 1);
+        CHECK(ok, "slow host: transaction");
+        bool flag = wait_sr();
+        bool treq = !(rd(VREG(vB), 1) & TREQ);
+        CHECK(!treq || flag,"slow host: TREQ asserted with no SR interrupt to announce it");
+        CHECK(treq && cuda_read_async(r) && (r.size() == 7 || r.size() == 1),
+              "slow host: one-second packet after the flag was read -> %s", hex(r).c_str());
+        CHECK(cuda_send_recv({0x01, 0x1B, 0x00}, r) && r.size() >= 3, "ONE_SECOND_MODE off (slow host)");
+        clocks(66820000 + 1000000);
+        if (!(rd(VREG(vB), 1) & TREQ)) cuda_read_async(r);
+    }
+
     CHECK(cuda_send_recv({0x01, 0x0C, 0x00, 0x10, 0x5A, 0xC3}, r) && r.size() == 3 && r[2] == 0x0C,
           "WRITE_PRAM -> %s", hex(r).c_str());
     CHECK(cuda_read_n({0x01, 0x07, 0x00, 0x10}, 2, r) && r.size() == 5 && r[3] == 0x5A && r[4] == 0xC3,

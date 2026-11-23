@@ -1122,3 +1122,13 @@ run-tests 11/11 interp+JIT LE/BE8, test_bench JIT 69.2/69.1 MIPS, OF ok 4 s (int
 Follow-up: same snoop in the Linux mister backend (phase2/0025).
 2026-11-23 jit-real-core: Linux on MiSTer2 CPU0: 11/11 generic / JIT / lock-step, diff set 60/60 (with jd_smc).
 MiSTer2 handed to the combined-fit session ("MiSTer2 free"); its new core drops the macg3_86.mgl mounts.
+
+2026-11-23 922-board-stall: ROOT CAUSE of the 9.2.2 board stall = Cuda SR interrupt swallowed by the slow host.
+  At the end of a Cuda->host packet rtl/cuda_via.v fired the idle dummy SR flag (61 us) and could start a one-second /
+  autopoll packet right after (TREQ + SR flag 29 us later); the ROM reads SR once (ffc0a1e4) ~150 us later on the board
+  (JIT ~11 MIPS + NK interrupt), clearing both -> TREQ asserted, no SR interrupt, Cuda Manager send loop
+  (ffc09fa8) waits for TREQ forever. Proved with a firmware device ring (bus_bm.cc, PIC/VIA/MESH/DBDMA0 accesses in
+  uncached PA 0x27F10000, read with memdump). Fix: unsolicited packets start only when !ifr[2]. tb_blocks "slow host"
+  check fails on old RTL, tb 292/292, tb_blk 6815/6815, tb_ragepro PASS; fit 23,876 ALMs, timing met.
+  MiSTer1 (MacG3_cudafix.rbf + JIT fw): 9.2.2 reaches the FINDER (MBarHeight 20, DSErrCode 0, desktop on HDMI),
+  disk boot done ~830 s. docs/debug_922_crash.md section 14. Open: DMA_ERR 9 at PA F3014050 (AWACS), slow boot.

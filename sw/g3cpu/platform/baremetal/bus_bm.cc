@@ -113,6 +113,98 @@ static void mister_wr(uint32 pa, uint32 v, int size)
 	}
 }
 
+
+/*
+ * Device access ring (debug, 9.2.2 board stall): the guest's accesses to the
+ * Heathrow PIC, VIA/Cuda, MESH and DBDMA channel 0, plus changes of the IRQ
+ * word seen at those accesses, in uncached memory past the mailbox
+ * (G3_RING_BASE, same 1 MB uncached section) for 'dd if=/dev/mem' from Linux.
+ * A read is logged only when it returns a different value from the last
+ * read of that register (a write to the register forgets it), so polling
+ * loops do not wipe the history; writes are always logged. Entry (4 LE
+ * words): info = [31] write, [30:24] kind (0 VIA reg, 1 PIC word, 2 IRQ
+ * word, 3 MESH reg, 4 DBDMA ch0 word), [23:16] register, [15:0] reads
+ * folded since the previous entry (saturating); data; global timer >> 8
+ * (1.28 us); guest r24 (the 68k PC in the NanoKernel emulator).
+ * Header at G3_RING_BASE: magic, entries written (free-running), size.
+ */
+#define G3_RING_BASE	(G3_MBOX_BASE + 0x10000)
+#define G3_RING_MAGIC	0x474E4952u	/* 'RING' */
+struct Ring { volatile uint32 *mem; uint32 size, n, fold; };
+/* 0: everything (4096); 1: Cuda only (VIA port B, SR, ACR, IER, DDRB, IFR
+   SR-bit changes; 16384); 2: disk only (MESH, DBDMA ch0; 16384). Each ring
+   has its own 16-byte header (magic, entries written, size). */
+static Ring gRings[3] = {
+	{ (volatile uint32 *)(G3_RING_BASE), 4096, 0, 0 },
+	{ (volatile uint32 *)(G3_RING_BASE + 0x10010), 16384, 0, 0 },
+	{ (volatile uint32 *)(G3_RING_BASE + 0x50020), 16384, 0, 0 },
+};
+static uint32 gRingIrq = 2, gRingIfrSr = 2;
+static uint32 gRingLast[5 * 64];
+static uint8 gRingValid[5 * 64];
+
+static inline void ring_wr(Ring &r, uint32 i, uint32 v) { r.mem[i] = le32_swap(v); }
+
+static void ring_put(Ring &r, uint32 info, uint32 data, uint32 t, uint32 r24)
+{
+	uint32 i = 4 + 4 * (r.n % r.size);
+	ring_wr(r, i, info | (r.fold > 0xffff ? 0xffff : r.fold));
+	ring_wr(r, i + 1, data);
+	ring_wr(r, i + 2, t);
+	ring_wr(r, i + 3, r24);
+	r.fold = 0;
+	r.n++;
+	ring_wr(r, 1, r.n);
+}
+
+static void ring_dev(uint32 pa, uint32 data, bool w)
+{
+	uint32 kind, reg;
+	if (pa - 0xF3016000u < 0x2000) { kind = 0; reg = (pa >> 9) & 15; }
+	else if (pa - 0xF3000010u < 0x20) { kind = 1; reg = (pa >> 2) & 15; }
+	else if (pa - 0xF3010000u < 0x100) { kind = 3; reg = (pa >> 4) & 15; }
+	else if (pa - 0xF3008000u < 0x100) { kind = 4; reg = (pa >> 2) & 63; }
+	else return;
+	uint32 t = (uint32)(gt_read() >> 8), r24 = ppc_cpu_get_gpr(0, 24);
+	uint32 irq = *gBusIrqWord != 0;
+	if (irq != gRingIrq) { gRingIrq = irq; ring_put(gRings[0], 2u << 24, irq, t, r24); }
+	uint32 info = (w ? 0x80000000u : 0) | (kind << 24) | (reg << 16);
+	/* Cuda ring: port B / SR / ACR / IER / DDRB, IFR only when its SR bit changes */
+	if (kind == 0) {
+		bool cuda = reg == 0 || reg == 15 || reg == 2 || reg == 10 || reg == 11 || reg == 14;
+		if (reg == 13 && !w) {
+			uint32 sr = (data >> 2) & 1;
+			if (sr != gRingIfrSr) { gRingIfrSr = sr; cuda = true; }
+		} else if (reg == 13) cuda = true;
+		if (cuda && (w || reg == 13 || !gRingValid[reg] || gRingLast[reg] != data))
+			ring_put(gRings[1], info, data, t, r24);
+		else if (cuda) gRings[1].fold++;
+	} else if (kind >= 3) {
+		uint32 k = kind * 64 + reg;
+		if (w || !gRingValid[k] || gRingLast[k] != data) ring_put(gRings[2], info, data, t, r24);
+		else gRings[2].fold++;
+	}
+	uint32 k = kind * 64 + reg;
+	if (w) {
+		gRingValid[k] = 0;
+	} else {
+		if (gRingValid[k] && gRingLast[k] == data) { gRings[0].fold++; return; }
+		gRingValid[k] = 1;
+		gRingLast[k] = data;
+	}
+	ring_put(gRings[0], info, data, t, r24);
+}
+
+static void ring_init()
+{
+	for (int j = 0; j < 3; j++) {
+		Ring &r = gRings[j];
+		for (uint32 i = 0; i < 4 + 4 * r.size; i++) r.mem[i] = 0;
+		ring_wr(r, 0, G3_RING_MAGIC);
+		ring_wr(r, 2, r.size);
+	}
+}
+
 static int bm_mister_read(uint32 pa, uint64 &data, int size)
 {
 	if (!h2f_ok(pa)) {
@@ -124,6 +216,7 @@ static int bm_mister_read(uint32 pa, uint64 &data, int size)
 		data = ((uint64)mister_rd(pa, 4) << 32) | mister_rd(pa + 4, 4);
 	else
 		data = mister_rd(pa, size);
+	ring_dev(pa, (uint32)data, false);
 	return BUS_OK;
 }
 
@@ -182,6 +275,7 @@ static int bm_mister_write(uint32 pa, uint64 data, int size)
 {
 	if (!h2f_ok(pa)) return BUS_OK;
 	if (jitcInvalidatePA && pa - DBDMA_BASE < 0x1000) dbdma_snoop(pa, (uint32)data, size);
+	ring_dev(pa, (uint32)data, true);
 	if (size == 8) {
 		mister_wr(pa, (uint32)(data >> 32), 4);
 		mister_wr(pa + 4, (uint32)data, 4);
@@ -217,6 +311,7 @@ static void mister_init(uint32 rom_base, uint32 rom_size)
 	seam_wr(G3SEAM_ROM_BASE, rom_base);
 	seam_wr(G3SEAM_ROM_SIZE, rom_size);
 	seam_wr(G3SEAM_IRQ_ADDR, G3_CTRL_BASE);
+	ring_init();
 	for (uint32 off = G3SEAM_MMIO_CNT; off <= G3SEAM_IRQ_WR; off += 4) seam_wr(off, 0);
 
 	volatile uint32 *word = (volatile uint32 *)G3_CTRL_BASE;
