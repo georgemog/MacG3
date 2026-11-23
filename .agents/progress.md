@@ -797,3 +797,22 @@ Lesson: `ssh host 'pgrep -f check_series.sh'` matches the remote bash -c command
 running; use `pgrep -f "[c]heck_series.sh"` or test the log/exit file instead. Started sessions divw-by-zero
 (phase2/0026, jit/0129, sim only) and hps-disks (phase2 0027+, jit 0130-0139, fpga/rtl + MiSTer1, asks user before
 core loads).
+
+2026-11-23 coordinator: recommended next order to the user: merge claude/divw-by-zero-bde651 (done, tested); user
+checks MiSTer1 HDMI (black on old core too -> video output path, not the card); VBLANK timing fix (divw session,
+now running); set MiSTer2 up for core #1 (g3mem + carve-out) so hps-disks and ragepro-board stop competing for
+MiSTer1; JIT bug routing uncached RAM/ROM to the FPGA bus; then register caching. ragepro-board: lock-step
+mismatches were the sim harness's 32-clock read timeout, not the card.
+2026-11-23 coordinator: Rage Pro RTL showed the Toolbox grey desktop + "?" disk on MiSTer1 HDMI only after a power
+cycle; earlier black was board video state after many core reloads -> power-cycle before judging video (relayed to
+ragepro-board). Started mister2-core1 (user asked): done, 8900fcd on claude/mister2-core1-65f434 (g3mem.ko for kernel
+6.18, MiSTer1 is 5.15; memmap already reserves the carve-out; 11/11 LE+BE8, JIT 69 MIPS, OF ok interp; JIT ROM
+firmware hangs before OF on the real core - untested before; docs/boards.md). Board split: MiSTer1 = ragepro-board,
+MiSTer2 = hps-disks. hps-disks now boots 8.6 from SD on MiSTer2 core #1 (interpreter), past the Time Manager loop.
+
+2026-11-23 coordinator (status review): main = origin/main db82040 (J2 leftovers + J3 FPU + Rage Pro 2D merged,
+pushed). Unmerged: divw-by-zero (phase2/0026 + jit/0129 + RTL INT_CNTL direct path; 9.2.2 on RTL card still
+crashes at ~13,341 req — needs card IRQs + RTL access timing), hps-disks (hps_io + g3disk sector serving, phase2
+0027/0028, 8.6 boots from SD on MiSTer2 core #1), ragepro-board (DDR3 VRAM, card in board core, grey desktop on
+HDMI), mister2-core1 (MiSTer2 set up, JIT 69 MIPS; JIT ROM fw hangs before OF on the real core), boot-disk docs,
+recursing-cartwright (11-20 alt Phase 3, 21,813 ALMs — likely superseded). ~17 merged-branch worktrees to prune.
