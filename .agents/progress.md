@@ -1132,3 +1132,6 @@ MiSTer2 handed to the combined-fit session ("MiSTer2 free"); its new core drops 
   check fails on old RTL, tb 292/292, tb_blk 6815/6815, tb_ragepro PASS; fit 23,876 ALMs, timing met.
   MiSTer1 (MacG3_cudafix.rbf + JIT fw): 9.2.2 reaches the FINDER (MBarHeight 20, DSErrCode 0, desktop on HDMI),
   disk boot done ~830 s. docs/debug_922_crash.md section 14. Open: DMA_ERR 9 at PA F3014050 (AWACS), slow boot.
+2026-11-23 922-board-stall: user said merge to main; held because the main checkout has the coordinator's uncommitted
+  .agents/progress.md + docs/boards.md edits (merge touches both). Asked the coordinator to commit them; did not stash
+  or commit another session's work. Merge will also bring jit-real-core 506a405/99b6f09 into main.
