@@ -516,7 +516,7 @@ real mach64 does (framebuffer reads while the engine draws are not held off by t
 itself), and either narrow the RTL's wait-for-idle to what the hardware does or speed up the engine; then find the
 guest race (68k code storing "Recent Applications" through a NULL handle at ~request 13 030).
 
-### 13.3 RTL-only stop: what the 68k code does (2026-11-23, in progress)
+### 13.3 RTL-only stop: what the 68k code does (2026-11-23; resolved in 13.4)
 
 - RTL access latency up to the alert: 1–15 clocks, no access ≥ 16 (`MACG3_RAGEPRO_STALL_LOG=16`), so the RTL's
   wait-for-idle does not stall the CPU materially; the driver polls GUI_STAT before touching the framebuffer.
@@ -537,3 +537,49 @@ guest race (68k code storing "Recent Applications" through a NULL handle at ~req
 New sim debug switches (`sim/sim_top.cpp`): `MACG3_SIM_REGRING=<n>` (ring of poll samples dumped on the first CPU
 write ≥ 0xfff00000), `MACG3_SIM_PCWIN=<lo>:<hi>` (registers when the 68k PC is in a window), `MACG3_SIM_POSTLOG=<n>`,
 `MACG3_SIM_BUSCLK=tb` (MMIO clocks count against the timebase budget; breaks the OF console, kept for reference).
+
+### 13.4 Root cause: the sim's 32-clock bus timeout (fixed by fc11e58); 9.2.2 reaches the Finder on the RTL card
+
+**Result.** On main `b9d77fa` (rebased), 9.2.2 with `MACG3_RAGEPRO_IMPL=rtl` and the card interrupt on reaches the
+Finder: 17 084 block reads, 108 writes, then idle; menu bar, desktop pattern, icons and the extension strip, the same
+as the model card. Bench: `make tb` 287/287, `tb_ragepro` seeds 1 and 2 PASS (each ends with `check_int_direct`).
+No RTL change was needed, so no new Quartus fit.
+
+**Cause.** `sim_top_read/write` gave every CPU access 32 clocks to be acked and then faked a master abort (read
+all-ones, write dropped) and released the bus. The Rage Pro RTL acks a register read or framebuffer access only
+when its write FIFO has drained and the VRAM port is free, which behind a 2D operation or a scanout burst can take
+longer. When it did, the CPU got a bogus value or lost a write, and the card's late ack then answered the CPU's
+**next** access. The ragepro-board session found and fixed this in `fc11e58` ("sim: PCI accesses wait like the
+board's H2F bridge": PCI memory/I/O now wait up to 4 194 304 clocks, as `fpga/rtl/macg3_h2f.v` does) while chasing
+lock-step mismatches; it was merged into main after this branch was cut.
+
+Why it looked like "interrupts + RTL timing":
+- The model card acks in one clock, so it never times out (model + constant 4/8/12 or random 1–15 clock ack delays all
+  reach the Finder: the delays stay under 32).
+- With the 05caff8 RTL nearly all accesses took 1–15 clocks; the run-wide histograms show the rare exception (run14:
+  one access of 4 096–8 191 clocks). One such access before ~13 340 is enough: a lost or misattributed MMIO access
+  shifts the guest's state (the system heap is already 0x30 bytes different when Apple Menu Options loads), and the
+  boot later dies with a nested 68k exception (blue-task trap at `6806d3a4`, ROM offset `0x36d3a4`: the emulator's
+  exception entry traps if its "entering a 68k exception" bit, r25 & 0x800, is already set).
+- Whether a long stall lands before that point depends on when the 2D engine is busy, which the card interrupt
+  changes (VBL-time cursor/drawing work), hence "no interrupt, no crash".
+
+**Check.** Same main build with the old timeout forced back (`MACG3_SIM_PCI_WAIT=32`, new debug override): the boot
+stops again (13 677 requests, no Finder). With main's RTL (DDR VRAM timing from ragepro-board) accesses are slower
+still: 49 718 of 32–63 clocks and a tail up to 16 384+ in one Finder run, so with the 32-clock timeout it fails earlier.
+
+**What the guest symptom was not.** The "Recent Applications" store through A5 = 0 (13.3) is a latent Apple Menu
+Options bug that also happens with the model card (writes into the ROM window, ignored); it is not related.
+
+**RTL wait-for-idle vs the mach64.** The RTL holds register reads and framebuffer accesses until its FIFO is empty
+and the engine idle; DingusPPC (reference) has no FIFO/busy model at all (engine runs inside the trigger write), and
+the Linux mach64 driver treats all GUI registers as FIFOed and waits for idle before touching the framebuffer, as the
+ATI Mac driver does (it polls GUI_STAT first; 13.1). The RTL's behaviour is a stricter but legal ordering; the waits
+are visible only as bus latency, which the board bridge tolerates (4M-clock timeout). Narrowing them is not needed for
+correctness; a word-wide fill/blit would shorten them (performance item, not done here).
+
+**Timebase.** In `--timebase=icount` TB/DEC advance only with retired instructions, while devices also run during
+the clocks a CPU access is stalled; on a 750 the TB keeps counting through a stall. A prototype that advances TB/DEC by
+the stall (and takes those clocks off the next poll so device time stays 4 bus clocks per TB tick) also reaches the
+Finder on the RTL card. Not committed: not needed for this fix, and it changes every run's timing; worth a separate
+change if long PCI stalls (now up to 4M clocks) make DEC-based timing drift visible.

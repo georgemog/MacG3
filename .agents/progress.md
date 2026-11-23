@@ -1100,3 +1100,11 @@ after that common stray write on both cards, to diff and find the real fork befo
 tb runs, Quartus fit. Run dirs in this session's scratchpad (rtl-pl, m-pl, rtl-pw, m-pw).
 2026-11-23 922-rtl-card: resumed. Postlog window (600k polls) ends before the termination; added MACG3_SIM_RRDISK=<n> (dump the ring at the nth disk request); RTL run dumps at request 13 346 (lba 177597, RTL-only, right after the fork).
 2026-11-23 922-rtl-card: blue-task trap at 6806d3a4 decoded from ROM (offset 0x36d3a4): 68k emulator exception entry does 'twnei' if r25 bit 0x800 (already entering a 68k exception) is set -> nested 68k exception during exception entry. Last disk request is #13340 by the counter; ring dump rerun with RRDISK=13340.
+2026-11-23 922-rtl-card: rebased on origin/main (b9d77fa). 9.2.2 with MACG3_RAGEPRO_IMPL=rtl now reaches the Finder
+(17 084 reads, 108 writes, menu bar + desktop). Cause fixed by fc11e58 (ragepro-board): sim_top faked a master abort
+after 32 clocks, and a rare long RTL access (run14 had one of 4096+ clocks) then got its late ack matched to the next
+access. Model card never stalls. Prototype TB-advance-during-MMIO-stall (ppc_tb_stall) also reaches the Finder; not
+committed (not needed). make tb 287/287, tb_ragepro seeds 1+2 PASS. Confirming with MACG3_SIM_PCI_WAIT=32 (new debug).
+2026-11-23 922-rtl-card: confirmed: main build with MACG3_SIM_PCI_WAIT=32 stops again (13 677, no Finder). Root cause
+= sim 32-clock bus timeout + late ack (fixed by fc11e58). Write-up docs/debug_922_crash.md 13.4. No RTL change, so no
+Quartus fit. TB-advance-during-stall prototype documented, not committed.

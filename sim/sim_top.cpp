@@ -80,7 +80,9 @@ static int wait_clocks(uint32_t pa)
 {
     bool pcimem = pa >= 0x80000000u && pa < 0xFE000000u && !(pa >= 0xF3000000u && pa < 0xF4000000u);
     bool pciio  = pa >= 0xFE000000u && pa < 0xFEC00000u;
-    return (pcimem || pciio) ? PCI_WAIT_CLOCKS : MAX_WAIT_CLOCKS;
+    static int pci_wait = -1;             /* MACG3_SIM_PCI_WAIT=<clocks>: override (debug) */
+    if (pci_wait < 0) { const char *e = getenv("MACG3_SIM_PCI_WAIT"); pci_wait = e && atoi(e) > 0 ? atoi(e) : PCI_WAIT_CLOCKS; }
+    return (pcimem || pciio) ? pci_wait : MAX_WAIT_CLOCKS;
 }
 
 static Vmacg3_top *top = nullptr;
