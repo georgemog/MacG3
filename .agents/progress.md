@@ -970,3 +970,35 @@ timing nor the size. Checking main's co-sim for the same (build in scratchpad/ba
 2026-11-23 ragepro-board: recorded (user via review session): HDMI picture came only after the MiSTer1 power cycle; earlier black = board state after many core reloads. 'Power-cycle before judging video' is now a test step (docs/phase5.md, p5_screen.sh header).
 
 2026-11-23 ragepro-board: tidy + handover: g3cpu stopped on MiSTer1 (core left loaded, CTRL 0), debug files removed from /media/fat/macg3/p5; docs/phase5.md board section corrected (memdump not dd, BAR0 0x82000000, 66 Hz, open items incl. VBLANK not acked on board); docs/HANDOFF_ragepro_board.md written (copy in the session notes folder); HANDOFF.md 5a row points to it.
+
+2026-11-23 coordinator: user rule — at most **3 `ppc*` sim processes** running at once on the Mac, counted across
+all sessions (922-rtl-crash had 5 at ~99% CPU; left to finish). Check before launching:
+`pgrep -f '/ppc[^/ ]* --headless' | wc -l` < 3, else wait/queue. Relayed to running sessions.
+
+2026-11-23 merge session: merged into main with --no-ff, verified after each: divw-by-zero up to 05caff8 (9212db9),
+mister2-core1 (93b664b), hps-disks (9adf1de), ragepro-board (254574a), boot-disk docs (224a333; handover_boot_disk.md
+now flagged as history -> debug_922_crash.md). Conflicts: progress.md every time (union, date order), board top only
+at ragepro-board (MacG3.sv CONF_STR: SC0-2 slots + O[2:1] Video; macg3_fpga.v header + macg3_top instance: hps_io/LW
+disks + RAGEPRO_PRESENT=1 pci_* side by side). No address overlap (disks LW 0x10000-0x1FFFF + hps_io; Rage Pro H2F low
+64 MB + DDR3 0x3C000000). Patch numbers: phase2/0026 (divw), 0027/0028 (hps-disks), jit/0129; no collision.
+Checks after every merge: sim tb 287/287, tb_ragepro both seeds 0 mismatches, model 70/70 (+ tb_blk 6794/6794 from
+merge 3); Verilator ROM -> OF ok -> bye after merges 1, 3, 4. Box check_series last (~/Development/MacG3-merge3) after
+1, 3 and final: native 11/11 + test_bcl + test_div, J1-U 364, fpu_ieee 60000/0, armhf generic + JIT link (80 warnings),
+firmware LE + BE8. Quartus hps-disks merge: 20,346 ALMs (49 %), 95 RAM blocks, clk_sys setup +0.683 ns, hold >= +0.206,
+all clocks met (rbf md5 f00791e1). 9.2.2 SCSI with the model card on the final tree: Finder (16,983 reads + 108 writes,
+menu bar + icons; screenshot in notes merge-1123/). Lesson: rsync --delete into the box tree also removes helper
+scripts and fit copies kept there; keep them outside the synced tree.
+recursing-cartwright (a4a37cd, not merged) vs main: has (1) fpga/rtl/macg3_ps2adb.v PS/2 set-2 -> ADB translator fed by
+hps_io ps2_key/ps2_mouse (main has ADB only via seam regs 0x6C/0x70 written by g3core adb from Linux); (2) seam ATA_CNT
+at 0x50 counting H2F accesses to 0xF302xxxx (main has no per-window ATA counter; 0x50 is main's IRQ reg); (3) DMA
+error PA latch (main already has DMA_ERR_PA 0x54 + DMA_ERR_INFO 0x58); (4) SCSI-only LW disk server in seam 0x58-0x70
++ sw/hps_disk daemon (superseded by macg3_blk/macg3_hpsdisk + g3disk; its offsets collide with main's seam v3.2/v3.3);
+(5) scsi_disk sbuf forced to MLAB (main uses M10K, no_rw_check). Worth porting: the PS2->ADB translator (re-wired to
+main's adb_* ports) and maybe the ATA counter at a free seam offset.
+Final combined board core (hps_io disks + Rage Pro, main after all merges): 23,794 ALMs (57 %), 31,792 regs, 110 RAM
+blocks, 40 DSP, clk_sys setup +0.821 ns, hold >= +0.207 ns, all clocks met (rbf md5 d1923525, box ~/macg3-fits/
+merge-1123/); not run on a board. sw/g3cpu/patched regenerated (62 patches). Pushed main to origin.
+Delete candidates (all ancestors of main, merge-base --is-ancestor; user OK needed, none deleted): see the session
+report. Hold: 922-rtl-card (active 922-rtl-crash session), jit-real-core (new session at main tip), hps-disks /
+divw-by-zero / work-review-status-report worktrees have uncommitted text not in main (copies in notes
+worktree-leftovers/2026-11-23/).

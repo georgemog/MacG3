@@ -1,5 +1,9 @@
 # MacG3 — session handoff
 
+**Update 2026-11-23:** `divw-by-zero` (up to `05caff8`), `mister2-core1`, `hps-disks`, `ragepro-board` and the
+`boot-disk` docs are merged into `main` (§3 "Git (2026-11-23)"); the board core now carries both the `hps_io` disks
+and the Rage Pro. Checklist: [`docs/PROGRESS_2026-11-23.md`](PROGRESS_2026-11-23.md).
+
 **Update 2026-11-20:** the four parallel tracks started from `86c1f49` on 2026-11-19 are merged into `main`
 (JIT J1 exit + J2 gate, boot disks, Rage Pro on PCI, Phase 3 first light); §3 and §6 are current, the paragraph
 below is the 2026-11-14 picture.
@@ -69,6 +73,25 @@ Patch numbering: Phase 1b used 0012–0017; Phase 2 uses `phase2/0018–0024` (v
 | 5a Rage Pro model | **on the PCI bus in the sim; merged 2026-11-20** | `sim/ragepro/` (unit checks 30/30) behind `macg3_top`'s `pci_*` target port (Grackle dev 0x12, PCI memory/I/O), served by `sim_top.cpp`; real ROM: POST programs the card, OF creates `/pci/ATY,mach64_3DUPro`, after `bye` the Toolbox draws the grey desktop + flashing "?" (`docs/phase5a.md`, `MACG3_SIM_FBDUMP`). `phase5/0500` (was `phase5/0022`) puts it on `pearpc_legacy` with `-DMACG3_RAGEPRO`. Open: DingusPPC register diff over the display window, OF output on screen, legacy backend not run, VBLANK IRQ <br>**Board (2026-11-23, branch `claude/ragepro-board-4f90be`, not merged):** RTL card in the core, VRAM in DDR3 at `0x3C000000`, Toolbox grey desktop + "?" on HDMI on MiSTer1; 20,007 ALMs, timing met; see `docs/HANDOFF_ragepro_board.md` |
 | 3 HW bring-up | **first light 2026-11-19, merged 2026-11-20** | `fpga/` MiSTer core (Template_MiSTer `sys/`, `macg3_fpga.v`: H2F → CPU bus, LW seam, F2H → ACP for DBDMA + IRQ mirror, AWACS → audio, ESCC → `/dev/ttyS1`), `mister` BusBackend in the firmware; Cuda PRAM/I2C and Grackle config writes reworked to fit (16k ALMs, timing met before the merge). ROM on core #1 → OF `ok` on ttyS1, MMIO trace identical to Verilator, chime frames over ACP; `bye` accepted, SCSI scan seen. `_Computer/MacG3.rbf` replaced. `docs/phase3.md` |
 | 4, 5 RTL, 6–8; JIT J3–J5 | not started | |
+
+Git (2026-11-23): merged with `--no-ff`, in order: `claude/divw-by-zero-bde651` up to `05caff8` (`phase2/0026` +
+`jit/0129`: `divw`/`divwu` by zero and `0x80000000 / -1` do not trap; Rage Pro `CRTC_INT_CNTL` direct bus path;
+sim/ragepro lock-step debug switches + latency histogram — later commits on that line merge later),
+`claude/mister2-core1-65f434` (MiSTer2 core #1, `g3mem` for kernel 6.18, `docs/boards.md`),
+`claude/hps-disks-2d43b5` (`hps_io` slots SC0–SC2 → `fpga/rtl/macg3_hpsdisk.v`, LW override `macg3_blk.v` +
+`g3disk`, seam v3.3 with ADB key/mouse registers, ATA/SCSI sector buffers in M10K, `phase2/0027` byte-wise
+misaligned accesses, `0028` crash dump GPRs), `claude/ragepro-board-4f90be` (DDR3 VRAM controller
+`rtl/ragepro_vram.v`, `rtl/ragepro_sys.v`, `RAGEPRO_PRESENT=1` on the board, guest PCI memory
+`0x80000000–0x83FFFFFF` in the low 64 MB of H2F, video diagnostics on the OSD), `claude/boot-disk-4eee41` (history
+docs; `docs/handover_boot_disk.md` now points to `docs/debug_922_crash.md`). Only `.agents/progress.md` and the
+board top (`fpga/MacG3.sv` CONF_STR, `fpga/rtl/macg3_fpga.v` header + `macg3_top` instance) conflicted; both sides
+kept, no address overlap (disks: LW `0x10000–0x1FFFF` + `hps_io`; Rage Pro: H2F low 64 MB + DDR3 `0x3C000000`).
+Checks on the merged tree: sim tb 287/287, `tb_ragepro` both seeds 0 mismatches, model 70/70, `tb_blk` 6794/6794,
+ROM → OF `ok` → `bye` in Verilator, 9.2.2 SCSI (model card) to the Finder (16 983 reads + 108 writes, then disk idle); build box
+`check_series.sh last` native 11/11 + `test_bcl` + `test_div`, J1-U 364/364, `fpu_ieee` 60 000/0, armhf generic +
+JIT link, firmware LE + BE8; combined board core 23,794 ALMs (57 %), 31,792 registers, 110 RAM blocks, 40 DSP; clk_sys setup +0.821 ns, hold ≥ +0.207 ns, all clocks met (Quartus 17.0, rbf md5 d1923525; copy on the box in `~/macg3-fits/merge-1123/`); not run on a board. Not merged:
+`claude/recursing-cartwright-2b336e` (11-20 alternative Phase 3; see `.agents/progress.md` 2026-11-23 for what it
+has that `main` lacks).
 
 Git (2026-11-20): `main` holds everything. Merged with `--no-ff` (track history kept), in this order:
 `claude/jit-j1-exit-6a0034` (c3a0537), `claude/boot-disk-4eee41` (101ed9f), `claude/ragepro-integration-3b8495`
@@ -214,22 +237,22 @@ register caching; a full lock-step `test_bench` run with `jit/0120–0122` (2+ h
 
 ### 6.2 Boot disks — past the extensions
 
-`docs/phase2.md` §9. Mac OS 8.6 from SCSI: NanoKernel debugger after 218 block requests (native code jumps to
-`0x30800`, a stale routine pointer; first suspects were the missing display — now present — and generic-core gaps);
-9.2.2 over SCSI or ATA: ~3040 requests, then the replacement NanoKernel terminates the blue task on a 68k-emulator
-double exception at `6806d3a4` — find the first exception (an access the model or PearPC turns into a bus error,
-an unmodelled cell, or a CPU-core gap). Note: on merged `main` (Rage Pro present) the 8.6 run reaches the "Welcome to Mac OS" screen on the
-Rage Pro framebuffer (220 requests in a 25-minute run, then still running); whether the NanoKernel stop is still
-there was not checked. The NanoKernel debugger expects an SCC at `0x74000000`/`FF000000` (master aborts), so its dump is invisible.
-IDE1 is unmodelled. The board does not serve the disk ports yet (tied off in `macg3_fpga.v`).
-See also [`docs/handover_boot_disk.md`](handover_boot_disk.md) for the full boot-disk branch map.
+**2026-11-23:** Mac OS 9.2.2 reaches an idle Finder in the sim with the C++ model card (SCSI, `bye`, Return on the
+Disk First Aid alert; menu bar, desktop pattern, icons); keyboard and mouse button reach the Finder, mouse motion
+does not (ADB follow-up). With the Rage Pro **RTL** card it crashes at ~13 341 requests — needs card interrupts and
+RTL access timing together (`docs/debug_922_crash.md` §13; session `922-rtl-crash`). Mac OS 8.6: NanoKernel stop
+not re-checked in the sim; on the board (MiSTer2 core #1, interpreter, `hps_io` SCSI) 8.6 reaches the NK nap loop
+and stops on real-time VIA/Cuda/Time Manager behaviour (`docs/phase3.md` §6). IDE1 is unmodelled. The NanoKernel
+debugger expects an SCC at `0x74000000`/`FF000000` (master aborts), so its dump is invisible. History:
+[`docs/handover_boot_disk.md`](handover_boot_disk.md).
 
 ### 6.3 Phase 5a — Rage Pro finish
 
 `docs/phase5a.md` "Left": a clean DingusPPC reference trace and diff over the display window (POST, OF, after `bye`),
 OF output on the screen (`output-device screen`, or why `" screen" output` stays on ttya), run the legacy backend
-with `phase5/0500`, the VBLANK interrupt to the PIC. Then Phase 5 RTL (the card is C++ only; `RAGEPRO_PRESENT=0` on
-the board).
+with `phase5/0500`, the VBLANK interrupt to the PIC. **2026-11-23:** the RTL card is on the board (`ragepro_sys`,
+VRAM in DDR3, `docs/phase5.md` "Board"): Toolbox grey desktop + "?" on MiSTer1 HDMI (power-cycle the board before
+judging video). Open: 9.2.2 on the RTL card (§6.2), 2D throughput.
 
 ### 6.3a Phase 3 — finish the bring-up
 
@@ -239,6 +262,10 @@ so serving disks from the HPS will cost more. Not run on the board after the mer
 (per-window MMIO counters or a late trace); the 7 DBDMA accesses outside RAM/ROM; the chime by ear (user); log-ring
 overrun at start with `--bus-trace`; H2F/LW/ACP latency numbers; boot from the OSD (user); Linux-process `mister`
 backend, Main_MiSTer launcher, ADB from MiSTer input, disk images served from the HPS.
+**2026-11-23:** disk images are served from the HPS (`hps_io` SC0 SCSI ID 0, SC1 ATA IDE0, SC2 CD ID 3; per-unit
+LW override with `g3disk`; `docs/phase3.md` §6); ADB input through seam registers (`g3core adb`), not yet from
+MiSTer USB. MiSTer2 is set up for core #1 (`docs/boards.md`); JIT ROM firmware prints nothing on the real core.
+Next free patch numbers: phase2/0029; jit/0130–0139 (reserved by hps-disks, unused) or 0143.
 **2026-11-21 (`claude/phase3-mister-backend-fd7be8`):** Linux-process `mister` backend done (`phase2/0025`,
 `docs/phase3.md` "Linux-process `mister` backend"): ROM → OF `ok` + `printenv` on ttyS1, MMIO trace identical to the
 bare-metal run, `bye` → MESH scan + ATA probes on both channels counted (M3-5 met); bridge latency measured (H2F 205 ns
