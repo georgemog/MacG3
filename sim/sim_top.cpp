@@ -341,6 +341,11 @@ static long disk_reqs = 0;
 static void disk_note(const Drive &d, char rw, uint32_t lba, uint32_t n)
 {
     if (++disk_reqs == trace_at_disk && trace_held) { tr_left = trace_held; trace_held = 0; }
+    {   /* MACG3_SIM_RRDISK=<n>: dump the MACG3_SIM_REGRING ring at the nth disk request (debug) */
+        static long rr_disk = -1;
+        if (rr_disk < 0) { const char *e = getenv("MACG3_SIM_RRDISK"); rr_disk = e ? atol(e) : 0; }
+        if (rr_disk && disk_reqs == rr_disk) rr_dump(0, (uint32_t)disk_reqs);
+    }
     if (disk_log)
         fprintf(stderr, "[sim] %s %c lba %u count %u pc=%08x\n", d.name, rw, lba, n, ppc_cpu_get_pc(0));
     if (tr_f && tr_left > 0) {
@@ -903,7 +908,7 @@ int sim_top_write(uint32_t pa, uint64_t data, int size)
         return r != BUS_OK ? r : sim_top_write(pa + 4, data & 0xFFFFFFFFu, 4);
     }
 
-    if (pa >= 0xFFF00000u) rr_dump(pa, (uint32_t)data);
+    if (pa >= 0xFFF00000u && !getenv("MACG3_SIM_RRDISK")) rr_dump(pa, (uint32_t)data);
     top->cpu_addr = pa;
     top->cpu_wdata= (uint32_t)(data & 0xFFFFFFFF);
     top->cpu_we   = 1;
@@ -952,7 +957,7 @@ static void rr_sample(void)
 }
 static void rr_dump(uint32_t pa, uint32_t data)
 {
-    if (post_left < 0) {
+    if (post_left < 0 && pa) {
         const char *e = getenv("MACG3_SIM_POSTLOG");
         post_left = e ? atol(e) : 0;
         if (post_left) fprintf(stderr, "[sim] postlog: stray write %08x at t=%llu\n", pa, (unsigned long long)sim_time);

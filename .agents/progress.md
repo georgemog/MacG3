@@ -1098,3 +1098,5 @@ after that common stray write on both cards, to diff and find the real fork befo
 2026-11-23 922-rtl-card: usage limit hit. Committed debug switches + docs 13.3. Not done: the real RTL/model fork
 (heap +0x30 before Apple Menu Options INIT; RTL-only 68k pages 0x4dxxx/0x20bxxx/0x42axxx after it), any RTL change,
 tb runs, Quartus fit. Run dirs in this session's scratchpad (rtl-pl, m-pl, rtl-pw, m-pw).
+2026-11-23 922-rtl-card: resumed. Postlog window (600k polls) ends before the termination; added MACG3_SIM_RRDISK=<n> (dump the ring at the nth disk request); RTL run dumps at request 13 346 (lba 177597, RTL-only, right after the fork).
+2026-11-23 922-rtl-card: blue-task trap at 6806d3a4 decoded from ROM (offset 0x36d3a4): 68k emulator exception entry does 'twnei' if r25 bit 0x800 (already entering a 68k exception) is set -> nested 68k exception during exception entry. Last disk request is #13340 by the counter; ring dump rerun with RRDISK=13340.
