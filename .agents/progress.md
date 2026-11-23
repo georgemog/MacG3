@@ -1079,3 +1079,48 @@ tb_blk: m_stb/m_pa bench ports, IDE0-only/neighbour/clear/VERSION checks.
 2026-11-23 ata-counter: full Quartus compile (box ~/Development/MacG3-ata): 23,891 ALMs (main 23,794, +97), clk_sys
 setup +0.587 ns (main +0.821; seed noise range), hold +0.258, all clocks positive. Sims: make -C sim, tb 287/287,
 tb_ragepro PASS, tb_blk 6815/6815. Not merged, not pushed, no board run.
+
+2026-11-23 coordinator: MiSTer1 OSD load of _Computer/MacG3.rbf (11-21 build, no Rage Pro, nothing on core #1) gave
+the plain grey screen, as expected. Ran p5/p5_screen.sh (KEEP=1) with the user's OK: OF ok in 10 s, bye, VRAM md5
+310209c3 (= known good); user confirmed by eye the Rage Pro desktop + "?" on HDMI. Core and g3cpu left running.
+Note: ssh to 192.168.1.31 fails on a changed host key; root@mister works. known_hosts left for the user.
+
+2026-11-23 merge-tracks: board run of the merged core (main b9d77fa = PS/2->ADB + ATA counter) on MiSTer1. rbf from
+box ~/Development/MacG3-merge3 (RTL identical to b9d77fa; 23,880 ALMs, clk_sys +1.641 ns, md5 f1563869), staged in
+/media/fat/macg3/p6m (p6m_run.sh = p5_screen.sh + seam reads + VRAM zeroed first); _Computer/MacG3.rbf untouched.
+Interpreter BE8 ROM fw, --bus mister, maxcpus=1 boot. Seam VERSION 0x00030004. OF ok after 10 s; ATA_CNT 2 at ok,
+135 (0x87) 90 s after bye -> the ATA probes after bye are now counted on hardware (M3-5 evidence). VRAM unchanged
+at ok, after bye md5 310209c3 (= known-good Rage Pro desktop + "?"). Same in two runs. Run 1 showed the VRAM
+gotcha: a core reload keeps the previous run's picture in DDR (0x3C000000), so zero it before comparing.
+Not checked: HDMI by eye, PS/2 keyboard/mouse (needs a person at the board), MiSTer2. Board left with the v3.2
+core reloaded (script restores the previous core), core #1 stopped.
+2026-11-23 merge-tracks: on the user's word, MiSTer1 _Computer/MacG3.rbf = merged core f1563869 (was v3.2 eba3c566;
+copy in /media/fat/macg3/backup/ + README.txt, also ../p3b/MacG3_v32b.rbf). Running core not reloaded (still v3.2
+in the FPGA until the next OSD pick / load_core). MiSTer2 unchanged. docs/boards.md updated.
+
+2026-11-23 coordinator: 9.2.2 on MiSTer1 (user asked; image from USB). Copy Mac -> MiSTer1 via `gzip -1 | ssh |
+gunzip | dd bs=4M` runs at ~5 MB/s (not the 0.2-0.4 MB/s in phase3.md §6: big dd blocks + sparse image), so 4 GB
+in ~13 min; target /media/usb0/games/MacG3/macos922.img (user's choice). Main_MiSTer MGL with an absolute path
+mounts it as SCSI ID 0: kit /media/fat/macg3/p922 (macg3_922.mgl -> _Computer/MacG3.rbf = merged core f1563869,
+run922.sh, firmware g3cpu_fw_rom_be8.bin built from main b9d77fa on the box in ~/Development/MacG3-fw922; g3core
+from p5 because the box's g3core make failed). MiSTer1 Main_MiSTer is SCHED_OTHER (no RT throttle). Session
+results: 922-rtl-crash found the RTL-card crash was the sim's old 32-clock bus timeout, already fixed in main
+(fc11e58), 9.2.2 reaches the Finder with the RTL card (branch claude/922-rtl-card-rebased); combined-fit: 23,880
+ALMs, clk_sys +1.641 ns, MiSTer1 smoke OK (6079467 on claude/combined-fit-85c2d5).
+
+2026-11-23 coordinator: FIRST MAC OS SCREEN ON REAL HARDWARE. MiSTer1, merged core f1563869, interpreter firmware
+from main, 9.2.2 image on USB (md5 87fe468e matches) via MGL SCSI ID 0: user photo shows the Rage Pro HDMI output
+with the "Mac OS 9.2" splash + "Welcome to Mac OS". OF ok 11 s, bye 14 s; DMA still climbing at 165 s, 0 DMA errors.
+
+2026-11-23 coordinator: MiSTer1 9.2.2 run (interpreter): disk DMA rises until 255 s then flat at 0x5BB950 to 1824 s,
+0 DMA errors; MMIO keeps climbing (~0x1A0000/30 s), g3cpu RUNNING, so the guest polls without disk I/O (Finder or a
+stop; screen state asked of the user). Guest left running. jit-real-core: 506a405 drops JIT translations of DBDMA
+input buffers -> 8.6 boots to the Finder under the JIT on MiSTer2 (~110 s vs ~212 s interpreter); 99b6f09 pushed,
+not merged.
+
+2026-11-23 coordinator: JIT firmware (main + jit-real-core) on MiSTer1 got 9.2.2 past the extensions to the desktop
++ Disk First Aid, then the same VIA-poll stall after the last disk DMA. Started 922-board-stall (user OK): root cause
+= Cuda RTL race (idle dummy SR flag + autopoll/one-second packet flag both set before a slow host reads SR once ->
+one SR interrupt lost, TREQ stuck). Fix 69a3cfb on claude/922-board-stall-cf21f9 (rtl/cuda_via.v, tb 292/292):
+**Mac OS 9.2.2 reaches the Finder on MiSTer1**. Not merged/pushed; fixed core runs from p922/, _Computer rbf
+unchanged. Open: DMA_ERR = 9 in that run (was 0 before).
