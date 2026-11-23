@@ -16,6 +16,10 @@
 #   g3cpu_fw_jit.bin     ARMv7 JIT (cpu_jitc_armv7), test-ELF flavour (J1-S2);
 #                        built when PP has the jit/ series applied
 #   g3cpu_fw_jitrom.bin  ARMv7 JIT, boot-ROM flavour (jit/0128)
+#   g3cpu_fw_jitromls.bin  the same with the JIT lock-step validator
+#                        (MACG3_JIT_LOCKSTEP: every block replayed by the
+#                        interpreter and compared; first mismatch -> exit 97).
+#                        Not in 'all': make PP=<tree> jitls
 
 CROSS ?= $(HOME)/toolchains/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf/bin/arm-none-linux-gnueabihf-
 CC := $(CROSS)gcc
@@ -61,6 +65,7 @@ all: hello pearpc
 hello: $(foreach o,$(ORDERS),out/$(o)/fw_hello_nommu.bin out/$(o)/fw_hello.bin)
 pearpc: $(foreach o,$(ORDERS),$(foreach f,testelf rom selftest $(if $(HAVE_JIT),jit jitrom),out/$(o)/g3cpu_fw_$(f).bin))
 jit: $(foreach o,$(ORDERS),out/$(o)/g3cpu_fw_jit.bin out/$(o)/g3cpu_fw_jitrom.bin)
+jitls: $(foreach o,$(ORDERS),out/$(o)/g3cpu_fw_jitromls.bin)
 
 clean:
 	rm -rf out
@@ -134,6 +139,16 @@ out/$(1)/pp-jitrom/glue_%.o: %.cc fw.h | out/$(1)/pp-jitrom/.dir
 	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_JITC -DMACG3_ROM_BOOT -std=gnu++14 -c $$< -o $$@
 PPOBJ_$(1)_jitrom := $$(addprefix out/$(1)/pp-jitrom/,$$(addsuffix .o,$$(PPJIT)) jitc_mmu.o $$(addprefix glue_,$$(PPGLUE:.cc=.o)))
 out/$(1)/g3cpu_fw_jitrom.elf: $$(FWOBJ_$(1)) $$(PPOBJ_$(1)_jitrom) $$(RTOBJ_$(1))
+	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
+# ARMv7 JIT, boot-ROM flavour, lock-step validator (debug)
+out/$(1)/pp-jitromls/%.o: $$(PP)/src/cpu/cpu_jitc_armv7/%.cc | out/$(1)/pp-jitromls/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_JITC -DMACG3_ROM_BOOT -DMACG3_JIT_LOCKSTEP -std=gnu++14 -c $$< -o $$@
+out/$(1)/pp-jitromls/%.o: $$(PP)/src/cpu/cpu_jitc_armv7/%.S | out/$(1)/pp-jitromls/.dir
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_JITC -DMACG3_ROM_BOOT -DMACG3_JIT_LOCKSTEP -c $$< -o $$@
+out/$(1)/pp-jitromls/glue_%.o: %.cc fw.h | out/$(1)/pp-jitromls/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_JITC -DMACG3_ROM_BOOT -DMACG3_JIT_LOCKSTEP -std=gnu++14 -c $$< -o $$@
+PPOBJ_$(1)_jitromls := $$(addprefix out/$(1)/pp-jitromls/,$$(addsuffix .o,$$(PPJIT)) jitc_mmu.o $$(addprefix glue_,$$(PPGLUE:.cc=.o)))
+out/$(1)/g3cpu_fw_jitromls.elf: $$(FWOBJ_$(1)) $$(PPOBJ_$(1)_jitromls) $$(RTOBJ_$(1))
 	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
 out/$(1)/g3cpu_fw_selftest.elf: $$(FWOBJ_$(1)) out/$(1)/obj/selftest.o $$(RTOBJ_$(1))
 	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@

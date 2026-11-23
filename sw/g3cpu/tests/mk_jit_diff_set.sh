@@ -15,6 +15,9 @@
 #             so the register diff alone could not see it)
 #   jd_div    divw/divwu x OE x Rc, by zero and 0x80000000 / -1, rD/XER/CR
 #             checked, self-checking (gen_div_elf.py): phase2/0026 + jit/0129
+#   jd_smc    self-modifying code next to data (stw/sth/stb into translated
+#             and never-translated words, a page-crossing stw), self-checking
+#             (gen_smc_elf.py): jit/0120 + jit/0143
 #   jd_srawi  srawi./cmpi/mfcr only: regression for the jit/0117 srawi. CR0
 #             bug (SH >= 9 left CR0 = GT)
 #   jd_mcrxr  mtxer/mcrxr/mfcr/mfxer with carry ops: regression for the
@@ -58,6 +61,7 @@ EOF
 }
 python3 "$HERE/gen_bcl_elf.py" "$OUT/jd_bcl.elf" >/dev/null; cfg jd_bcl gen_bcl_elf.py
 python3 "$HERE/gen_div_elf.py" "$OUT/jd_div.elf" >/dev/null; cfg jd_div gen_div_elf.py
+python3 "$HERE/gen_smc_elf.py" "$OUT/jd_smc.elf" >/dev/null; cfg jd_smc gen_smc_elf.py
 mk jd_srawi --seed 11 --ops 300 --iters 300 --only srawi,li32,cmpi,mfcr
 mk jd_mcrxr --seed 12 --ops 300 --iters 300 --only mcrxr,mtxer,li32,addc,srawi,mfcr,mfxer
 mk jd_oe --seed 13 --ops 400 --iters 300 --only add,addc,adde,subf,subfc,subfe,mullw,neg,addme,addze,subfme,subfze,divwo,divwuo,li32,mtxer,mfxer,mfcr,mcrxr

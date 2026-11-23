@@ -1079,3 +1079,46 @@ tb_blk: m_stb/m_pa bench ports, IDE0-only/neighbour/clear/VERSION checks.
 2026-11-23 ata-counter: full Quartus compile (box ~/Development/MacG3-ata): 23,891 ALMs (main 23,794, +97), clk_sys
 setup +0.587 ns (main +0.821; seed noise range), hold +0.258, all clocks positive. Sims: make -C sim, tb 287/287,
 tb_ragepro PASS, tb_blk 6815/6815. Not merged, not pushed, no board run.
+## 2026-11-23 — jit-real-core: JIT ROM firmware on the real core (MiSTer2)
+
+- JIT ROM fw "hang before OF" was not a hang and not bus routing: seam showed every MMIO completed
+  (MMIO_TMO 0). The JIT fell from ~15 to ~0.5 MIPS once OF ran from RAM; STOP/status are only polled
+  every 2^20 instructions, so it looked dead. Counters (temporary instr build): per 2M instructions
+  590k dispatches, 220k translations, 15k SMC page drops; store pc ff80b114 -> pa 0x40ca10.
+  Cause: Forth variables keep their data cell right after the code field (mflr r18; bl dovar; .long v),
+  and jit/0120 dropped the whole page on any store. `bl` already ends translation, so the data cell is
+  never translated.
+- Fix jit/0143 (next free after 0142; hps-disks used no jit numbers): per-word `xlated` bitmap in
+  ClientPage, jitcSmcStore(pa,size) drops the page only if the store covers a translated word (checks
+  the next page for crossing stores); icbi drops only if its 32-byte block has translated words.
+  New self-checking test gen_smc_elf.py (check_series test_smc, diff set jd_smc).
+- Result: JIT ROM fw reaches OF `ok` + printenv in 4 s LE and BE8 (interpreter 7 s), MacG3 v3.2 core.
+- Branch fast-forwarded to local main 38f3b9a (divw, mister2-core1, hps-disks, ragepro-board merged,
+  not pushed). 8.6 boot under the JIT running (p3d_bm.sh, macg3_86.mgl); green checks pending.
+2026-11-23 jit-real-core: 8.6 from SD under the JIT (hps-disk core, MiSTer2): OF ok 4 s, bye 6 s, 24.7 MIPS
+average, but only 1,145 / 1,902 SCSI requests (interpreter ~3,650) and low-memory DSErrCode = 3 (68k illegal
+instruction: the guest bombed, restart alert polls the VIA). A forced page-granular firmware for A/B never reached
+OF in 120 s (useless). Next: bare-metal lock-step JIT ROM firmware (new Makefile target `jitls`, stdio/stdlib
+shims for jitc_lockstep.cc) to find the block; interpreter run for a DSErrCode baseline. The hps-disk core has no
+video card (RAGEPRO_PRESENT=0), so a full desktop needs the merged Rage Pro + disks core.
+2026-11-23 jit-real-core (stopped at usage limit): interpreter 8.6 on the same hps-disk core reached the Finder
+(CurApName Finder, MBarHeight 20, DSErrCode 0, 240 s, 6.1 MIPS), so the JIT's DSErrCode 3 is a JIT bug.
+Bare-metal lock-step: timebase=host gives a false mftb mismatch; timebase=icount runs ~0.2 MIPS (too slow for 8.6).
+Next (in progress): opcode-group interpreter-fallback mask (debug, scratch mask.py; mask word at PA 0x27700000,
+magic 0x6d61736b at +4; board script /media/fat/macg3/jitrc/mrun.sh MASK TAG) to bisect the miscompile.
+Not done: 8.6 under JIT, serial paste check, docs/jit_j2-style doc.
+2026-11-23 jit-real-core bisect: debug mask must go through the mailbox (g3core --cfg 0x8c=MASK, read uncached
+at 0x27F0008C): 0x27700000 is padded by g3core's ROM window load, and a devmem write to 0x27E00000 is hidden by
+a stale L2 line cached by core #1. With all non-branch op groups interpreted (mask 0xff) 8.6 still bombs
+(DSErrCode 3): not the native ALU/ld-st/FP code. Next masks: 0x100 branches, 0x200 system ops, 0x400 no IB hash
+and no link patching.
+2026-11-23 jit-real-core: 8.6 under the JIT reaches the Finder. Cause of DSErrCode 3: FPGA DBDMA writes guest RAM via
+the ACP, unseen by the JIT, so translations of pages overwritten by disk reads stayed live (live mask: page-granular
+SMC still bombed; flushing all translations every 2^20 instructions got past it). Fix in bus_bm.cc: snoop DBDMA
+RUN/WAKE writes, walk the descriptor program, drop translations of INPUT buffers (weak jitcInvalidatePA). Boot to the
+last disk request: JIT ~110 s vs interpreter ~212 s (disk service now dominates). Core #1 check with the final fw:
+run-tests 11/11 interp+JIT LE/BE8, test_bench JIT 69.2/69.1 MIPS, OF ok 4 s (interp 8 s). Serial paste: FPGA got all
+231 bytes, 0 overruns, but OF echoes ~25 (JIT) / ~31 (interp): not CPU-speed bound. docs/jit_real_core.md.
+Follow-up: same snoop in the Linux mister backend (phase2/0025).
+2026-11-23 jit-real-core: Linux on MiSTer2 CPU0: 11/11 generic / JIT / lock-step, diff set 60/60 (with jd_smc).
+MiSTer2 handed to the combined-fit session ("MiSTer2 free"); its new core drops the macg3_86.mgl mounts.

@@ -127,9 +127,61 @@ static int bm_mister_read(uint32 pa, uint64 &data, int size)
 	return BUS_OK;
 }
 
+/*
+ * JIT: the chipset's DBDMA engine writes guest RAM through the ACP, which
+ * the JIT never sees, so translated code in a disk buffer would go stale
+ * (Mac OS 8.6 under the JIT bombed with a 68k illegal instruction after
+ * ~1,900 disk reads; dropping every translation periodically got past it).
+ * Snoop the guest's channel register writes (Heathrow +0x8000, 16 channels
+ * of 0x100, rtl/dbdma.v): when a channel is set to RUN or WAKE, walk its
+ * descriptor program from the last CommandPtr and drop the translations of
+ * every INPUT_MORE/INPUT_LAST buffer (cmd 2/3) before the engine fills it,
+ * following "branch always" descriptors, at most 1024 descriptors.
+ * jitcInvalidatePA is weak: the interpreter firmware has no JIT.
+ */
+extern "C" void jitcInvalidatePA(uint32 pa) __attribute__((weak));
+#define DBDMA_BASE 0xF3008000u
+static uint32 gDbdmaCmdPtr[16];
+
+static uint32 guest_le32(uint32 pa)
+{
+	const byte *p = (const byte *)(uintptr_t)(G3_RAM_BASE + pa);
+	return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32)p[3] << 24);
+}
+
+static void dbdma_drop_inputs(uint32 cp)
+{
+	uint32 ram = mb_read(G3MB_CFG_RAM_SIZE);
+	for (int n = 0; n < 1024; n++) {
+		if ((cp & 15) || cp > ram - 16) return;
+		uint32 w0 = guest_le32(cp), addr = guest_le32(cp + 4), dep = guest_le32(cp + 8);
+		uint32 cmd = w0 >> 28, b = (w0 >> 18) & 3, count = w0 & 0xffff;
+		if (cmd >= 7) return;			/* STOP, or DEAD */
+		if ((cmd == 2 || cmd == 3) && count && addr < ram) {
+			uint32 end = addr + count - 1 < ram ? addr + count - 1 : ram - 1;
+			for (uint32 p = addr & ~0xfffu; p <= end; p += 4096) jitcInvalidatePA(p);
+		}
+		cp = b == 3 ? dep : cp + 16;
+	}
+}
+
+static void dbdma_snoop(uint32 pa, uint32 v, int size)
+{
+	if (size != 4 || (pa & 3)) return;
+	uint32 ch = (pa >> 8) & 15, reg = pa & 0xff;
+	v = __builtin_bswap32(v);		/* the chip's register value (dbdma.v swaps) */
+	if (reg == 0x0c) {
+		gDbdmaCmdPtr[ch] = v;
+	} else if (reg == 0x00) {
+		uint32 mask = v >> 16, val = v & 0xffff;
+		if (mask & val & 0x9000) dbdma_drop_inputs(gDbdmaCmdPtr[ch]);	/* RUN or WAKE set */
+	}
+}
+
 static int bm_mister_write(uint32 pa, uint64 data, int size)
 {
 	if (!h2f_ok(pa)) return BUS_OK;
+	if (jitcInvalidatePA && pa - DBDMA_BASE < 0x1000) dbdma_snoop(pa, (uint32)data, size);
 	if (size == 8) {
 		mister_wr(pa, (uint32)(data >> 32), 4);
 		mister_wr(pa + 4, (uint32)data, 4);
