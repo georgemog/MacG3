@@ -9,7 +9,10 @@
  *   testmem  RAM only: any MMIO is a fatal error (test ELFs never do I/O)
  *   mister   Phase 3: the MacG3 MiSTer core. Guest MMIO PA >= 0xC4000000
  *            goes over the H2F bridge at PA - 0x04000000 (strongly
- *            ordered, sized); the seam registers on the LW-H2F bridge set
+ *            ordered, sized); guest PCI memory 0x80000000-0x83FFFFFF
+ *            (the Rage Pro BARs) at PA + 0x40000000, i.e. the first 64 MB
+ *            of the H2F window (docs/phase5.md "Board"); other PCI
+ *            memory reads all-ones. The seam registers on the LW-H2F bridge set
  *            up the DBDMA/ACP windows; the IRQ comes from the word the
  *            core mirrors into G3_CTRL_BASE over the ACP (docs/phase3.md).
  * The bus trace has the same format as the Linux build's bus_trace.
@@ -63,7 +66,20 @@ static inline uint16 le16(uint16 v)
 	return v;
 #endif
 }
-static inline uintptr_t h2f(uint32 pa) { return (uintptr_t)(pa - G3H2F_SHIFT); }
+/* guest PCI memory window: guest 0x80000000-0x83FFFFFF = H2F offset 0-0x03FFFFFF
+   (fpga/rtl/macg3_h2f.v) */
+#define G3H2F_PCI_MIN		0x80000000u
+#define G3H2F_PCI_END		0x84000000u
+#define G3H2F_PCI_HOST		0xC0000000u
+static inline bool h2f_ok(uint32 pa)
+{
+	return pa >= G3H2F_GUEST_MIN || (pa >= G3H2F_PCI_MIN && pa < G3H2F_PCI_END);
+}
+static inline uintptr_t h2f(uint32 pa)
+{
+	if (pa < G3H2F_GUEST_MIN) return (uintptr_t)(pa - G3H2F_PCI_MIN + G3H2F_PCI_HOST);
+	return (uintptr_t)(pa - G3H2F_SHIFT);
+}
 static inline uint32 seam_rd(uint32 off) { return le32_read(G3SEAM_BASE + off); }
 static inline void seam_wr(uint32 off, uint32 v) { le32_write(G3SEAM_BASE + off, v); }
 
@@ -99,8 +115,8 @@ static void mister_wr(uint32 pa, uint32 v, int size)
 
 static int bm_mister_read(uint32 pa, uint64 &data, int size)
 {
-	if (pa < G3H2F_GUEST_MIN) {
-		/* PCI memory (Rage Pro aperture, Phase 5): nothing there yet */
+	if (!h2f_ok(pa)) {
+		/* PCI memory outside the window: nothing there */
 		data = size == 8 ? ~0ULL : ((1ULL << (size * 8)) - 1);
 		return BUS_OK;
 	}
@@ -113,7 +129,7 @@ static int bm_mister_read(uint32 pa, uint64 &data, int size)
 
 static int bm_mister_write(uint32 pa, uint64 data, int size)
 {
-	if (pa < G3H2F_GUEST_MIN) return BUS_OK;
+	if (!h2f_ok(pa)) return BUS_OK;
 	if (size == 8) {
 		mister_wr(pa, (uint32)(data >> 32), 4);
 		mister_wr(pa + 4, (uint32)data, 4);

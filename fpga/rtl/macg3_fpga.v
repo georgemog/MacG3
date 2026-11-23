@@ -9,6 +9,8 @@
  *   hps_io sd_* (Main_MiSTer)  -> macg3_hpsdisk -> ATA / SCSI / CD drives
  *   LW 0x10000-0x1FFFF         -> macg3_blk (Linux helper g3disk; per-unit
  *                                 override of hps_io)
+ *   pci_* (Grackle dev 0x12)   <-> ragepro_sys (ATI Rage Pro, VRAM in DDR3 on
+ *                                 the DDRAM_* f2sdram port, pixels -> sys/ video)
  *
  * The bridge atoms are instantiated here; sys/sysmem.sv leaves them out
  * when MACG3_HPS_BRIDGES is defined (MacG3.qsf).
@@ -16,6 +18,26 @@
 module macg3_fpga (
     input  wire        clk,
     input  wire        reset,         /* MiSTer reset (active high) */
+
+    /* Rage Pro: VRAM (MiSTer DDRAM_*, clocked by clk) and pixel stream */
+    output wire [28:0] ddr_addr,
+    output wire [7:0]  ddr_burstcnt,
+    output wire        ddr_rd,
+    output wire        ddr_we,
+    output wire [63:0] ddr_din,
+    output wire [7:0]  ddr_be,
+    input  wire        ddr_busy,
+    input  wire [63:0] ddr_dout,
+    input  wire        ddr_dout_ready,
+    output wire        pix_stb,
+    output wire [7:0]  pix_r,
+    output wire [7:0]  pix_g,
+    output wire [7:0]  pix_b,
+    output wire        pix_de,
+    output wire        pix_hs,
+    output wire        pix_vs,
+    output wire        pix_sof,
+    output wire        pix_uf,            /* scanout FIFO underflow (debug) */
 
     output wire [15:0] audio_l,
     output wire [15:0] audio_r,
@@ -202,10 +224,13 @@ assign disk_act = dv_req;
 wire [7:0]  adb_kbd_code, adb_mouse_dx, adb_mouse_dy;
 wire        adb_kbd_stb, adb_mouse_btn, adb_mouse_stb;
 
-/* No Rage Pro on the board yet (the model is C++, sim only): RAGEPRO_PRESENT=0
-   keeps dev 0x12 empty and PCI memory/I/O off the pci_* port, as before the
-   port existed. */
-macg3_top #(.RAGEPRO_PRESENT(0)) u_top (
+/* Rage Pro on the pci_* target port (RAGEPRO_PRESENT=1: dev 0x12, PCI memory
+   and I/O cycles, pci_irq -> Heathrow source 22). */
+wire        pci_req, pci_cfg, pci_io, pci_we, pci_ack, pci_devsel, pci_irq;
+wire [31:0] pci_addr, pci_wdata, pci_rdata;
+wire [1:0]  pci_size;
+
+macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
     .clk(clk), .rst_n(chip_rst_n),
     .cpu_addr(cpu_addr), .cpu_wdata(cpu_wdata), .cpu_rdata(cpu_rdata),
     .cpu_we(cpu_we), .cpu_re(cpu_re), .cpu_size(cpu_size), .cpu_ack(cpu_ack), .cpu_err(cpu_err),
@@ -231,8 +256,34 @@ macg3_top #(.RAGEPRO_PRESENT(0)) u_top (
     .cd_buf_addr(dv_baddr[35:24]), .cd_buf_wdata(dv_bwdata[47:32]), .cd_buf_we(dv_bwe[2]),
     .cd_buf_rdata(dv_rdata[47:32]),
     .audio_l(audio_l), .audio_r(audio_r), .audio_stb(audio_stb), .audio_rate(audio_rate),
-    .pci_req(), .pci_cfg(), .pci_io(), .pci_we(), .pci_addr(), .pci_wdata(), .pci_size(),
-    .pci_rdata(32'h0), .pci_ack(1'b0), .pci_devsel(1'b0)
+    .pci_req(pci_req), .pci_cfg(pci_cfg), .pci_io(pci_io), .pci_we(pci_we), .pci_addr(pci_addr),
+    .pci_wdata(pci_wdata), .pci_size(pci_size),
+    .pci_rdata(pci_rdata), .pci_ack(pci_ack), .pci_devsel(pci_devsel), .pci_irq(pci_irq)
+);
+
+/* ------------------------------------------------------------------ */
+/* ATI Rage Pro (docs/phase5.md "Board")                                */
+/* ------------------------------------------------------------------ */
+/* 6 MB VRAM at DDR PA 0x3C000000 (outside Linux, g3mem 0x27000000-0x2FFFFFFF
+   and ascal 0x20000000-0x217FFFFF). Monitor sense: Apple 13" RGB (6 / 0x2B),
+   as the sim, so POST picks 640x480. Reset with the chipset. */
+ragepro_sys #(
+    .VRAM_SIZE (6*1024*1024),
+    .PIX_NUM   (9), .PIX_DEN (20),          /* 30 MHz pixel clock from 66.67 MHz */
+    .SCAN_BURST(32),
+    .VRAM_BASE (32'h3C000000)
+) u_ragepro (
+    .clk(clk), .rst_n(chip_rst_n),
+    .pci_req(pci_req), .pci_cfg(pci_cfg), .pci_io(pci_io), .pci_we(pci_we),
+    .pci_addr(pci_addr), .pci_wdata(pci_wdata), .pci_size(pci_size),
+    .pci_rdata(pci_rdata), .pci_ack(pci_ack), .pci_devsel(pci_devsel), .irq(pci_irq),
+    .sense_std(3'd6), .sense_ext(6'h2B),
+    .ddr_addr(ddr_addr), .ddr_burstcnt(ddr_burstcnt), .ddr_rd(ddr_rd), .ddr_we(ddr_we),
+    .ddr_din(ddr_din), .ddr_be(ddr_be), .ddr_busy(ddr_busy),
+    .ddr_dout(ddr_dout), .ddr_dout_ready(ddr_dout_ready),
+    .pix_stb(pix_stb), .pix_r(pix_r), .pix_g(pix_g), .pix_b(pix_b),
+    .pix_de(pix_de), .pix_hs(pix_hs), .pix_vs(pix_vs), .pix_sof(pix_sof),
+    .dbg_idle(), .dbg_quiet(), .dbg_hd_wait(), .dbg_underflow(pix_uf)
 );
 
 /* ------------------------------------------------------------------ */

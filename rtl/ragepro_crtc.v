@@ -14,7 +14,7 @@
  * Scanout: at the start of vertical blank the frame parameters are latched
  * (CRTC_OFF_PITCH, pixel width from CRTC_GEN_CNTL[10:8], h_disp) and a
  * fetcher reads each displayed line, ceil(h_disp*bytes/4) words from
- * offset*8 + line*pitch*bytes, in bursts of up to 8 words into a FIFO. An
+ * offset*8 + line*pitch*bytes, in bursts of up to BURST words (8 in the sim default, 32 on the board) into a FIFO. An
  * unpacker hands bytes_per_pixel bytes (little-endian) per pixel; bytes
  * beyond VRAM_SIZE read as black, as in the model's dump.
  *   8 bpp: palette[pix & DAC_MASK], 6-bit DAC (<<2) unless DAC_CNTL[8]
@@ -39,7 +39,8 @@
 
 module ragepro_crtc #(
     parameter VRAM_SIZE = 2*1024*1024,
-    parameter FIFO_AW   = 9
+    parameter FIFO_AW   = 9,
+    parameter BURST     = 8              /* max words per scanout read, 1..32 */
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -74,7 +75,7 @@ module ragepro_crtc #(
     /* VRAM read master (word addresses) */
     output reg         m_req,
     output reg  [20:0] m_addr,
-    output reg  [3:0]  m_len,
+    output reg  [5:0]  m_len,
     input  wire        m_done,             /* last word delivered */
     input  wire        m_rvalid,
     input  wire [31:0] m_rdata,
@@ -98,6 +99,7 @@ module ragepro_crtc #(
 );
 
 localparam VRAM_WORDS = VRAM_SIZE / 4;
+localparam [5:0] BURST6 = BURST;
 
 /* ------------------------------------------------------------------ */
 /* Geometry                                                             */
@@ -194,9 +196,9 @@ wire [31:0] fword  = fline[31:2] + {20'b0, fw};    /* word address (wraps like t
 wire        fvalid = (fline[31:2] + {20'b0, fw}) < VRAM_WORDS;
 wire [11:0] f_left = f_wpl - fw;
 wire [31:0] v_left = VRAM_WORDS - fword;
-wire [3:0]  f_len  = (f_left < 12'd8) ? f_left[3:0] :
-                     ((v_left < 32'd8) ? v_left[3:0] : 4'd8);
-wire        room   = (q_count <= ((1 << FIFO_AW) - 12));
+wire [5:0]  f_len  = (f_left < {6'b0, BURST6}) ? f_left[5:0] :
+                     ((v_left < {26'b0, BURST6}) ? v_left[5:0] : BURST6);
+wire        room   = (q_count <= ((1 << FIFO_AW) - (BURST + 4)));
 
 /* cursor geometry */
 wire [10:0] cur_x  = cur_posn[10:0];
@@ -218,7 +220,7 @@ always @(posedge clk or negedge rst_n) begin
         restart_pend <= 1'b0; active_frame <= 1'b0;
         fl <= 12'd0; fw <= 12'd0; fline <= 32'd0;
         busy <= 1'b0; busy_cur <= 1'b0; cur_wcnt <= 2'd0;
-        m_req <= 1'b0; m_addr <= 21'd0; m_len <= 4'd0;
+        m_req <= 1'b0; m_addr <= 21'd0; m_len <= 6'd0;
         q_wr <= 1'b0; q_din <= 33'd0; q_clr <= 1'b0;
         f_pw <= 3'd2; f_bpb <= 3'd1; f_hd <= 12'd8; f_vd <= 12'd1; f_wpl <= 12'd2;
         f_base <= 32'd0; f_pitch <= 32'd8;
@@ -276,7 +278,7 @@ always @(posedge clk or negedge rst_n) begin
             cur_pend <= 1'b0;
             if (cur_wa + 32'd4 <= VRAM_WORDS) begin
                 busy <= 1'b1; busy_cur <= 1'b1; cur_wcnt <= 2'd0;
-                m_req <= 1'b1; m_addr <= cur_wa[20:0]; m_len <= 4'd4;
+                m_req <= 1'b1; m_addr <= cur_wa[20:0]; m_len <= 6'd4;
             end else begin
                 cur_next   <= {64{2'b10}};          /* outside VRAM: transparent */
                 cur_next_v <= 1'b1;
@@ -295,7 +297,7 @@ always @(posedge clk or negedge rst_n) begin
             end else begin
                 busy <= 1'b1; busy_cur <= 1'b0;
                 m_req <= 1'b1; m_addr <= fword[20:0]; m_len <= f_len;
-                fw <= fw + {8'b0, f_len};
+                fw <= fw + {6'b0, f_len};
             end
         end
     end

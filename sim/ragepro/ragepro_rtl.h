@@ -2,10 +2,13 @@
  * MacG3 — ATI 3D Rage Pro RTL (rtl/ragepro*.v) in the Verilator sim
  * sim/ragepro/ragepro_rtl.h
  *
- * RageProRTL wraps the Verilated card (Vragepro): it serves the VRAM port
- * from a byte array (the stand-in for the MiSTer SDRAM board; a read or
- * write is acknowledged `lat` clocks after the request, read words follow
- * one a clock), and captures the scanout pixel stream into frames.
+ * RageProRTL wraps the Verilated card + VRAM controller (rtl/ragepro_sys.v,
+ * prefix Vragepro): it serves the controller's 64-bit Avalon port (the
+ * board's DDRAM_* / f2sdram DDR3 port) from a byte array: a command is
+ * taken when DDRAM_BUSY is low (busy is asserted at random, `busy` percent
+ * of the clocks), a read burst's first qword arrives `lat` clocks after the
+ * command, the rest one a clock, in order; writes land when taken. It also
+ * captures the scanout pixel stream into frames.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
@@ -40,6 +43,7 @@ public:
     uint32_t access(int cfg, int io, int we, uint32_t addr, uint32_t wdata, int size, int *devsel);
 
     void set_vram_latency(int lat) { m_lat = lat < 1 ? 1 : lat; }
+    void set_vram_busy(int pct) { m_busy_pct = pct < 0 ? 0 : pct > 90 ? 90 : pct; }
 
     uint8_t *vram() { return m_vram.data(); }
     uint32_t vram_size() const { return (uint32_t)m_vram.size(); }
@@ -59,18 +63,18 @@ private:
     std::vector<uint8_t> m_vram;
     uint64_t m_cyc;
     int      m_lat;
-    /* VRAM transaction */
-    bool     m_busy;
-    int      m_wait;            /* clocks until the ack */
-    int      m_words;           /* read words still to deliver */
-    uint32_t m_addr;
-    bool     m_we;
+    /* Avalon port */
+    int      m_busy_pct;
+    uint32_t m_rng;
+    struct Rd { uint32_t qaddr; uint32_t n; uint64_t t; };
+    std::vector<Rd> m_rq;       /* read bursts in flight, oldest first */
     /* frame capture */
     std::vector<uint8_t> m_cur, m_frame;
     uint32_t m_x, m_y, m_cw, m_fw, m_fh;
     bool     m_de_q, m_in_frame;
     uint64_t m_nframes, m_underflow;
 
-    void vram_serve();
+    void ddr_take();            /* before a posedge: the command the RTL presents */
+    void ddr_drive();           /* after it: busy / read data for the next one */
     void capture();
 };

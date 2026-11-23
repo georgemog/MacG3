@@ -3,8 +3,9 @@
 //  MacG3 -- Power Macintosh G3 (Beige) for MiSTer, Phase 3 core.
 //
 //  The PowerPC runs in software on HPS core #1 (bare-metal g3cpu firmware);
-//  this core holds the chipset (rtl/macg3_top.v) behind the HPS bridges.
-//  See docs/phase3.md.
+//  this core holds the chipset (rtl/macg3_top.v) behind the HPS bridges,
+//  and the ATI Rage Pro (rtl/ragepro_sys.v: VRAM in DDR3 on DDRAM_*, pixel
+//  stream to the sys/ video path). See docs/phase3.md, docs/phase5.md.
 //
 //  This program is free software; you can redistribute it and/or modify it
 //  under the terms of the GNU General Public License as published by the Free
@@ -23,7 +24,6 @@ assign USER_OUT = '1;
 assign {UART_RTS, UART_DTR} = 0;
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH, SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
-assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
 
 assign VGA_SL = 0;
 assign VGA_F1 = 0;
@@ -53,6 +53,7 @@ localparam CONF_STR = {
 	"SC1,IMGVHDHDADSK,ATA HDD (IDE0);",
 	"SC2,ISOCDRTOAIMG,CD-ROM (ID 3);",
 	"-;",
+	"O[2:1],Video,Rage Pro,Debug strip,Test bars;",
 	"T[0],Reset chipset;",
 	"R[0],Reset chipset and close OSD;",
 	"V,v",`BUILD_DATE
@@ -111,8 +112,8 @@ assign sd_wr = {u_wr[2], u_wr[0], u_wr[1]};
 
 ///////////////////////   CLOCKS   ///////////////////////////////
 
-wire clk_sys;     // 66.67 MHz: chipset, HPS bridges
-wire clk_vid;     // 25 MHz: status screen
+wire clk_sys;     // 66.67 MHz: chipset, HPS bridges, Rage Pro (pixel clock = clk_sys*9/20)
+wire clk_vid;     // 25 MHz: unused since the Rage Pro drives the video
 wire pll_locked;
 pll pll
 (
@@ -130,11 +131,33 @@ wire reset = RESET | status[0] | buttons[1] | ~pll_locked;
 wire [15:0] snd_l, snd_r;
 wire        snd_stb;
 wire        led_irq, led_act;
+wire        pix_stb, pix_de, pix_hs, pix_vs, pix_sof, pix_uf;
+wire  [7:0] pix_r, pix_g, pix_b;
+
+assign DDRAM_CLK = clk_sys;
 
 macg3_fpga macg3
 (
 	.clk(clk_sys),
 	.reset(reset),
+	.ddr_addr(DDRAM_ADDR),
+	.ddr_burstcnt(DDRAM_BURSTCNT),
+	.ddr_rd(DDRAM_RD),
+	.ddr_we(DDRAM_WE),
+	.ddr_din(DDRAM_DIN),
+	.ddr_be(DDRAM_BE),
+	.ddr_busy(DDRAM_BUSY),
+	.ddr_dout(DDRAM_DOUT),
+	.ddr_dout_ready(DDRAM_DOUT_READY),
+	.pix_stb(pix_stb),
+	.pix_r(pix_r),
+	.pix_g(pix_g),
+	.pix_b(pix_b),
+	.pix_de(pix_de),
+	.pix_hs(pix_hs),
+	.pix_vs(pix_vs),
+	.pix_sof(pix_sof),
+	.pix_uf(pix_uf),
 	.audio_l(snd_l),
 	.audio_r(snd_r),
 	.audio_stb(snd_stb),
@@ -165,34 +188,53 @@ assign AUDIO_R = aud_r;
 assign LED_USER = led_act;
 assign LED_DISK = {1'b0, |disk_act};
 
-///////////////////////   VIDEO (640x480 status screen)  /////////
+///////////////////////   VIDEO: Rage Pro CRTC   //////////////
 
-reg  [9:0] hc, vc;
-reg        hs, vs, de;
-always @(posedge clk_vid) begin
-	hc <= (hc == 10'd799) ? 10'd0 : hc + 10'd1;
-	if (hc == 10'd799) vc <= (vc == 10'd524) ? 10'd0 : vc + 10'd1;
-	hs <= ~(hc >= 10'd656 && hc < 10'd752);
-	vs <= ~(vc >= 10'd490 && vc < 10'd492);
-	de <= (hc < 10'd640) && (vc < 10'd480);
+// One pixel per pix_stb (about every 2.2 clk_sys); the CRTC holds R/G/B/DE/
+// HS/VS between strobes. Sync polarity follows the CRTC registers;
+// sys_top's sync_fix normalises it for ascal / the analog output.
+// Bring-up diagnostics (OSD "Video"): per-frame flags of the card's stream in
+// a 16-line strip over the top of the picture, or colour bars on the card's
+// own timing. Strip, left to right in 80-pixel blocks: frame toggle (white /
+// grey), scanout underflow in the last frame (red), a non-black pixel in the
+// last frame (green), the CRTC interrupt line (yellow), chipset activity (cyan).
+reg        de_q, uf_f, nb_f, uf_l, nb_l, ftog;
+reg [11:0] dx, dy;
+always @(posedge clk_sys) if (pix_stb) begin
+	de_q <= pix_de;
+	if (pix_de) dx <= de_q ? dx + 12'd1 : 12'd0;
+	if (de_q && !pix_de) dy <= dy + 12'd1;
+	if (pix_uf) uf_f <= 1'b1;
+	if (pix_de && (pix_r | pix_g | pix_b) != 8'd0) nb_f <= 1'b1;
+	if (pix_sof) begin
+		dy <= 12'd0; ftog <= ~ftog;
+		uf_l <= uf_f; nb_l <= nb_f; uf_f <= 1'b0; nb_f <= 1'b0;
+	end
 end
+wire [11:0] dxx = (pix_de && !de_q) ? 12'd0 : dx + 12'd1;
+wire        strip = status[2:1] == 2'd1 && dy < 12'd16;
+wire  [2:0] blk = dxx < 12'd80 ? 3'd0 : dxx < 12'd160 ? 3'd1 : dxx < 12'd240 ? 3'd2 :
+                  dxx < 12'd320 ? 3'd3 : dxx < 12'd400 ? 3'd4 : 3'd5;
+reg   [23:0] sc;
+always @(*) case (blk)
+	3'd0: sc = ftog ? 24'hFFFFFF : 24'h606060;
+	3'd1: sc = uf_l ? 24'hFF0000 : 24'h200000;
+	3'd2: sc = nb_l ? 24'h00FF00 : 24'h002000;
+	3'd3: sc = led_irq ? 24'hFFFF00 : 24'h202000;
+	3'd4: sc = led_act ? 24'h00FFFF : 24'h002020;
+	default: sc = 24'h000040;
+endcase
+wire  [2:0] bar = dxx[9:7];
+wire [23:0] bc = {{8{bar[2]}}, {8{bar[1]}}, {8{bar[0]}}};
+wire [23:0] rgb = !pix_de ? 24'h0 : status[2:1] == 2'd2 ? bc : strip ? sc : {pix_r, pix_g, pix_b};
 
-reg [1:0] irq_v, act_v;
-always @(posedge clk_vid) begin irq_v <= {irq_v[0], led_irq}; act_v <= {act_v[0], led_act}; end
-
-// Beige-grey screen; top strip shows chipset activity (green) and IRQ (amber)
-wire strip = vc < 10'd16;
-wire [7:0] r = strip ? (hc < 320 ? 8'd0 : (irq_v[1] ? 8'd255 : 8'd40)) : 8'd168;
-wire [7:0] g = strip ? (hc < 320 ? (act_v[1] ? 8'd220 : 8'd40) : (irq_v[1] ? 8'd170 : 8'd40)) : 8'd164;
-wire [7:0] b = strip ? 8'd30 : 8'd150;
-
-assign CLK_VIDEO = clk_vid;
-assign CE_PIXEL  = 1'b1;
-assign VGA_DE    = de;
-assign VGA_HS    = hs;
-assign VGA_VS    = vs;
-assign VGA_R     = de ? r : 8'd0;
-assign VGA_G     = de ? g : 8'd0;
-assign VGA_B     = de ? b : 8'd0;
+assign CLK_VIDEO = clk_sys;
+assign CE_PIXEL  = pix_stb;
+assign VGA_DE    = pix_de;
+assign VGA_HS    = pix_hs;
+assign VGA_VS    = pix_vs;
+assign VGA_R     = rgb[23:16];
+assign VGA_G     = rgb[15:8];
+assign VGA_B     = rgb[7:0];
 
 endmodule

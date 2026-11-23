@@ -188,10 +188,142 @@ ENGINE2 set-ups like the driver's, `DST_WIDTH` triggers, composites, packed/alig
 aperture swap); seeds 3–12 at 20k ops clean; mutations of the RTL (pattern bit order, tile rotation, host byte
 alignment) are caught. `tb` 287/287.
 
+## Board: the card in the MiSTer core (2026-11-22)
+
+Branch `claude/ragepro-board-4f90be`. `RAGEPRO_PRESENT=1` in `fpga/rtl/macg3_fpga.v`.
+
+### VRAM backing: DDR3 (decided)
+
+6 MB of VRAM live in **DDR3 at PA `0x3C000000`**, reached through the MiSTer `DDRAM_*` port (HPS f2sdram, 64-bit
+Avalon, clocked by `clk_sys`). Not the SDRAM add-on board (PLAN §9.3 closed). Why:
+
+- it works on every DE10-Nano; the SDRAM board becomes optional;
+- the HPS sees VRAM at the same physical address, so board VRAM dumps are one `memdump` of `/dev/mem` (see Bring-up), and a later
+  direct ARM framebuffer path is possible;
+- bandwidth: one f2sdram port at 66.67 MHz × 8 bytes = 533 MB/s per direction; DDR3-800 × 32 bit = 3.2 GB/s for
+  the whole HPS. Needs: 640×480 @ the CRTC's 30 MHz pixel clock is 30 / 60 / 120 MB/s during the active line at
+  8 / 16 / 32 bpp, about 0.3 of that on average. The A9s (g3cpu runs mostly from L1/L2), the ACP DMA (DBDMA, audio)
+  and `ascal` (8 MB at `0x20000000`, its output read rate) share the controller; together far below its capacity;
+- latency is the cost (tens of clocks per read, variable): scanout reads in 32-word bursts into the CRTC's 512-word
+  FIFO, so one 640-pixel 16 bpp line (320 words) is 10 bursts.
+
+Region choice: Linux owns `0x00000000–0x1FEFFFFF` (`mem=511M`; `memmap=513M$511M` reserves the rest),
+`ascal` uses `0x20000000–0x217FFFFF`, the g3cpu firmware sits at `0x24000000`, g3mem (ROM copy, IRQ word, guest
+RAM) `0x27000000–0x2FFFFFFF` (guest RAM up to 256 MB would end at `0x38000000`). `0x3C000000–0x3C5FFFFF` is free
+in all of them. (The Menu core zeroes `0x24000000–0x3FFFFFFF`; it never runs together with this core.)
+
+### VRAM controller (`rtl/ragepro_vram.v`) and `rtl/ragepro_sys.v`
+
+The card keeps its one-transaction VRAM port; its arbiter already orders scanout > CPU aperture > 2D engine, so
+the controller has one command port:
+
+- write: one word with byte enables → one 64-bit Avalon write (burst 1, the word's lanes). Posted: acked when
+  registered; the next command waits until Avalon has taken it. The Avalon port is in order, so later reads see it.
+- read of 1–32 words → one Avalon burst of ⌈(addr[0] + len) / 2⌉ qwords; words go back one a clock through a
+  32-qword FIFO; an odd start skips the first low half, an even end drops the last high half.
+- scanout bursts: new card parameter `SCAN_BURST` (8 before; 32 on the board and in the sim build), `vr_len` /
+  CRTC `m_len` 6 bits, FIFO room check `512 − (SCAN_BURST + 4)`.
+
+`ragepro_sys` = card + controller; it is the Verilated top in the sim (`sim/Makefile`, `RP_BURST`, `VRAM_BASE=0`) and
+the unit in `fpga/`. Its `dbg_idle`/`dbg_quiet` also wait for a write still held in the Avalon command register
+(the card counts a write done at its ack; only a direct look at VRAM, as the bench does, can tell).
+
+Sim memory model (`ragepro_rtl.cc`): serves the Avalon port from the VRAM array; a read burst's first qword
+arrives `lat` clocks after the command (`-l`, `MACG3_RAGEPRO_VRAM_LAT`), the rest one a clock; `DDRAM_BUSY` is
+asserted on a random `busy` percent of the clocks (`-b`, `MACG3_RAGEPRO_VRAM_BUSY`).
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `make -C sim tb_ragepro` (seed 1 `-l 24 -b 25`, seed 2 `-l 5 -b 10`, 3,000 ops) | both PASS: 0 mismatches, VRAM 4,263 / 471 compares 0 differ, 18 frames identical |
+| seeds 1/3 at `-l 1 -b 50`, `-l 40 -b 50`, `-l 4/8/24 -b 0` | all PASS |
+| `tb_ragepro perf -l 30 -b 30`: scanout underflows at 640×480 | 8 bpp 0, 16 bpp 0 (idle and while the engine draws); **32 bpp underflows** (needs ~120 MB/s in the active line with one burst in flight) |
+| `make tb` | 287/287 |
+| Whole run `MACG3_RAGEPRO_IMPL=both`, ROM → OF → `bye` → "?" disk, 32-word bursts, `lat 24 busy 20` | 401,567 accesses, 129,168 reads (81,851 masked), **0 mismatches**, 100 VRAM compares 0 differ, frames identical |
+| ROM → OF → `bye`, RTL card, 6 MB, `lat 24 busy 20` (x86 co-sim) | POST programs the card; grey desktop, flashing "?" disk and arrow after `bye` (`docs/phase5a/after-bye-ddr.png`); VRAM dump `*.vram` next to each frame dump |
+
+Engine cost of the latency (`perf -l 30 -b 30`, clocks per pixel, 8 / 16 / 32 bpp): fill copy 11.6 / 16.2 / 41.7,
+xor fill 39 / 59 / 101, blit 42 / 63 / 101 (vs 8–25 at latency 1). One read in flight per engine pixel; the
+word-wide engine (left item 2) is the fix.
+
+Sim harness fix found on the way: `sim_top.cpp` faked a master abort after 32 clocks without `cpu_ack`. A card
+register read waits until the write FIFO has drained; behind a 32-word scanout burst that took longer, the sim
+aborted, and the card's late ack then answered the *next* access (the lock-step run showed the RTL "one read
+ahead" after `bye`; 8-word bursts and `main` were clean). PCI memory/I/O accesses now wait up to 4,194,304
+clocks (`wait_clocks()`), as the board's H2F bridge does; other unmapped addresses keep 32.
+
+### Integration (`fpga/`)
+
+- `fpga/rtl/macg3_fpga.v`: `ragepro_sys` on the `macg3_top` `pci_*` port, reset with the chipset, monitor sense
+  13" RGB (6 / 0x2B) as in the sim; `pci_irq` (VBLANK/VLINE) → `macg3_top` → Heathrow PIC source 22.
+- `fpga/MacG3.sv`: `DDRAM_*` to the controller (`DDRAM_CLK = clk_sys`); video = the CRTC stream:
+  `CLK_VIDEO = clk_sys`, `CE_PIXEL = pix_stb` (pixel clock `clk_sys × 9/20` ≈ 30 MHz; 640×480 with the totals
+  the ROM programs, 864×525, = 66 Hz), R/G/B/DE/HS/VS held between strobes; `sys_top`'s `sync_fix` normalises the sync polarity
+  for `ascal` and the analog output. The old status screen is gone.
+- `fpga/rtl/macg3_h2f.v`: **PCI memory window.** The H2F window only carried guest PA ≥ `0xC4000000`; Open
+  Firmware puts the Rage Pro BARs there (on the board BAR0 = `0x82000000`, 16 MB). Bridge offsets `0–0x03FFFFFF` (would
+  be guest `0xC4000000–0xC7FFFFFF`, unused PCI memory) now carry guest `0x80000000–0x83FFFFFF`. Timeout 64 →
+  4,194,303 clocks (~63 ms): register and framebuffer reads wait until the card's FIFO is empty and the engine idle
+  (a full-screen fill at DDR latency takes ~50 ms).
+- `sw/g3cpu/platform/baremetal/bus_bm.cc`: guest `0x80000000–0x83FFFFFF` → host `PA + 0x40000000` (H2F
+  `0xC0000000+`). The Linux-process `mister` backend (`phase2/0025`) still reads PCI memory as all-ones: not changed.
+- Pixel clock from the PLL registers: **not done** (left item 4). The card would need a divider from the PLL
+  values to an NCO step, and modes above `clk_sys/2` (e.g. 1024×768@75, 78.75 MHz) cannot run with one pixel per
+  clock enable; `ascal` rescales any rate, so the fixed 30 MHz is fine for HDMI.
+
+### Fit (build box, full core, Quartus 17.0, 2026-11-22)
+
+| | before the card (Phase 3) | with the card | with the card + video diagnostics |
+|---|---|---|---|
+| ALMs | 16,370 (39 %) | **20,007 (48 %)** | 20,175 (48 %) |
+| M10K | 71 | **86** | 86 |
+| DSP | 34 | 38 | 38 |
+| Registers | — | 28,476 | — |
+
+Timing (slow 1100 mV 100 °C model, multicorner off as in the qsf), card build: setup `clk_sys` **+0.950 ns**,
+HDMI PLL +0.370, `h2f_user0_clk` +2.377, `spi_sck` +5.570; hold ≥ +0.226 ns (HDMI PLL), `clk_sys` +0.248, audio
+PLL +0.268; recovery ≥ +3.350, removal ≥ +0.912, minimum pulse width ≥ +1.122 ns. Diagnostics build: worst setup
++0.446, hold +0.174 ns. Project `~/Development/MacG3-rpboard/fpga` (~20 min).
+
+### Bring-up on MiSTer1 (2026-11-22/23)
+
+`sw/g3cpu/tests/p5_screen.sh` (files in `/media/fat/macg3/p5`): CPU1 offline + `insmod p3b/g3mem.ko` if needed,
+`load_core`, bare-metal interpreter firmware (`g3cpu_fw_rom_be8.bin` built from this branch's `bus_bm.cc`), wait
+for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdump 3C000000 600000 <file>`
+(`sw/g3cpu/tools/memdump.c`, mmap of `/dev/mem`: `dd` from `/dev/mem` fails above lowmem).
+
+- POST programs the card; OF `ok` after 10 s; `bye` accepted. Card BARs (read from config space through
+  Grackle from Linux): BAR0 `0x82000000`, I/O BAR `0x400`, command 0x0006. CRTC after `bye`: 640×480 8 bpp,
+  totals 864×525, offset 0x480, pitch 640, `CRTC_EN`; palette loaded; VBLANK interrupt enabled.
+- **HDMI: grey desktop and flashing "?" disk, confirmed by the user 2026-11-23** (photo of the monitor, arrow
+  cursor top left, rounded corners): ![board HDMI](phase5a/board-hdmi.webp)
+- VRAM after `bye` (md5 `310209c3…`, the same in three runs) vs the RTL co-sim's dump (`MACG3_SIM_FBDUMP` →
+  `*.vram`, latency 24, busy 20 %): 281 of the 307,200 visible bytes differ; 107 of them in the disk icon
+  (x 288–351, y 224–255: the "?" blink phase), the rest at the screen corners and isolated pixels. Rendered board
+  VRAM: `docs/phase5a/board-vram-bye.png`.
+- **The black screen was the board, not the core.** Before the power cycle, MiSTer1 had run two days of core
+  reloads and core #1 runs; its HDMI output was then wrong for every core (this one black with no OSD, the old
+  MacG3 core showing stale flickering frames, even NeXT flickered), while VRAM, the CRTC registers and `ascal`'s
+  input frames in DDR were all correct. Likely stale `ascal`/HDMI output or Main_MiSTer video set-up state. The
+  same core showed the picture right after the user power-cycled the board.
+- **Test step: power-cycle the board before judging video output** (a `load_core` is not enough), then check
+  that the Menu core's picture is steady before loading MacG3.
+- After a reboot `g3mem` is not loaded and CPU1 is online: the script now does both (MiSTer1 needs its
+  5.15 `g3mem.ko`, `/media/fat/macg3/p3b/`; MiSTer2's 6.18 module is not interchangeable). Live card registers from Linux: `devmem 0xC27FFCxx`
+  (H2F window, values byte-swapped); config space: write the byte-swapped CF8 word to `0xFAC00000`, read
+  `0xFAE00000`.
+- OSD option "Video" (`fpga/MacG3.sv`): Rage Pro / debug strip (per-frame flags: frame toggle, scanout
+  underflow, a non-black pixel, CRTC IRQ, chipset activity) / colour bars on the card's timing. The bars and strip
+  need the CRTC programmed (unprogrammed, the display window is 8×1 pixels).
+
 ## Left / next
 
-1. SDRAM-board controller for the VRAM port (6 MB of the 32 MB board), then `fpga/` integration (card next to
-   `macg3_top`, `pci_irq`, pixel stream into `ascal`) — a later hardware step with the Phase 3 session.
+1. ~~VRAM controller and `fpga/` integration~~ — done 2026-11-22/23, DDR3, Toolbox screen on HDMI (§ Board).
+   Left there: Linux `mister` backend PCI window (`phase2/0025`); 32 bpp scanout bandwidth (two bursts in
+   flight); the VBLANK interrupt stays pending on the board after `bye` (`CRTC_INT_CNTL` 0x17, IRQ LED on: the
+   guest does not ack it; check the IRQ mirror → PIC source 22 path and the guest handler); the JIT ROM firmware
+   with the card (only the interpreter firmware was run); 9.2.2 from a disk on the board once `hps-disks` lands.
 2. 2D throughput (word-wide fill/blit, read bursts).
 3. Trace the OS's accelerated paths once 8.x/9.x boot past the extensions; replay with `tb_ragepro trace`; check the
    model's engine semantics against real mach64 behaviour there (e.g. `DP_MONO_SRC` vs the model's

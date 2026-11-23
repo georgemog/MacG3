@@ -899,6 +899,28 @@ MACG3_RAGEPRO_RTL_IRQ=0 (debug); run8 = model + IRQ on, run9 = RTL with IRQ disc
 (MACG3_RAGEPRO_IRQ=1) is fine. Next = compare RTL vs model irq timing (Rage Pro RTL task). docs/debug_922_crash.md §13.1.
 Debug switches committed (LS_PRINT, LS_CPU, RTL_IRQ); tb_ragepro PASS. All sims stopped.
 
+2026-11-22 ragepro-board: VRAM backing decided with the user = DDR3 (6 MB at PA 0x3C000000, DDRAM_*/f2sdram),
+not the SDRAM board. rtl/ragepro_vram.v (posted qword writes, read bursts) + rtl/ragepro_sys.v (card+controller,
+Verilated top and fpga unit); scanout bursts 32 words. tb_ragepro: Avalon latency/busy model (-l/-b), both seeds
+PASS; bench quiet/idle must also wait for a posted write in the Avalon command register (otherwise false VRAM
+diffs). make tb 287/287. 32 bpp 640x480 scanout underflows at lat 30 (one burst in flight) - open. Found: H2F
+window only reached guest PA >= 0xC4000000; OF puts Rage Pro BARs at 0x81000000 -> macg3_h2f maps bridge offset
+<64 MB to guest 0x80000000-0x83FFFFFF, timeout 64 -> ~63 ms; bus_bm.cc routes it (Linux mister backend not yet).
+Fit (MacG3-rpboard): 20,007 ALMs (48 %), 86 M10K, 38 DSP, timing met (clk_sys setup +0.950, worst +0.370 HDMI
+PLL, hold +0.226). MiSTer1: OF ok, bye, board VRAM (memdump tool: dd on /dev/mem fails above lowmem) shows grey
+desktop + disk icon, 281/307200 visible bytes differ from the sim dump (blink phase etc.). Screen confirmation
+from the user pending.
+
+2026-11-22 ragepro-board: HDMI black (signal present) although VRAM, CRTC regs (640x480 8bpp, CRTC_EN, off 0x480),
+palette and CRTC counters are right; card aperture reads of DDR return correct data. Board BAR0 = 0x82000000 (read
+via Grackle config from Linux: write byte-swapped CF8 value to 0xFAC00000, read 0xFAE00000); card registers from
+Linux at 0xC27FFC00 (values byte-swapped). CRTC_INT_CNTL 0x17: VBLANK pending, not acked by the guest (IRQ LED on).
+Next: diagnostic build (OSD Video: debug strip / test bars on the card timing) queued behind hps-disks' fit.
+
+2026-11-22 ragepro-board: diagnostic fit 20,175 ALMs, 86 M10K, setup +0.446 / hold +0.174 ns; loaded on MiSTer1, ROM->bye, VRAM dump md5 identical to the first board run (deterministic). Waiting for the user's test-bars / debug-strip observation.
+
+2026-11-22 ragepro-board: new core: HDMI signal but black and no OSD (OSD is mixed in before ascal, so the scaler is not taking the core's video at all). Old MacG3 core (_Computer/MacG3.rbf, status screen, no card) on the same board: flickering/scrolling picture with the previous NeXT frame faint = ascal showing stale DDR buffers, so the fault predates the card. fpga/sys differs from Template_MiSTer only in the sysmem bridge ifndef. Open: confirm the user's monitor is on root@mister = 192.168.1.31 (the board used here), not MiSTer2.
+
 2026-11-23 coordinator: recommended next order to the user: merge claude/divw-by-zero-bde651 (done, tested); user
 checks MiSTer1 HDMI (black on old core too -> video output path, not the card); VBLANK timing fix (divw session,
 now running); set MiSTer2 up for core #1 (g3mem + carve-out) so hps-disks and ragepro-board stop competing for
@@ -940,3 +962,20 @@ INT_CNTL direct path kept (real deviation, bench check). docs/debug_922_crash.md
   printenv with interpreter fw LE+BE8. JIT ROM fw (jitrom) gives no ttyS1 output in 45 s against the real core (LE+BE8):
   never shown on MiSTer1 either (only null-bus trace) -> open item. maxcpus=1 product boot on MiSTer2 not yet
   exercised (needs OSD pick). docs/boards.md written. Board left: MacG3 core, both CPUs online, g3mem unloaded.
+
+2026-11-23 ragepro-board: old MacG3 core: ascal does write the core's frames to DDR 0x20000000 (beige a8a496 + strip, changing), so ascal input works; the HDMI output shows a stale/darkened picture (looks like framebuffer mode). Main_MiSTer logs (stdout -> /dev/console; capture with stdbuf -o0 and load_core so the re-exec inherits the log) print nothing about video for MacG3 or NeXT. Starting Main with an rbf argument does not reprogram the FPGA; only load_core does. NeXT loaded on MiSTer1 to check board/monitor; awaiting the user.
+
+2026-11-23 ragepro-board: MiSTer1 power-cycled by the user (the dirty board was why every core showed black/stale
+HDMI with no OSD). After a reboot g3mem must be loaded and CPU1 offlined (p5_screen.sh does it now). Result: **HDMI
+shows the grey desktop + flashing "?" disk, user-confirmed**; board VRAM after bye identical over three runs (md5
+310209c3). Co-sim lock-step (IMPL=both) shows ~20 read mismatches right after bye (EXT_MEM_CNTL/MEM_CNTL bytes,
+GEN_TEST_CNTL, CNFG_STAT0, then VRAM from 0x76bd) at 6 MB and 2 MB, latency 1 and 24: not the DDR controller
+timing nor the size. Checking main's co-sim for the same (build in scratchpad/base).
+
+2026-11-23 ragepro-board: lock-step mismatches after bye bisected: main 0, branch with RP_BURST=8 0, RP_BURST=32 ~20. Cause: sim_top.cpp MAX_WAIT_CLOCKS=32 fakes a master abort when the card's register read waits >32 clocks (FIFO drain behind a long scanout burst); the late ack then answers the next access (RTL 'one read ahead'). Harness limit, not RTL (board H2F waits ~63 ms, macg3_top has no timeout). Fix: PCI memory/I/O accesses wait up to 4,194,304 clocks (wait_clocks()). Rerun pending.
+
+2026-11-23 ragepro-board: sim_top PCI wait fix verified: lock-step ROM->bye at lat 24 busy 20, 32-word bursts: 401,567 accesses 0 mismatches, 100 VRAM compares identical; make tb 287/287, tb_ragepro both seeds PASS. User sent a photo of the board HDMI (grey desktop, ? disk, arrow): docs/phase5a/board-hdmi.webp.
+
+2026-11-23 ragepro-board: recorded (user via review session): HDMI picture came only after the MiSTer1 power cycle; earlier black = board state after many core reloads. 'Power-cycle before judging video' is now a test step (docs/phase5.md, p5_screen.sh header).
+
+2026-11-23 ragepro-board: tidy + handover: g3cpu stopped on MiSTer1 (core left loaded, CTRL 0), debug files removed from /media/fat/macg3/p5; docs/phase5.md board section corrected (memdump not dd, BAR0 0x82000000, 66 Hz, open items incl. VBLANK not acked on board); docs/HANDOFF_ragepro_board.md written (copy in the session notes folder); HANDOFF.md 5a row points to it.
