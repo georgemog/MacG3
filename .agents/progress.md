@@ -1045,3 +1045,4 @@ worktree to main, carried over 22 lines of coordinator log not yet on main, wrot
 (unmerged branches, board state, user to-dos, next steps) + pointer at the top of HANDOFF.md. Found:
 claude/recursing-cartwright-2b336e branches from 6a91589 (pre-merge) and repeats ata-counter + ps2-adb work in the
 same files -> do not merge as is. Both boards up 14:02 with the MacG3 core. main not pushed (origin cfbb849).
+2026-11-23 merge session: ps2-adb finished (claude/ps2-adb-16c344 @89f9413; benches pass, 23,983 ALMs, clk_sys +1.369 ns). ps2-adb x ata-counter test merge: only progress.md conflicts. Neither merged; asked user.
