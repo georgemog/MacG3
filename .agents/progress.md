@@ -1180,3 +1180,8 @@ MiSTer2 handed to the combined-fit session ("MiSTer2 free"); its new core drops 
 2026-11-23 922-board-stall: user said merge to main; held because the main checkout has the coordinator's uncommitted
   .agents/progress.md + docs/boards.md edits (merge touches both). Asked the coordinator to commit them; did not stash
   or commit another session's work. Merge will also bring jit-real-core 506a405/99b6f09 into main.
+
+2026-11-23 coordinator (user: deploy the fixed rbf): _Computer/MacG3.rbf on MiSTer1 and MiSTer2 = a3ab2e9a (fit of
+b9d77fa RTL + cuda_via.v fix = main 344be22 RTL, git diff b9d77fa..344be22 -- rtl fpga is only cuda_via.v; 23,876
+ALMs, timing met). Backups: MiSTer1 macg3/backup/MacG3_f1563869.rbf, MiSTer2 macg3/backup/MacG3_f1563869.rbf. Takes
+effect at the next core load; OSD load still doesn't start core #1.

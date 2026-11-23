@@ -16,7 +16,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | Kernel cmdline | stock: `… mem=511M memmap=513M$511M …` | same |
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
-| `_Computer/MacG3.rbf` | merged core `f1563869` (main b9d77fa: seam v3.4 + PS/2→ADB, 2026-11-23; v3.2 in `macg3/backup/`) | v3.2 core `eba3c566` |
+| `_Computer/MacG3.rbf` | core `a3ab2e9a` (main 344be22 RTL: seam v3.4, PS/2→ADB, Cuda SR fix, 2026-11-23; older in `macg3/backup/`) | same core `a3ab2e9a` (older in `macg3/backup/`) |
 | Core #1 kit | `macg3/p1b`, `p3b`, `j3`, … | `macg3/core1` (all of it, see §3) |
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
