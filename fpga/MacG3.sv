@@ -49,6 +49,10 @@ localparam CONF_STR = {
 	"-,CPU runs on HPS core #1;",
 	"-,Console: /dev/ttyS1 115200;",
 	"-;",
+	"SC0,IMGVHDHDADSK,SCSI HDD (ID 0);",
+	"SC1,IMGVHDHDADSK,ATA HDD (IDE0);",
+	"SC2,ISOCDRTOAIMG,CD-ROM (ID 3);",
+	"-;",
 	"T[0],Reset chipset;",
 	"R[0],Reset chipset and close OSD;",
 	"V,v",`BUILD_DATE
@@ -57,15 +61,53 @@ localparam CONF_STR = {
 wire   [1:0] buttons;
 wire [127:0] status;
 
-hps_io #(.CONF_STR(CONF_STR)) hps_io
+// Block devices (docs/phase3.md section 6): hps_io slot 0 = SCSI disk ID 0 (unit 1), slot 1 = ATA IDE0
+// (unit 0), slot 2 = CD-ROM ID 3 (unit 2). 512-byte sectors, 16-bit buffer words.
+wire  [2:0] img_mounted;
+wire        img_readonly;
+wire [63:0] img_size;
+wire [31:0] sd_lba[3];
+wire  [5:0] sd_blk_cnt[3];
+wire  [2:0] sd_rd, sd_wr, sd_ack;
+wire [12:0] sd_buff_addr;
+wire [15:0] sd_buff_dout;
+wire [15:0] sd_buff_din[3];
+wire        sd_buff_wr;
+
+hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(3), .BLKSZ(2)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
 	.EXT_BUS(),
 	.gamma_bus(),
 	.buttons(buttons),
-	.status(status)
+	.status(status),
+
+	.img_mounted(img_mounted),
+	.img_readonly(img_readonly),
+	.img_size(img_size),
+	.sd_lba(sd_lba),
+	.sd_blk_cnt(sd_blk_cnt),
+	.sd_rd(sd_rd),
+	.sd_wr(sd_wr),
+	.sd_ack(sd_ack),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_din(sd_buff_din),
+	.sd_buff_wr(sd_buff_wr)
 );
+
+// unit order <-> slot order
+wire [95:0] u_lba;
+wire [17:0] u_cnt;
+wire  [2:0] u_rd, u_wr;
+wire [47:0] u_din;
+wire  [2:0] disk_act;
+assign sd_lba[0] = u_lba[63:32];  assign sd_blk_cnt[0] = u_cnt[11:6];  assign sd_buff_din[0] = u_din[31:16];
+assign sd_lba[1] = u_lba[31:0];   assign sd_blk_cnt[1] = u_cnt[5:0];   assign sd_buff_din[1] = u_din[15:0];
+assign sd_lba[2] = u_lba[95:64];  assign sd_blk_cnt[2] = u_cnt[17:12]; assign sd_buff_din[2] = u_din[47:32];
+assign sd_rd = {u_rd[2], u_rd[0], u_rd[1]};
+assign sd_wr = {u_wr[2], u_wr[0], u_wr[1]};
 
 ///////////////////////   CLOCKS   ///////////////////////////////
 
@@ -99,7 +141,20 @@ macg3_fpga macg3
 	.uart_txd(UART_TXD),
 	.uart_rxd(UART_RXD),
 	.led_irq(led_irq),
-	.led_act(led_act)
+	.led_act(led_act),
+	.img_mounted({img_mounted[2], img_mounted[0], img_mounted[1]}),
+	.img_readonly(img_readonly),
+	.img_size(img_size),
+	.sd_lba(u_lba),
+	.sd_blk_cnt(u_cnt),
+	.sd_rd(u_rd),
+	.sd_wr(u_wr),
+	.sd_ack({sd_ack[2], sd_ack[0], sd_ack[1]}),
+	.sd_buff_addr(sd_buff_addr),
+	.sd_buff_dout(sd_buff_dout),
+	.sd_buff_wr(sd_buff_wr),
+	.sd_buff_din(u_din),
+	.disk_act(disk_act)
 );
 
 reg [15:0] aud_l, aud_r;
@@ -108,7 +163,7 @@ assign AUDIO_L = aud_l;
 assign AUDIO_R = aud_r;
 
 assign LED_USER = led_act;
-assign LED_DISK = {1'b0, led_irq};
+assign LED_DISK = {1'b0, |disk_act};
 
 ///////////////////////   VIDEO (640x480 status screen)  /////////
 

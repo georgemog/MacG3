@@ -1,0 +1,297 @@
+/*
+ * tb_blk.cpp -- bench for the HPS block-device server (fpga/rtl/macg3_blk.v
+ * behind macg3_seam.v) and the seam ADB registers, through LW AXI3
+ * transactions as the Linux helper (sw/g3cpu/tools/g3disk) issues them.
+ * make -C sim tb_blk
+ */
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+#include "Vtb_blk_top.h"
+#include "verilated.h"
+
+static Vtb_blk_top *t;
+static int fails = 0, checks = 0;
+static int kbd_stb = 0, mouse_stb = 0;
+static uint8_t kbd_code = 0;
+static uint32_t mouse_word = 0;
+
+static void tick()
+{
+    t->clk = 0; t->eval();
+    t->clk = 1; t->eval();
+    if (t->adb_kbd_stb) { ++kbd_stb; kbd_code = t->adb_kbd_code; }
+    if (t->adb_mouse_stb) {
+        ++mouse_stb;
+        mouse_word = t->adb_mouse_dx | (uint32_t)t->adb_mouse_dy << 8 | (uint32_t)t->adb_mouse_btn << 16;
+    }
+    t->t_go = 0;
+    t->pa_we = 0;
+}
+
+static void check(bool ok, const char *what, uint64_t got = 0, uint64_t want = 0)
+{
+    ++checks;
+    if (!ok) { ++fails; printf("FAIL %s: got %llx want %llx\n", what, (unsigned long long)got, (unsigned long long)want); }
+}
+
+/* AXI3 write burst (INCR), beats = n, waits for each handshake */
+static void axi_write(uint32_t a, const uint32_t *d, int n, uint8_t strb = 0xF)
+{
+    t->awaddr = a; t->awlen = n - 1; t->awid = 0x5A; t->awvalid = 1;
+    int g = 0;
+    do { tick(); } while (!t->awready && ++g < 1000);
+    t->awvalid = 0;
+    for (int i = 0; i < n; ++i) {
+        t->wdata = d[i]; t->wstrb = strb; t->wlast = (i == n - 1); t->wvalid = 1;
+        t->eval();
+        g = 0;
+        while (!t->wready && ++g < 1000) { tick(); }
+        tick();                               /* beat taken on this edge */
+    }
+    t->wvalid = 0; t->wlast = 0;
+    t->bready = 1;
+    g = 0;
+    while (!t->bvalid && ++g < 1000) tick();
+    check(t->bid == 0x5A, "bid", t->bid, 0x5A);
+    tick();
+    t->bready = 0;
+}
+
+static void axi_read(uint32_t a, uint32_t *d, int n)
+{
+    t->araddr = a; t->arlen = n - 1; t->arid = 0x33; t->arvalid = 1;
+    int g = 0;
+    do { tick(); } while (!t->arready && ++g < 1000);
+    t->arvalid = 0;
+    t->rready = 1;
+    for (int i = 0; i < n; ++i) {
+        g = 0;
+        t->eval();
+        while (!t->rvalid && ++g < 1000) { tick(); }
+        d[i] = t->rdata;
+        check(t->rlast == (i == n - 1), "rlast", t->rlast, i == n - 1);
+        tick();
+    }
+    t->rready = 0;
+    tick();
+}
+
+static void wr(uint32_t a, uint32_t v) { axi_write(a, &v, 1); }
+static uint32_t rd(uint32_t a) { uint32_t v; axi_read(a, &v, 1); return v; }
+
+static uint16_t peek(int u, int a)
+{
+    t->pa_unit = u; t->pa_addr = a; t->eval();
+    return t->pa_rdata;
+}
+static void poke(int u, int a, uint16_t v)
+{
+    t->pa_unit = u; t->pa_addr = a; t->pa_wdata = v; t->pa_we = 1;
+    tick();
+}
+
+enum { BLK = 0x10000, REGS = 0x18000 };
+static uint32_t ureg(int u, int r) { return REGS + u * 0x20 + r; }
+
+static uint8_t pat(int u, uint32_t lba, int i) { return (uint8_t)(i * 7 + lba * 13 + u * 101 + (i >> 9)); }
+
+int main(int argc, char **argv)
+{
+    Verilated::commandArgs(argc, argv);
+    t = new Vtb_blk_top;
+    t->rst_n = 0; tick(); tick(); t->rst_n = 1; tick();
+
+    /* seam still there, version bumped, block ID */
+    check(rd(0x00) == 0x4D473353, "seam ID", rd(0x00), 0x4D473353);
+    check(rd(0x04) == 0x00030003, "seam VERSION", rd(0x04), 0x00030003);
+    check(rd(REGS + 0x60) == 0x424C4B31, "blk ID", rd(REGS + 0x60), 0x424C4B31);
+    wr(0x4C, 0x12345678);
+    check(rd(0x4C) == 0x12345678, "seam scratch");
+    check(rd(BLK + 0x4C) != 0x12345678, "blk window not aliasing the seam", rd(BLK + 0x4C), 0);
+
+    /* configuration */
+    wr(ureg(0, 0), 1); wr(ureg(0, 4), 8388608);
+    wr(ureg(1, 0), 3); wr(ureg(1, 4), 1300000);
+    wr(ureg(2, 0), 1); wr(ureg(2, 4), 650000 * 4);
+    check(t->t_present == 7, "present", t->t_present, 7);
+    check(t->t_wp == 1, "wp", t->t_wp, 1);
+    check(t->t_size0 == 8388608 && t->t_size1 == 1300000 && t->t_size2 == 2600000, "sizes");
+    check(rd(ureg(1, 0)) == 3 && rd(ureg(2, 4)) == 2600000, "cfg readback");
+    wr(ureg(2, 0), 3);
+    check(t->t_wp == 1 && rd(ureg(2, 0)) == 1, "wp only on unit 1");
+    check(rd(REGS + 0x64) == 0, "nothing pending");
+
+    /* ACK without a request is ignored */
+    wr(ureg(0, 0x10), 1);
+    check(t->t_acks0 == 0, "stray ack", t->t_acks0, 0);
+
+    /* read requests on each unit: host fills the buffer with single writes */
+    for (int u = 0; u < 3; ++u) {
+        uint32_t lba = 1000 + u * 77; int cnt = u == 2 ? 4 : 16;
+        t->t_go = 1 << u; t->t_wr = 0; t->t_lba = lba; t->t_cnt = cnt; tick();
+        uint32_t pend = rd(REGS + 0x64);
+        check(pend == (1u << u), "pending read", pend, 1u << u);
+        uint32_t rq = rd(ureg(u, 8));
+        check(rq == (0x80000000u | cnt), "REQ", rq, 0x80000000u | cnt);
+        check(rd(ureg(u, 0xC)) == lba, "LBA");
+        for (int k = 0; k < cnt * 128; ++k) {
+            uint32_t v = 0;
+            for (int b = 0; b < 4; ++b) v |= (uint32_t)pat(u, lba, 4 * k + b) << (8 * b);
+            wr(BLK + u * 0x2000 + 4 * k, v);
+        }
+        int bad = 0;
+        for (int i = 0; i < cnt * 256; ++i) {
+            uint16_t w = peek(u, i), want = (uint16_t)(pat(u, lba, 2 * i) << 8 | pat(u, lba, 2 * i + 1));
+            if (w != want && bad++ < 3) printf("  unit %d word %d: %04x want %04x\n", u, i, w, want);
+        }
+        check(bad == 0, "buffer contents (read fill)", bad, 0);
+        wr(ureg(u, 0x10), 1);
+        uint32_t acks = u == 0 ? t->t_acks0 : u == 1 ? t->t_acks1 : t->t_acks2;
+        check(acks == 1, "one ack", acks, 1);
+        check(!(t->t_req >> u & 1), "req dropped");
+        check(rd(ureg(u, 0x14)) == 1, "NREQ");
+        check(rd(REGS + 0x64) == 0, "nothing pending after ack");
+    }
+
+    /* write request on unit 1: host drains with single reads, then bursts */
+    {
+        int u = 1; uint32_t lba = 4242; int cnt = 16;
+        for (int i = 0; i < 4096; ++i)
+            poke(u, i, (uint16_t)(pat(u, lba, 2 * i) << 8 | pat(u, lba, 2 * i + 1)));
+        t->t_go = 1 << u; t->t_wr = 1; t->t_lba = lba; t->t_cnt = cnt; tick();
+        uint32_t pend = rd(REGS + 0x64);
+        check(pend == ((1u << u) | (1u << (8 + u))), "pending write", pend, (1u << u) | (1u << (8 + u)));
+        check(rd(ureg(u, 8)) == (0x80000100u | cnt), "REQ write");
+        int bad = 0;
+        for (int k = 0; k < 1024; ++k) {
+            uint32_t v = rd(BLK + u * 0x2000 + 4 * k), want = 0;
+            for (int b = 0; b < 4; ++b) want |= (uint32_t)pat(u, lba, 4 * k + b) << (8 * b);
+            if (v != want && bad++ < 3) printf("  word %d: %08x want %08x\n", k, v, want);
+        }
+        std::vector<uint32_t> bb(16);
+        for (int k = 1024; k < 2048; k += 16) {
+            axi_read(BLK + u * 0x2000 + 4 * k, bb.data(), 16);
+            for (int j = 0; j < 16; ++j) {
+                uint32_t want = 0;
+                for (int b = 0; b < 4; ++b) want |= (uint32_t)pat(u, lba, 4 * (k + j) + b) << (8 * b);
+                if (bb[j] != want && bad++ < 3) printf("  burst word %d: %08x want %08x\n", k + j, bb[j], want);
+            }
+        }
+        check(bad == 0, "drain (single + burst reads)", bad, 0);
+        wr(ureg(u, 0x10), 0);
+        check(t->t_acks1 == 2 && !(t->t_req >> u & 1), "write ack");
+    }
+
+    /* burst writes into unit 0 */
+    {
+        std::vector<uint32_t> d(16);
+        for (int j = 0; j < 16; ++j) d[j] = 0xA0B0C000u + j * 0x01010101u;
+        axi_write(BLK + 0 * 0x2000 + 4 * 100, d.data(), 16);
+        int bad = 0;
+        for (int j = 0; j < 16; ++j) {
+            uint32_t v = d[j];
+            uint16_t lo = (uint16_t)((v & 0xFF) << 8 | (v >> 8 & 0xFF));
+            uint16_t hi = (uint16_t)((v >> 16 & 0xFF) << 8 | (v >> 24));
+            if (peek(0, 200 + 2 * j) != lo || peek(0, 201 + 2 * j) != hi) ++bad;
+        }
+        check(bad == 0, "burst write", bad, 0);
+        check(peek(0, 199) == (uint16_t)(pat(0, 1000, 2 * 199) << 8 | pat(0, 1000, 2 * 199 + 1)), "burst: no overrun before");
+        check(peek(0, 232) == (uint16_t)(pat(0, 1000, 2 * 232) << 8 | pat(0, 1000, 2 * 232 + 1)), "burst: no overrun after");
+    }
+
+    /* no unit 3 in the data window */
+    check(rd(BLK + 3 * 0x2000) == 0, "unit 3 data reads 0");
+
+    /* ADB */
+    wr(0x6C, 0x24);
+    check(kbd_stb == 1 && kbd_code == 0x24, "ADB key", kbd_stb, 1);
+    wr(0x6C, 0xA4);
+    check(kbd_stb == 2 && kbd_code == 0xA4, "ADB key up", kbd_code, 0xA4);
+    wr(0x70, 0x1FB05);
+    check(mouse_stb == 1 && mouse_word == 0x1FB05, "ADB mouse", mouse_word, 0x1FB05);
+
+    /* ---- hps_io host (macg3_hpsdisk): units without the LW CFG present bit ---- */
+    for (int u = 0; u < 3; ++u) wr(ureg(u, 0), 0);
+    check(t->t_present == 0, "no LW units, nothing mounted", t->t_present, 0);
+    auto mount = [](int u, uint64_t bytes, int ro) {
+        t->img_size = bytes; t->img_readonly = ro; t->img_mounted = 1 << u; tick();
+        t->img_mounted = 0; tick();
+    };
+    mount(1, 1300000ull * 512, 1);
+    mount(0, 8388608ull * 512, 0);
+    check(t->t_present == 3 && t->t_wp == 1, "hps mount present/wp", t->t_present, 3);
+    check(t->t_size1 == 1300000 && t->t_size0 == 8388608, "hps mount sizes");
+    mount(2, 1ull << 42, 1);
+    check(t->t_size2 == 0xFFFFFFFFu, "hps size saturates", t->t_size2, 0xFFFFFFFFu);
+    auto wait_sd = [](int u, bool w) {
+        int g = 0;
+        while (!((w ? t->sd_wr : t->sd_rd) >> u & 1) && ++g < 100) tick();
+        return g < 100;
+    };
+    /* read on unit 1: HPS writes 16 sectors of LE words */
+    {
+        int u = 1; uint32_t lba = 777; int cnt = 16;
+        t->t_go = 1 << u; t->t_wr = 0; t->t_lba = lba; t->t_cnt = cnt; tick();
+        check(wait_sd(u, false), "sd_rd raised");
+        check((uint32_t)(t->sd_lba[u]) == lba, "sd_lba", t->sd_lba[u], lba);
+        check((t->sd_blk_cnt >> (6 * u) & 63) == (unsigned)cnt - 1, "sd_blk_cnt", t->sd_blk_cnt >> (6 * u) & 63, cnt - 1);
+        check(rd(REGS + 0x64) == 0, "hps request not visible to the LW server");
+        t->sd_ack = 1 << u; tick(); tick();
+        check(!(t->sd_rd >> u & 1), "sd_rd dropped after sd_ack");
+        for (int i = 0; i < cnt * 256; ++i) {
+            t->sd_buff_addr = i;
+            t->sd_buff_dout = (uint16_t)(pat(u, lba, 2 * i) | pat(u, lba, 2 * i + 1) << 8);
+            t->sd_buff_wr = 1; tick(); t->sd_buff_wr = 0; tick();
+        }
+        check(t->t_acks1 == 2, "no ack while sd_ack high", t->t_acks1, 2);
+        t->sd_ack = 0; for (int k = 0; k < 4; ++k) tick();
+        check(t->t_acks1 == 3 && !(t->t_req >> u & 1), "blk_ack after sd_ack falls", t->t_acks1, 3);
+        int bad = 0;
+        for (int i = 0; i < cnt * 256; ++i)
+            if (peek(u, i) != (uint16_t)(pat(u, lba, 2 * i) << 8 | pat(u, lba, 2 * i + 1))) ++bad;
+        check(bad == 0, "hps read fill", bad, 0);
+        check(rd(ureg(1, 0x14)) == 3, "NREQ counts hps acks too", rd(ureg(1, 0x14)), 3);
+        check(rd(ureg(1, 0x18)) == 1300000, "DSIZE = hps mount", rd(ureg(1, 0x18)), 1300000);
+        check((rd(REGS + 0x68) & 0x7777) == 0x0007, "DRIVES: 3 present, none LW, idle", rd(REGS + 0x68), 7);
+        for (int k = 0; k < 10; ++k) tick();
+        check(!(t->sd_rd >> u & 1), "no second request");
+    }
+    /* write on unit 0: HPS reads LE words, one clock of buffer latency */
+    {
+        int u = 0; uint32_t lba = 31337; int cnt = 3;
+        for (int i = 0; i < cnt * 256; ++i) poke(u, i, (uint16_t)(pat(u, lba, 2 * i) << 8 | pat(u, lba, 2 * i + 1)));
+        t->t_go = 1 << u; t->t_wr = 1; t->t_lba = lba; t->t_cnt = cnt; tick();
+        check(wait_sd(u, true), "sd_wr raised");
+        check((t->sd_blk_cnt >> (6 * u) & 63) == 2, "sd_blk_cnt write");
+        t->sd_ack = 1 << u; tick();
+        int bad = 0;
+        for (int i = 0; i < cnt * 256; ++i) {
+            t->sd_buff_addr = i; tick(); tick();
+            uint16_t w = (uint16_t)(t->sd_buff_din >> (16 * u));
+            if (w != (uint16_t)(pat(u, lba, 2 * i) | pat(u, lba, 2 * i + 1) << 8)) ++bad;
+        }
+        check(bad == 0, "hps write drain", bad, 0);
+        t->sd_ack = 0; for (int k = 0; k < 4; ++k) tick();
+        check(t->t_acks0 == 2 && !(t->t_req & 1), "write blk_ack", t->t_acks0, 2);
+    }
+    /* LW override of an hps-mounted unit, then back */
+    wr(ureg(1, 4), 4242); wr(ureg(1, 0), 1);
+    check(t->t_size1 == 4242 && t->t_wp == 0, "LW owns unit 1", t->t_size1, 4242);
+    check((rd(REGS + 0x68) >> 4 & 7) == 2, "DRIVES: unit 1 LW-owned", rd(REGS + 0x68), 0x27);
+    t->t_go = 2; t->t_wr = 0; t->t_lba = 5; t->t_cnt = 1; tick();
+    for (int k = 0; k < 10; ++k) tick();
+    { uint32_t pd = rd(REGS + 0x64);
+      check(!(t->sd_rd & 2) && pd == 2, "LW-owned request goes to LW", pd, 2); }
+    wr(ureg(1, 0x10), 1);
+    check(t->t_acks1 == 4 && !(t->t_req & 2), "LW ack on LW-owned unit", t->t_acks1, 4);
+    wr(ureg(1, 0), 0);
+    check(t->t_size1 == 1300000 && t->t_wp == 1, "back to hps mount", t->t_size1, 1300000);
+    mount(1, 0, 0);
+    check(!(t->t_present & 2), "unmount", t->t_present, 0);
+
+    printf("tb_blk: %d/%d checks passed\n", checks - fails, checks);
+    delete t;
+    return fails ? 1 : 0;
+}

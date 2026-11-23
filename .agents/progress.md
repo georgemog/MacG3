@@ -790,6 +790,64 @@ fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's boa
   First LE pass hit `Device or resource busy` because a J2 job (still on the /tmp lock) ran core #1 at the same time;
   LE rerun alone was clean. Lesson: the two lock files do not exclude each other — sessions must share one lock.
 
+
+## 2026-11-22 — HPS disks session (claude/hps-disks-2d43b5)
+- Built LW block server first (fpga/rtl/macg3_blk.v behind macg3_seam, seam v3.3 0x10000-0x1FFFF window, ADB
+  key/mouse regs 0x6C/0x70) + Linux helper sw/g3cpu/tools/g3disk + `g3core adb`; bench `make -C sim tb_blk`.
+- User asked to test on MiSTer2 instead of MiSTer1 (MiSTer1 left untouched: NeXT core, cpu1 offline). MiSTer2: kernel
+  6.18.38, no g3mem.ko, maxcpus=1 → only the Linux-process CPU with --mister-ram=devmem; Main_MiSTer at 97 % of the one CPU.
+- User corrected the design: use the existing Main_MiSTer framework. Now hps_io (VDNUM 3, WIDE, SC0 SCSI / SC1 ATA /
+  SC2 CD) via fpga/rtl/macg3_hpsdisk.v is primary; LW/g3disk kept as per-unit override for scripted runs.
+- First fit failed: 184,523 combinational nodes (> 83,820): unpruned ata/scsi_disk sector buffers had 3 addresses
+  (port A read + port A write + port B) → logic. Fixed with one port-A address (write pre-empts read, a_qaddr bit 12
+  flags it). Sim: build ok, tb 287/287, tb_ragepro PASS, tb_blk 6782/6782.
+- Copying to MiSTer2 SD is slow: 0.2-0.43 MB/s (exFAT mounted sync, CPU-starved); 9.2.2 (4 GB) would take ~3 h.
+- 2026-11-22 15:00: second fit (10:34) OOM-killed in quartus_fit: build box now has 3.9 GB RAM, and Quartus still
+  built the drive buffers from logic (222k registers; "uninferred due to unsupported read-during-write"). Port B now
+  new-data RDW + `ramstyle "M10K, no_rw_check"` (e1f3a2b); sim tb 287/287, tb_ragepro PASS. Third fit started 15:01
+  after telling ragepro-board (shared box). 8.6 image on MiSTer2 (md5 ok, 26 min via socat+dd 16M). Sim 9.2.2 with
+  the one-address port A: 10908 reads + 18 writes in 25 min, same trajectory as before.
+- 2026-11-22: box queue rule with ragepro-board: after my 15:01 fit, no new compile until ~/Development/MacG3-rpboard/fit.done exists (their fitq.sh runs next).
+- 2026-11-22 15:2x: third fit failed in synthesis ("too many ports": port A still had separate read/write addresses, only gated). Now one muxed port-A address (a_port). Sim tb 287/287, tb_ragepro PASS. Synthesis-only probe (ramprobe/, ata + scsi_disk as top) queued behind ragepro-board's fit before the next full fit.
+- 2026-11-22: ramprobe (quartus_map, ata / scsi_disk as top): both sbuf now "Inferred altsyncram" (M10K). Fourth full fit started after ragepro-board's fit.done; told it to wait for ~/Development/MacG3-hpsdisk/fit.done.
+- 2026-11-22 15:41: fourth fit completed: 20,023 ALMs (48 %), 95 RAM blocks, but clk_sys setup -5.779 ns (TNS -642);
+  every failing path ata.v r_cyl/l_heads -> r_stat/intrq/st (CHS->LBA, 2 multiplies + 33-bit range compare in the
+  command-write clock; pruned before, so never timed). Fix 6212c65: 3-stage pipeline from the task file, command
+  starts 5 clocks after its write (BSY meanwhile, SRST cancels). tb 287/287 (WRITE SECTORS check now waits not-BSY).
+  Fifth fit started 15:47 (told ragepro-board); sim 9.2.2-over-ATA boot running as a check of the new ATA path.
+- 2026-11-22 16:00: fifth fit OK: 20,346 ALMs (49 %), 27,146 regs, 95 RAM blocks, clk_sys +0.683 ns, hold >= +0.206 ns,
+  rbf md5 38aca2ed. MiSTer2 (user asked): MGL load_core with <file type="s" index=N> mounts work (Main_MiSTer writes
+  config/MacG3.s0); g3disk --status shows the hps_io drive present, exact size. 8.6 JIT boot (Linux process): chime
+  done (51,928 frames, 0 DMA errors), then no OF ok; ppc got ~2-5 % CPU.
+- Root cause (MiSTer2 maxcpus=1): Main_MiSTer is one SCHED_FIFO thread (prio 48) that spins; RT throttling
+  (950/1000 ms) leaves 50 ms/s for everything else, and Main_MiSTer's own loop only advances once per second ->
+  hps_io sector service measured at exactly 1.000 s per request (g3disk --ata-read probe, sectors byte-identical to
+  the image). Same situation on any board where Linux keeps one CPU (MiSTer1 with cpu1 given to core #1).
+  Lesson: never busy-poll at RT prio above Main_MiSTer on these boards (my FIFO-50 probe made MiSTer2 drop ssh).
+- 2026-11-22 ~16:35: MiSTer2 stopped answering ping/ssh after my SCHED_FIFO-50 busy-poll probe (chrt -f 50 g3disk --ata-read) and has not come back in 20+ min; needs a power cycle by the user. My error: RT busy-poll on a single-CPU board.
+- 2026-11-22 18:10: MiSTer2 power-cycled by the user. After a fresh boot Main_MiSTer is SCHED_OTHER (also with our core
+  loaded) and the CPU ~45 % idle: the FIFO-48 state before was left over from the earlier 17 h uptime, not inherent.
+  Board probe (no guest CPU): hps_io 256 x 1-sector reads in 0.057 s (~4,500 req/s), 128 at the image end OK, past
+  end -> IDNF; g3disk/LW 256 in 0.120 s; data byte-identical to the image; unit returns to hps_io when g3disk exits.
+  8.6 boot (Linux JIT, hps_io SCSI) run86b started, ppc ~42 % CPU.
+- 2026-11-22 18:20-18:50 MiSTer2 boots (Linux process, devmem RAM, hps_io SCSI 8.6): JIT (jit/0128 build) never
+  prints OF: 931,620 bus timeouts on ROM-range PAs and 198.7 M accesses below 0xC4000000, i.e. the JIT Linux build does
+  not see the devmem ROM/RAM as memory -> JIT+mister-devmem integration gap (not disks). Interpreter: OF ok in 18 s,
+  bye, Toolbox 68k emulator runs, then SIGBUS (unaligned host access, devmem = strongly-ordered). phase2/0027: byte-wise
+  misaligned physical accesses + byte copies in page-crossing/dma paths. Re-run run86d in progress.
+- 2026-11-22 19:30 MiSTer2 first blocker pinned: interpreter (0027) boots ROM -> OF ok -> bye -> Toolbox, then livelocks in
+  the ROM Time Manager (68k PC ffc3476c via new full-GPR crash dump): VIA T2 reprogram loop never catches up because one
+  emulated pass costs more real VIA time than the $B30 quantum. Same with --timebase=icount (VIA is real-time RTL).
+  Not a disk/RTL bug; needs the fast CPU (bare-metal JIT, g3mem, MiSTer1). docs/phase3.md section 6 written.
+- 2026-11-23: MiSTer2 being set up for bare-metal core #1 (g3mem, CPU1) by session 'Set up MiSTer2 for bare-metal core #1' (user's request); my MiSTer2 runs on hold until it reports done. Afterwards MiSTer2 is my board for the bare-metal JIT disk boot (no MiSTer1 needed).
+- 2026-11-23: MiSTer2 core #1 kit ready (core1/: g3mem.ko for 6.18, fw le/be8; jitrom fw prints nothing vs real core, per its setup session). Chose interpreter ROM fw (be8/g3cpu_fw_rom) for the first bare-metal disk boot; new sw/g3cpu/tests/p3d_bm.sh (MGL-mounted hps_io disk, cpu1 hotplug, bye over ttyS1). bm86: OF ok 7 s, bye 9 s; watching for SCSI requests.
+- 2026-11-23 bare-metal core #1 on MiSTer2 (interpreter be8 fw_rom, cached g3mem RAM): Mac OS 8.6 from the SD image via
+  hps_io: OF ok 7 s, 3,544 then 3,653 SCSI requests (g3disk-logged run identical count), sim 3,826. Board stops after the
+  FS write burst (W 1130715/98/2739/98/2161) that the sim also does; guest in NK nap loop pc 9ec50, nothing pending
+  (MESH masked, PIC events 0, VIA IER A4 no flag). Same stop via either disk host -> not disk path. Suspect CPU speed vs
+  real-time VIA/Cuda/Time Manager; next = JIT ROM fw on the real core. check_series with phase2/0027+0028: 11/11,
+  test_bcl, J1-U, fpu 60000/0, armhf generic + JIT link. Sim runs stopped; MiSTer2 left with cpus 0-1, g3mem unloaded.
+
 2026-11-22 coordinator: merged J2 leftovers (37b3727) and J3 FPU (b7919a1), progress.md union-resolved; 58 patches
 apply; build-box check_series passed (native 11/11 + test_bcl, J1-U 364/364, fpu_ieee 60000/0, armhf generic + JIT
 link, 80 warnings). main fast-forwarded to a8c551b (adds docs/PROGRESS_2026-11-22.md checklist), not pushed.

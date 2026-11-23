@@ -22,10 +22,15 @@
  *   0x60 UART_RX   bytes received on UART_RXD (valid stop bit)
  *   0x64 UART_OVR  bytes dropped because the UART RX FIFO was full
  *   0x68 ESCC_RX   bytes taken by the ESCC ch A receiver (UART + CON_RX)
- * Counters clear on any write. Single beats; bursts answered beat for beat.
+ *   0x6C ADB_KEY   write: [7:0] ADB key code (bit7 = up) to Cuda   (v3.3)
+ *   0x70 ADB_MOUSE write: [7:0] dx, [15:8] dy (signed), bit16 button
+ *   0x10000-0x1FFFF block-device server (macg3_blk.v, bk_* port)  (v3.3)
+ * Counters clear on any write. Seam registers: single beats, bursts
+ * answered beat for beat; block window: INCR bursts, one word per beat.
+ * The seam registers alias in LW 0x00000-0x0FFFF (address bits 7:2).
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h00030002
+    parameter [31:0] VERSION = 32'h00030003
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -89,7 +94,23 @@ module macg3_seam #(
     input  wire        con_stb,
     /* console input to the ESCC */
     output reg  [7:0]  rx_char,
-    output reg         rx_stb
+    output reg         rx_stb,
+
+    /* ADB input to Cuda (one-clock strobes) */
+    output reg  [7:0]  adb_kbd_code,
+    output reg         adb_kbd_stb,
+    output reg  [7:0]  adb_mouse_dx,
+    output reg  [7:0]  adb_mouse_dy,
+    output reg         adb_mouse_btn,
+    output reg         adb_mouse_stb,
+
+    /* block-device server window (LW 0x10000-0x1FFFF) */
+    output reg         bk_req,
+    output reg         bk_we,
+    output wire [15:0] bk_addr,
+    output reg  [31:0] bk_wdata,
+    input  wire        bk_ack,
+    input  wire [31:0] bk_rdata
 );
 
 assign bresp = 2'b00;
@@ -115,10 +136,14 @@ reg [3:0]  derr_be;
 reg        clr;
 
 /* ---- AXI ---- */
-localparam [2:0] S_IDLE = 3'd0, S_W = 3'd1, S_B = 3'd2, S_RW0 = 3'd3, S_RWAIT = 3'd4, S_R = 3'd5;
+localparam [2:0] S_IDLE = 3'd0, S_W = 3'd1, S_B = 3'd2, S_RW0 = 3'd3, S_RWAIT = 3'd4, S_R = 3'd5,
+                 S_WBK = 3'd6, S_RBK = 3'd7;
 reg [2:0] st;
 reg [5:0] reg_a;       /* word index */
 reg [3:0] beats;
+reg [13:0] bk_a;       /* block window word address */
+reg        blk;        /* current transaction is in the block window */
+assign bk_addr = {bk_a, 2'b00};
 
 wire       rx_ready = escc_rx_ready && !rx_stb;
 
@@ -183,9 +208,19 @@ always @(posedge clk or negedge rst_n) begin
         rx_stb     <= 1'b0;
         clr        <= 1'b0;
         scratch    <= 32'h0;
+        adb_kbd_code <= 8'h0; adb_kbd_stb <= 1'b0;
+        adb_mouse_dx <= 8'h0; adb_mouse_dy <= 8'h0; adb_mouse_btn <= 1'b0; adb_mouse_stb <= 1'b0;
+        bk_req     <= 1'b0;
+        bk_we      <= 1'b0;
+        bk_wdata   <= 32'h0;
+        bk_a       <= 14'h0;
+        blk        <= 1'b0;
     end else begin
         awready <= 1'b0;
         arready <= 1'b0;
+        bk_req  <= 1'b0;
+        adb_kbd_stb   <= 1'b0;
+        adb_mouse_stb <= 1'b0;
         con_pop <= 1'b0;
         clr     <= 1'b0;
         if (rx_stb && escc_rx_ready) rx_stb <= 1'b0;   /* held until taken */
@@ -197,19 +232,31 @@ always @(posedge clk or negedge rst_n) begin
                 arready <= 1'b1;
                 rid     <= arid;
                 reg_a   <= araddr[7:2];
+                bk_a    <= araddr[15:2];
+                blk     <= araddr[16];
                 beats   <= arlen;
                 st      <= S_RW0;
             end else if (awvalid) begin
                 awready <= 1'b1;
                 bid     <= awid;
                 reg_a   <= awaddr[7:2];
+                bk_a    <= awaddr[15:2];
+                blk     <= awaddr[16];
                 beats   <= awlen;
                 wready  <= 1'b1;
                 st      <= S_W;
             end
         end
 
-        S_W: if (wvalid) begin
+        S_W: if (wvalid && blk) begin
+            /* block window: one bk_* cycle per beat, wready low meanwhile */
+            wready   <= 1'b0;
+            bk_req   <= 1'b1;
+            bk_we    <= (wstrb != 4'h0);
+            bk_wdata <= wdata;
+            if (wlast) beats <= 4'h0;
+            st       <= S_WBK;
+        end else if (wvalid) begin
             if (beats == 4'h0 || wlast) begin
                 wready <= 1'b0;
                 bvalid <= 1'b1;
@@ -227,6 +274,13 @@ always @(posedge clk or negedge rst_n) begin
                     6'h09, 6'h0A, 6'h0B, 6'h0C, 6'h0D, 6'h0E, 6'h17, 6'h18, 6'h19, 6'h1A: clr <= 1'b1;
                     6'h11: if (!rx_stb) begin rx_char <= wdata[7:0]; rx_stb <= 1'b1; end
                     6'h13: scratch <= wdata;
+                    6'h1B: begin adb_kbd_code <= wdata[7:0]; adb_kbd_stb <= 1'b1; end
+                    6'h1C: begin
+                        adb_mouse_dx  <= wdata[7:0];
+                        adb_mouse_dy  <= wdata[15:8];
+                        adb_mouse_btn <= wdata[16];
+                        adb_mouse_stb <= 1'b1;
+                    end
                     default: ;
                 endcase
             end
@@ -237,8 +291,33 @@ always @(posedge clk or negedge rst_n) begin
             st     <= S_IDLE;
         end
 
+        /* a write with no strobes still gets a (read) cycle: answered, dropped */
+        S_WBK: if (bk_ack) begin
+            if (beats == 4'h0) begin
+                bvalid <= 1'b1;
+                st     <= S_B;
+            end else begin
+                beats  <= beats - 4'h1;
+                bk_a   <= bk_a + 14'd1;
+                wready <= 1'b1;
+                st     <= S_W;
+            end
+        end
+
         /* two clocks: a byte written while the FIFO was empty is in con_q */
-        S_RW0: st <= S_RWAIT;
+        S_RW0: if (blk) begin
+            bk_req <= 1'b1;
+            bk_we  <= 1'b0;
+            st     <= S_RBK;
+        end else
+            st <= S_RWAIT;
+
+        S_RBK: if (bk_ack) begin
+            rdata  <= bk_rdata;
+            rvalid <= 1'b1;
+            rlast  <= (beats == 4'h0);
+            st     <= S_R;
+        end
         S_RWAIT: begin
             rdata  <= (reg_a == 6'h10) ? {23'h0, !con_empty, con_q} : rd(reg_a);
             if (reg_a == 6'h10 && !con_empty) con_rp <= con_rp + 10'd1;
@@ -252,6 +331,11 @@ always @(posedge clk or negedge rst_n) begin
                 rvalid <= 1'b0;
                 rlast  <= 1'b0;
                 st     <= S_IDLE;
+            end else if (blk) begin
+                rvalid <= 1'b0;
+                beats  <= beats - 4'h1;
+                bk_a   <= bk_a + 14'd1;
+                st     <= S_RW0;
             end else begin
                 beats <= beats - 4'h1;
                 rlast <= (beats == 4'h1);

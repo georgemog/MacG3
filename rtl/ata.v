@@ -101,20 +101,34 @@ localparam [3:0] ST_IDLE = 4'd0, ST_DELAY = 4'd1, ST_IDENT = 4'd2, ST_FETCH = 4'
                  ST_STORE = 4'd8, ST_GEOM = 4'd9;
 
 /* ---------------- sector buffer ---------------- */
-reg [15:0] sbuf [0:BUFW-1];
+(* ramstyle = "M10K, no_rw_check" *) reg [15:0] sbuf [0:BUFW-1];
 reg [11:0] a_addr;                 /* port A read address (combinational mux) */
 reg [15:0] a_q;                    /* sbuf[a_addr] of the previous clock */
-reg [11:0] a_qaddr;
+reg [12:0] a_qaddr;
 reg        a_we;
 reg [11:0] a_waddr;
 reg [15:0] a_wdata;
 
+/* Two ports with one address each (true dual-port M10K on the FPGA; with a
+   separate port-A read and write address the buffer is built from logic).
+   Port A: drive side, a write takes the port for that clock and the read
+   is skipped (a_qaddr bit 12 = no valid a_q; the readers check a_qaddr).
+   Port B: block-device host. */
+wire [11:0] a_port = a_we ? a_waddr : a_addr;     /* the one port-A address */
 always @(posedge clk) begin
-    a_q     <= sbuf[a_addr];
-    a_qaddr <= a_addr;
-    blk_buf_rdata <= sbuf[blk_buf_addr];
-    if (a_we)       sbuf[a_waddr]      <= a_wdata;
-    if (blk_buf_we) sbuf[blk_buf_addr] <= blk_buf_wdata;
+    if (a_we) begin
+        sbuf[a_port] <= a_wdata;
+        a_q          <= a_wdata;
+    end else
+        a_q <= sbuf[a_port];
+    a_qaddr <= {a_we, a_addr};
+end
+always @(posedge clk) begin
+    if (blk_buf_we) begin
+        sbuf[blk_buf_addr] <= blk_buf_wdata;
+        blk_buf_rdata      <= blk_buf_wdata;     /* new data: M10K TDP read-during-write */
+    end else
+        blk_buf_rdata <= sbuf[blk_buf_addr];
 end
 
 /* ---------------- task file ---------------- */
@@ -210,13 +224,26 @@ endfunction
 
 function [15:0] bswap16(input [15:0] v); bswap16 = {v[7:0], v[15:8]}; endfunction
 
-/* CHS -> LBA with the current translation */
-wire [31:0] chs_lba = ({16'h0, r_cyl_hi, r_cyl_lo} * l_heads + {28'h0, r_dh[3:0]}) * l_spt
-                      + {24'h0, r_sec} - 32'd1;
-wire [31:0] cmd_lba = r_dh[6] ? {4'h0, r_dh[3:0], r_cyl_hi, r_cyl_lo, r_sec} : chs_lba;
+/* CHS -> LBA with the current translation and the range check, computed
+   continuously from the task file in three registered stages (two
+   multiplies and a 33-bit compare do not fit one 66 MHz clock). A command
+   runs CMD_LAT clocks after its command-register write (BSY meanwhile, as on
+   a drive), by which time the task file written before it has propagated. */
+reg  [20:0] lp_ch;                 /* cyl * heads + head */
+reg  [31:0] lp_lba, cmd_lba;
+reg         lp_chs_bad, cmd_range_bad;
 wire [8:0]  cmd_cnt = (r_count == 8'h0) ? 9'd256 : {1'b0, r_count};
-wire        cmd_chs_bad = !r_dh[6] && (r_sec == 8'h0 || r_sec > l_spt || {4'h0, r_dh[3:0]} >= {3'h0, l_heads});
-wire        cmd_range_bad = cmd_chs_bad || ({1'b0, cmd_lba} + {24'h0, cmd_cnt} > {1'b0, disk_size});
+always @(posedge clk) begin
+    lp_ch      <= {r_cyl_hi, r_cyl_lo} * l_heads + {17'h0, r_dh[3:0]};
+    lp_chs_bad <= !r_dh[6] && (r_sec == 8'h0 || r_sec > l_spt || {4'h0, r_dh[3:0]} >= {3'h0, l_heads});
+    lp_lba     <= r_dh[6] ? {4'h0, r_dh[3:0], r_cyl_hi, r_cyl_lo, r_sec}
+                          : {11'h0, lp_ch} * l_spt + {24'h0, r_sec} - 32'd1;
+    cmd_lba       <= lp_lba;
+    cmd_range_bad <= lp_chs_bad || ({1'b0, lp_lba} + {24'h0, cmd_cnt} > {1'b0, disk_size});
+end
+localparam [2:0] CMD_LAT = 3'd5;
+reg  [7:0] cw;                     /* command byte being started */
+reg  [2:0] cmd_wait;
 
 function [4:0] min5(input [8:0] a, input [4:0] b);
     min5 = (a < {4'h0, b}) ? a[4:0] : b;
@@ -278,9 +305,11 @@ always @(posedge clk or negedge rst_n) begin
         wq <= 64'h0; wqn <= 4'h0; wr_wp <= 13'h0; out_left <= 18'h0; dma_out <= 1'b0;
         blk_req <= 1'b0; blk_write <= 1'b0; blk_lba <= 32'h0; blk_cnt <= 5'h0;
         a_we <= 1'b0; a_waddr <= 12'h0; a_wdata <= 16'h0;
+        cw <= 8'h0; cmd_wait <= 3'd0;
     end else begin
         ack  <= 1'b0;
         a_we <= 1'b0;
+        if (cmd_wait != 3'd0) cmd_wait <= cmd_wait - 3'd1;
 
         /* geometry when a disk appears */
         present_q <= disk_present;
@@ -302,7 +331,7 @@ always @(posedge clk or negedge rst_n) begin
             qn = qn - {1'b0, dma_nbytes};
             il = il - {15'h0, dma_nbytes};
         end
-        take = dma_in && st == ST_DMA_IN && rd_wp != rd_end && a_qaddr == rd_wp[11:0] && qn <= 4'd6;
+        take = dma_in && st == ST_DMA_IN && rd_wp != rd_end && a_qaddr == {1'b0, rd_wp[11:0]} && qn <= 4'd6;
         if (take) begin
             q  = q | ({a_q, 48'h0} >> (8 * qn));
             qn = qn + 4'd2;
@@ -376,6 +405,7 @@ always @(posedge clk or negedge rst_n) begin
                 dma_in  <= 1'b0;
                 dma_out <= 1'b0;
                 blk_req <= 1'b0;
+                cmd_wait <= 3'd0;                   /* drop a command not yet started */
             end else if (r_ctl[2]) begin            /* SRST released */
                 signature;
                 mult    <= 5'd0;
@@ -411,12 +441,17 @@ always @(posedge clk or negedge rst_n) begin
         /* command */
         if (wr_tf && reg_ix == 8'h07 && !r_stat[7] && st == ST_IDLE &&
             (sel_master || wdata[7:0] == 8'h90)) begin
-            intrq <= 1'b0;
+            intrq    <= 1'b0;
+            cw       <= wdata[7:0];
+            r_stat   <= S_BSY | S_DRDY | S_DSC;
+            cmd_wait <= CMD_LAT;
+        end
+        if (cmd_wait == 3'd1) begin
             r_err <= 8'h00;
             cmd_dma  <= 1'b0;
             cmd_wr   <= 1'b0;
             cmd_mult <= 1'b0;
-            casez (wdata[7:0])
+            casez (cw[7:0])
             8'hEC: begin
                 r_stat <= S_BSY | S_DRDY | S_DSC;
                 ik <= 8'h0;
@@ -424,19 +459,19 @@ always @(posedge clk or negedge rst_n) begin
             end
             8'h20, 8'h21, 8'hC4, 8'hC8, 8'hC9,
             8'h30, 8'h31, 8'hC5, 8'hCA, 8'hCB: begin
-                if ((wdata[7:0] == 8'hC4 || wdata[7:0] == 8'hC5) && mult == 5'd0)
+                if ((cw[7:0] == 8'hC4 || cw[7:0] == 8'hC5) && mult == 5'd0)
                     finish_err(E_ABRT);
                 else if (cmd_range_bad)
                     finish_err(E_IDNF);
                 else begin
                     cur_lba  <= cmd_lba;
                     left     <= cmd_cnt;
-                    cmd_dma  <= wdata[7:4] == 4'hC && wdata[3];
-                    cmd_wr   <= wdata[7:4] == 4'h3 || wdata[7:0] == 8'hC5 || wdata[7:0] == 8'hCA || wdata[7:0] == 8'hCB;
-                    cmd_mult <= wdata[7:0] == 8'hC4 || wdata[7:0] == 8'hC5;
-                    if (wdata[7:4] == 4'hC && wdata[3]) begin
+                    cmd_dma  <= cw[7:4] == 4'hC && cw[3];
+                    cmd_wr   <= cw[7:4] == 4'h3 || cw[7:0] == 8'hC5 || cw[7:0] == 8'hCA || cw[7:0] == 8'hCB;
+                    cmd_mult <= cw[7:0] == 8'hC4 || cw[7:0] == 8'hC5;
+                    if (cw[7:4] == 4'hC && cw[3]) begin
                         /* DMA: whole command through the DBDMA stream */
-                        if (wdata[1]) begin
+                        if (cw[1]) begin
                             dma_out  <= 1'b1;
                             out_left <= {cmd_cnt, 9'h0};
                             wq <= 64'h0; wqn <= 4'h0; wr_wp <= 13'h0;
@@ -450,9 +485,9 @@ always @(posedge clk or negedge rst_n) begin
                             r_stat  <= S_BSY | S_DRDY | S_DSC;
                             st      <= ST_FETCH;
                         end
-                    end else if (wdata[7:4] == 4'h3 || wdata[7:0] == 8'hC5) begin
+                    end else if (cw[7:4] == 4'h3 || cw[7:0] == 8'hC5) begin
                         /* PIO write: first block needs no interrupt */
-                        nblk   <= min5(cmd_cnt, (wdata[7:0] == 8'hC5) ? mult : 5'd1);
+                        nblk   <= min5(cmd_cnt, (cw[7:0] == 8'hC5) ? mult : 5'd1);
                         pw     <= 13'h0;
                         r_stat <= S_DRDY | S_DSC | S_DRQ;
                         st     <= ST_PIO_OUT;

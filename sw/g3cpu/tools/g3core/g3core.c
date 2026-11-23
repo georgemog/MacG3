@@ -27,6 +27,9 @@
  *   g3core seam                      Phase 3: dump the MacG3 core's seam regs
  *   g3core console                   Phase 3: ESCC ch A console via the seam
  *                                    (stdin -> RX, TX tap -> stdout; ^] quits)
+ *   g3core adb tap|down|up CODE...   Phase 3: ADB key to Cuda (seam >= 3.3);
+ *                                    tap = down, 100 ms, up (codes hex/dec)
+ *   g3core adb mouse DX DY [BTN]     relative mouse move / button
  *
  * Build: arm-linux-gnueabihf-gcc -O2 -static -o g3core g3core.c
  *        -I../../platform/baremetal -I../../../kernel/g3mem
@@ -258,6 +261,32 @@ static void cmd_console(void)
 		}
 	}
 	if (tty) tcsetattr(0, TCSANOW, &t0);
+}
+
+static void cmd_adb(int argc, char **argv)
+{
+	if (argc < 2) die("adb tap|down|up CODE... | adb mouse DX DY [BTN]");
+	seam_open();
+	if (seam[G3SEAM_VERSION / 4] < G3SEAM_VERSION_BLK)
+		die("seam version %08x has no ADB input", seam[G3SEAM_VERSION / 4]);
+	if (!strcmp(argv[0], "mouse")) {
+		if (argc < 3) die("adb mouse DX DY [BTN]");
+		int dx = (int)strtol(argv[1], NULL, 0), dy = (int)strtol(argv[2], NULL, 0);
+		int b = argc > 3 && strtol(argv[3], NULL, 0) != 0;
+		seam[G3SEAM_ADB_MOUSE / 4] = (uint8_t)dx | (uint32_t)(uint8_t)dy << 8 | (uint32_t)b << 16;
+		return;
+	}
+	for (int i = 1; i < argc; i++) {
+		uint32_t k = (uint32_t)strtoul(argv[i], NULL, 0) & 0x7f;
+		if (!strcmp(argv[0], "down")) seam[G3SEAM_ADB_KEY / 4] = k;
+		else if (!strcmp(argv[0], "up")) seam[G3SEAM_ADB_KEY / 4] = k | 0x80;
+		else if (!strcmp(argv[0], "tap")) {
+			seam[G3SEAM_ADB_KEY / 4] = k;
+			usleep(100000);
+			seam[G3SEAM_ADB_KEY / 4] = k | 0x80;
+			usleep(100000);
+		} else die("adb: unknown %s", argv[0]);
+	}
 }
 
 struct cfgword { uint32_t off, val; };
@@ -604,12 +633,13 @@ static int parse_run(int argc, char **argv, struct runopts *o)
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
-		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW|seam|console\n");
+		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW|seam|console|adb\n");
 		return 2;
 	}
 	const char *c = argv[1];
 	if (!strcmp(c, "seam")) { cmd_seam(); return 0; }
 	if (!strcmp(c, "console")) { cmd_console(); return 0; }
+	if (!strcmp(c, "adb")) { cmd_adb(argc - 2, argv + 2); return 0; }
 	open_dev();
 	if (!strcmp(c, "info")) cmd_info();
 	else if (!strcmp(c, "status")) cmd_status();

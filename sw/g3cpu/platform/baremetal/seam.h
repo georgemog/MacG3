@@ -45,6 +45,27 @@
 #define G3SEAM_UART_OVR		0x64	/* bytes dropped, UART RX FIFO full */
 #define G3SEAM_ESCC_RX		0x68	/* bytes taken by the ESCC ch A receiver */
 #define G3SEAM_VERSION_IRQREG	0x00030002u
+/* VERSION >= 0x00030003: ADB input, block-device server */
+#define G3SEAM_ADB_KEY		0x6C	/* write [7:0] ADB key code, bit7 = released */
+#define G3SEAM_ADB_MOUSE	0x70	/* write [7:0] dx, [15:8] dy (signed, + = down), bit16 button */
+#define G3SEAM_VERSION_BLK	0x00030003u
+
+/* block-device server (fpga/rtl/macg3_blk.v): LW offsets from G3SEAM_BASE */
+#define G3BLK_DATA(u)		(0x10000 + (u) * 0x2000)	/* 8 KB, byte 4k in lane 0 */
+#define G3BLK_REG(u, r)		(0x18000 + (u) * 0x20 + (r))
+#define  G3BLK_CFG		0x00	/* bit0 present, bit1 write protect (unit 1) */
+#define  G3BLK_SIZE		0x04	/* 512-byte sectors */
+#define  G3BLK_REQ		0x08	/* bit31 pending, bit8 write, [4:0] sectors */
+#define  G3BLK_LBA		0x0C
+#define  G3BLK_ACK		0x10	/* write: done */
+#define  G3BLK_NREQ		0x14	/* requests acked (either host) */
+#define  G3BLK_DSIZE		0x18	/* size the drive sees (LW SIZE or hps_io mount) */
+#define G3BLK_ID		0x18060	/* 0x424C4B31 */
+#define G3BLK_ID_VALUE		0x424C4B31u
+#define G3BLK_PENDING		0x18064	/* [2:0] req per unit, [10:8] write per unit */
+#define G3BLK_DRIVES		0x18068	/* [2:0] present, [6:4] LW-owned, [10:8] hps_io busy, [14:12] req */
+#define G3BLK_UNITS		3	/* 0 ATA IDE0, 1 SCSI ID 0, 2 CD-ROM ID 3 */
+#define G3BLK_MAP_SIZE		0x20000
 
 /* guest MMIO through the H2F bridge: host = guest PA - G3H2F_SHIFT */
 #define G3H2F_GUEST_MIN		0xC4000000u

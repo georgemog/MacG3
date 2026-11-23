@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000028 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 22 Nov 2026 19:30:00 +0000
+Subject: [PATCH 0028] MacG3: generic: crash dump prints all GPRs
+
+ppc_cpu_crash_dump() printed r0..r5 only. Under the NanoKernel's 68k
+emulator r24 holds the 68k PC, which is what locates a 68k-side hang
+(kill -SEGV the process for a dump). Print all 32 GPRs, eight per line.
+---
+diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
+index bd87faf..7d09e0e 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.cc
++++ b/src/cpu/cpu_generic/ppc_cpu.cc
+@@ -274,8 +274,9 @@ void ppc_cpu_crash_dump(int code)
+     cpu_log(CPU_LOG_ERR, "  PPC state: pc=%08x lr=%08x ctr=%08x cr=%08x msr=%08x\n", gCPU.pc, gCPU.lr, gCPU.ctr, gCPU.cr,
+             gCPU.msr);
+     cpu_log(CPU_LOG_ERR, "  srr0=%08x srr1=%08x\n", gCPU.srr[0], gCPU.srr[1]);
+-    cpu_log(CPU_LOG_ERR, "  gpr: r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x\n", gCPU.gpr[0], gCPU.gpr[1], gCPU.gpr[2],
+-            gCPU.gpr[3], gCPU.gpr[4], gCPU.gpr[5]);
++    for (int i = 0; i < 32; i += 8)                /* MacG3: all GPRs (r24 = 68k PC under the NanoKernel emulator) */
++        cpu_log(CPU_LOG_ERR, "  r%-2d %08x %08x %08x %08x %08x %08x %08x %08x\n", i, gCPU.gpr[i], gCPU.gpr[i + 1],
++                gCPU.gpr[i + 2], gCPU.gpr[i + 3], gCPU.gpr[i + 4], gCPU.gpr[i + 5], gCPU.gpr[i + 6], gCPU.gpr[i + 7]);
+ 
+     cpu_platform_crash(code);
+ }
