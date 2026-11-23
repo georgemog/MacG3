@@ -46,6 +46,10 @@ module macg3_fpga (
     output wire        uart_txd,
     input  wire        uart_rxd,
 
+    /* hps_io keyboard / mouse (macg3_ps2adb) */
+    input  wire [10:0] ps2_key,
+    input  wire [24:0] ps2_mouse,
+
     output wire        led_irq,
     output wire        led_act,
 
@@ -223,6 +227,8 @@ wire [2:0]  hps_busy;
 assign disk_act = dv_req;
 wire [7:0]  adb_kbd_code, adb_mouse_dx, adb_mouse_dy;
 wire        adb_kbd_stb, adb_mouse_btn, adb_mouse_stb;
+wire [7:0]  s_adb_kbd_code, s_adb_mouse_dx, s_adb_mouse_dy;
+wire        s_adb_kbd_stb, s_adb_mouse_btn, s_adb_mouse_stb;
 
 /* Rage Pro on the pci_* target port (RAGEPRO_PRESENT=1: dev 0x12, PCI memory
    and I/O cycles, pci_irq -> Heathrow source 22). */
@@ -316,11 +322,26 @@ macg3_seam u_seam (
     .uart_rx_stb(uart_rx_byte), .uart_ovr_stb(uart_rx_ovr), .escc_take_stb(esc_rx_valid && esc_rx_ready),
     .con_char(tx_char), .con_stb(tx_valid),
     .rx_char(seam_rx_char), .rx_stb(seam_rx_stb),
-    .adb_kbd_code(adb_kbd_code), .adb_kbd_stb(adb_kbd_stb),
-    .adb_mouse_dx(adb_mouse_dx), .adb_mouse_dy(adb_mouse_dy), .adb_mouse_btn(adb_mouse_btn),
-    .adb_mouse_stb(adb_mouse_stb),
+    .adb_kbd_code(s_adb_kbd_code), .adb_kbd_stb(s_adb_kbd_stb),
+    .adb_mouse_dx(s_adb_mouse_dx), .adb_mouse_dy(s_adb_mouse_dy), .adb_mouse_btn(s_adb_mouse_btn),
+    .adb_mouse_stb(s_adb_mouse_stb),
     .bk_req(sb_req), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
     .bk_ack(sb_ack), .bk_rdata(sb_rdata)
+);
+
+/* ------------------------------------------------------------------ */
+/* ADB input: MiSTer PS/2 keyboard/mouse merged with the seam events    */
+/* (docs/phase3.md "Input")                                             */
+/* ------------------------------------------------------------------ */
+macg3_ps2adb u_ps2adb (
+    .clk(clk), .rst_n(bridge_rst_n),
+    .ps2_key(ps2_key), .ps2_mouse(ps2_mouse),
+    .s_kbd_code(s_adb_kbd_code), .s_kbd_stb(s_adb_kbd_stb),
+    .s_mouse_dx(s_adb_mouse_dx), .s_mouse_dy(s_adb_mouse_dy), .s_mouse_btn(s_adb_mouse_btn),
+    .s_mouse_stb(s_adb_mouse_stb),
+    .adb_kbd_code(adb_kbd_code), .adb_kbd_stb(adb_kbd_stb),
+    .adb_mouse_dx(adb_mouse_dx), .adb_mouse_dy(adb_mouse_dy), .adb_mouse_btn(adb_mouse_btn),
+    .adb_mouse_stb(adb_mouse_stb)
 );
 
 /* ------------------------------------------------------------------ */

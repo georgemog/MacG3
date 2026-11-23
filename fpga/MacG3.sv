@@ -61,6 +61,8 @@ localparam CONF_STR = {
 
 wire   [1:0] buttons;
 wire [127:0] status;
+wire  [10:0] ps2_key;
+wire  [24:0] ps2_mouse;
 
 // Block devices (docs/phase3.md section 6): hps_io slot 0 = SCSI disk ID 0 (unit 1), slot 1 = ATA IDE0
 // (unit 0), slot 2 = CD-ROM ID 3 (unit 2). 512-byte sectors, 16-bit buffer words.
@@ -83,6 +85,8 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(3), .BLKSZ(2)) hps_io
 	.gamma_bus(),
 	.buttons(buttons),
 	.status(status),
+	.ps2_key(ps2_key),
+	.ps2_mouse(ps2_mouse),
 
 	.img_mounted(img_mounted),
 	.img_readonly(img_readonly),
@@ -163,6 +167,8 @@ macg3_fpga macg3
 	.audio_stb(snd_stb),
 	.uart_txd(UART_TXD),
 	.uart_rxd(UART_RXD),
+	.ps2_key(ps2_key),
+	.ps2_mouse(ps2_mouse),
 	.led_irq(led_irq),
 	.led_act(led_act),
 	.img_mounted({img_mounted[2], img_mounted[0], img_mounted[1]}),

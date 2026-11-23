@@ -58,7 +58,7 @@ RP_SRCS  := $(RTL_DIR)/ragepro_sys.v $(RTL_DIR)/ragepro.v $(RTL_DIR)/ragepro_2d.
 RP_VFLAGS := --cc --Mdir $(RP_DIR) --prefix Vragepro --top-module ragepro_sys -I$(RTL_DIR) \
              -GVRAM_SIZE=$(RP_VRAM) -GSCAN_BURST=$(RP_BURST) -GVRAM_BASE=0 -O3 -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-INITIALDLY
 
-.PHONY: all verilate clean sim tb tb_ragepro tb_blk
+.PHONY: all verilate clean sim tb tb_ragepro tb_blk tb_ps2adb
 
 all: $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/tb_ragepro
 
@@ -125,6 +125,16 @@ $(BLK_DIR)/Vtb_blk_top: tb/tb_blk.cpp tb/tb_blk_top.v $(FPGA_DIR)/macg3_seam.v $
 
 tb_blk: $(BLK_DIR)/Vtb_blk_top
 	$(BLK_DIR)/Vtb_blk_top
+
+# ADB input of the board core: hps_io PS/2 translator (fpga/rtl/macg3_ps2adb.v) merged with seam ADB writes
+PS2_DIR := $(VOBJ_DIR)/ps2adb
+$(PS2_DIR)/Vtb_ps2adb_top: tb/tb_ps2adb.cpp tb/tb_ps2adb_top.v $(FPGA_DIR)/macg3_seam.v $(FPGA_DIR)/macg3_ps2adb.v
+	@mkdir -p $(PS2_DIR)
+	$(VERILATOR) --cc --exe --build --Mdir $(PS2_DIR) --top-module tb_ps2adb_top -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND \
+		-o Vtb_ps2adb_top tb/tb_ps2adb_top.v $(FPGA_DIR)/macg3_seam.v $(FPGA_DIR)/macg3_ps2adb.v $(CURDIR)/tb/tb_ps2adb.cpp
+
+tb_ps2adb: $(PS2_DIR)/Vtb_ps2adb_top
+	$(PS2_DIR)/Vtb_ps2adb_top
 
 clean:
 	rm -rf $(VOBJ_DIR) $(SIM_BIN)

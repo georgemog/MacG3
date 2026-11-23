@@ -1012,3 +1012,11 @@ ragepro-integration; its stray .agents/progress.md copied to notes worktree-left
 recursing-cartwright. Remote copies still exist for affectionate-williamson, boot-disk, jit-j1-exit,
 phase3-bringup, ragepro-integration (user terminal: git push origin --delete ...).
 2026-11-23 merge session (user OK): deleted those 5 remote branches; origin now has only main.
+
+2026-11-23 ps2-adb: PS/2 -> ADB in the board core. fpga/rtl/macg3_ps2adb.v (ported from recursing-cartwright's
+translator, only that file): hps_io ps2_key/ps2_mouse -> Cuda adb_* ports, merged with the seam ADB_KEY/ADB_MOUSE
+strobes (seam passes through, PS/2 waits in a 1-entry slot, a toggle is not taken while the slot is blocked -> no
+loss). Fixed vs the old file: ps2_key[9] = pressed (was used as break), mouse 9-bit two's complement (negative X came
+out positive), Ctrl=Control/Alt=Option/GUI=Command. Bench make -C sim tb_ps2adb 95/95 (collision + blocked-toggle
+paths hit; mutation without blocking fails). make -C sim, tb 287/287, tb_ragepro PASS x2, tb_blk 6794/6794.
+docs/phase3.md section 7. 9.2.2 mouse-motion issue: Cuda Talk R0 format looks right; not changed (notes in section 7).

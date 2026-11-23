@@ -17,7 +17,7 @@ slack ≥ 0 on all clocks** (TEST_PLAN §4 row "3 HW bring-up").
 | **M3-4** | First light: Beige ROM on core #1 + fabric: POST (MMIO trace vs. the Verilator trace, first N accesses), chime on MiSTer audio out, OF `ok` on `/dev/ttyS1` with `auto-boot? false`, `printenv` | trace diff explained; console log; chime heard (user) |
 | **M3-5** | Boot-device search after `bye` on hardware (MESH scan + ATA probes, as P2-5) | trace shows the repeating search |
 | **M3-6** | Replace `/media/fat/_Computer/MacG3.rbf` (NeXT copy) with this core; keep `MacG3.txt` (`maxcpus=1`) | product boot from the OSD runs the firmware against the new core |
-| later | ~~H2F latency (Phase 0 carry-over)~~, ~~Linux-process `mister` backend~~ (both done 2026-11-21, §4), ACP throughput, Main_MiSTer launcher, ADB from MiSTer input, Rage Pro + VRAM (Phase 5) | — |
+| later | ~~H2F latency (Phase 0 carry-over)~~, ~~Linux-process `mister` backend~~ (both done 2026-11-21, §4), ACP throughput, Main_MiSTer launcher, ~~ADB from MiSTer input~~ (§7), Rage Pro + VRAM (Phase 5) | — |
 
 Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage Pro RTL, Phase 5), JIT switch-in
 (J4).
@@ -301,7 +301,7 @@ chime check by ear. **Result 2026-11-21: the user heard the startup chime** (run
 - ~~Product core~~: 2026-11-21 (user asked) MiSTer1 `/media/fat/_Computer/MacG3.rbf` = the v3.2 core `eba3c566…`
   (same file as `macg3/p3b/MacG3_v32b.rbf`); the pre-merge core is kept as
   `macg3/p3/MacG3_product_premerge_35636d8f.rbf`. `MacG3.txt` unchanged. MiSTer2 has the same core.
-- Main_MiSTer launcher, ADB from MiSTer input.
+- Main_MiSTer launcher. ~~ADB from MiSTer input~~: section 7 (2026-11-23).
 - Merged to `main` 2026-11-20 with the boot-disk and Rage Pro tracks: `macg3_fpga.v` ties off the new `disk_*`/`scsi_*`/`cd_*`
   block-device ports and the `pci_*` target port (`RAGEPRO_PRESENT=0`: no Rage Pro on the board yet); `files.qip` adds
   `ata.v`/`scsi_disk.v`. Re-fit after the merge (2026-11-20): **16 115 ALMs (38 %)**, setup `clk_sys` +1.243 ns, HDMI PLL +0.602,
@@ -431,3 +431,45 @@ then left 50 ms/s for everything else (sector service exactly 1 s/request, ppc 2
 it (my probe, `chrt -f 50`) made the board drop off the network until a power cycle. Never busy-poll at RT priority on
 these boards. Copying images to the SD: 0.2–0.4 MB/s (exFAT `sync` mount, ssh or socat), so a 4 GB image is hours;
 use a card reader.
+
+## 7. Input: MiSTer keyboard and mouse → ADB (2026-11-23)
+
+`fpga/rtl/macg3_ps2adb.v` turns hps_io's `ps2_key[10:0]` / `ps2_mouse[24:0]` (passed from `fpga/MacG3.sv` into
+`macg3_fpga`) into the Cuda ADB event ports of `macg3_top` (`adb_kbd_code/stb`, `adb_mouse_dx/dy/btn/stb`), and merges
+them with the seam events (`G3SEAM_ADB_KEY` 0x6C / `G3SEAM_ADB_MOUSE` 0x70, `g3core adb`), which keep working unchanged.
+Ported from the translator on `claude/recursing-cartwright-2b336e` (not merged; its seam/SCSI parts are superseded),
+with these fixes: hps_io bit 9 is **pressed** (the old code took it as break, so every key came out inverted); the
+mouse used the sign bit as "negate the byte" (a negative PS/2 X came out positive) and is now 9-bit two's complement
+with saturation to ±127/−128 and overflow saturating towards the sign; left Ctrl went to Option and left Alt to
+Command (left/right disagreed).
+
+- **Keys** (PS/2 set 2 → ADB, checked against `sim/sim_top.cpp`'s map, e.g. Return 0x24, Tab 0x30, Space 0x31,
+  Esc 0x35): letters, digits, punctuation, ISO key (0x0A), F1–F12, keypad (Num Lock = Clear 0x47), arrows,
+  Home/End/PgUp/PgDn, Insert = Help (0x72), Delete = forward delete (0x75), PrtScr/Scroll Lock/Pause = F13/F14/F15.
+  Modifiers: Ctrl = Control (0x36), Alt = Option (0x3A), Win/GUI and Menu = Command (0x37), Caps Lock 0x39; the
+  right Shift/Alt/Ctrl send the ADB right codes 0x7B/0x7C/0x7D, which `rtl/cuda_via.v` folds to the left ones
+  (handler 2). Bit 7 of the code = released. Unmapped scan codes send nothing.
+- **Mouse**: +dx = right, **+dy = down** (PS/2 Y negated), as the seam path and `cuda_via.v`; left or right button =
+  the ADB button; middle button and wheel ignored. Cuda accumulates the deltas and reports at most ±63 per Talk R0.
+- **Merge**: Cuda takes one keyboard and one mouse event per clock. A seam strobe passes straight through; a PS/2
+  event waits in a one-entry slot and goes out on the next clock without a seam strobe of its kind. While the slot is
+  full and blocked, the next hps_io toggle is not taken (its edge stays pending), so neither source loses events.
+  After reset the translator samples hps_io's toggles (which survive a core reset) without emitting an event.
+  Reset: `bridge_rst_n` (MiSTer reset), not the chipset reset.
+- **Bench** `make -C sim tb_ps2adb` (`sim/tb/tb_ps2adb.cpp` + `tb_ps2adb_top.v`: `macg3_seam` + `macg3_ps2adb` as in
+  `macg3_fpga.v`): 32 keys make/break incl. E0 keys, E0 vs plain same scan (KP 8 / Up), unmapped codes, one strobe per
+  toggle, 18 mouse cases (sign, saturation, overflow, buttons), seam writes through LW AXI3, PS/2 events at 12 phases
+  of a seam key + mouse write (slot/strobe collisions hit), two PS/2 events one clock apart around a seam strobe (the
+  blocked-toggle path), a 60-event interleaved stream: **95/95**. Dropping the blocking condition makes it fail.
+- **Fit**: QUARTUS_RESULT
+- Not tried on a board yet (MiSTer1/2 busy). The OSD keeps the keyboard while it is open (hps_io sends nothing then).
+
+Known open issue (not changed here): in the sim, 9.2.2's Finder takes ADB keys and the mouse button but not mouse
+motion (`docs/debug_922_crash.md` §13). The shared Cuda path was read for this task: Talk R0 answers
+`{~btn, dy[6:0]}`, `{1, dx[6:0]}` with the deltas clamped to −64…63 and the remainder kept, which is the standard
+handler-1/2 ADB mouse format, and the button travels in the same reply that carries the motion, so the bytes do
+reach the guest. Two things in `rtl/cuda_via.v` worth a look in that follow-up: the mouse's Talk R3 / Listen R3
+accept only handlers 1 and 2 (a 9.2.2 driver asking for handler 4, extended mouse, is refused silently, as on real
+hardware), and `ms_srq` doubles as the SRQ-enable bit and the autopoll gate. Neither was changed; the PS/2 path feeds
+the same ports as the sim, so it inherits whatever the cause is.
+
