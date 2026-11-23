@@ -970,3 +970,26 @@ timing nor the size. Checking main's co-sim for the same (build in scratchpad/ba
 2026-11-23 ragepro-board: recorded (user via review session): HDMI picture came only after the MiSTer1 power cycle; earlier black = board state after many core reloads. 'Power-cycle before judging video' is now a test step (docs/phase5.md, p5_screen.sh header).
 
 2026-11-23 ragepro-board: tidy + handover: g3cpu stopped on MiSTer1 (core left loaded, CTRL 0), debug files removed from /media/fat/macg3/p5; docs/phase5.md board section corrected (memdump not dd, BAR0 0x82000000, 66 Hz, open items incl. VBLANK not acked on board); docs/HANDOFF_ragepro_board.md written (copy in the session notes folder); HANDOFF.md 5a row points to it.
+
+## 2026-11-23 — jit-real-core: JIT ROM firmware on the real core (MiSTer2)
+
+- JIT ROM fw "hang before OF" was not a hang and not bus routing: seam showed every MMIO completed
+  (MMIO_TMO 0). The JIT fell from ~15 to ~0.5 MIPS once OF ran from RAM; STOP/status are only polled
+  every 2^20 instructions, so it looked dead. Counters (temporary instr build): per 2M instructions
+  590k dispatches, 220k translations, 15k SMC page drops; store pc ff80b114 -> pa 0x40ca10.
+  Cause: Forth variables keep their data cell right after the code field (mflr r18; bl dovar; .long v),
+  and jit/0120 dropped the whole page on any store. `bl` already ends translation, so the data cell is
+  never translated.
+- Fix jit/0143 (next free after 0142; hps-disks used no jit numbers): per-word `xlated` bitmap in
+  ClientPage, jitcSmcStore(pa,size) drops the page only if the store covers a translated word (checks
+  the next page for crossing stores); icbi drops only if its 32-byte block has translated words.
+  New self-checking test gen_smc_elf.py (check_series test_smc, diff set jd_smc).
+- Result: JIT ROM fw reaches OF `ok` + printenv in 4 s LE and BE8 (interpreter 7 s), MacG3 v3.2 core.
+- Branch fast-forwarded to local main 38f3b9a (divw, mister2-core1, hps-disks, ragepro-board merged,
+  not pushed). 8.6 boot under the JIT running (p3d_bm.sh, macg3_86.mgl); green checks pending.
+2026-11-23 jit-real-core: 8.6 from SD under the JIT (hps-disk core, MiSTer2): OF ok 4 s, bye 6 s, 24.7 MIPS
+average, but only 1,145 / 1,902 SCSI requests (interpreter ~3,650) and low-memory DSErrCode = 3 (68k illegal
+instruction: the guest bombed, restart alert polls the VIA). A forced page-granular firmware for A/B never reached
+OF in 120 s (useless). Next: bare-metal lock-step JIT ROM firmware (new Makefile target `jitls`, stdio/stdlib
+shims for jitc_lockstep.cc) to find the block; interpreter run for a DSErrCode baseline. The hps-disk core has no
+video card (RAGEPRO_PRESENT=0), so a full desktop needs the merged Rage Pro + disks core.
