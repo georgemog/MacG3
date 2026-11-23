@@ -6,6 +6,8 @@
 #
 # Files in /media/fat/macg3/p5 (never /tmp): MacG3.rbf, g3core, firmware, memdump,
 # nvram_ab_false.bin; ROM in ../p1/beige.rom.
+# Before judging the HDMI picture: power-cycle the board (stale ascal/HDMI state after many
+# core reloads gave a black screen with no OSD for every core; docs/phase5.md "Bring-up").
 # Run under: flock /media/fat/macg3/board.lock sh p5_screen.sh
 #   SECS=<s after bye before the VRAM dump> (default 90), KEEP=1 leaves the
 #   core and g3cpu running for a look at the screen (stop: ./g3core stop).

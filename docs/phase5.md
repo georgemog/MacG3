@@ -302,8 +302,14 @@ for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdum
   `*.vram`, latency 24, busy 20 %): 281 of the 307,200 visible bytes differ; 107 of them in the disk icon
   (x 288–351, y 224–255: the "?" blink phase), the rest at the screen corners and isolated pixels. Rendered board
   VRAM: `docs/phase5a/board-vram-bye.png`.
-- Pitfalls met: after two days of core loads and core #1 runs the board's HDMI output was wrong for every core
-  (black / stale frames, no OSD, even NeXT flickered); a power cycle fixed it. After a reboot `g3mem` is not
+- **The black screen was the board, not the core.** Before the power cycle, MiSTer1 had run two days of core
+  reloads and core #1 runs; its HDMI output was then wrong for every core (this one black with no OSD, the old
+  MacG3 core showing stale flickering frames, even NeXT flickered), while VRAM, the CRTC registers and `ascal`'s
+  input frames in DDR were all correct. Likely stale `ascal`/HDMI output or Main_MiSTer video set-up state. The
+  same core showed the picture right after the user power-cycled the board.
+- **Test step: power-cycle the board before judging video output** (a `load_core` is not enough), then check
+  that the Menu core's picture is steady before loading MacG3.
+- Other pitfalls met: After a reboot `g3mem` is not
   loaded and CPU1 is online: the script now does both. Live card registers from Linux: `devmem 0xC27FFCxx`
   (H2F window, values byte-swapped); config space: write the byte-swapped CF8 word to `0xFAC00000`, read
   `0xFAE00000`.
