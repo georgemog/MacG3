@@ -17,9 +17,9 @@ i=0; while ! grep -q " ok" bye_tty.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1))
 echo "== ok after ${i}s"
 sleep 2
 printf 'bye\r' > /dev/ttyS1
-echo "== bye sent; sampling LAST_PA (s, pa, mmio count)"
+echo "== bye sent; sampling LAST_PA (s, pa, mmio count, ATA_CNT)"
 t=0; while [ $t -lt ${SECS:-180} ]; do
-  echo "$t $(devmem 0xFF20003C 32) $(devmem 0xFF200024 32)"
+  echo "$t $(devmem 0xFF20003C 32) $(devmem 0xFF200024 32) $(devmem 0xFF200074 32)"
   sleep 3; t=$((t+3))
 done > bye_pa.log
 ./g3core status | head -6
@@ -27,6 +27,7 @@ done > bye_pa.log
 kill $CAT
 devmem 0xFF200008 32 0
 awk '{print substr($2,1,7)}' bye_pa.log | sort | uniq -c | sort -rn | head -12
+echo "== ATA_CNT (IDE0 accesses, seam v3.4+) last: $(tail -1 bye_pa.log | awk '{print $4}')"
 tr -d '\033' < bye_tty.log | tail -5
 if [ -n "$OLDRBF" ]; then echo "load_core $OLDRBF" > /dev/MiSTer_cmd; sleep 8; echo "== restored: $(cat /tmp/CORENAME)"; fi
 sync

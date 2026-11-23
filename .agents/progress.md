@@ -1012,3 +1012,10 @@ ragepro-integration; its stray .agents/progress.md copied to notes worktree-left
 recursing-cartwright. Remote copies still exist for affectionate-williamson, boot-disk, jit-j1-exit,
 phase3-bringup, ragepro-integration (user terminal: git push origin --delete ...).
 2026-11-23 merge session (user OK): deleted those 5 remote branches; origin now has only main.
+
+2026-11-23 ata-counter: seam v3.4 (VERSION 0x00030004) adds ATA_CNT at LW 0x74: H2F accesses (rd+wr, counted at
+acc_stb like MMIO_CNT, so a timed-out access counts too) with mmio_pa[31:12]==F3020 (IDE0, Heathrow +0x20000 on the
+default BAR; IDE1 not counted). Counted inside macg3_seam.v from the existing mmio_stb/mmio_pa: no new ports, no
+macg3_fpga.v change (ps2-adb session edits that file; told it 0x74/v3.4 are taken, use 0x78+/v3.5). Any counter write
+clears it. seam.h G3SEAM_ATA_CNT/G3SEAM_VERSION_ATA, `g3core seam` prints it, p3_bye.sh samples 0xFF200074.
+tb_blk: m_stb/m_pa bench ports, IDE0-only/neighbour/clear/VERSION checks.

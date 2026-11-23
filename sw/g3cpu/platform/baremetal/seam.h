@@ -49,6 +49,9 @@
 #define G3SEAM_ADB_KEY		0x6C	/* write [7:0] ADB key code, bit7 = released */
 #define G3SEAM_ADB_MOUSE	0x70	/* write [7:0] dx, [15:8] dy (signed, + = down), bit16 button */
 #define G3SEAM_VERSION_BLK	0x00030003u
+/* VERSION >= 0x00030004 */
+#define G3SEAM_ATA_CNT		0x74	/* guest CPU accesses to IDE0 (PA 0xF3020000-0xF3020FFF); write clears */
+#define G3SEAM_VERSION_ATA	0x00030004u
 
 /* block-device server (fpga/rtl/macg3_blk.v): LW offsets from G3SEAM_BASE */
 #define G3BLK_DATA(u)		(0x10000 + (u) * 0x2000)	/* 8 KB, byte 4k in lane 0 */

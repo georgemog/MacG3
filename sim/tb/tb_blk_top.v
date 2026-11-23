@@ -37,6 +37,10 @@ module tb_blk_top (
     output wire        rvalid,
     input  wire        rready,
 
+    /* H2F access strobe + guest PA into the seam counters (ATA_CNT) */
+    input  wire        m_stb,
+    input  wire [31:0] m_pa,
+
     /* stand-in units: start a request */
     input  wire [2:0]  t_go,
     input  wire        t_wr,
@@ -95,7 +99,7 @@ macg3_seam u_seam (
     .chip_reset(), .dma_en(), .irq_en(),
     .ram_base(), .ram_size(), .rom_base(), .rom_size(), .irq_addr(),
     .irq(1'b0), .escc_rx_ready(1'b0), .uart_tx_empty(1'b1),
-    .mmio_stb(1'b0), .mmio_tmo_stb(1'b0), .mmio_pa(32'h0),
+    .mmio_stb(m_stb), .mmio_tmo_stb(1'b0), .mmio_pa(m_pa),
     .dma_stb(1'b0), .dma_err_stb(1'b0), .audio_stb(1'b0), .irqwr_stb(1'b0),
     .dma_err_pa(32'h0), .dma_err_we(1'b0), .dma_err_be(4'h0), .dma_romwr_stb(1'b0),
     .uart_rx_stb(1'b0), .uart_ovr_stb(1'b0), .escc_take_stb(1'b0),

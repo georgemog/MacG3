@@ -65,7 +65,7 @@ Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage
 | Off | Name | |
 |---|---|---|
 | 0x00 | ID | `0x4D473353` (`'S3GM'` LE bytes "S3GM") |
-| 0x04 | VERSION | `0x00030002` (2026-11-21; `0x00030001` before: no 0x50–0x5C) |
+| 0x04 | VERSION | `0x00030004` (2026-11-23: ATA_CNT 0x74; `0x00030003` 2026-11-22: ADB + block server; `0x00030002` 2026-11-21; `0x00030001` before: no 0x50–0x5C) |
 | 0x08 | CTRL | bit0 chipset reset, bit1 DMA enable, bit2 IRQ mirror enable |
 | 0x0C | STATUS | bit0 `irq_out`, bit1 ESCC RX ready, bit2 UART TX FIFO empty |
 | 0x10/0x14 | RAM_BASE / RAM_SIZE | host PA / bytes of guest RAM (defaults `0x28000000` / 64 MB) |
@@ -89,8 +89,10 @@ Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage
 | 0x60 | UART_RX | bytes received on `UART_RXD` (valid stop bit) |
 | 0x64 | UART_OVR | bytes dropped because the 63-byte UART RX FIFO was full |
 | 0x68 | ESCC_RX | bytes taken by the ESCC ch A receiver (UART + CON_RX) |
+| 0x6C/0x70 | ADB_KEY / ADB_MOUSE | v3.3, see the block-device register map below |
+| 0x74 | ATA_CNT | v3.4: H2F accesses (reads + writes, counted as issued, like MMIO_CNT) with guest PA in IDE0 `0xF3020000`–`0xF3020FFF` (Heathrow +0x20000, fixed decode on the default BAR; IDE1 +0x21000 not counted) |
 
-Any write to a counter (0x24–0x38, 0x5C–0x68) clears all counters and re-arms the DMA_ERR latch.
+Any write to a counter (0x24–0x38, 0x5C–0x68, 0x74) clears all counters and re-arms the DMA_ERR latch.
 
 ## 3. Board procedure (shared board)
 
@@ -350,7 +352,7 @@ Drive sector buffers: the unpruned models did not fit (first fit: 184 523 combin
 an M10K, so it built 3 × 64 Kbit from logic. Port A now uses one address (a write takes the port for that clock; the
 skipped read shows as `a_qaddr` bit 12 and the readers, which already compared `a_qaddr`, wait a clock).
 
-### Register map (LW offsets from `0xFF200000`; seam VERSION `0x00030003`)
+### Register map (LW offsets from `0xFF200000`; seam VERSION `0x00030003`; `0x00030004` adds ATA_CNT 0x74, table above)
 
 | Off | Name | |
 |---|---|---|

@@ -232,6 +232,8 @@ static void cmd_seam(void)
 	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_IRQREG)
 		printf("%-10s %08x\n%-10s %08x\n%-10s %08x\n", "UART_RX", seam[G3SEAM_UART_RX / 4],
 		       "UART_OVR", seam[G3SEAM_UART_OVR / 4], "ESCC_RX", seam[G3SEAM_ESCC_RX / 4]);
+	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_ATA)
+		printf("%-10s %08x\n", "ATA_CNT", seam[G3SEAM_ATA_CNT / 4]);
 }
 
 static void cmd_console(void)

@@ -24,13 +24,15 @@
  *   0x68 ESCC_RX   bytes taken by the ESCC ch A receiver (UART + CON_RX)
  *   0x6C ADB_KEY   write: [7:0] ADB key code (bit7 = up) to Cuda   (v3.3)
  *   0x70 ADB_MOUSE write: [7:0] dx, [15:8] dy (signed), bit16 button
+ *   0x74 ATA_CNT   guest CPU (H2F) accesses to IDE0, PA 0xF3020000-0xF3020FFF
+ *                  (reads + writes, counted as issued like MMIO_CNT)  (v3.4)
  *   0x10000-0x1FFFF block-device server (macg3_blk.v, bk_* port)  (v3.3)
  * Counters clear on any write. Seam registers: single beats, bursts
  * answered beat for beat; block window: INCR bursts, one word per beat.
  * The seam registers alias in LW 0x00000-0x0FFFF (address bits 7:2).
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h00030003
+    parameter [31:0] VERSION = 32'h00030004
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -130,7 +132,7 @@ end
 
 /* ---- counters ---- */
 reg [31:0] c_mmio, c_tmo, c_dma, c_derr, c_audio, c_irqwr, last_pa, cycles, scratch;
-reg [31:0] derr_pa, c_romwr, c_urx, c_uovr, c_erx;
+reg [31:0] derr_pa, c_romwr, c_urx, c_uovr, c_erx, c_ata;
 reg        derr_valid, derr_we;
 reg [3:0]  derr_be;
 reg        clr;
@@ -175,6 +177,7 @@ function [31:0] rd(input [5:0] a);
         6'h18: rd = c_urx;
         6'h19: rd = c_uovr;
         6'h1A: rd = c_erx;
+        6'h1D: rd = c_ata;
         default: rd = 32'h0;
     endcase
 endfunction
@@ -271,7 +274,7 @@ always @(posedge clk or negedge rst_n) begin
                     6'h06: rom_base <= wdata;
                     6'h07: rom_size <= wdata;
                     6'h08: irq_addr <= wdata;
-                    6'h09, 6'h0A, 6'h0B, 6'h0C, 6'h0D, 6'h0E, 6'h17, 6'h18, 6'h19, 6'h1A: clr <= 1'b1;
+                    6'h09, 6'h0A, 6'h0B, 6'h0C, 6'h0D, 6'h0E, 6'h17, 6'h18, 6'h19, 6'h1A, 6'h1D: clr <= 1'b1;
                     6'h11: if (!rx_stb) begin rx_char <= wdata[7:0]; rx_stb <= 1'b1; end
                     6'h13: scratch <= wdata;
                     6'h1B: begin adb_kbd_code <= wdata[7:0]; adb_kbd_stb <= 1'b1; end
@@ -352,7 +355,7 @@ always @(posedge clk or negedge rst_n) begin
         c_mmio <= 0; c_tmo <= 0; c_dma <= 0; c_derr <= 0; c_audio <= 0; c_irqwr <= 0;
         last_pa <= 0; cycles <= 0;
         derr_pa <= 0; derr_valid <= 1'b0; derr_we <= 1'b0; derr_be <= 4'h0; c_romwr <= 0;
-        c_urx <= 0; c_uovr <= 0; c_erx <= 0;
+        c_urx <= 0; c_uovr <= 0; c_erx <= 0; c_ata <= 0;
     end else begin
         cycles <= cycles + 32'd1;
         if (mmio_stb) last_pa <= mmio_pa;
@@ -360,7 +363,7 @@ always @(posedge clk or negedge rst_n) begin
             c_mmio <= 0; c_tmo <= 0; c_dma <= 0; c_derr <= 0; c_audio <= 0; c_irqwr <= 0;
             derr_valid <= 1'b0;
             c_romwr    <= 0;
-            c_urx <= 0; c_uovr <= 0; c_erx <= 0;
+            c_urx <= 0; c_uovr <= 0; c_erx <= 0; c_ata <= 0;
         end else begin
             if (dma_romwr_stb) c_romwr <= c_romwr + 32'd1;
             if (uart_rx_stb)   c_urx   <= c_urx + 32'd1;
@@ -373,6 +376,8 @@ always @(posedge clk or negedge rst_n) begin
                 derr_be    <= dma_err_be;
             end
             if (mmio_stb)     c_mmio  <= c_mmio  + 32'd1;
+            /* IDE0 = Heathrow (BAR 0xF3000000) +0x20000..+0x20FFF */
+            if (mmio_stb && mmio_pa[31:12] == 20'hF3020) c_ata <= c_ata + 32'd1;
             if (mmio_tmo_stb) c_tmo   <= c_tmo   + 32'd1;
             if (dma_stb)      c_dma   <= c_dma   + 32'd1;
             if (dma_err_stb)  c_derr  <= c_derr  + 32'd1;
