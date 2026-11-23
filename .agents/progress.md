@@ -999,3 +999,8 @@ Bare-metal lock-step: timebase=host gives a false mftb mismatch; timebase=icount
 Next (in progress): opcode-group interpreter-fallback mask (debug, scratch mask.py; mask word at PA 0x27700000,
 magic 0x6d61736b at +4; board script /media/fat/macg3/jitrc/mrun.sh MASK TAG) to bisect the miscompile.
 Not done: 8.6 under JIT, serial paste check, docs/jit_j2-style doc.
+2026-11-23 jit-real-core bisect: debug mask must go through the mailbox (g3core --cfg 0x8c=MASK, read uncached
+at 0x27F0008C): 0x27700000 is padded by g3core's ROM window load, and a devmem write to 0x27E00000 is hidden by
+a stale L2 line cached by core #1. With all non-branch op groups interpreted (mask 0xff) 8.6 still bombs
+(DSErrCode 3): not the native ALU/ld-st/FP code. Next masks: 0x100 branches, 0x200 system ops, 0x400 no IB hash
+and no link patching.
