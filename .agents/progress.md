@@ -872,3 +872,13 @@ the model's irq timing, run12 = impl=rtl without lock-step.
 13 341. Crash needs card interrupts AND RTL access timing (reads/FB wait for engine idle; engine not instant).
 Values, irq phase, harness ruled out. Next: per-access stall histogram, narrow RTL wait-for-idle to mach64 behaviour.
 INT_CNTL direct path kept (real deviation, bench check). docs/debug_922_crash.md 13.2.
+
+2026-11-23 MiSTer2 (root@192.168.1.96, kernel 6.18.38-MiSTer) set up for core #1 like MiSTer1 (session mister2-core1).
+  Survey: same stock cmdline (mem=511M memmap=513M$511M, carve-out already free), no MacG3.txt, 2 CPUs, no g3mem.
+  g3mem.ko rebuilt for 6.18 (MiSTer-v6.18 @6a581bac4, board config, KLOCALVERSION=-MiSTer; vm_flags_set for >=6.3;
+  still builds for 5.15). build.sh takes KREV/KLOCALVERSION. Kit in /media/fat/macg3/core1 + sw/g3cpu/tests/core1_check.sh.
+  User OK: MacG3 v3.2 core loaded, _Computer/MacG3.txt installed (copy of MiSTer1's; backup/README.txt notes it).
+  Results (hotplug): run-tests 11/11 interp+JIT LE+BE8; test_bench JIT 69.27 LE / 69.01 BE8 MIPS; ROM->OF ok +
+  printenv with interpreter fw LE+BE8. JIT ROM fw (jitrom) gives no ttyS1 output in 45 s against the real core (LE+BE8):
+  never shown on MiSTer1 either (only null-bus trace) -> open item. maxcpus=1 product boot on MiSTer2 not yet
+  exercised (needs OSD pick). docs/boards.md written. Board left: MacG3 core, both CPUs online, g3mem unloaded.

@@ -34,6 +34,7 @@
  */
 
 #include <linux/module.h>
+#include <linux/version.h>
 #include <linux/kernel.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
@@ -96,7 +97,11 @@ static int g3mem_mmap(struct file *f, struct vm_area_struct *vma)
 	 * normal memory, inner/outer write-back write-allocate, shareable.
 	 * (Explicitly NOT pgprot_noncached / pgprot_writecombine.)
 	 */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+	vm_flags_set(vma, VM_IO | VM_DONTEXPAND | VM_DONTDUMP);	/* vm_flags is read-only since 6.3 */
+#else
 	vma->vm_flags |= VM_IO | VM_DONTEXPAND | VM_DONTDUMP;
+#endif
 	return remap_pfn_range(vma, vma->vm_start, (phys + off) >> PAGE_SHIFT,
 			       len, vma->vm_page_prot);
 }
