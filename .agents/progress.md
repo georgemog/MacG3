@@ -1011,3 +1011,4 @@ ragepro-integration; its stray .agents/progress.md copied to notes worktree-left
 922-rtl-card, divw-by-zero, hps-disks, work-review-status-report (codegraph-patched-tree), jit-real-core,
 recursing-cartwright. Remote copies still exist for affectionate-williamson, boot-disk, jit-j1-exit,
 phase3-bringup, ragepro-integration (user terminal: git push origin --delete ...).
+2026-11-23 merge session (user OK): deleted those 5 remote branches; origin now has only main.
