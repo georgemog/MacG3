@@ -307,8 +307,9 @@ chime check by ear. **Result 2026-11-21: the user heard the startup chime** (run
   `ata.v`/`scsi_disk.v`. Re-fit after the merge (2026-11-20): **16 115 ALMs (38 %)**, setup `clk_sys` +1.243 ns, HDMI PLL +0.602,
   hold ≥ +0.237 ns, 0 errors; the tied-off ATA/SCSI/CD models are mostly pruned. ~~Serving disk images from the HPS~~:
   section 6 (hps_io + g3disk, 2026-11-22).
-- Boot blocker on MiSTer2 (section 6): Time Manager livelock with the slow devmem interpreter; JIT Linux build does not
-  see `mister_ram=devmem` ROM/RAM as memory. Run on core #1 (bare-metal JIT, g3mem) next.
+- Boot blocker on MiSTer2 (section 6): bare-metal interpreter reads 3 653 sectors of 8.6 (sim: 3 826), then idles in
+  the NanoKernel nap loop with nothing pending; JIT ROM firmware and the JIT Linux build do not run the ROM against the
+  real core (ROM/devmem as MMIO). Both are CPU-side next steps.
 
 ## 6. Disk images from the HPS (2026-11-22, seam v3.3)
 
@@ -401,6 +402,29 @@ So the board reads sectors from an SD image through both hosts. On MiSTer2 the b
 guest CPU (interpreter, uncached RAM, half of one A9 at Main_MiSTer's side) is too slow for the free-running VIA timer.
 Next: the intended setup, the bare-metal JIT on core #1 with cached g3mem RAM (MiSTer1), and the JIT + devmem gap if
 MiSTer2 is to run the JIT as a Linux process.
+
+### Bare-metal core #1 on MiSTer2 (2026-11-23)
+
+MiSTer2 got the core #1 kit (`/media/fat/macg3/core1/`: `g3mem.ko` for 6.18.38, firmware, docs/boards.md on
+`claude/mister2-core1-65f434`). `sw/g3cpu/tests/p3d_bm.sh` (core loaded with `macg3_86.mgl`, cpu1 by hotplug, cached
+g3mem guest RAM 128 MB, `be8/g3cpu_fw_rom.bin` = interpreter; the JIT ROM firmware prints nothing against the real core,
+the same gap as the JIT Linux build above):
+
+| Run | Result |
+|---|---|
+| `bm86` (Mac OS 8.6 on SCSI ID 0 via **hps_io**) | OF `ok` 7 s, `bye` 9 s, **3 544 SCSI requests** (≈ 1 300 in the first 90 s), 0 DMA errors; "Welcome to Mac OS" resources in guest RAM; then disk idle |
+| `bm86l` (same, sectors via **g3disk**, per-request log) | **3 653 requests** (160 writes); the first 18 identical to the sim (DDM, partition map, boot blocks, MDB read + write), then catalog-node order varies (timing), same files; ends with the write burst W 1130715, 98, 2156, 2739, 98, 2161 that the sim also issues |
+| `bm86v` (hps_io again) | **3 653 requests**, same stop |
+| sim, same image (`--timebase=icount`) | 3 826 requests (3 588 R + 238 W); after that write burst it reads on (LBA 1129494, …) for ~270 more requests, then stops (the documented 8.6 sim stop) |
+
+**First blocker on the board**: after the file-system write burst the guest sits in the NanoKernel idle loop
+(`pc 0009ec50`: HID0 doze/nap, DEC reload, MSR EE|POW, `b .`; snapshot via `g3core doorbell 5`) with nothing pending:
+SCSI idle (MESH int mask 0, DBDMA ch 0 stopped), PIC events 0, VIA IER `0xA4` (T2 + SR) with no enabled flag set,
+`irq_out` 0. The same stop through either disk host, so not the disk path. The boot task waits for an event that is
+never re-armed; prime suspect is the guest CPU speed against real-time devices (interpreter ≈ 5 MIPS, a real 750 is
+≈ 60× faster; the VIA, Cuda and the Time Manager run in real time on the board, in CPU time in the sim), as in the
+MiSTer2 Linux-process livelock. Next: the JIT ROM firmware against the real core (J4 area: ROM/devmem handling on the
+`mister` bus), then the same run; or stretch device time in the sim (latency/clock scaling) to reproduce the stop there.
 
 Board notes: after a long uptime MiSTer2's Main_MiSTer was SCHED_FIFO 48 (fresh boot: SCHED_OTHER); RT throttling
 then left 50 ms/s for everything else (sector service exactly 1 s/request, ppc 2–5 % CPU). A SCHED_FIFO busy-poll above

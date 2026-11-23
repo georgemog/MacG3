@@ -838,3 +838,11 @@ fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's boa
   the ROM Time Manager (68k PC ffc3476c via new full-GPR crash dump): VIA T2 reprogram loop never catches up because one
   emulated pass costs more real VIA time than the $B30 quantum. Same with --timebase=icount (VIA is real-time RTL).
   Not a disk/RTL bug; needs the fast CPU (bare-metal JIT, g3mem, MiSTer1). docs/phase3.md section 6 written.
+- 2026-11-23: MiSTer2 being set up for bare-metal core #1 (g3mem, CPU1) by session 'Set up MiSTer2 for bare-metal core #1' (user's request); my MiSTer2 runs on hold until it reports done. Afterwards MiSTer2 is my board for the bare-metal JIT disk boot (no MiSTer1 needed).
+- 2026-11-23: MiSTer2 core #1 kit ready (core1/: g3mem.ko for 6.18, fw le/be8; jitrom fw prints nothing vs real core, per its setup session). Chose interpreter ROM fw (be8/g3cpu_fw_rom) for the first bare-metal disk boot; new sw/g3cpu/tests/p3d_bm.sh (MGL-mounted hps_io disk, cpu1 hotplug, bye over ttyS1). bm86: OF ok 7 s, bye 9 s; watching for SCSI requests.
+- 2026-11-23 bare-metal core #1 on MiSTer2 (interpreter be8 fw_rom, cached g3mem RAM): Mac OS 8.6 from the SD image via
+  hps_io: OF ok 7 s, 3,544 then 3,653 SCSI requests (g3disk-logged run identical count), sim 3,826. Board stops after the
+  FS write burst (W 1130715/98/2739/98/2161) that the sim also does; guest in NK nap loop pc 9ec50, nothing pending
+  (MESH masked, PIC events 0, VIA IER A4 no flag). Same stop via either disk host -> not disk path. Suspect CPU speed vs
+  real-time VIA/Cuda/Time Manager; next = JIT ROM fw on the real core. check_series with phase2/0027+0028: 11/11,
+  test_bcl, J1-U, fpu 60000/0, armhf generic + JIT link. Sim runs stopped; MiSTer2 left with cpus 0-1, g3mem unloaded.
