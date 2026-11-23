@@ -1020,3 +1020,4 @@ loss). Fixed vs the old file: ps2_key[9] = pressed (was used as break), mouse 9-
 out positive), Ctrl=Control/Alt=Option/GUI=Command. Bench make -C sim tb_ps2adb 95/95 (collision + blocked-toggle
 paths hit; mutation without blocking fails). make -C sim, tb 287/287, tb_ragepro PASS x2, tb_blk 6794/6794.
 docs/phase3.md section 7. 9.2.2 mouse-motion issue: Cuda Talk R0 format looks right; not changed (notes in section 7).
+2026-11-23 ps2-adb: Quartus fit 23 983 ALMs (+189 vs main), clk_sys setup +1.369 ns, HDMI +0.514, hold >= +0.224. No board run.

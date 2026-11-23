@@ -461,7 +461,7 @@ Command (left/right disagreed).
   toggle, 18 mouse cases (sign, saturation, overflow, buttons), seam writes through LW AXI3, PS/2 events at 12 phases
   of a seam key + mouse write (slot/strobe collisions hit), two PS/2 events one clock apart around a seam strobe (the
   blocked-toggle path), a 60-event interleaved stream: **95/95**. Dropping the blocking condition makes it fail.
-- **Fit**: QUARTUS_RESULT
+- **Fit** (Quartus 17.0, box `~/Development/MacG3-ps2adb`): **23 983 ALMs (57 %)** (main 23 794: +189), setup `clk_sys` **+1.369 ns** (main +0.821), HDMI PLL +0.514, hold ≥ +0.224 ns, 0 errors.
 - Not tried on a board yet (MiSTer1/2 busy). The OSD keeps the keyboard while it is open (hps_io sends nothing then).
 
 Known open issue (not changed here): in the sim, 9.2.2's Finder takes ADB keys and the mouse button but not mouse
