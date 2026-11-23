@@ -444,7 +444,6 @@ double exception (twnei on r25 bit 0x800). New sim/tools/nklog.py prints the NK 
 the first 68k exception (trace 68k vectors / bus errors near the end).
 
 ## 2026-11-19 — Coordinator: Phase 2 landed, four parallel tracks started
-
 `land-phase2` session put p2-5-boot on main and pushed (main = origin/main = 86c1f49; bench 158/158; HANDOFF
 updated; only the Rage Pro worktree left). On the user's word, started four sessions, each in its own worktree
 from 86c1f49: boot-disk (disk model + live ADB, sim), phase3-bringup (MiSTer core + `mister` backend, board +
@@ -452,7 +451,6 @@ Quartus), jit-j1-exit (J1-S2 BE8 JIT, J1-U, OE=1 in JIT, then J2), ragepro (inte
 affectionate-williamson, OF display). Shared-resource rule given to all: `flock ~/macg3-box.lock` on the build
 box, `flock /tmp/macg3-board.lock` on the board; no `pgrep -f` waiters. Expected merge overlap: boot-disk vs
 phase3 vs ragepro in `macg3_top`/Grackle/sim. None merge to main without the user.
-
 ## 2026-11-19 jit-j1-exit session (branch claude/jit-j1-exit-6a0034)
 - Done: jit/0118 OE=1 XO forms in the JIT core (interpreter fallback); generator OE=1 one-in-four (own RNG, --no-oe = old ELFs), jd_oe. Board: 37/37 diff, 11/11 gen/JIT/lock-step. check_series last green, 147 warnings.
 - Done: J1-U jit_encoder_test.{cc,sh} + golden (242 cases vs GNU as 2.27), runs in check_series.sh.
@@ -466,14 +464,12 @@ phase3 vs ragepro in `macg3_top`/Grackle/sim. None merge to main without the use
 - 2026-11-19 J2 step 1: jit/0120 (SMC: gJitcCodePage + jitcInvalidatePA in RAM write paths) and jit/0121 (load/store fallbacks continue in the block; same-page b/bc linking via asmJumpRel, r8 = segment entry, jit_linked_ops/jit_link_limit=4096, PPC_STUB_LINK patches the B; isync/icbi via dispatcher). test_bench exact: Linux 2.91 -> 11.19, core #1 LE 23.85, BE8 25.88 MIPS -> J2 gate (>= 25) met on BE8. 11/11 x3, 37/37, run-tests 11/11 LE+BE8, check_series green (147 warnings), lock-step slice 2e8 instr clean. docs/jit_j2.md. Next: soft-TLB inline loads/stores, IB hash, batched clear_cache, register cache.
 - 2026-11-19 J2 step 2: jit/0122 inline soft-TLB (gJitcTlb 1024x16 B, r10, invalid tag 0xff0; fill in ppc_read/write_effective_*; tag_w never for code pages / under lock-step; flush also on mtsr/mtsrin/BAT, MSR flush only on IR/DR/PR change) for lwz/lbz/lhz/lha/stw/stb/sth (+u, x). Decided one table for all contexts (flush on change) over jit_abi's four, simpler. test_bench exact: Linux 27.89, core #1 66.86 LE / 66.94 BE8 MIPS (gate 2.7x, above J5 target 60). New gen --mem op set + jm_201..210: 47/47. check_series green, J1-U 249/249. Lock-step slice pending, then commit.
 - jit/0122 lock-step slice: 1e8 instructions clean, 0 mismatches. Committed.
-
 ## 2026-11-19 — Phase 5a Rage Pro integration (branch claude/ragepro-integration-3b8495)
 Model cherry-picked onto main, reworked (byte lanes, 0x4750 identity, monitor sense, VLINE). New `pci_*` target
 port on macg3_top; Grackle forwards dev 0x12; sim_top serves it from the model. Real ROM: OF node
 `ATY,mach64_3DUPro @12`, grey desktop + "?" disk after bye (docs/phase5a.md). Unit 30/30, bench 170/170.
 Decision: keep physical GP_IO sense read-back where DingusPPC differs. Left: clean ref diff, OF screen output,
 legacy patch 0022 unbuilt. Usage limit reached mid-task.
-
 ## 2026-11-19 — Phase 3 start (claude/phase3-bringup-5bd60c)
 - Plan in `docs/phase3.md` (M3-1..M3-6). Design: H2F 32-bit for guest MMIO at PA-0x04000000 (PA >= 0xC4000000), LW-H2F seam regs at 0xFF200000, F2H->ACP for DBDMA + IRQ-word mirror to G3_CTRL_BASE, ESCC ch A -> 115200 UART -> /dev/ttyS1 + seam console FIFO; one 66.67 MHz clock.
 - `fpga/`: Template_MiSTer e901a9f sys/ (sysmem.sv: bridge atoms left out under MACG3_HPS_BRIDGES; the core instantiates them), MacG3.qpf/qsf/sdc/sv, rtl/macg3_{fpga,h2f,seam,acp,uart}.v, pll 66.67/25 MHz.
@@ -483,9 +479,7 @@ legacy patch 0022 unbuilt. Usage limit reached mid-task.
 - 2026-11-19 later: compile 2 synthesised but did not fit (5241/4191 LABs): cuda_via 38.5k LUTs, grackle 10.6k — sim RTL did multi-byte array writes in one clock. Fixed (serial PRAM/I2C write engine, Grackle per-lane loops), bench 158/158, commit d7f7e42. Lesson: Phase 2 RTL is sim-style; check per-entity LUTs (map.rpt) before full fits. Box gotcha: `rsync --delete` removes the generated `fpga/build_id.v`; run `quartus_sh -t sys/build_id.tcl compile MacG3 MacG3` before a bare quartus_map. Synthesis re-run + Mac ROM sim regression in progress.
 - 2026-11-19 ~19:00: M3-1 met (16 070 ALMs 38 %, all slack positive, clk_sys +1.108 ns). First light on hardware: OF 2.0f1 `ok` on /dev/ttyS1, 1494 traced MMIO accesses identical to Verilator, chime 51 928 frames over ACP, 5.31 MIPS, 0 H2F timeouts. Learned: LW bridge works without writing the L3 remap reg; board core was MacPPC7300 (restored after each run); firmware PP must be an absolute path ($HOME, not ~ under sh -c); log ring overruns with bus-trace at start (first 6 lost). Open: 7 DMA_ERR accesses, chime not yet heard. Running M3-5 (bye → boot-device search).
 - 2026-11-19 ~19:20: M3-5 partial (bye accepted on ttyS1; Toolbox touches xPRAM, MESH, Cuda; ATA not sampled). M3-6 done: _Computer/MacG3.rbf = this core (NeXT copy backed up in /media/fat/macg3/p3/), MacG3.txt untouched; OSD product boot not run (reboots board, ask user). Open items in docs/phase3.md §5.
-
 ## 2026-11-20 — Coordinator: four tracks reported (all pushed, none merged)
-
 - JIT `claude/jit-j1-exit-6a0034` c3a0537: J1 exit met (0118 OE=1 + J1-U, 0119 bare-metal LE/BE8); J2 0120 SMC,
   0121 block linking, 0122 inline soft-TLB → test_bench 66.9 MIPS core #1 / 27.9 Linux, exact counts.
 - Phase 3 `claude/phase3-bringup-5bd60c` 83a84ae: core 16k ALMs timing met; ROM on core #1 via `mister` backend →
@@ -496,17 +490,13 @@ legacy patch 0022 unbuilt. Usage limit reached mid-task.
   register diff, OF on screen, phase5/0022 legacy patch not built.
 Merge risk: boot-disk, ragepro, phase3 all touch rtl/macg3_top.v + sim/sim_top.cpp (ragepro+phase3 also grackle.v);
 two "0022" patches (phase2/, phase5/). Proposed order JIT → boot-disk → ragepro → phase3; asked user.
-
 ## 2026-11-20 — Coordinator: handover note
-
 All four tracks merged into local main by `merge-tracks` (39 ahead of origin/main 86c1f49, not pushed; Quartus
 re-fit + sim r4 still pending at writing). User asked for a handover note: `docs/HANDOVER_2026-11-20.md` (state,
 per-track status, next steps, gotchas). Separate file so it doesn't collide with merge-tracks' HANDOFF.md edits;
 asked that session to commit it unchanged and link it from HANDOFF. Boot-disk 14db398 (9.2.2 narrowed to $FE06
 selector 2 returning −1 with leaked r28/r29/r31) not merged yet.
-
 ## 2026-11-20 — merge-tracks: four tracks merged into main (not pushed)
-
 `--no-ff`, in order: jit-j1-exit c3a0537 (7d83a2d), boot-disk 101ed9f (e201e6f), ragepro-integration 7064e90
 (337db65), phase3-bringup 83a84ae (bd6db8d). Text conflicts only in progress.md/.gitignore/sim/Makefile/sim_top.cpp/
 macg3_top.v header: all kept both sides (Makefile: ata.v + scsi_disk.v, ragepro_stub.v gone). grackle.v auto-merged
@@ -522,9 +512,7 @@ requests (m2, m3), m4 220 with "Welcome to Mac OS" on screen (25 min). Quartus 1
 16 115 ALMs, clk_sys +1.243 ns, hold ≥ +0.237, all met (not on the board). Not merged: boot-disk 14db398/ed92460
 (docs/progress only, after 101ed9f). Branches + worktrees of the four tracks and affectionate-williamson (patch-equal,
 `git cherry`) safe to delete when their sessions finish.
-
 ## 2026-11-20 — Coordinator: handover note updated with final merge results
-
 `docs/HANDOVER_2026-11-20.md` now records main 60aab68 and the merge checks (bench 263, box 47 patches zero fuzz,
 11/11, firmware LE+BE8 with JIT, Quartus 16,115 ALMs timing met, not on the board), corrected boot results (8.0 →
 System Error 102 as on real HW; 8.6 "Welcome to Mac OS" then NanoKernel stale-pointer crash; 9.2.2 $FE06 selector
@@ -544,15 +532,12 @@ fails in the "Protecting the nanokernel" call -> VM is not the cause. Handover w
 (state, images, repro, open problem with next step, follow-ups, housekeeping). All my sim runs stopped.
 
 ## 2026-11-20 — docs-cherry-pick session: boot-disk docs commits merged and pushed
-
 Cherry-picked 3 docs-only commits from `claude/boot-disk-4eee41` (14db398, ed92460, d07d0e5) onto `main`:
 `docs/handover_boot_disk.md`, 9.2.2 findings (VMInit, VM-off ruled out), and virtual-memory-ruled-out note.
 Conflicts in `.agents/progress.md` (HEAD had later entries) and `docs/HANDOFF.md` (§6.2 description) resolved by
 keeping HEAD content and appending/integrating incoming material. Bench 263/263 on Mac (Verilator 5.050).
 Pushed: 86c1f49 → 6a91589 on origin/main.
-
 ## 2026-11-21 — CodeGraph patched tree; Phase 3 bridge session started
-
 - CodeGraph: added `sw/g3cpu/tools/mk_patched_tree.sh` (8e7a7a0, local main, not pushed). Generates a read-only,
   fully patched PearPC tree at `sw/g3cpu/patched/` (untracked nested repo) so JIT/patched-core symbols are indexed;
   pristine `sw/g3cpu/pearpc/` .gitignore'd for the index (still tracked; bump pin with `git add -f`). Learned:
@@ -562,16 +547,12 @@ Pushed: 86c1f49 → 6a91589 on origin/main.
 - Next task chosen: Phase 3 CPU↔FPGA bridge (`mister` BusBackend, ROM to OF ok on hardware, H2F/LW latency) — the
   biggest unproven risk; started on MiSTer1 (`mister` = 192.168.1.31, MacQuadra800 core, idle). SSH by raw IP fails
   on a stale known_hosts entry; use the hostname.
-
 ## 2026-11-21 — Sessions hit usage limits; resumed
-
 - Started Rage Pro RTL session (`claude/ragepro-rtl-cdd585`): RTL vs C++ model in Verilator, no board, waits for build box.
 - All three running sessions stopped on usage limits: 9.2.2 fix at 5c199ad (bcl-LR + AWACS audio-in silence, 9.2.2
   re-boot not yet run); Phase 3 at 7f7253a (7 DMA "errors" = chime DBDMA status writes into ROM, not a fault; pasted
   serial input still drops chars); Rage Pro hit the 5-h limit. Sent each a resume message (user asked). Nothing pushed.
-
 ## 2026-11-21 — Session results after resume
-
 - Phase 3 (`claude/phase3-mister-backend-fd7be8`, f85920c): ROM → OF `ok` + printenv on MiSTer1 from Linux process
   and bare-metal core #1; boot-device search with ATA probes on both channels; latency H2F 205/230 ns, LW 332/340 ns
   (read/write, writes non-posted); fit 16,370 ALMs timing met. Serial paste: HW path lossless, OF drops chars at ~5 MIPS.
@@ -580,6 +561,9 @@ Pushed: 86c1f49 → 6a91589 on origin/main.
   3,544 ALMs at 66.67 MHz. 2D engine only checked on synthetic ops (OS issues none before 8.6 stops).
 - 9.2.2 fix: 11/11 + board JIT diff 48/48 pass; 9.2.2 re-boot still running.
 - None merged or pushed; asked user whether to merge Phase 3 + Rage Pro now or with 9.2.2.
+
+2026-11-20 (922-crash debug, complete, branch claude/priceless-pasteur-90306f): Root cause of Mac OS 9.2.2 "Blue task terminated" crash fully identified. Bug: PearPC `ppc_opc_bcx()` in `sw/g3cpu/pearpc/src/cpu/cpu_generic/ppc_opc.cc` only sets `gCPU.lr = gCPU.pc + 4` inside the branch-taken block, violating PPC spec which requires `bcl` to ALWAYS set LR. The NK init at 0x195018 uses `beql` (bcl) as a PIC anchor: on phase-2 entry the branch is NOT taken, so PearPC never sets LR → LR=0 → `mflr r9; addi r9, r9, -0x1c` = 0xffffffe4 → new_KDP+0x5a4 = 0xffffffe4 instead of 0x195000. Selector 2 (ProtectNanoKernel, 0x19d804) loads KDP+0x5a4 into r31, computes nonsense page number 0xfffff, page-protect call returns -1, error path skips `lmw r29, 0x74(r8)` restore → r29/r31 leaked → 68k emulator context corrupted → crash. Full analysis in docs/debug_922_crash.md.
+
 2026-11-21 Phase 5a RTL (branch claude/ragepro-rtl-cdd585): rtl/ragepro.v + _crtc.v + _2d.v + _ram.v (regs/PCI,
 write FIFO ordering, display/cursor/DAC, VBLANK IRQ -> Heathrow src 22, 2D fill/blit/host expand/clip), lock-step
 bench sim/tb/tb_ragepro.cpp, MACG3_RAGEPRO_IMPL=model|rtl|both. Model bugs fixed (dst reads with src pitch,
@@ -587,12 +571,12 @@ host-data word counts, 32bpp mask, H_DISP mask). Clean: 24 synth seeds, OF + 8.6
 to OF and to "Welcome to Mac OS" (0 mismatches, frames identical), make tb 263/263, unit 30/30. No 2D ops are
 issued by the ROM/OS before 8.6's stop, so OS 2D paths are untraced. Fit standalone: 10,956 ALMs (palette/cfg RAMs
 not inferred -> flops; fix next), timing met +4.66 ns. Engine slow (~8-25 clk/px). Details docs/phase5.md.
+
 2026-11-21 Rage Pro RTL (cont.): fit 1 had palettes/config RAM as flops (byte-enable loop not inferred by Quartus 17);
 per-lane RAMs -> 3,544 ALMs (8 %), 16 M10K, 4 DSP, timing met at 66.67 MHz (setup +4.34, hold +0.072 ns). Bench
 frame compare now waits past the scanout's vblank prefetch (seed 4 lat 4 caught it). 30 seeds + traces pass, tb
 263/263. Note for Phase 3 in the shared notes (macg3_top pci_irq input). Branch not merged/pushed.
 ## 2026-11-21 — Phase 3: Linux-process mister backend, bridge latency, merged core on the board
-
 Branch `claude/phase3-mister-backend-fd7be8`. Found at start: the bare-metal `mister` backend, the H2F/LW/ACP bridge
 RTL and first light (OF `ok` on ttyS1) already existed from 2026-11-19 (pre-merge core); the task's "nothing has run
 CPU-on-HPS against RTL" was out of date. Did the remaining items instead:
@@ -613,13 +597,15 @@ CPU-on-HPS against RTL" was out of date. Did the remaining items instead:
   the user. Product `_Computer/MacG3.rbf` not replaced with the merged core (user's call).
 
 2026-11-21 fixes: seam v3.2 (IRQ reg 0x50, DMA_ROMWR, first-DMA-error latch), 7 DMA errors = ROM descriptor status write-backs (not a fault), firmware/Linux seam IRQ poll works, UART RX FIFO added (bench OK) but burst paste over ttyS1 still drops chars on the board (open: ESCC RX handshake). Fit 16 172 ALMs, clk_sys +0.894 ns.
+
 2026-11-21 paste follow-up: second v3.2 fit (RX FIFO forced to logic, UART_RX/UART_OVR/ESCC_RX counters; 16 370 ALMs, clk_sys +1.102 ns). Board: 70-byte burst -> UART_RX 70, OVR 0, ESCC_RX 70; Linux-backend trace shows the guest reads all bytes in order from F3013030, OF drops them in software (likely speed: 5 MIPS interpreter). Hardware path lossless; re-check under the JIT. Board back on MacQuadra800.
+
 2026-11-21 chime setup (user asked): mister_ram=devmem option (MiSTer2 kernel 6.18.38, no g3mem.ko), verified on MiSTer1 (OF ok, 51928 frames); v3.2b core installed on MiSTer2 as _Computer/MacG3.rbf + /media/fat/macg3/p3b/chime.sh. mister1 briefly got Z386 from a script bug (empty CORENAME), restored to MacQuadra800; script fixed (no auto-restore).
+
 2026-11-21 chime heard by the user on MiSTer2 (v3.2 core, devmem/seam-IRQ Linux backend run: 51928 frames, OF ok). M3-4 chime check closed. MiSTer2 left on the MacG3 core.
+
 2026-11-21 product core replaced (user asked): MiSTer1 _Computer/MacG3.rbf = v3.2 core eba3c566 (old 35636d8f kept in macg3/p3/MacG3_product_premerge_35636d8f.rbf); MacG3.txt untouched.
-
 ## 2026-11-21 — Phase 3 merged; 9.2.2 run unwatched
-
 - Rage Pro RTL was already ff'd onto main (6630edc) by another session; merged Phase 3
   (`claude/phase3-mister-backend-fd7be8`) as df064a4 on local main after committing main's log (4dcd78e).
   Checks: sim block bench 263/263, tb_ragepro both seeds 0 mismatches, 48 patches apply; patched tree regenerated.
@@ -629,7 +615,6 @@ CPU-on-HPS against RTL" was out of date. Did the remaining items instead:
   would be woken when it ends. Learned: sessions that nohup long runs then end their turn don't get notified.
   Added a background watch in this session to catch the exit and forward the result.
 
-2026-11-20 (922-crash debug, complete, branch claude/priceless-pasteur-90306f): Root cause of Mac OS 9.2.2 "Blue task terminated" crash fully identified. Bug: PearPC `ppc_opc_bcx()` in `sw/g3cpu/pearpc/src/cpu/cpu_generic/ppc_opc.cc` only sets `gCPU.lr = gCPU.pc + 4` inside the branch-taken block, violating PPC spec which requires `bcl` to ALWAYS set LR. The NK init at 0x195018 uses `beql` (bcl) as a PIC anchor: on phase-2 entry the branch is NOT taken, so PearPC never sets LR → LR=0 → `mflr r9; addi r9, r9, -0x1c` = 0xffffffe4 → new_KDP+0x5a4 = 0xffffffe4 instead of 0x195000. Selector 2 (ProtectNanoKernel, 0x19d804) loads KDP+0x5a4 into r31, computes nonsense page number 0xfffff, page-protect call returns -1, error path skips `lmw r29, 0x74(r8)` restore → r29/r31 leaked → 68k emulator context corrupted → crash. Full analysis in docs/debug_922_crash.md.
 2026-11-21 (fix-922-crash, branch claude/fix-922-crash-03b82c): reviewed docs/debug_922_crash.md. Root cause class
 confirmed by direct trace (scratch log: beql at NK+0x18 = 001a4018, not taken, LR=0, MSR=0x1072 -> KDP+0x5a4 =
 ffffffe4). Bug wider than the doc said: bcx, bclrx AND bcctrx in the generic core, and the same three in the JIT
@@ -642,40 +627,49 @@ test_bcl, J1-U 249/249, 147 JIT warnings; board diff set 48/48; old binaries fai
 "Protecting the nanokernel: 001a4000 001e8000", no blue-task termination, 9092 block requests (was ~3000), screen
 shows the "did not shut down properly / Disk First Aid" alert with Done (stripe artefacts, no menu bar yet).
 Next: click Done via MACG3_SIM_ADB; re-test 8.6's stale-pointer stop with this fix.
+
 2026-11-21 9.2.2 Done click: live ADB (MACG3_SIM_ADB=- from a FIFO), tap 0x24 after disk idle at 9092 requests.
 Alert closes, clean "Mac OS 9.2 Starting Up" splash, boot reads on to 10059 requests + 18 writes in 17 min, NK log
 clean, no restart. Run was killed externally (session teardown) before it finished; Finder not yet seen. Rerun
 needed with a longer window.
+
 2026-11-21 9.2.2 long rerun (Return on Done, screenshots every 5 min): deterministic stall, not a kill artefact.
 Disk reads stop at exactly 10059 requests (same as the earlier run) ~5 min after Done; screen frozen on "Mac OS 9.2
 Starting Up" with the progress bar barely started; CPU alive, looping 0x0048a3a8 <-> ROM 0xffe7c33c (earlier run's
 stop pc ffe7c354, same area). NK log clean. New stop, later than the bcl fix's; cause not yet investigated.
+
 2026-11-21 9.2.2 stall at 10059 diagnosed: sound-input driver ('ndrv') sets S0 on DBDMA ch 9 (0xf3008900, AWACS
 in) and spins on ChannelStatus ACTIVE; its INPUT_MORE never completes because heathrow_top ties dev_ready[9] to 0
 and awacs.v has no capture side, so the branch-on-S0 never runs. RTL gap, not CPU. Fix: AWACS capture path
 (silence at the sample rate) on ch 9. docs/debug_922_crash.md section 11.
+
 2026-11-21 AWACS capture path: awacs.v owes 4 bytes of silence per sample frame (max 8 banked) on in_ready/in_stb;
 heathrow_top wires it to DBDMA ch 9 (dev_ready[9], dev_rdata[9] = 0). Bench 263/263 unchanged (no ch 9 check
 added yet). NOT yet done: bench check for an INPUT_MORE on ch 9 completing + branch-on-S0 stop; sim rebuild and
 9.2.2 rerun past the 10059-request stall (usage limit reached).
+
 2026-11-21 ch 9 bench check added (8e56541): driver-style INPUT_MORE ring with branch-if-S0 -> STOP completes on
 AWACS silence and stops on S0; with dev_ready[9] tied low it fails with status 01840000 (the guest's hang). Bench
 269/269. Old "input without device stays ACTIVE" check reworded (still valid: 64 bytes = 16 frames > 500 clocks).
 Sim rebuilt (build-fix2) and 9.2.2 rerun with Return on Done in progress.
+
 2026-11-21 9.2.2 with bcl fix + AWACS capture: past the 10059 stall to 11221 requests + 23 writes, first extension
 icon drawn on the splash, then frozen (15 min identical screens), NK log clean. Stop: 68k emulator pc 68067f40,
 68k PC 0x787642 in RAM (an extension's 68k init, unidentified). CPU verification of section 10 unchanged (RTL-only
 change). Next: identify the extension and what it waits on.
+
 2026-11-21 9.2.2 stop at 11221 diagnosed: "SCC LocalTalk B v58.6.4" (AppleTalk LLAP, SCC ch B) sets SDLC mode, hunt,
 WR1 ext IE + WR15 Break/Abort IE, then waits (async op, busy flag $3a6) for the Break/Abort ext/status interrupt
 an idle line gives on real hardware; escc.v has no ext/status interrupts and RR0 fixed 0x44, so it re-inits
 forever. Evidence: m68k disasm of 0x7876xx, MMIO trace (MACG3_SIM_TRACE_DISK=11150). Fix to make: ext/status
 interrupts (Break/Abort, Tx underrun/EOM, Sync/Hunt) in escc.v + bench. docs/debug_922_crash.md section 12.
+
 2026-11-21 escc.v ext/status interrupts (b93d32e, bench 287/287): 9.2.2 now gets past LocalTalk and reaches the
 Finder desktop in the sim: 16975 block requests + 108 writes, desktop icons + full extension strip, then disk idle
 (idle Finder). Fixes on this branch that got it there: phase2/0024 + jit/0123 (bcl LR), AWACS capture silence on
 DBDMA ch 9, SCC ext/status interrupts. Open: garbled desktop drawing / no menu bar (Rage Pro model), Finder input
 response not yet tested.
+
 2026-11-21 9.2.2 Finder state analysed (run-scc files): idle, not stopped. 98% of PC samples in the NK idle task
 after the last disk read, only VIA timer/PIC traffic, CurApName "DVD AutoLauncher", MBarHeight 20, MenuList set,
 ScrnBase 0x82800700 (BE aperture). Missing menu bar / leftover extension strip = drawing that never reaches the
@@ -688,16 +682,6 @@ Fast-forwarded main to 2a8e566, regenerated sw/g3cpu/patched (50 patches, 2847a2
 explicit refspec on user's OK: origin/main 6a91589..2a8e566. ragepro-pattern session hit the 5-hour usage
 limit; sent it a resume.
 
-2026-11-22 coordinator: started jit-j2-leftovers (jit/0124-0139, owns MiSTer1 for core #1 runs) and jit-j3-fpu
-(jit/0140+) in parallel; split patch ranges so branches stack at merge. User approved switching MiSTer1 off the
-MacQuadra800 core (was loaded 16:05, not by a MacG3 session) to NeXT/MacG3.rbf. Both JIT sessions hit the 5-hour
-usage limit; resume sent. ragepro-pattern done on claude/ragepro-pattern-fill-e333a3 (609bb9d, f041915, unmerged):
-9.2.2 menu bar + desktop drawn; root cause was packed-register/trigger/15bpp/tile-wrap/BE host-data/aperture-swap
-bugs plus sim 64-bit store split, not pattern fills. 4,228 ALMs, timing met. Open: guest divw-by-zero stops
-PearPC generic core in its debugger (ppc_alu.cc:312), needs a CPU fix.
-2026-11-22 coordinator: MiSTer1 setup for core #1 (NeXT core, cpu1 offline, g3mem) done once by jit-j2-leftovers
-under the user's core-switch approval; jit-j3-fpu shares the board via J2's lock and loads no cores itself
-(one owner avoids two sessions swapping cores). J3 so far: JIT 11/11 LE + lock-step 11/11 on Linux, firmware LE+BE8 build.
 2026-11-21 ragepro-pattern-fill session: logged every Rage Pro register write of a full 9.2.2 boot
 (MACG3_RAGEPRO_LOG, new in ragepro.cc). The ATI driver never touches PAT_REG0/1/PAT_CNTL, DP_SET_GUI_ENGINE
 or mono host data: pattern fills were not the gap. Real gaps, all against the 3D RAGE LT PRO RRG (bitsavers
@@ -712,6 +696,7 @@ wrap, linear source, packed/byte-aligned mono host, mono 8x8 + colour 8x1/4x2 pa
 plus aperture byte swap. ENGINE2 bit layout inferred from the RRG field order/widths and checked against the
 driver's values. Not modelled: DP_SET_GUI_ENGINE (field positions unreadable in the PDF), lines, tiles side
 effects, colour compare.
+
 2026-11-21 ragepro-pattern-fill: 64-bit MMIO (stfd) lost its second dword in sim_top_read/write (only the low
 word went out): desktop tile source and HOST_DATA blits half empty. Now two dword cycles (mister backend already
 split). Result: 9.2.2 Finder in the sim with menu bar + Mac OS 9 desktop pattern, correct colours
@@ -719,18 +704,29 @@ split). Result: 9.2.2 Finder in the sim with menu bar + Mac OS 9 desktop pattern
 RTL+model lock-step boot: identical frames/VRAM, only transient GUI_STAT busy; stopped later on a guest divw by
 zero (PearPC ppc_alu.cc:312 enters its debugger) - CPU follow-up. All sim runs stopped.
 
-
 2026-11-21 coordinator: user asked to start the Rage Pro pattern task. Started session `ragepro-pattern`
 (local_a8522b97) in its own worktree cut from `claude/codegraph-patched-tree` (not main), because only that
 branch has the 9.2.2 boot fix needed to see the menu bar. Scope: 8x8 mono/colour pattern fills in
 sim/ragepro model + RTL, tb_ragepro vectors, 9.2.2 framebuffer check, build-box fit. No push/merge.
 9.2.2 merge (2a8e566) still waiting on the build-box check_series before fast-forwarding local main.
+
+2026-11-22 coordinator: started jit-j2-leftovers (jit/0124-0139, owns MiSTer1 for core #1 runs) and jit-j3-fpu
+(jit/0140+) in parallel; split patch ranges so branches stack at merge. User approved switching MiSTer1 off the
+MacQuadra800 core (was loaded 16:05, not by a MacG3 session) to NeXT/MacG3.rbf. Both JIT sessions hit the 5-hour
+usage limit; resume sent. ragepro-pattern done on claude/ragepro-pattern-fill-e333a3 (609bb9d, f041915, unmerged):
+9.2.2 menu bar + desktop drawn; root cause was packed-register/trigger/15bpp/tile-wrap/BE host-data/aperture-swap
+bugs plus sim 64-bit store split, not pattern fills. 4,228 ALMs, timing met. Open: guest divw-by-zero stops
+PearPC generic core in its debugger (ppc_alu.cc:312), needs a CPU fix.
+
+2026-11-22 coordinator: MiSTer1 setup for core #1 (NeXT core, cpu1 offline, g3mem) done once by jit-j2-leftovers
+under the user's core-switch approval; jit-j3-fpu shares the board via J2's lock and loads no cores itself
+(one owner avoids two sessions swapping cores). J3 so far: JIT 11/11 LE + lock-step 11/11 on Linux, firmware LE+BE8 build.
+
 2026-11-22 coordinator: merged claude/ragepro-pattern-fill-e333a3 into main (5ce96fa, progress.md union-resolved).
 Default `make` in sim/ then failed: Verilator LATCH on the temp `p` in ragepro.v `wwin` (assigned only inside
 the if); tb_ragepro builds rp its own way and passed. Fixed by initialising p. Clean rebuild rc=0, tb 287/287,
 tb_ragepro both seeds PASS, model test 70/70. No refit: the fix only clears a lint false positive, no logic change.
 ## 2026-11-21 — J2 leftovers session (jit/0124–0139; J3 uses 0140+)
-
 - Baseline re-measured: test_bench Linux JIT (jit/0123) **50.5 MIPS** (2 runs, CPU0, board idle), not the 27.9 in
   docs/jit_j2.md (that number was taken while the board was shared). MiSTer1 has the MacQuadra800 core loaded
   (16:05); asked the parent session before switching to NeXT/MacG3 for core #1 runs.
@@ -761,7 +757,6 @@ tb_ragepro both seeds PASS, model test 70/70. No refit: the fix only clears a li
   JIT ROM fw LE + BE8: first 1000 bus accesses identical to the Linux interpreter (the interpreter fw's own
   trace overruns the g3core log ring). docs/jit_j2.md done. J2 leftovers complete.
 ## 2026-11-22 — J3 session (jit-j3-fpu): ARMv7 JIT floating point in VFPv3, jit/0140–0142
-
 Found: the JIT core's FP interpreter functions (fallback + lock-step oracle) were PearPC's soft FPU, which is not
 IEEE (2–6 % of fadd/fmul results wrong in RN, XX wrong in RP/RM, no FPRF/FI/FX/VX/FEX, record forms fatal), so VFP
 could never match it. Decision: replace the oracle (jit/0140, ppc_fpu_ieee.h: host VFP + exact integer FMA +
@@ -771,26 +766,22 @@ emitter, exact mode default (PLAN §9 decision 2 closed), fast mode opt-in. Boar
 lock-step, 15 000 FP vectors pass under JIT, lock-step 0 mismatches; FP bench 3.01 → 5.15–5.41 MIPS exact, 8.65
 fast. check_series last OK, mk_patched_tree applies. NOT done: bare-metal core #1 run (Quadra core loaded, needs
 NeXT core; asked the parent session). Generic core still has PearPC's FPU (follow-up). docs/jit_j3.md.
+
 2026-11-22 J3: stacks on J2 jit/0124-0128 (no fuzz, check_series last rc=0 on the merged tree, merge conflict only in
 progress.md). MiSTer1 belongs to J2 for core #1 (J2 loads NeXT); stacked Linux re-run (j3/run2.sh) and core #1 LE/BE8
 script (j3/bm.sh: run-tests + 5 FP vector images) queued on /tmp/macg3-board.lock / handed to J2.
+
 2026-11-22 J3 stacked on J2 (Linux CPU0, j3/r2): 11/11 JIT + lock-step, FP vectors + FP-bench lock-step 0 mismatches,
 test_bench PASSED 52.84 MIPS exact count. FP bench: J2-only 4.75 -> J2+J3 exact 11.9 (2.5x), fast 40.0 MIPS; exact
 fmadd fallback is the gap (follow-up). Core #1 LE/BE8 still waiting for J2's board setup (j3/bm.sh ready).
-
 ## 2026-11-22 — J3 core #1 run queued
-
 - MiSTer1 now set up for core #1 by J2 (NeXT core, cpu1 offline, g3mem). J2 asked for `flock /tmp/macg3-board.lock`;
   kept the parent's no-/tmp rule instead: `j3/q2.sh` waits for J2's core1.sh/p3b g3core runs, then runs `j3/bm.sh`
   under `/media/fat/macg3/board.lock`. Told J2. Results pending in `/media/fat/macg3/j3/bm/`.
-
 ## 2026-11-22 — J3 bare-metal core #1 results
-
 - Stacked J2+J3 firmware on core #1: run-tests 11/11 LE and BE8; FP vector images fs_1/fv_1–4 REGS 00 = 0 on both.
   First LE pass hit `Device or resource busy` because a J2 job (still on the /tmp lock) ran core #1 at the same time;
   LE rerun alone was clean. Lesson: the two lock files do not exclude each other — sessions must share one lock.
-
-
 ## 2026-11-22 — HPS disks session (claude/hps-disks-2d43b5)
 - Built LW block server first (fpga/rtl/macg3_blk.v behind macg3_seam, seam v3.3 0x10000-0x1FFFF window, ADB
   key/mouse regs 0x6C/0x70) + Linux helper sw/g3cpu/tools/g3disk + `g3core adb`; bench `make -C sim tb_blk`.
