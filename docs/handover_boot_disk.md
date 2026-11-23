@@ -1,5 +1,9 @@
 # Handover: boot disks, CD-ROM, ADB input, Mac OS 8/9 boot (2026-11-20)
 
+> **Historical (2026-11-20).** Kept as the record of the boot-disk branch. Parts are out of date: the 9.2.2
+> kernel stop described here was fixed by the `bcl` LR patch (`phase2/0024`, `jit/0123`), and 9.2.2 now reaches
+> the Finder in the sim. Current 9.2.2 status and open items: [`docs/debug_922_crash.md`](debug_922_crash.md).
+
 Branch `claude/boot-disk-4eee41` (pushed, **not merged**; the merge-tracks session is folding the tracks into
 `main`). Details and evidence are in [`docs/phase2.md`](phase2.md) §9; this page is the map and the to-do.
 
