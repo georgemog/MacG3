@@ -1016,3 +1016,32 @@ phase3-bringup, ragepro-integration (user terminal: git push origin --delete ...
 (PS/2 -> ADB translator from hps_io ps2_key/ps2_mouse, branch claude/ps2-adb-16c344 @5b18a85, still running) and
 ata-counter (seam v3.4 ATA_CNT at LW 0x74 counting IDE0 accesses, claude/ata-counter-1701a7 @525284d; sims pass,
 23,891 ALMs, clk_sys +0.587 ns). They agreed seam offset/version between them; files are disjoint. Neither merged.
+
+2026-11-22 coordinator: pushed main 2a8e566..db82040 (user OK). Started ragepro-board (local_65c0f4d2, from main):
+VRAM backing decision (SDRAM board vs DDR3), VRAM controller, card in fpga/ with VBLANK + video out. It and
+hps-disks both edit fpga/macg3_fpga.v and share the build box + MiSTer1: told both to keep separate blocks and
+agree fits/board time over SendMessage (one Quartus compile at a time).
+2026-11-22 coordinator: answered user on MIPS comparisons. test_bench MIPS = real guest instructions/s; the 550
+G3 figure is Dhrystone MIPS (VAX-relative), 900 = peak issue; a 300 MHz 750 is ~250-400 real MIPS (estimate), so
+66 MIPS ~ 1/4-1/5. Register caching estimate 1.3-1.7x (12 A9 cycles/guest insn now, ~3 [r11] ld/st each;
+r4-r9 reserved but allocator stubbed) -> ~85-110 MIPS on core #1; measure [r11] traffic before committing.
+divw-by-zero: past divw, 9.2.2 RTL run now diverges on GUI_STAT (RTL reports busy/127 free while draining, model
+always idle); asking user for a traced RTL run.
+2026-11-22 coordinator: divw-by-zero session done (73116ad on claude/divw-by-zero-bde651, unmerged): 9.2.2 RTL crash
+is the RTL Rage Pro VBLANK/VLINE interrupt (disconnected -> Finder; model with IRQ on -> Finder), GUI_STAT ruled
+out; edge-timing difference still open. hps-disks: fit 5 meets timing (20,346 ALMs, +0.683 ns); SD image sectors
+read back exactly on MiSTer2, but 1.000 s per request because maxcpus=1 + Main_MiSTer SCHED_FIFO busy-wait hits
+the 950 ms RT throttle; this will hit MiSTer1 too once CPU1 goes to core #1. A session RT-50 probe starved
+MiSTer2's ssh. Options (chrt Main_MiSTer, g3disk helper, maxcpus=2, MiSTer1) left to the user.
+2026-11-23 coordinator: hps-disks (9176f79, unmerged): Main_MiSTer serves ATA/SCSI/CD sectors on MiSTer2, byte-exact,
+256 sectors/0.057 s; fit 20,346 ALMs, timing met; new phase2/0027 (unaligned access) + 0028 (crash dump regs).
+8.6 on MiSTer2 (Linux process, 1 CPU, uncached /dev/mem RAM) hangs in ROM Time Manager before first disk read:
+CPU too slow for real VIA timer (sim doesn't hit it since time advances with the CPU). JIT Linux build routes
+uncached RAM/ROM reads to the FPGA bus (931k timeouts): separate JIT bug. Next: bare-metal JIT on MiSTer1,
+pending user OK + handover from ragepro-board.
+2026-11-23 coordinator (user asked: tidy up + handover): main already had the 11-23 merges from another session
+(divw, mister2-core1, hps-disks, ragepro-board, boot-disk docs; HANDOFF §3/§6, PROGRESS_2026-11-23). Synced this
+worktree to main, carried over 22 lines of coordinator log not yet on main, wrote docs/HANDOVER_2026-11-23.md
+(unmerged branches, board state, user to-dos, next steps) + pointer at the top of HANDOFF.md. Found:
+claude/recursing-cartwright-2b336e branches from 6a91589 (pre-merge) and repeats ata-counter + ps2-adb work in the
+same files -> do not merge as is. Both boards up 14:02 with the MacG3 core. main not pushed (origin cfbb849).

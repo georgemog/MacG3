@@ -1,5 +1,8 @@
 # MacG3 — session handoff
 
+**Handover 2026-11-23 (afternoon):** in-flight branches, board state and what waits on the user are in
+[`docs/HANDOVER_2026-11-23.md`](HANDOVER_2026-11-23.md). Read it before merging `claude/recursing-cartwright-2b336e`.
+
 **Update 2026-11-23:** `divw-by-zero` (up to `05caff8`), `mister2-core1`, `hps-disks`, `ragepro-board` and the
 `boot-disk` docs are merged into `main` (§3 "Git (2026-11-23)"); the board core now carries both the `hps_io` disks
 and the Rage Pro. Checklist: [`docs/PROGRESS_2026-11-23.md`](PROGRESS_2026-11-23.md).
