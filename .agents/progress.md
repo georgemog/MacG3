@@ -1002,3 +1002,12 @@ Delete candidates (all ancestors of main, merge-base --is-ancestor; user OK need
 report. Hold: 922-rtl-card (active 922-rtl-crash session), jit-real-core (new session at main tip), hps-disks /
 divw-by-zero / work-review-status-report worktrees have uncommitted text not in main (copies in notes
 worktree-leftovers/2026-11-23/).
+
+2026-11-23 merge session (user OK): deleted 15 local branches + worktrees, each re-checked as ancestor of main and
+clean first: boot-disk, mister2-core1, modest-brahmagupta, ragepro-board, fix-922-crash, jit-j1-exit,
+jit-j2-leftovers, jit-j3-fpu, phase3-bringup, phase3-mister-backend, priceless-pasteur, ragepro-integration,
+ragepro-pattern-fill, ragepro-rtl, affectionate-williamson (not an ancestor; model superseded via
+ragepro-integration; its stray .agents/progress.md copied to notes worktree-leftovers/2026-11-23/). Kept:
+922-rtl-card, divw-by-zero, hps-disks, work-review-status-report (codegraph-patched-tree), jit-real-core,
+recursing-cartwright. Remote copies still exist for affectionate-williamson, boot-disk, jit-j1-exit,
+phase3-bringup, ragepro-integration (user terminal: git push origin --delete ...).
