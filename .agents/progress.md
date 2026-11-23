@@ -1019,3 +1019,7 @@ default BAR; IDE1 not counted). Counted inside macg3_seam.v from the existing mm
 macg3_fpga.v change (ps2-adb session edits that file; told it 0x74/v3.4 are taken, use 0x78+/v3.5). Any counter write
 clears it. seam.h G3SEAM_ATA_CNT/G3SEAM_VERSION_ATA, `g3core seam` prints it, p3_bye.sh samples 0xFF200074.
 tb_blk: m_stb/m_pa bench ports, IDE0-only/neighbour/clear/VERSION checks.
+
+2026-11-23 ata-counter: full Quartus compile (box ~/Development/MacG3-ata): 23,891 ALMs (main 23,794, +97), clk_sys
+setup +0.587 ns (main +0.821; seed noise range), hold +0.258, all clocks positive. Sims: make -C sim, tb 287/287,
+tb_ragepro PASS, tb_blk 6815/6815. Not merged, not pushed, no board run.
