@@ -33,6 +33,7 @@ static bool model_irq = false;
 /* RTL access latency (req to ack, clocks): log2 histogram at exit; MACG3_RAGEPRO_STALL_LOG=<n>
  * prints every access that took >= n clocks with the CPU pc (debug) */
 static unsigned model_lat = 0, model_wait = 0;
+static bool model_lat_rand = false;
 static bool st_busy = false;
 static uint64_t st_t0, st_log, st_hist[32];
 static bool rtl_irq = true;          /* MACG3_RAGEPRO_RTL_IRQ=0: RTL interrupt not passed on (debug) */
@@ -63,7 +64,7 @@ int ragepro_bus_init(void)
     if ((e = getenv("MACG3_RAGEPRO_TRACE")) && *e) trace = fopen(e, "w");
     model_irq = (e = getenv("MACG3_RAGEPRO_IRQ")) && *e == '1';
     if ((e = getenv("MACG3_RAGEPRO_STALL_LOG")) && *e) st_log = strtoull(e, nullptr, 0);
-    if ((e = getenv("MACG3_RAGEPRO_MODEL_LAT")) && *e) model_lat = strtoul(e, nullptr, 0);
+    if ((e = getenv("MACG3_RAGEPRO_MODEL_LAT")) && *e) { model_lat = strtoul(e, nullptr, 0); model_lat_rand = !strcmp(e, "rand"); }
     if ((e = getenv("MACG3_RAGEPRO_RTL_IRQ")) && *e == '0') { rtl_irq = false; fprintf(stderr, "[ragepro] RTL interrupt disconnected\n"); }
     if ((e = getenv("MACG3_RAGEPRO_RTL_IRQ")) && !strcmp(e, "model")) { rtl_irq_model = true; fprintf(stderr, "[ragepro] interrupt line from the model\n"); }
     if ((e = getenv("MACG3_RAGEPRO_IMPL")) && *e) {
@@ -234,7 +235,13 @@ int ragepro_bus_clock(uint64_t time_ns, int req, int cfg, int io, int we, uint32
         *irq = irq_q;
         if (ack_q) { ack_q = 0; return 0; }
         if (!req) { model_wait = 0; return 0; }
-        if (model_wait++ < model_lat) return 0;   /* MACG3_RAGEPRO_MODEL_LAT: ack delay (debug) */
+        static unsigned lat_now = 0;
+        if (model_wait == 0) {                    /* MACG3_RAGEPRO_MODEL_LAT: ack delay (debug); rand = 1..15, LCG */
+            static uint32_t lcg = 12345;
+            lcg = lcg * 1103515245u + 12345u;
+            lat_now = model_lat_rand ? 1 + (lcg >> 16) % 15 : model_lat;
+        }
+        if (model_wait++ < lat_now) return 0;
         model_wait = 0;
         uint32_t d = 0xFFFFFFFFu;
         int sel;

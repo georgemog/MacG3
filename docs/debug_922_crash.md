@@ -515,3 +515,25 @@ RTL's per-access stall (histogram of req→ack clocks, longest stalls with pc) a
 real mach64 does (framebuffer reads while the engine draws are not held off by the chip; QuickDraw waits for idle
 itself), and either narrow the RTL's wait-for-idle to what the hardware does or speed up the engine; then find the
 guest race (68k code storing "Recent Applications" through a NULL handle at ~request 13 030).
+
+### 13.3 RTL-only stop: what the 68k code does (2026-11-23, in progress)
+
+- RTL access latency up to the alert: 1–15 clocks, no access ≥ 16 (`MACG3_RAGEPRO_STALL_LOG=16`), so the RTL's
+  wait-for-idle does not stall the CPU materially; the driver polls GUI_STAT before touching the framebuffer.
+- Model card + `MACG3_RAGEPRO_IRQ=1` with a constant ack delay of 4/8/12 clocks, and with a random 1–15 clock delay
+  (`MACG3_RAGEPRO_MODEL_LAT=rand`), all pass 13 341 and reach the Finder (17 088). Plain latency is not the trigger.
+- Disk request stream is identical (13 345 requests) model vs RTL up to the stop.
+- The "Recent Applications" store through a NULL pointer is **Apple Menu Options** (prefs "Apple Menu Options Prefs",
+  types `C&Jp`/`CDAA`): its INIT calls its own A5 glue (`move.l a5,-(a7); lea A5save(pc),a0; movea.l (a0),a5`)
+  before the INIT has stored A5, so A5 = 0 and its globals land in the ROM window at `0xfffffdxx`. `MACG3_SIM_PCWIN`
+  shows the **model run takes the same path with A5 = 0** — a latent extension bug in both runs (writes to ROM are
+  ignored), not the RTL divergence. The prefs on disk are valid (CDAA = 3, counts 10/10/10).
+- The INIT is loaded 0x30 bytes higher in the RTL run: the heap layout already differs before it runs, so the fork
+  is earlier and the blue-task termination (`6806d3a4`) later.
+- `MACG3_SIM_POSTLOG=600000` (pc/r24/r1 per poll after that common stray write) runs exist; 68k code pages seen only
+  in the RTL run after it: `0x4dxxx`, `0x20bxxx`, `0x42axxx`. Next: look at those pages in the RTL run (what runs
+  there, from which caller), then work back to the first divergence (heap 0x30).
+
+New sim debug switches (`sim/sim_top.cpp`): `MACG3_SIM_REGRING=<n>` (ring of poll samples dumped on the first CPU
+write ≥ 0xfff00000), `MACG3_SIM_PCWIN=<lo>:<hi>` (registers when the 68k PC is in a window), `MACG3_SIM_POSTLOG=<n>`,
+`MACG3_SIM_BUSCLK=tb` (MMIO clocks count against the timebase budget; breaks the OF console, kept for reference).
