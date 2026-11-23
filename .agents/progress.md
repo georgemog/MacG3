@@ -1046,3 +1046,8 @@ worktree to main, carried over 22 lines of coordinator log not yet on main, wrot
 claude/recursing-cartwright-2b336e branches from 6a91589 (pre-merge) and repeats ata-counter + ps2-adb work in the
 same files -> do not merge as is. Both boards up 14:02 with the MacG3 core. main not pushed (origin cfbb849).
 2026-11-23 merge session: ps2-adb finished (claude/ps2-adb-16c344 @89f9413; benches pass, 23,983 ALMs, clk_sys +1.369 ns). ps2-adb x ata-counter test merge: only progress.md conflicts. Neither merged; asked user.
+
+2026-11-23 coordinator: 922-rtl-crash, jit-real-core and merge-round2 all stopped at the usage limit (resets 14:10).
+Status at the stop: jit/0143 gets the JIT ROM to OF ok on the real core (branch pushed 9999aaa); 8.6 under the JIT
+hits a 68k illegal-instruction error (bisect pending); 922-rtl-crash pushed 074c441 (debug switches + §13.3), not
+fixed. At 15:58 all three were told to resume, with the 3-ppc cap repeated (0 sims were running).
