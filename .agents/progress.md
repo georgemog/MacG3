@@ -1012,3 +1012,7 @@ ragepro-integration; its stray .agents/progress.md copied to notes worktree-left
 recursing-cartwright. Remote copies still exist for affectionate-williamson, boot-disk, jit-j1-exit,
 phase3-bringup, ragepro-integration (user terminal: git push origin --delete ...).
 2026-11-23 merge session (user OK): deleted those 5 remote branches; origin now has only main.
+2026-11-23 merge session: user asked for two follow-up sessions from the recursing-cartwright comparison: ps2-adb
+(PS/2 -> ADB translator from hps_io ps2_key/ps2_mouse, branch claude/ps2-adb-16c344 @5b18a85, still running) and
+ata-counter (seam v3.4 ATA_CNT at LW 0x74 counting IDE0 accesses, claude/ata-counter-1701a7 @525284d; sims pass,
+23,891 ALMs, clk_sys +0.587 ns). They agreed seam offset/version between them; files are disjoint. Neither merged.
