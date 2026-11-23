@@ -485,3 +485,33 @@ its CRTC. Next (Rage Pro RTL work): log both cards' irq edges and CRTC_INT_CNTL 
 rate/phase/ack-to-deassert; check whether the RTL raises an interrupt the driver did not enable (e.g. VLINE with
 CRTC_VLINE_CRNT from reset) or re-asserts right after the w1c ack; then which interrupt-time code path in the
 guest leaves the NULL handle behind.
+
+### 13.2 Interrupt ack fix, and what is left (2026-11-23)
+
+`rtl/ragepro.v` queued `CRTC_INT_CNTL` writes in the 16-entry command FIFO and made its reads wait for the engine to
+go idle, so an interrupt ack written during a blit did not take effect, and the line stayed up after the handler
+returned. On the mach64 only draw-engine registers are queued. Fixed: `CRTC_INT_CNTL` has a direct bus path (`B_INTW`
+write, read through `B_RREG2` like GUI_STAT). Bench: `tb_ragepro` `check_int_direct` (end of every synth run, RTL only)
+acks VBLANK_INT mid-fill and reads INT_CNTL mid-fill; the old RTL fails it (read stalls until idle, irq still up after
+the ack), the new one passes (seeds 1–12); `make tb` 287/287.
+
+It was not this crash. Run matrix (9.2.2, SCSI, `bye`, Return on Done; new switch `MACG3_RAGEPRO_RTL_IRQ=model` =
+interrupt line from the model's timing):
+
+| Run | Card | Interrupt | Result |
+|---|---|---|---|
+| run8 | model | model | Finder (17 082) |
+| run9 | RTL + model | none (`RTL_IRQ=0`) | Finder (17 082) |
+| run7 | RTL + model, CPU reads the model's values | RTL | crash at 13 340 |
+| run10 | RTL with the direct INT_CNTL path | RTL | crash at 13 341 |
+| run11 | RTL + model | model's timing (`RTL_IRQ=model`) | crash at 13 341 |
+| run12 | RTL only (`IMPL=rtl`) | RTL | crash at 13 341 |
+
+The crash needs card interrupts **and** the RTL card's access timing; register values, interrupt phase and the
+lock-step harness are ruled out. What the RTL does that the model does not: every register read and framebuffer
+access waits until the FIFO is empty and the engine idle, and the engine takes real time (the model is instant),
+so the CPU stalls inside PCI accesses and interrupts land at different points of the guest's code. Next: measure the
+RTL's per-access stall (histogram of req→ack clocks, longest stalls with pc) around the crash; compare with what a
+real mach64 does (framebuffer reads while the engine draws are not held off by the chip; QuickDraw waits for idle
+itself), and either narrow the RTL's wait-for-idle to what the hardware does or speed up the engine; then find the
+guest race (68k code storing "Recent Applications" through a NULL handle at ~request 13 030).

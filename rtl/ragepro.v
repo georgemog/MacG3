@@ -33,6 +33,9 @@
  * 2D triggers, host data). Register reads (other than FIFO_STAT/GUI_STAT)
  * and framebuffer accesses wait until the FIFO is empty and the engine is
  * not drawing, so the CPU sees the same sequential state as the model.
+ * Exception: CRTC_INT_CNTL is read and written directly (B_INTW), as on
+ * the mach64, where only draw-engine registers are queued; an interrupt
+ * ack must take effect before the handler returns, even mid-blit.
  * FIFO_STAT: one bit per used entry from bit 15 down; GUI_STAT: bit 0 =
  * engine active (FIFO not empty, drawing, or waiting for host data),
  * [23:16] = 128 - used entries (model: 0x00800000 = idle).
@@ -429,8 +432,12 @@ wire        c_ro = (c_idx == I_CHIP_ID) || (c_idx == I_STAT0) || (c_idx == I_FIF
 /* bus side */
 localparam B_IDLE = 4'd0, B_HOLD = 4'd1, B_CFG = 4'd2, B_CFGR = 4'd3, B_WAITQ = 4'd4,
            B_RREG = 4'd5, B_RREG2 = 4'd6, B_PUSH = 4'd7, B_VW0 = 4'd8, B_VW1 = 4'd9,
-           B_VR0 = 4'd10, B_VR1 = 4'd11, B_ACK = 4'd12, B_CFGR2 = 4'd13;
+           B_VR0 = 4'd10, B_VR1 = 4'd11, B_ACK = 4'd12, B_CFGR2 = 4'd13, B_INTW = 4'd14;
 reg [3:0]  b_st;
+/* CRTC_INT_CNTL write from the bus, applied at once (not through the FIFO) */
+reg        ic_we;
+reg  [3:0] ic_be;
+reg [31:0] ic_d;
 
 wire quiet = (wf_count == 5'd0) && !wf_rd && (c_st == C_IDLE) && !e_busy && !wf_wr;
 wire idle  = quiet && !e_hd_wait;
@@ -615,9 +622,16 @@ always @(posedge clk or negedge rst_n) begin
         begin : intc
             reg [31:0] ic;
             ic = int_cntl;
-            if (c_st == C_MERGE && c_idx == I_INT_CNTL)
-                ic = (((int_cntl & ~c_mask) | (c_d & c_mask)) & ~32'h514) |
-                     (int_cntl & 32'h514 & ~(c_d & c_mask));
+            /* direct bus path (B_INTW): like the real mach64, CRTC registers
+             * are not queued behind draw-engine writes; an interrupt ack
+             * stuck behind a long blit kept the line up after the ISR
+             * returned (9.2.2 crash, docs/debug_922_crash.md 13.2) */
+            if (ic_we) begin : icw
+                reg [31:0] m;
+                m  = {{8{ic_be[3]}}, {8{ic_be[2]}}, {8{ic_be[1]}}, {8{ic_be[0]}}};
+                ic = (((int_cntl & ~m) | (ic_d & m)) & ~32'h514) |
+                     (int_cntl & 32'h514 & ~(ic_d & m));
+            end
             if (ev_vblank) ic = ic | 32'h4;
             if (ev_vline)  ic = ic | 32'h10;
             int_cntl <= ic;
@@ -845,6 +859,7 @@ always @(posedge clk or negedge rst_n) begin
         r_cfg <= 1'b0; r_we <= 1'b0; r_reg <= 1'b0; r_n <= 3'd4; r_wdata <= 32'd0; r_val <= 32'd0;
         r_roff <= 11'd0; r_voff <= 23'd0; r_upper <= 1'b0; r_coff <= 8'd0; r_i <= 3'd0; r_w0 <= 32'd0; r_hit <= 1'b0;
         wf_wr <= 1'b0; wf_din <= 45'd0;
+        ic_we <= 1'b0; ic_be <= 4'd0; ic_d <= 32'd0;
         b_vr_req <= 1'b0; b_vr_we <= 1'b0; b_vr_addr <= 21'd0; b_vr_wdata <= 32'd0; b_vr_be <= 4'd0;
         cfg_cmd_lo <= 8'd0; cfg_cmd_hi <= 1'b0; cfg_cls <= 8'd0; cfg_lat <= 8'd0; cfg_irqline <= 8'd0;
         bar0_hi <= 8'd0; bar1_hi <= 24'd0; bar2_hi <= 20'd0;
@@ -853,6 +868,7 @@ always @(posedge clk or negedge rst_n) begin
     end else begin
         pci_ack   <= 1'b0;
         wf_wr     <= 1'b0;
+        ic_we     <= 1'b0;
         cfgram_we <= 1'b0;
         pal_re    <= 1'b0;
 
@@ -878,7 +894,8 @@ always @(posedge clk or negedge rst_n) begin
             if (pci_cfg) b_st <= B_CFG;
             else if (!d_hit) begin
                 pci_rdata <= 32'hFFFFFFFF; pci_devsel <= 1'b0; pci_ack <= 1'b1; b_st <= B_HOLD;
-            end else if (d_reg && pci_we) b_st <= B_PUSH;
+            end else if (d_reg && d_roff[10:2] == I_INT_CNTL) b_st <= pci_we ? B_INTW : B_RREG2;
+            else if (d_reg && pci_we) b_st <= B_PUSH;
             else if (d_reg && (d_roff[10:2] == I_FIFO_STAT || d_roff[10:2] == I_GUI_STAT)) b_st <= B_RREG2;
             else b_st <= B_WAITQ;
         end
@@ -933,6 +950,12 @@ always @(posedge clk or negedge rst_n) begin
         B_PUSH: if (!wf_full && !wf_wr) begin
             wf_wr  <= 1'b1;
             wf_din <= {r_be, r_idx, r_d};
+            pci_rdata <= 32'd0; pci_devsel <= 1'b1; pci_ack <= 1'b1; b_st <= B_HOLD;
+        end
+
+        /* ---- CRTC_INT_CNTL write: direct ---- */
+        B_INTW: begin
+            ic_we <= 1'b1; ic_be <= r_be; ic_d <= r_d;
             pci_rdata <= 32'd0; pci_devsel <= 1'b1; pci_ack <= 1'b1; b_st <= B_HOLD;
         end
 

@@ -31,6 +31,7 @@ enum { IMPL_MODEL, IMPL_RTL, IMPL_BOTH };
 static int  impl = IMPL_MODEL;
 static bool model_irq = false;
 static bool rtl_irq = true;          /* MACG3_RAGEPRO_RTL_IRQ=0: RTL interrupt not passed on (debug) */
+static bool rtl_irq_model = false;   /* MACG3_RAGEPRO_RTL_IRQ=model: both mode, line from the model (debug) */
 
 /* lock-step statistics (IMPL_BOTH) */
 static unsigned long ls_acc, ls_rd, ls_bad, ls_masked, ls_vcmp, ls_vbad, ls_since;
@@ -57,6 +58,7 @@ int ragepro_bus_init(void)
     if ((e = getenv("MACG3_RAGEPRO_TRACE")) && *e) trace = fopen(e, "w");
     model_irq = (e = getenv("MACG3_RAGEPRO_IRQ")) && *e == '1';
     if ((e = getenv("MACG3_RAGEPRO_RTL_IRQ")) && *e == '0') { rtl_irq = false; fprintf(stderr, "[ragepro] RTL interrupt disconnected\n"); }
+    if ((e = getenv("MACG3_RAGEPRO_RTL_IRQ")) && !strcmp(e, "model")) { rtl_irq_model = true; fprintf(stderr, "[ragepro] interrupt line from the model\n"); }
     if ((e = getenv("MACG3_RAGEPRO_IMPL")) && *e) {
         if (!strcmp(e, "rtl")) impl = IMPL_RTL;
         else if (!strcmp(e, "both")) impl = IMPL_BOTH;
@@ -234,7 +236,11 @@ int ragepro_bus_clock(uint64_t time_ns, int req, int cfg, int io, int we, uint32
 
     rtl->set_pci(req, cfg, io, we, addr, wdata, size);
     int ack = rtl->clock();
-    *irq = rtl_irq ? rtl->irq() : 0;
+    if (rtl_irq_model && impl == IMPL_BOTH) {      /* debug: interrupt line from the model's timing */
+        if ((++irq_div & 255) == 0) irq_q = rp->poll_irq();
+        *irq = irq_q;
+    } else
+        *irq = rtl_irq ? rtl->irq() : 0;
     if (!ack) return 0;
     *rdata = rtl->pci_rdata();
     *devsel = rtl->pci_devsel();

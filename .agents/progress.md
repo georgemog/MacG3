@@ -824,3 +824,13 @@ MACG3_RAGEPRO_RTL_IRQ=0 (debug); run8 = model + IRQ on, run9 = RTL with IRQ disc
 9.2.2 crash is triggered by the RTL card interrupt, not by register values/latency; the model's interrupt
 (MACG3_RAGEPRO_IRQ=1) is fine. Next = compare RTL vs model irq timing (Rage Pro RTL task). docs/debug_922_crash.md §13.1.
 Debug switches committed (LS_PRINT, LS_CPU, RTL_IRQ); tb_ragepro PASS. All sims stopped.
+2026-11-23 divw-by-zero (item 1, RTL interrupt): rtl/ragepro.v queued CRTC_INT_CNTL writes in the 16-entry FIFO and
+made its reads wait for engine idle, so an interrupt ack during a blit left irq up (mach64 queues only draw-engine
+regs). Added a direct path (B_INTW write, read via B_RREG2) + tb_ragepro check_int_direct (old RTL fails: read
+stalls, irq stays after ack; new passes 12 seeds; tb 287/287). But run10 (9.2.2 RTL lock-step with it) still dies at
+13 341, same NK line: real deviation, not the cause. Added MACG3_RAGEPRO_RTL_IRQ=model (debug). run11 = RTL card with
+the model's irq timing, run12 = impl=rtl without lock-step.
+2026-11-23 divw-by-zero: run11 (RTL card, irq line from model timing) and run12 (impl=rtl, no lock-step) both crash at
+13 341. Crash needs card interrupts AND RTL access timing (reads/FB wait for engine idle; engine not instant).
+Values, irq phase, harness ruled out. Next: per-access stall histogram, narrow RTL wait-for-idle to mach64 behaviour.
+INT_CNTL direct path kept (real deviation, bench check). docs/debug_922_crash.md 13.2.

@@ -601,6 +601,50 @@ static void op_cursor()
     W(R_GEN_TEST_CNTL, rr(4) ? 0x80 : 0);
 }
 
+/* RTL only, at the end of a run (the model is not kept in step):
+ * CRTC_INT_CNTL is not queued behind draw-engine writes. With a long fill
+ * still running, a VBLANK_INT ack must drop irq at once and an INT_CNTL
+ * read must not wait for the engine (9.2.2: an ack stuck in the FIFO kept
+ * the interrupt up after the driver's handler returned). */
+static void RW(uint32_t off, uint32_t v)
+{
+    int sel;
+    R->access(0, 0, 1, BAR0 + 0x7FFC00 + off, bswap(v), 4, &sel);
+}
+static void check_int_direct()
+{
+    /* known state: BUS_CNTL (random op_regs may have disabled the register
+     * aperture), a displayed mode, no aperture byte swapping */
+    acc('C', true, 2, 0x04, 0x0300);
+    acc('I', true, 4, BAR1 + 0x0A0, 0);
+    set_mode(128, 64, 2, false);
+    acc('I', true, 4, BAR1 + R_MEM_CNTL, bswap(0x00651a73u));
+    run_until_quiet(true);
+    RW(R_CRTC_INT_CNTL, 0x2 | 0x4 | 0x10);         /* VBLANK_INT_EN, clear both */
+    long n = 0;
+    while (!R->irq() && n < 50000000) { R->clock(); ++n; }
+    if (!R->irq()) { fprintf(stderr, "INTCHK: no VBLANK interrupt\n"); ++n_bad; return; }
+    /* long fill */
+    RW(R_DP_MIX, 0x00050005); RW(R_DP_SRC, 0x100); RW(R_DP_FRGD_CLR, 0x5a5a5a5a);
+    RW(R_DST_CNTL, 3); RW(R_SC_LEFT, 0); RW(R_SC_RIGHT, 4095); RW(R_SC_TOP, 0); RW(R_SC_BOTTOM, 16383);
+    RW(R_DST_X, 0); RW(R_DST_Y, 0); RW(R_DST_HEIGHT_WIDTH, (g_w << 16) | g_h);
+    for (int k = 0; k < 8; ++k) { RW(R_DST_X, 0); RW(R_DST_Y, 0); RW(R_DST_HEIGHT_WIDTH, (g_w << 16) | g_h); }
+    bool busy_before = !R->idle();
+    int sel;
+    uint32_t v = bswap(R->access(0, 0, 0, BAR0 + 0x7FFC00 + R_CRTC_INT_CNTL, 0, 4, &sel));
+    bool busy_read = !R->idle();
+    RW(R_CRTC_INT_CNTL, 0x2 | 0x4);                /* ack VBLANK_INT, keep it enabled */
+    R->clock(); R->clock();
+    bool irq_after = R->irq() != 0, busy_after = !R->idle();
+    if (!busy_before || !busy_read || !busy_after || !(v & 0x4) || irq_after) {
+        fprintf(stderr, "INTCHK FAIL: busy %d/%d/%d, INT_CNTL read %08x (want bit 2), irq after ack %d\n",
+                busy_before, busy_read, busy_after, v, irq_after);
+        ++n_bad;
+    }
+    run_until_quiet(true);
+    RW(R_CRTC_INT_CNTL, 0x14);                     /* interrupts off */
+}
+
 static int run_synth(uint32_t seed, long ops)
 {
     rng_s = seed ? seed : 1;
@@ -654,6 +698,7 @@ static int run_synth(uint32_t seed, long ops)
         if (off == R_DAC_REGS) { acc('M', false, 1, a, 0); acc('M', false, 2, a + 2, 0); }
         else acc('M', false, 4, a, 0);
     }
+    if (ops > 0) check_int_direct();
     return 0;
 }
 
