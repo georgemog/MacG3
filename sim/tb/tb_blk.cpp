@@ -28,7 +28,10 @@ static void tick()
     }
     t->t_go = 0;
     t->pa_we = 0;
+    t->m_stb = 0;
 }
+
+static void macc(uint32_t pa) { t->m_pa = pa; t->m_stb = 1; tick(); }
 
 static void check(bool ok, const char *what, uint64_t got = 0, uint64_t want = 0)
 {
@@ -105,7 +108,22 @@ int main(int argc, char **argv)
 
     /* seam still there, version bumped, block ID */
     check(rd(0x00) == 0x4D473353, "seam ID", rd(0x00), 0x4D473353);
-    check(rd(0x04) == 0x00030003, "seam VERSION", rd(0x04), 0x00030003);
+    check(rd(0x04) == 0x00030004, "seam VERSION", rd(0x04), 0x00030004);
+
+    /* ATA_CNT (0x74): H2F accesses to IDE0, PA 0xF3020000-0xF3020FFF, only */
+    check(rd(0x74) == 0, "ATA_CNT reset", rd(0x74), 0);
+    macc(0xF3020000); macc(0xF3020FFC); macc(0xF3020170); macc(0xF30201F0);
+    macc(0xF301FFFC); macc(0xF3021000); macc(0xF3021170); macc(0xF3000000);
+    macc(0xF2020000); macc(0x73020000); macc(0x80000000);
+    check(rd(0x74) == 4, "ATA_CNT counts IDE0 only", rd(0x74), 4);
+    check(rd(0x24) == 11, "MMIO_CNT counts all", rd(0x24), 11);
+    macc(0xF3020004); tick();
+    check(rd(0x74) == 5, "ATA_CNT +1", rd(0x74), 5);
+    wr(0x74, 0);
+    check(rd(0x74) == 0 && rd(0x24) == 0, "ATA_CNT write clears (with counters)", rd(0x74), 0);
+    macc(0xF3020010);
+    wr(0x24, 0);
+    check(rd(0x74) == 0, "MMIO_CNT write clears ATA_CNT too", rd(0x74), 0);
     check(rd(REGS + 0x60) == 0x424C4B31, "blk ID", rd(REGS + 0x60), 0x424C4B31);
     wr(0x4C, 0x12345678);
     check(rd(0x4C) == 0x12345678, "seam scratch");

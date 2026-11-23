@@ -1013,6 +1013,7 @@ recursing-cartwright. Remote copies still exist for affectionate-williamson, boo
 phase3-bringup, ragepro-integration (user terminal: git push origin --delete ...).
 2026-11-23 merge session (user OK): deleted those 5 remote branches; origin now has only main.
 
+
 2026-11-22 coordinator: pushed main 2a8e566..db82040 (user OK). Started ragepro-board (local_65c0f4d2, from main):
 VRAM backing decision (SDRAM board vs DDR3), VRAM controller, card in fpga/ with VBLANK + video out. It and
 hps-disks both edit fpga/macg3_fpga.v and share the build box + MiSTer1: told both to keep separate blocks and
@@ -1067,3 +1068,14 @@ paths hit; mutation without blocking fails). make -C sim, tb 287/287, tb_ragepro
 docs/phase3.md section 7. 9.2.2 mouse-motion issue: Cuda Talk R0 format looks right; not changed (notes in section 7).
 
 2026-11-23 ps2-adb: Quartus fit 23 983 ALMs (+189 vs main), clk_sys setup +1.369 ns, HDMI +0.514, hold >= +0.224. No board run.
+
+2026-11-23 ata-counter: seam v3.4 (VERSION 0x00030004) adds ATA_CNT at LW 0x74: H2F accesses (rd+wr, counted at
+acc_stb like MMIO_CNT, so a timed-out access counts too) with mmio_pa[31:12]==F3020 (IDE0, Heathrow +0x20000 on the
+default BAR; IDE1 not counted). Counted inside macg3_seam.v from the existing mmio_stb/mmio_pa: no new ports, no
+macg3_fpga.v change (ps2-adb session edits that file; told it 0x74/v3.4 are taken, use 0x78+/v3.5). Any counter write
+clears it. seam.h G3SEAM_ATA_CNT/G3SEAM_VERSION_ATA, `g3core seam` prints it, p3_bye.sh samples 0xFF200074.
+tb_blk: m_stb/m_pa bench ports, IDE0-only/neighbour/clear/VERSION checks.
+
+2026-11-23 ata-counter: full Quartus compile (box ~/Development/MacG3-ata): 23,891 ALMs (main 23,794, +97), clk_sys
+setup +0.587 ns (main +0.821; seed noise range), hold +0.258, all clocks positive. Sims: make -C sim, tb 287/287,
+tb_ragepro PASS, tb_blk 6815/6815. Not merged, not pushed, no board run.
