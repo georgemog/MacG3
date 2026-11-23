@@ -30,6 +30,11 @@ static FILE       *trace = nullptr;
 enum { IMPL_MODEL, IMPL_RTL, IMPL_BOTH };
 static int  impl = IMPL_MODEL;
 static bool model_irq = false;
+/* RTL access latency (req to ack, clocks): log2 histogram at exit; MACG3_RAGEPRO_STALL_LOG=<n>
+ * prints every access that took >= n clocks with the CPU pc (debug) */
+static unsigned model_lat = 0, model_wait = 0;
+static bool st_busy = false;
+static uint64_t st_t0, st_log, st_hist[32];
 static bool rtl_irq = true;          /* MACG3_RAGEPRO_RTL_IRQ=0: RTL interrupt not passed on (debug) */
 static bool rtl_irq_model = false;   /* MACG3_RAGEPRO_RTL_IRQ=model: both mode, line from the model (debug) */
 
@@ -57,6 +62,8 @@ int ragepro_bus_init(void)
         rp->set_monitor(6, 0x2B);
     if ((e = getenv("MACG3_RAGEPRO_TRACE")) && *e) trace = fopen(e, "w");
     model_irq = (e = getenv("MACG3_RAGEPRO_IRQ")) && *e == '1';
+    if ((e = getenv("MACG3_RAGEPRO_STALL_LOG")) && *e) st_log = strtoull(e, nullptr, 0);
+    if ((e = getenv("MACG3_RAGEPRO_MODEL_LAT")) && *e) model_lat = strtoul(e, nullptr, 0);
     if ((e = getenv("MACG3_RAGEPRO_RTL_IRQ")) && *e == '0') { rtl_irq = false; fprintf(stderr, "[ragepro] RTL interrupt disconnected\n"); }
     if ((e = getenv("MACG3_RAGEPRO_RTL_IRQ")) && !strcmp(e, "model")) { rtl_irq_model = true; fprintf(stderr, "[ragepro] interrupt line from the model\n"); }
     if ((e = getenv("MACG3_RAGEPRO_IMPL")) && *e) {
@@ -102,6 +109,12 @@ static void vram_check(const char *why)
 void ragepro_bus_done(void)
 {
     if (!rp) return;
+    if (impl != IMPL_MODEL) {
+        fprintf(stderr, "[ragepro] RTL access latency (clocks, log2 bins):");
+        for (int b = 0; b < 32; ++b)
+            if (st_hist[b]) fprintf(stderr, " [%llu..]=%llu", 1ull << b, (unsigned long long)st_hist[b]);
+        fprintf(stderr, "\n");
+    }
     const char *f = getenv("MACG3_RAGEPRO_FB");
     if (f && *f && ragepro_dump_ppm(f) == 0)
         fprintf(stderr, "[ragepro] framebuffer %ux%u %u bpp -> %s\n",
@@ -220,7 +233,9 @@ int ragepro_bus_clock(uint64_t time_ns, int req, int cfg, int io, int we, uint32
         if (model_irq && (++irq_div & 255) == 0) irq_q = rp->poll_irq();
         *irq = irq_q;
         if (ack_q) { ack_q = 0; return 0; }
-        if (!req) return 0;
+        if (!req) { model_wait = 0; return 0; }
+        if (model_wait++ < model_lat) return 0;   /* MACG3_RAGEPRO_MODEL_LAT: ack delay (debug) */
+        model_wait = 0;
         uint32_t d = 0xFFFFFFFFu;
         int sel;
         if (cfg) {
@@ -236,6 +251,17 @@ int ragepro_bus_clock(uint64_t time_ns, int req, int cfg, int io, int we, uint32
 
     rtl->set_pci(req, cfg, io, we, addr, wdata, size);
     int ack = rtl->clock();
+    if (req && !st_busy) { st_busy = true; st_t0 = rtl->cycles(); }
+    if (ack && st_busy) {                          /* access latency statistics */
+        st_busy = false;
+        uint64_t d = rtl->cycles() - st_t0;
+        int b = 0;
+        while (b < 31 && (1ull << (b + 1)) <= d) ++b;
+        ++st_hist[b];
+        if (st_log && d >= st_log)
+            fprintf(stderr, "[ragepro] stall %llu clocks %c%c%d %08x pc=%08x r24=%08x\n", (unsigned long long)d,
+                    cfg ? 'C' : io ? 'I' : 'M', we ? 'W' : 'R', size, addr, ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 24));
+    }
     if (rtl_irq_model && impl == IMPL_BOTH) {      /* debug: interrupt line from the model's timing */
         if ((++irq_div & 255) == 0) irq_q = rp->poll_irq();
         *irq = irq_q;
