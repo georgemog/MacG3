@@ -265,6 +265,44 @@ word-wide engine (left item 2) is the fix.
   values to an NCO step, and modes above `clk_sys/2` (e.g. 1024×768@75, 78.75 MHz) cannot run with one pixel per
   clock enable; `ascal` rescales any rate, so the fixed 30 MHz is fine for HDMI.
 
+### Fit (build box, full core, Quartus 17.0, 2026-11-22)
+
+| | before the card (Phase 3) | with the card | with the card + video diagnostics |
+|---|---|---|---|
+| ALMs | 16,370 (39 %) | **20,007 (48 %)** | 20,175 (48 %) |
+| M10K | 71 | **86** | 86 |
+| DSP | 34 | 38 | 38 |
+| Registers | — | 28,476 | — |
+
+Timing (slow 1100 mV 100 °C model, multicorner off as in the qsf), card build: setup `clk_sys` **+0.950 ns**,
+HDMI PLL +0.370, `h2f_user0_clk` +2.377, `spi_sck` +5.570; hold ≥ +0.226 ns (HDMI PLL), `clk_sys` +0.248, audio
+PLL +0.268; recovery ≥ +3.350, removal ≥ +0.912, minimum pulse width ≥ +1.122 ns. Diagnostics build: worst setup
++0.446, hold +0.174 ns. Project `~/Development/MacG3-rpboard/fpga` (~20 min).
+
+### Bring-up on MiSTer1 (2026-11-22/23)
+
+`sw/g3cpu/tests/p5_screen.sh` (files in `/media/fat/macg3/p5`): CPU1 offline + `insmod p3b/g3mem.ko` if needed,
+`load_core`, bare-metal interpreter firmware (`g3cpu_fw_rom_be8.bin` built from this branch's `bus_bm.cc`), wait
+for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdump 3C000000 600000 <file>`
+(`sw/g3cpu/tools/memdump.c`, mmap of `/dev/mem`: `dd` from `/dev/mem` fails above lowmem).
+
+- POST programs the card; OF `ok` after 10 s; `bye` accepted. Card BARs (read from config space through
+  Grackle from Linux): BAR0 `0x82000000`, I/O BAR `0x400`, command 0x0006. CRTC after `bye`: 640×480 8 bpp,
+  totals 864×525, offset 0x480, pitch 640, `CRTC_EN`; palette loaded; VBLANK interrupt enabled.
+- **HDMI: grey desktop and flashing "?" disk, confirmed by the user 2026-11-23.**
+- VRAM after `bye` (md5 `310209c3…`, the same in three runs) vs the RTL co-sim's dump (`MACG3_SIM_FBDUMP` →
+  `*.vram`, latency 24, busy 20 %): 281 of the 307,200 visible bytes differ; 107 of them in the disk icon
+  (x 288–351, y 224–255: the "?" blink phase), the rest at the screen corners and isolated pixels. Rendered board
+  VRAM: `docs/phase5a/board-vram-bye.png`.
+- Pitfalls met: after two days of core loads and core #1 runs the board's HDMI output was wrong for every core
+  (black / stale frames, no OSD, even NeXT flickered); a power cycle fixed it. After a reboot `g3mem` is not
+  loaded and CPU1 is online: the script now does both. Live card registers from Linux: `devmem 0xC27FFCxx`
+  (H2F window, values byte-swapped); config space: write the byte-swapped CF8 word to `0xFAC00000`, read
+  `0xFAE00000`.
+- OSD option "Video" (`fpga/MacG3.sv`): Rage Pro / debug strip (per-frame flags: frame toggle, scanout
+  underflow, a non-black pixel, CRTC IRQ, chipset activity) / colour bars on the card's timing. The bars and strip
+  need the CRTC programmed (unprogrammed, the display window is 8×1 pixels).
+
 ## Left / next
 
 1. ~~VRAM controller and `fpga/` integration~~ — done 2026-11-22, DDR3 (§ Board). Left there: Linux `mister`

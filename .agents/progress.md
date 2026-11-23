@@ -808,3 +808,11 @@ Fit (MacG3-rpboard): 20,007 ALMs (48 %), 86 M10K, 38 DSP, timing met (clk_sys se
 PLL, hold +0.226). MiSTer1: OF ok, bye, board VRAM (memdump tool: dd on /dev/mem fails above lowmem) shows grey
 desktop + disk icon, 281/307200 visible bytes differ from the sim dump (blink phase etc.). Screen confirmation
 from the user pending.
+2026-11-22 ragepro-board: HDMI black (signal present) although VRAM, CRTC regs (640x480 8bpp, CRTC_EN, off 0x480),
+palette and CRTC counters are right; card aperture reads of DDR return correct data. Board BAR0 = 0x82000000 (read
+via Grackle config from Linux: write byte-swapped CF8 value to 0xFAC00000, read 0xFAE00000); card registers from
+Linux at 0xC27FFC00 (values byte-swapped). CRTC_INT_CNTL 0x17: VBLANK pending, not acked by the guest (IRQ LED on).
+Next: diagnostic build (OSD Video: debug strip / test bars on the card timing) queued behind hps-disks' fit.
+2026-11-22 ragepro-board: diagnostic fit 20,175 ALMs, 86 M10K, setup +0.446 / hold +0.174 ns; loaded on MiSTer1, ROM->bye, VRAM dump md5 identical to the first board run (deterministic). Waiting for the user's test-bars / debug-strip observation.
+2026-11-22 ragepro-board: new core: HDMI signal but black and no OSD (OSD is mixed in before ascal, so the scaler is not taking the core's video at all). Old MacG3 core (_Computer/MacG3.rbf, status screen, no card) on the same board: flickering/scrolling picture with the previous NeXT frame faint = ascal showing stale DDR buffers, so the fault predates the card. fpga/sys differs from Template_MiSTer only in the sysmem bridge ifndef. Open: confirm the user's monitor is on root@mister = 192.168.1.31 (the board used here), not MiSTer2.
+2026-11-23 ragepro-board: old MacG3 core: ascal does write the core's frames to DDR 0x20000000 (beige a8a496 + strip, changing), so ascal input works; the HDMI output shows a stale/darkened picture (looks like framebuffer mode). Main_MiSTer logs (stdout -> /dev/console; capture with stdbuf -o0 and load_core so the re-exec inherits the log) print nothing about video for MacG3 or NeXT. Starting Main with an rbf argument does not reprogram the FPGA; only load_core does. NeXT loaded on MiSTer1 to check board/monitor; awaiting the user.

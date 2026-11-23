@@ -4,7 +4,7 @@
 # flashing "?" disk on HDMI; VRAM (DDR PA 0x3C000000, 6 MB) dumped at the OF
 # prompt and after bye for comparison with the sim (sim/ragepro: *.vram dumps).
 #
-# Files in /media/fat/macg3/p5 (never /tmp): MacG3.rbf, g3core, firmware,
+# Files in /media/fat/macg3/p5 (never /tmp): MacG3.rbf, g3core, firmware, memdump,
 # nvram_ab_false.bin; ROM in ../p1/beige.rom.
 # Run under: flock /media/fat/macg3/board.lock sh p5_screen.sh
 #   SECS=<s after bye before the VRAM dump> (default 90), KEEP=1 leaves the
@@ -19,6 +19,9 @@ echo "load_core /media/fat/macg3/p5/MacG3.rbf" > /dev/MiSTer_cmd
 i=0; while [ "$(cat /tmp/CORENAME)" != "MacG3" ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
 sleep 3
 [ "$(cat /tmp/CORENAME)" = "MacG3" ] || { echo "core did not load"; exit 1; }
+# after a board reboot: core #1 offline for the firmware, g3mem (/dev/g3core) loaded
+[ "$(cat /sys/devices/system/cpu/cpu1/online)" = 0 ] || echo 0 > /sys/devices/system/cpu/cpu1/online
+lsmod | grep -q g3mem || insmod ../p3b/g3mem.ko || exit 1
 stty -F /dev/ttyS1 115200 raw -echo -crtscts
 cat /dev/ttyS1 > tty.log &
 CAT=$!
@@ -27,11 +30,11 @@ CAT=$!
 i=0; while ! grep -q " ok" tty.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
 echo "== ok after ${i}s"
 sleep 2
-dd if=/dev/mem of=vram_ok.bin bs=1M skip=960 count=6 2>/dev/null
+./memdump 3C000000 600000 vram_ok.bin
 printf 'bye\r' > /dev/ttyS1
 echo "== bye sent, waiting ${SECS:-90}s"
 sleep ${SECS:-90}
-dd if=/dev/mem of=vram_bye.bin bs=1M skip=960 count=6 2>/dev/null
+./memdump 3C000000 600000 vram_bye.bin
 md5sum vram_ok.bin vram_bye.bin
 ./g3core status | head -8
 tr -d '\033' < tty.log | tail -5
