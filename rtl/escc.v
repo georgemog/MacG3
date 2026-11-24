@@ -65,6 +65,18 @@
  *     underruns when no next byte follows; transmission is still instant
  *     for the data itself). In async mode it is never cleared by software
  *     in practice, so RR0 stays 44.
+ *     Slow host: a driver writes a frame's last byte, then resets the latch
+ *     and waits for it to set at the underrun (Mac OS 9.2.2 LocalTalk,
+ *     68k loop `move.b #$C0,(a1); btst #6,(a0); beq`). A 750 does that
+ *     within a few microseconds; the board CPU (68k emulator under the JIT,
+ *     interrupts, block translation) can take longer than CHAR_CLKS, so the
+ *     latch had already set when the reset cleared it and never set again:
+ *     the boot hung with RR0 = 14 (docs/debug_922_crash.md section 15). So
+ *     a latch reset that comes after bytes were written since the previous
+ *     reset, with the character time already over (or ending this clock),
+ *     starts it again: the underrun comes CHAR_CLKS after the reset. A
+ *     reset with no byte written since the last one leaves the latch at 0
+ *     until data is sent, as on the chip.
  *   - Sync/Hunt (RR0 b4): 1 in synchronous modes (WR4 bits 3:2 = 00): the
  *     receiver hunts for ever, nothing is received. 0 in async mode.
  *   - IP: a change of a status bit enabled in WR15 (EOM: only 0 -> 1) (b7 Break/Abort, b6 EOM,
@@ -143,6 +155,7 @@ localparam [12:0] ABORT_CLKS = 13'd4096;   /* ~16 bit times at 230.4 kbit/s */
 localparam [12:0] CHAR_CLKS  = 13'd2320;   /* one 8-bit character at 230.4 kbit/s */
 reg        abort_a, abort_b, eom_a, eom_b, eip_a, eip_b;
 reg [12:0] abt_cnt_a, abt_cnt_b, txc_a, txc_b;
+reg        txd_a, txd_b;                  /* a byte was sent since the last EOM latch reset */
 reg [7:0]  snap_a, snap_b;
 wire sync_a = (wr_a[4][3:2] == 2'b00);
 wire sync_b = (wr_b[4][3:2] == 2'b00);
@@ -194,6 +207,7 @@ task ch_reset_a;
         eip_a    <= 1'b0;
         eom_a    <= 1'b1;
         txc_a    <= 13'd0;
+        txd_a    <= 1'b0;
     end
 endtask
 task ch_reset_b;
@@ -207,6 +221,7 @@ task ch_reset_b;
         eip_b    <= 1'b0;
         eom_b    <= 1'b1;
         txc_b    <= 13'd0;
+        txd_b    <= 1'b0;
     end
 endtask
 
@@ -220,9 +235,11 @@ task send(input a, input [7:0] b);
             end
             if (wr_a[1][1]) txip_a <= 1'b1;
             txc_a <= CHAR_CLKS;
+            txd_a <= 1'b1;
         end else begin
             if (wr_b[1][1]) txip_b <= 1'b1;
             txc_b <= CHAR_CLKS;
+            txd_b <= 1'b1;
         end
     end
 endtask
@@ -255,6 +272,7 @@ always @(posedge clk or negedge rst_n) begin
         eip_a     <= 1'b0; eip_b     <= 1'b0;
         abt_cnt_a <= ABORT_CLKS; abt_cnt_b <= ABORT_CLKS;
         txc_a     <= 13'd0; txc_b     <= 13'd0;
+        txd_a     <= 1'b0;  txd_b     <= 1'b0;
         snap_a    <= 8'h40; snap_b    <= 8'h40;   /* = es at reset (async, EOM 1) */
         for (i = 0; i < 16; i = i + 1) begin wr_a[i] <= 8'h0; wr_b[i] <= 8'h0; end
         wr_a[4]  <= 8'h04; wr_b[4]  <= 8'h04;
@@ -317,7 +335,14 @@ always @(posedge clk or negedge rst_n) begin
                         if (chn_a) eip_a <= 1'b0; else eip_b <= 1'b0;
                     end
                     if (wb[7:6] == 2'b11) begin            /* reset Tx underrun/EOM latch */
-                        if (chn_a) eom_a <= 1'b0; else eom_b <= 1'b0;
+                        /* late reset after the frame's last byte: underrun again (header) */
+                        if (chn_a) begin
+                            eom_a <= 1'b0; txd_a <= 1'b0;
+                            if (txd_a && txc_a <= 13'd1) txc_a <= CHAR_CLKS;
+                        end else begin
+                            eom_b <= 1'b0; txd_b <= 1'b0;
+                            if (txd_b && txc_b <= 13'd1) txc_b <= CHAR_CLKS;
+                        end
                     end
                 end else begin
                     ptr <= 4'h0;

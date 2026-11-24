@@ -1276,3 +1276,21 @@ Not merged, not pushed. Guest left running on MiSTer1 for the user.
 2026-11-24 mouse: user asked to shut down: MiSTer1 guest stopped (g3core stop), run scripts killed, sync, Linux
 poweroff (board needs a power cycle). Follow-ups started by the user: ragepro-engine-speed (claude/frosty-shamir-4d1ce1)
 and null-handle-race (claude/relaxed-swartz-f290c8); the latter waits on a board run and MiSTer1 is off.
+2026-11-24 null-handle: 9.2.2 "NULL handle" writes (0xFFFFFEAA.., 63 ms MMIO_TMO each on the board) = Apple Menu
+Options INIT running with A5 = 0 (922-rtl-card branch found the writer; deterministic, also in model-card sim runs),
+storing globals into the ROM window. Not a race. Real G3: Grackle drops ROM-space writes. Our bm_mister_write sent
+them over H2F (nothing answers -> bridge timeout). Fix: drop writes in [gBusRomPA, 2^32) in bus_bm.cc. Sim crash at
+~13 340 was the sim's 32-clock PCI timeout (fixed on main by fc11e58; 922-rtl-card §13.4), not this. Board MiSTer1
+(mouse2 core, fw bs/jitrom_romwr.bin = ring3 fw + fix): MMIO_TMO 0 all boot in 2 runs; run 2 Finder.
+Run 1 hung at ~180 s: LocalTalk 68k loop (r24 00786cfc) waiting for SCC RR0 EOM after a late WR0 C0 (RR0 14);
+rtl/escc.v fix (late latch reset restarts the underrun), tb_blocks 295/295 (old fails 1). docs/debug_922_crash.md §15.
+Quartus build of mouse2 tree + escc fix queued on the box behind rp2d (~/Development/MacG3-escc, ~/macg3-box.lock).
+
+2026-11-24 null-handle: escc fix core built (box ~/Development/MacG3-escc = mouse2 tree + escc.v): 23,861 ALMs,
+setup worst +0.458 (HDMI), clk_sys +0.920, hold >= +0.196; rbf md5 9a12953c on MiSTer1 as p922/MacG3_escc.rbf +
+macg3_escc.mgl. Box compiles go under flock ~/macg3-box.lock (rp2d session uses it; I briefly started a parallel
+compile by mistake, killed it). Board run (romwr/go2.sh -> romwr/escc/) queued under board.lock behind rp2d's runs.
+
+2026-11-24 null-handle: board run with MacG3_escc.rbf (9a12953c) + fw jitrom_romwr: Finder (DMA 0x01299758, Control
+Strip Extension, MBarHeight 20), MMIO_TMO 0 all run. Done: fw ROM-write drop + escc slow-host fix + docs §15/15.1.
+Not merged, not pushed. Board left to the rp2d session (its run started after mine).

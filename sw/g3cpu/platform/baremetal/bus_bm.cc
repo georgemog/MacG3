@@ -360,10 +360,20 @@ static void dbdma_snoop(uint32 pa, uint32 v, int size)
 	}
 }
 
+/*
+ * Writes into the boot ROM window (the CPU core reads ROM from the copy but
+ * passes ROM writes to the backend) are dropped here. On a Beige G3 the
+ * Grackle ignores them (PICR1 FLASH_WR_EN clear) within a bus cycle; nothing
+ * in the FPGA answers that range, so sending them over H2F cost the 63 ms
+ * bridge timeout each. Mac OS 9.2.2's Apple Menu Options INIT runs with
+ * A5 = 0 and writes its globals to 0xFFFFFDxx-0xFFFFFFxx: 20-30 of these per
+ * boot (docs/debug_922_crash.md section 15).
+ */
+
 static int bm_mister_write(uint32 pa, uint64 data, int size)
 {
 	prof_mmio(pa);
-	if (!h2f_ok(pa)) return BUS_OK;
+	if (!h2f_ok(pa) || pa - gBusRomPA < gBusRomSize) return BUS_OK;
 	if (jitcInvalidatePA && pa - DBDMA_BASE < 0x1000) dbdma_snoop(pa, (uint32)data, size);
 	ring_dev(pa, (uint32)data, true);
 	uint64 t0 = gRingOn ? gt_read() : 0;

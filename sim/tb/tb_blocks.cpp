@@ -362,6 +362,19 @@ int main()
         wr(LB, 0x10, 1);
         wr(0xF3000028, bswap(1u << 16), 4);
         CHECK(sim_top_poll_irq(4) == 0, "SCC B irq drops after reset ext/status");
+        /* slow host (9.2.2 LocalTalk on the board, section 15): last byte, then the latch reset only after
+           the character time; the driver then waits for EOM. The underrun must come again. */
+        wr(LBD, 0xA5, 1);
+        clocks(3000);                                  /* EOM already set when the reset arrives */
+        wr(LB, 0xC0, 1);
+        CHECK(rd(LB, 1) == 0x94, "SCC B late EOM reset clears the latch (%02x)", rd(LB, 1));
+        clocks(3000);
+        CHECK(rd(LB, 1) == 0xD4, "SCC B EOM sets again after a late reset (slow host) (%02x)", rd(LB, 1));
+        wr(LB, 0xC0, 1);                               /* reset with no byte sent since the last one */
+        clocks(3000);
+        CHECK(rd(LB, 1) == 0x94, "SCC B EOM stays 0 with no data after the reset (%02x)", rd(LB, 1));
+        wr(LB, 0x10, 1);
+        wr(0xF3000028, bswap(1u << 16), 4);
         wr(LB, 0x09, 1); wr(LB, 0x40, 1);              /* reset ch B */
         CHECK(rd(LB, 1) == 0x44, "SCC B back to async idle 44 after reset (%02x)", rd(LB, 1));
         wr(LB, 0x09, 1); wr(LB, 0x18, 1);              /* WR9 back to MIE + status high, as before */
