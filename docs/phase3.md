@@ -525,6 +525,7 @@ were erratic (spurious presses, a Control Strip menu held open); the keyboard wo
      +0.417 ns, hold ≥ +0.188 ns, rbf md5 `ec620926…` as `/media/fat/macg3/p922/MacG3_mouse2.rbf` +
      `macg3_mouse2.mgl`; firmware `bs/jitrom_ring3d.bin` with the ring on; `run922m.sh`, env `MGL`, `FW`, `G3X`):
      9.2.2 reaches the Finder with the VBL interrupt still enabled, no H2F timeout at the old break point, and the
-     **user confirms pointer motion and clicks at the Finder** through the KVM's USB mouse.
+     **user confirms pointer motion, clicks and window dragging at the Finder** (desktop usable) through the KVM's USB
+     mouse.
      Note: Main_MiSTer does not reprogram the FPGA when an MGL names the rbf that is already loaded; give each build
      its own rbf file name.

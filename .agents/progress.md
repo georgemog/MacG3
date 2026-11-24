@@ -1243,3 +1243,11 @@ new rbf name per build (now p922/MacG3_mouse2.rbf + macg3_mouse2.mgl; run922m.sh
 the guest reached the Finder with VBL still enabled (INT_CNTL 2 at 364/394 s, no timeout at the old break point).
 MiSTer1 HDMI went black / OSD dead during that run (card CRTC on, VRAM has desktop): power-cycled by the user after
 g3core stop + sync; rebooting 9.2.2 on the fixed core for the user check.
+
+2026-11-24 mouse: DONE on MiSTer1 (user-confirmed): pointer moves, clicks and window drag work at the 9.2.2 Finder,
+VBL stays enabled past the old break point (INT_CNTL 2 at 346 s with ATI Video Accelerator). Core = RTL 9ce9779
+(p922/MacG3_mouse2.rbf, md5 ec620926). Benches: tb_ps2adb 98/98 (hps_io byte order), tb_pcix 13/13 (abandoned PCI
+access), tb 292/292, tb_ragepro PASS, tb_blk 6815/6815. Not re-run: the full Verilator 9.2.2 sim mouse test (its
+motion failure is the same missing VBL: model card IRQ off unless MACG3_RAGEPRO_IRQ=1). Open: slow RTL 2D engine
+(+ register reads wait for engine idle), guest NULL-handle writes near 0xFFFFFExx (63 ms each, the sim crash race).
+Not merged, not pushed. Guest left running on MiSTer1 for the user.
