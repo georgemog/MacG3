@@ -156,6 +156,22 @@ opens disks) to find which MESH status/interrupt OF waits for and why the POST A
 (2) After OF can read the disk: `boot scsi-int/sd@0:2 -v` should load BootX at 0x01C00000; Apple's OS X installer
 also writes OF 2.0f1 `nvramrc` patches that this QEMU-installed image will not have, which may be needed next.
 
+## 5a. Known issue: Shut Down ends in "error type 10" (2026-11-24)
+
+On MiSTer1 (core `MacG3_rp2d2`, fw `bs/jitrom_romwr.bin`, 9.2.2) the user chose Shut Down at the Finder. Mac OS
+showed "It is now safe to switch off your computer", then a bomb box: "Sorry, a system error occurred. error type 10"
+with a Restart button (photo `docs/phase5a/board-shutdown-error10.webp`). Low memory afterwards: `DSErrCode` = 10;
+core #1 still RUNNING, guest pc 0x680A51C0, ticks advancing.
+
+Cause (from the RTL): `rtl/cuda_via.v` takes Cuda `POWER_DOWN` (0x0A) and `RESTART_SYSTEM` (0x11) and does nothing
+("no reply, sim keeps running"). On a real Beige G3, Cuda cuts the power at that point, so the CPU never runs the
+code after the "safe to switch off" screen. Here the CPU carries on and hits an unimplemented A-line trap (error 10
+= `dsCoreErr`/unimplemented trap). Restart has the same gap.
+
+Fix to do: have Cuda raise a seam flag on `POWER_DOWN` / `RESTART_SYSTEM`; `g3core` (or the firmware) stops core #1
+on power-down (optionally blanks the card / returns the board to an idle state) and does a full guest reset + ROM
+re-run on restart. Add a tb_blocks check for both commands.
+
 ## 5. Board gotchas
 
 - Main_MiSTer can drift to `SCHED_FIFO` after a long uptime; with one Linux CPU, RT throttling then leaves

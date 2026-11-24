@@ -1313,3 +1313,10 @@ a Verilator OF open-dev trace vs DingusPPC (docs/boards.md section 4a). Guest le
 Script fix: OF 2.0f1 has no boot-args variable; args go on the boot line.
 2026-11-24 puma: user reports MiSTer2 HDMI black during the OF hang (console ttya, OF never draws). The grey "?" seen in
 a VRAM dump was stale from an earlier boot (VRAM survives core reloads): Toolbox never ran. docs/boards.md 4a noted.
+
+2026-11-24 coordinator: restarted 9.2.2 on MiSTer1 with the newest Rage Pro core (p922/MacG3_rp2d2.rbf, fit 2) +
+fw bs/jitrom_romwr.bin (ROM-write drop): Finder ~8 min, mouse moves. User then chose Shut Down: "safe to switch off"
+screen, then "system error, error type 10" bomb (DSErrCode 10, core #1 still RUNNING). Cause: rtl/cuda_via.v ignores
+Cuda POWER_DOWN (0x0A) / RESTART_SYSTEM (0x11), so the CPU runs past the point where a real G3 loses power. Noted as
+docs/boards.md 5a with the photo docs/phase5a/board-shutdown-error10.webp; fix (seam flag -> g3core stop / reset) not
+started.
