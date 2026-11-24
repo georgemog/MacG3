@@ -51,7 +51,8 @@
  * model). irq = (bit2 & bit1) | (bit4 & bit3). On the Beige board this
  * is Heathrow source 22 (OF "AAPL,interrupts" 0x16).
  *
- * VRAM port: one transaction at a time. vr_req is held with
+ * VRAM port: one command at a time (up to two scanout reads in flight,
+ * see the arbiter). vr_req is held with
  * vr_we/addr/wdata/be/len until a one-clock vr_ack; a write is complete
  * with the ack, a read of vr_len words (1..SCAN_BURST, consecutive word addresses)
  * returns them on vr_rvalid/vr_rdata (at or after the ack). Data is
@@ -705,11 +706,17 @@ assign irq = (int_cntl[2] & int_cntl[1]) | (int_cntl[4] & int_cntl[3]);
 
 /* ------------------------------------------------------------------ */
 /* VRAM arbiter: CRTC > bus > engine                                    */
+/* A command is presented until vr_ack; a read's words then come back in */
+/* order. Up to two reads may be in flight (the scanout overlaps the   */
+/* DDR latency of its next burst), and writes go out while reads return */
+/* (the Avalon port keeps order). The bus and the engine have one       */
+/* transaction at a time and hold their request until done, so neither  */
+/* is granted while a read of its own is in flight.                     */
 /* ------------------------------------------------------------------ */
 wire        c_vr_req;
 wire [20:0] c_vr_addr;
 wire [5:0]  c_vr_len;
-reg         c_vr_done, c_vr_rvalid;
+reg         c_vr_done, c_vr_rvalid, c_vr_ack;
 
 reg         b_vr_req, b_vr_we;
 reg  [20:0] b_vr_addr;
@@ -717,39 +724,63 @@ reg  [31:0] b_vr_wdata;
 reg  [3:0]  b_vr_be;
 reg         b_vr_done, b_vr_rvalid;
 
-reg  [1:0]  a_own;              /* 0 none, 1 crtc, 2 bus, 3 engine */
-reg         a_cmd;              /* command not yet acked */
-reg  [5:0]  a_left;             /* read words still to come */
+reg         a_cmd;              /* command presented, not yet acked */
+reg  [1:0]  a_own;              /* its owner: 1 crtc, 2 bus, 3 engine */
 reg         a_we;
+reg         q0v, q1v;           /* reads in flight, q0 = the one returning words */
+reg  [1:0]  q0o, q1o;
+reg  [5:0]  q0l, q1l;           /* words still to come */
 
 assign vr_req   = a_cmd;
-assign vr_we    = (a_own == 2'd2) ? b_vr_we : (a_own == 2'd3) ? e_vr_we : 1'b0;
+assign vr_we    = a_we;
 assign vr_addr  = (a_own == 2'd1) ? c_vr_addr : (a_own == 2'd2) ? b_vr_addr : e_vr_addr;
 assign vr_wdata = (a_own == 2'd2) ? b_vr_wdata : e_vr_wdata;
 assign vr_be    = (a_own == 2'd2) ? b_vr_be : (a_own == 2'd3) ? e_vr_be : 4'hF;
 assign vr_len   = (a_own == 2'd1) ? c_vr_len : (a_own == 2'd3) ? e_vr_len : 6'd1;
 
-wire a_fin = (a_own != 2'd0) && ((a_we && a_cmd && vr_ack) || (!a_we && vr_rvalid && a_left == 6'd1));
+wire a_wdone = a_cmd && vr_ack && a_we;                       /* write complete */
+wire a_rlast = vr_rvalid && q0v && q0l == 6'd1;               /* last word of q0 */
 always @(*) begin
-    c_vr_done   = a_fin && a_own == 2'd1;
-    b_vr_done   = a_fin && a_own == 2'd2;
-    e_vr_done   = a_fin && a_own == 2'd3;
-    c_vr_rvalid = vr_rvalid && a_own == 2'd1;
-    b_vr_rvalid = vr_rvalid && a_own == 2'd2;
-    e_vr_rvalid = vr_rvalid && a_own == 2'd3;
+    c_vr_ack    = a_cmd && vr_ack && a_own == 2'd1;
+    c_vr_done   = a_rlast && q0o == 2'd1;
+    b_vr_done   = (a_wdone && a_own == 2'd2) || (a_rlast && q0o == 2'd2);
+    e_vr_done   = (a_wdone && a_own == 2'd3) || (a_rlast && q0o == 2'd3);
+    c_vr_rvalid = vr_rvalid && q0o == 2'd1;
+    b_vr_rvalid = vr_rvalid && q0o == 2'd2;
+    e_vr_rvalid = vr_rvalid && q0o == 2'd3;
 end
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-        a_own <= 2'd0; a_cmd <= 1'b0; a_left <= 6'd0; a_we <= 1'b0;
-    end else if (a_own == 2'd0) begin
-        if (c_vr_req)      begin a_own <= 2'd1; a_cmd <= 1'b1; a_we <= 1'b0;     a_left <= c_vr_len; end
-        else if (b_vr_req) begin a_own <= 2'd2; a_cmd <= 1'b1; a_we <= b_vr_we;  a_left <= 6'd1; end
-        else if (e_vr_req) begin a_own <= 2'd3; a_cmd <= 1'b1; a_we <= e_vr_we;  a_left <= e_vr_len; end
-    end else begin
-        if (a_cmd && vr_ack) a_cmd <= 1'b0;
-        if (vr_rvalid && !a_we) a_left <= a_left - 6'd1;
-        if (a_fin) a_own <= 2'd0;
+        a_cmd <= 1'b0; a_own <= 2'd0; a_we <= 1'b0;
+        q0v <= 1'b0; q1v <= 1'b0; q0o <= 2'd0; q1o <= 2'd0; q0l <= 6'd0; q1l <= 6'd0;
+    end else begin : arb
+        reg       v0, v1;
+        reg [1:0] o0, o1;
+        reg [5:0] l0, l1;
+        v0 = q0v; v1 = q1v; o0 = q0o; o1 = q1o; l0 = q0l; l1 = q1l;
+        /* a word of q0 */
+        if (vr_rvalid && v0) begin
+            if (l0 == 6'd1) begin v0 = v1; o0 = o1; l0 = l1; v1 = 1'b0; end
+            else l0 = l0 - 6'd1;
+        end
+        /* command taken: a read joins the queue */
+        if (a_cmd && vr_ack) begin
+            a_cmd <= 1'b0;
+            if (!a_we) begin
+                if (!v0) begin v0 = 1'b1; o0 = a_own; l0 = vr_len; end
+                else     begin v1 = 1'b1; o1 = a_own; l1 = vr_len; end
+            end
+        end else if (!a_cmd) begin : grant
+            reg room, bfree, efree;
+            room  = !q1v;
+            bfree = !(q0v && q0o == 2'd2) && !(q1v && q1o == 2'd2);
+            efree = !(q0v && q0o == 2'd3) && !(q1v && q1o == 2'd3);
+            if (c_vr_req && room)                         begin a_cmd <= 1'b1; a_own <= 2'd1; a_we <= 1'b0; end
+            else if (b_vr_req && bfree && (b_vr_we || room)) begin a_cmd <= 1'b1; a_own <= 2'd2; a_we <= b_vr_we; end
+            else if (e_vr_req && efree && (e_vr_we || room)) begin a_cmd <= 1'b1; a_own <= 2'd3; a_we <= e_vr_we; end
+        end
+        q0v <= v0; q1v <= v1; q0o <= o0; q1o <= o1; q0l <= l0; q1l <= l1;
     end
 end
 
@@ -776,7 +807,7 @@ ragepro_crtc #(.VRAM_SIZE(VRAM_SIZE), .BURST(SCAN_BURST)) u_crtc (
     .cur_posn(s_cur_posn), .cur_hv_off(s_cur_off), .vline_target(s_vline),
     .pal_we(pal_we), .pal_widx(pal_widx), .pal_wcomp(pal_wcomp), .pal_wdata(pal_wdata),
     .pal_re(pal_re), .pal_ridx(dac_ridx), .pal_rdata(pal_rdata),
-    .m_req(c_vr_req), .m_addr(c_vr_addr), .m_len(c_vr_len),
+    .m_req(c_vr_req), .m_addr(c_vr_addr), .m_len(c_vr_len), .m_ack(c_vr_ack),
     .m_done(c_vr_done), .m_rvalid(c_vr_rvalid), .m_rdata(vr_rdata),
     .vline(vline), .in_vblank(in_vblank), .ev_vblank(ev_vblank), .ev_vline(ev_vline),
     .underflow(dbg_underflow),

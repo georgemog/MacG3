@@ -20,6 +20,10 @@
  *          clock as the qwords arrive (a 32-entry qword FIFO decouples the
  *          two). The first low half is skipped for an odd start address,
  *          the last high half dropped when the span ends on an even word.
+ *          A second read is accepted while the first one's words are still
+ *          coming (two read descriptors, a 64-qword FIFO), so the DDR
+ *          latency of the next burst overlaps the current one; writes are
+ *          taken while reads are open (in order on the Avalon port).
  * Ordering: the Avalon port is in order (reads see earlier writes of the
  * same port), so posted writes need no further tracking.
  *
@@ -65,14 +69,17 @@ wire [6:0]  n_q    = ({6'b0, vr_addr[0]} + {1'b0, vr_len} + 7'd1) >> 1;
 reg         rd_open;                /* read words still to deliver */
 reg  [5:0]  left;
 reg         half;                   /* next word = high half of the head qword */
+reg         d1v;                    /* second read queued behind the open one */
+reg  [5:0]  d1_left;
+reg         d1_half;
 
 wire        f_empty;
 wire [63:0] f_dout;
-wire [5:0]  f_count;
+wire [6:0]  f_count;
 wire        f_full;
 wire        f_rd = rd_open && !f_empty && left != 6'd0 && (half || left == 6'd1);
 
-ragepro_fifo #(.AW(5), .W(64)) u_rq (
+ragepro_fifo #(.AW(6), .W(64)) u_rq (
     .clk(clk), .rst_n(rst_n), .clr(1'b0),
     .wr(ddr_dout_ready), .din(ddr_dout), .full(f_full), .count(f_count),
     .rd(f_rd), .dout(f_dout), .empty(f_empty)
@@ -80,12 +87,17 @@ ragepro_fifo #(.AW(5), .W(64)) u_rq (
 
 assign dbg_busy = rd_open || ddr_rd || ddr_we;
 
+/* this clock: a command taken, the open read's last word delivered */
+wire acc = !(ddr_rd || ddr_we) && vr_req && !vr_ack && (!rd_open || vr_we || !d1v);
+wire fin = rd_open && !f_empty && left == 6'd1;
+
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         vr_ack <= 1'b0; vr_rvalid <= 1'b0; vr_rdata <= 32'd0;
         ddr_addr <= 29'd0; ddr_burstcnt <= 8'd1; ddr_rd <= 1'b0; ddr_we <= 1'b0;
         ddr_din <= 64'd0; ddr_be <= 8'd0;
         rd_open <= 1'b0; left <= 6'd0; half <= 1'b0;
+        d1v <= 1'b0; d1_left <= 6'd0; d1_half <= 1'b0;
     end else begin
         vr_ack    <= 1'b0;
         vr_rvalid <= 1'b0;
@@ -93,7 +105,7 @@ always @(posedge clk or negedge rst_n) begin
         /* command phase */
         if (ddr_rd || ddr_we) begin
             if (!ddr_busy) begin ddr_rd <= 1'b0; ddr_we <= 1'b0; end
-        end else if (vr_req && !vr_ack && !rd_open) begin
+        end else if (acc) begin
             vr_ack   <= 1'b1;
             ddr_addr <= q_addr;
             if (vr_we) begin
@@ -105,9 +117,15 @@ always @(posedge clk or negedge rst_n) begin
                 ddr_rd       <= 1'b1;
                 ddr_burstcnt <= {1'b0, n_q};
                 ddr_be       <= 8'hFF;
-                rd_open      <= 1'b1;
-                left         <= vr_len;
-                half         <= vr_addr[0];
+                if (!rd_open) begin
+                    rd_open <= 1'b1;
+                    left    <= vr_len;
+                    half    <= vr_addr[0];
+                end else if (!fin) begin
+                    d1v     <= 1'b1;
+                    d1_left <= vr_len;
+                    d1_half <= vr_addr[0];
+                end                                    /* else: becomes the open read below */
             end
         end
 
@@ -117,7 +135,14 @@ always @(posedge clk or negedge rst_n) begin
             vr_rdata  <= half ? f_dout[63:32] : f_dout[31:0];
             left      <= left - 6'd1;
             half      <= ~half;
-            if (left == 6'd1) rd_open <= 1'b0;
+            if (left == 6'd1) begin                   /* next queued read, if any */
+                if (d1v) begin
+                    left <= d1_left; half <= d1_half; d1v <= 1'b0;
+                end else if (acc && !vr_we) begin     /* taken this clock */
+                    left <= vr_len; half <= vr_addr[0];
+                end else
+                    rd_open <= 1'b0;
+            end
         end
     end
 end
