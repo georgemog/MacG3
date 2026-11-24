@@ -1189,3 +1189,8 @@ effect at the next core load; OSD load still doesn't start core #1.
 2026-11-23 coordinator: user rule — reach the boards by hostname only: MiSTer1 `root@mister`, MiSTer2 `root@mister2`
 (both verified), never by IP (the saved key for 192.168.1.31 is stale). boards.md, HANDOVER_2026-11-23.md,
 HANDOFF_ragepro_board.md updated; history docs and older log entries left as written.
+
+2026-11-24 coordinator: boot-speed session (claude/boot-speed-6de78b @cda2071, 2 commits: profiler, jit/0145-0156 incl. J5
+register caching, firmware trims, docs/jit_j5.md) reports 9.2.2 to Finder 713 -> 361 s on MiSTer1, 8.6 128 -> 78 s,
+test_bench 69 -> 105 MIPS, all checks pass (session's report; not rerun here). 8.6 run on MiSTer2 not done. Not merged;
+asked user whether to merge now or after the MiSTer2 run.
