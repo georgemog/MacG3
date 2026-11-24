@@ -1331,3 +1331,11 @@ SCSI `boot scsi-int/sd@0:3 -v` never returns (180 s, 0 hps_io requests, DMA flat
 IDE0 `boot ide0/disk@0:3 -v` -> "can't OPEN: ide0/disk@0:3", ATA_CNT 2, 0 requests. The layout (partition 3, plain
 HFS+) doesn't change anything: both still need OF's own disk driver for the APM boot code. Guest left at OF `ok`
 (IDE0 mount, HDMI black). docs/boards.md 4a.
+2026-11-24 puma trace: ring firmware p922/bs/jitrom_romwr.bin (fac6cf79, copied MiSTer1 -> MiSTer2) + --cfg 0xa0=1
+logs (the J5 kit fw doesn't). OF 2.0f1 `" scsi-int/sd@0:0" open-dev .`: srcid 7, seltmo 0x19, sync 2, seq B/D/F/E/9,
+arbitrate, select ID 0, Command 6 bytes 1B 01 00 00 01 00 (START STOP UNIT immed), target -> STATUS (bs0 0x23 bs1
+0x40), then OF writes count 0 + seq 4 (Status): RTL raised CMD_DONE with 0 bytes moved, phase stayed STATUS, OF
+retried every ~0.5 ms forever. DingusPPC (dingusdev/dingusppc scsibusctrl.cpp RCV_STATUS/RCV_MESSAGE) moves one byte
+whatever the count. Fix rtl/mesh.v: count 0 -> 1 for Status/MessageIn (d2bca23), tb 297/297, new check fails on the
+old RTL. Core compiling on the box (~/Development/MacG3-mesh, this branch = main + fix). IDE0 open still fails with no
+ATA access (POST probe gives up after 2 accesses); the ring doesn't cover IDE, not traced yet.
