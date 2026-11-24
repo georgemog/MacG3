@@ -1324,3 +1324,7 @@ no open read). Board: fit 5 reaches the Finder and passes the 12-drag test (TMO 
 Repo RTL = box fit-5 tree except comments/unused locals. tb_ragepro 64 runs PASS; perf: 32 bpp underflow 0, engine
 at 32 bpp only ~1.5x (scanout owns the port), 8/16 bpp as before. Lesson: sim lock-step cannot model HPS f2sdram
 read/write reordering; anything that changes DDR command overlap needs a board run.
+
+2026-11-24 ragepro-load follow-ups done: sim boot on the committed RTL (4878a19) reaches the Finder, VRAM 347/0
+diff, frames identical; tb 292/292, tb_ragepro PASS, tb_pcix 13/13. MiSTer1 left running MacG3_rp2d5 + g3cpu at the
+Finder (window back at its start position). Leftover box trees: ~/Development/MacG3-rp2d (rtl = fit 5, rtl.fit3).

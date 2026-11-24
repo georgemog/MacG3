@@ -538,6 +538,9 @@ Third run with the fast pixel path and the pipelined scanout (8ca19fe + the two-
 (17 895 reads), 1 423 963 accesses, VRAM 343 compares 0 differ, exit frames identical, 342 GUI_STAT-poll
 mismatches; accesses taking 8–127 clocks drop from 172 k to 119 k.
 
+Committed RTL (scanout-only overlap, 4878a19): Finder (17 894 reads), 1 440 643 accesses, VRAM 347 compares 0
+differ, exit frames identical, 440 GUI_STAT-poll mismatches, NK log clean.
+
 So the RTL-only crash was the card's access timing — interrupts landing while the CPU sat for milliseconds inside
 register reads that waited for a slow engine — and it is gone with mach64-like register timing. The guest race
 itself (68k code writing "Recent Applications" through a NULL handle) was not chased further.
