@@ -650,3 +650,10 @@ that clock) starts the countdown again, so the underrun comes `CHAR_CLKS` after 
 since the last one leaves EOM at 0 until data is sent, as on the chip. Bench: `tb_blocks` "slow host" (byte, 3000
 clocks, reset, expect EOM again; reset without data, expect EOM to stay 0): old RTL fails "EOM sets again after a late
 reset", new **295/295**.
+
+**Board check of the ESCC fix** (2026-11-24, MiSTer1): core = the mouse2 tree + this `escc.v` (box
+`~/Development/MacG3-escc`), fit **23,861 ALMs**, setup worst +0.458 ns (HDMI PLL), clk_sys +0.920 ns, hold ≥ +0.196 ns,
+rbf md5 `9a12953c…` as `p922/MacG3_escc.rbf` + `macg3_escc.mgl`; firmware `bs/jitrom_romwr.bin`. 9.2.2 reached the
+Finder (disk DMA to `0x01299758` by ~470 s, then idle; `CurApName` "Control Strip Extension", `MBarHeight` 20) with
+**`MMIO_TMO` = 0** for the whole run. Logs in `p922/romwr/escc/`. One run can't prove an intermittent race is gone; the
+bench covers the failing order.

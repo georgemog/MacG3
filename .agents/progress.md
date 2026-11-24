@@ -1232,3 +1232,7 @@ Quartus build of mouse2 tree + escc fix queued on the box behind rp2d (~/Develop
 setup worst +0.458 (HDMI), clk_sys +0.920, hold >= +0.196; rbf md5 9a12953c on MiSTer1 as p922/MacG3_escc.rbf +
 macg3_escc.mgl. Box compiles go under flock ~/macg3-box.lock (rp2d session uses it; I briefly started a parallel
 compile by mistake, killed it). Board run (romwr/go2.sh -> romwr/escc/) queued under board.lock behind rp2d's runs.
+
+2026-11-24 null-handle: board run with MacG3_escc.rbf (9a12953c) + fw jitrom_romwr: Finder (DMA 0x01299758, Control
+Strip Extension, MBarHeight 20), MMIO_TMO 0 all run. Done: fw ROM-write drop + escc slow-host fix + docs §15/15.1.
+Not merged, not pushed. Board left to the rp2d session (its run started after mine).
