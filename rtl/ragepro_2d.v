@@ -47,6 +47,14 @@
  * so the result is the model's sequential one. The pixel caches are
  * written back and dropped before the first word row.
  *
+ * Fast pixel path: a pixel-path pixel that lies in one word goes from
+ * S_GETD straight to the next pixel when that word is in the destination
+ * cache (with valid data if the mix or write mask needs it) or the old
+ * value is not needed; a dirty word it replaces is written back in the
+ * background (wb_pend; every state that starts another VRAM access waits
+ * for it). Two clocks a pixel for patterns, host data, 24 bpp pixels that
+ * do not straddle a word, pixel-path blit rows.
+ *
  * Host data: the engine waits (hd_wait) for hd_stb/hd_word whenever a
  * pixel needs a new word, and finishes with the last pixel. abort drops an
  * open host-data operation.
@@ -267,6 +275,22 @@ function [31:0] word_bytes(input [31:0] wd, input [31:0] v, input [1:0] lane, in
     end
 endfunction
 
+/* fast pixel path (S_GETD): the pixel lies in one word, that word is in the
+   destination cache (or the old value is not needed); a dirty word being
+   replaced is written back in the background (wb_pend) */
+reg         wb_pend;
+wire [1:0]  fp_l   = daddr[1:0];
+wire        fp_fit = ({1'b0, fp_l} + o_bpb) <= 3'd4;
+wire        fp_hit = dc_v && dc_a == daddr[22:2];
+wire        fp_nd  = uses_dst(p_mix) || o_wm_on;
+wire [4:0]  fp_lm5 = ((5'b1 << o_bpb) - 5'd1) << fp_l;
+wire [3:0]  fp_lm  = fp_lm5[3:0];
+wire [31:0] fp_dv  = fp_nd ? put_bytes(32'd0, dc_d, fp_l, o_bpb, 3'd0) : 32'd0;
+wire [31:0] fp_res = (rop(p_mix, s_val, fp_dv) & o_wmask) | (fp_dv & ~o_wmask);
+wire [31:0] fp_dcw = word_bytes(dc_d, fp_res, fp_l, o_bpb, 3'd0);
+wire [31:0] fp_scw = word_bytes(sc_d, fp_res, fp_l, o_bpb, 3'd0);
+wire        fp_sch = sc_v && sc_a == daddr[22:2];
+
 wire [31:0] mk = {{8{dc_dirty[3]}}, {8{dc_dirty[2]}}, {8{dc_dirty[1]}}, {8{dc_dirty[0]}}};
 
 /* host pixel source */
@@ -301,6 +325,48 @@ wire [31:0] px_val  = (px_sel == 3'd0) ? o_bkgd :
 wire        clip_in = (dx >= {2'b0, o_scl}) && (dx <= {2'b0, o_scr}) &&
                       (dy >= {2'b0, o_sct}) && (dy <= {2'b0, o_scb});
 
+/* next pixel / row / end of the operation (S_NEXT, and the fast pixel
+   path in S_GETD) */
+task next_px;
+    reg [5:0] hn;
+    begin
+            hn = (o_hmode != 2'd0) ? hb + 6'd1 : hb;
+            slin <= slin + {29'b0, o_bpb};
+            if (o_spat && xcnt <= 16'd1) begin
+                sx   <= o_srot ? o_sxs : o_sx0;
+                xcnt <= o_srot ? o_sw2 : o_sw1;
+            end else begin
+                sx   <= o_xr ? sx + 18'd1 : sx - 18'd1;
+                xcnt <= xcnt - 16'd1;
+            end
+            if (c + 16'd1 < o_w) begin
+                hb    <= hn;
+                c     <= c + 16'd1;
+                dx    <= o_xr ? dx + 18'd1 : dx - 18'd1;
+                daddr <= o_xr ? daddr + {29'b0, o_bpb} : daddr - {29'b0, o_bpb};
+                st <= S_PIX;
+            end else begin
+                hb <= (o_hmode == 2'd1 && o_halign) ? ((hn + 6'd7) & 6'b111000) : hn;
+                if (o_spat && ycnt <= 16'd1) begin
+                    sy   <= o_srot ? o_sys : o_sy0;
+                    ycnt <= o_srot ? o_sh2 : o_sh1;
+                end else begin
+                    sy   <= o_yinc ? sy + 18'd1 : sy - 18'd1;
+                    ycnt <= ycnt - 16'd1;
+                end
+                if (r + 16'd1 < o_h) begin
+                    r    <= r + 16'd1;
+                    dy   <= o_yinc ? dy + 18'd1 : dy - 18'd1;
+                    drow <= o_yinc ? drow + o_dpb : drow - o_dpb;
+                    st <= S_ROW;
+                end else begin
+                    fl_ret <= S_IDLE;
+                    st <= S_FLUSH;
+                end
+            end
+    end
+endtask
+
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         st <= S_IDLE; k_ret <= S_IDLE; fl_ret <= S_IDLE;
@@ -331,9 +397,11 @@ always @(posedge clk or negedge rst_n) begin
         drow <= 32'd0; srow <= 32'd0; daddr <= 32'd0; saddr <= 32'd0; slin <= 32'd0;
         hw <= 32'd0; hb <= 6'd0; s_val <= 32'd0; res <= 32'd0; p_mix <= 4'd0;
         k_op <= K_GETS; k_ch <= 1'b0; k_addr <= 32'd0; k_val <= 32'd0;
+        wb_pend <= 1'b0;
     end else if (abort && st == S_HWAIT) begin
         st <= S_IDLE;
     end else begin
+        if (wb_pend && m_done) begin m_req <= 1'b0; wb_pend <= 1'b0; end
         case (st)
         S_IDLE: if (start) begin
             o_bpb <= bpb; o_w <= w; o_h <= h;
@@ -463,7 +531,7 @@ always @(posedge clk or negedge rst_n) begin
             w_last <= (wc_rem <= 21'd15);
             st <= o_blit ? S_WSR : o_ud ? S_WDR : S_WW0;
         end
-        S_WSR: begin                                      /* source words w_clo+q .. +cn+1 */
+        S_WSR: if (!wb_pend) begin                        /* source words w_clo+q .. +cn+1 */
             m_req <= 1'b1; m_we <= 1'b0; m_addr <= w_clo + w_q; m_len <= {2'b0, w_cn} + 6'd2;
             w_bi <= 5'd0;
             st <= S_WSR2;
@@ -475,7 +543,7 @@ always @(posedge clk or negedge rst_n) begin
                 st <= o_ud ? S_WDR : S_WW0;
             end
         end
-        S_WDR: begin                                      /* destination words */
+        S_WDR: if (!wb_pend) begin                        /* destination words */
             m_req <= 1'b1; m_we <= 1'b0; m_addr <= w_clo; m_len <= {2'b0, w_cn} + 6'd1;
             w_bi <= 5'd0;
             st <= S_WDR2;
@@ -548,7 +616,24 @@ always @(posedge clk or negedge rst_n) begin
         S_SV: begin s_val <= k_val; st <= S_GETD; end
         S_GETD: begin
             k_op <= K_GETD;
-            if (pix_in(daddr, o_bpb) && (uses_dst(p_mix) || o_wm_on)) begin
+            if (!pix_in(daddr, o_bpb))
+                next_px;                                  /* outside VRAM: no write */
+            else if (fp_fit && (!fp_nd || (fp_hit && dc_rd))) begin
+                if (fp_hit) begin
+                    dc_d <= fp_dcw; dc_dirty <= dc_dirty | fp_lm;
+                    if (fp_sch) sc_d <= fp_scw;
+                    next_px;
+                end else if (!dc_v || dc_dirty == 4'd0 || (!m_req && !wb_pend)) begin
+                    if (dc_v && dc_dirty != 4'd0) begin   /* write the old word back */
+                        m_req <= 1'b1; m_we <= 1'b1; m_addr <= dc_a; m_wdata <= dc_d; m_be <= dc_dirty;
+                        wb_pend <= 1'b1;
+                    end
+                    dc_v <= 1'b1; dc_a <= daddr[22:2]; dc_rd <= 1'b0;
+                    dc_d <= fp_dcw; dc_dirty <= fp_lm;
+                    if (fp_sch) sc_d <= fp_scw;
+                    next_px;
+                end                                       /* else wait for the write-back */
+            end else if (uses_dst(p_mix) || o_wm_on) begin
                 k_ch <= 1'b0; k_addr <= daddr; k_val <= 32'd0;
                 k_ret <= S_CALC; st <= S_K;
             end else begin
@@ -569,43 +654,7 @@ always @(posedge clk or negedge rst_n) begin
                 st <= S_NEXT;
         end
 
-        S_NEXT: begin : nxt
-            reg [5:0] hn;
-            hn = (o_hmode != 2'd0) ? hb + 6'd1 : hb;
-            slin <= slin + {29'b0, o_bpb};
-            if (o_spat && xcnt <= 16'd1) begin
-                sx   <= o_srot ? o_sxs : o_sx0;
-                xcnt <= o_srot ? o_sw2 : o_sw1;
-            end else begin
-                sx   <= o_xr ? sx + 18'd1 : sx - 18'd1;
-                xcnt <= xcnt - 16'd1;
-            end
-            if (c + 16'd1 < o_w) begin
-                hb    <= hn;
-                c     <= c + 16'd1;
-                dx    <= o_xr ? dx + 18'd1 : dx - 18'd1;
-                daddr <= o_xr ? daddr + {29'b0, o_bpb} : daddr - {29'b0, o_bpb};
-                st <= S_PIX;
-            end else begin
-                hb <= (o_hmode == 2'd1 && o_halign) ? ((hn + 6'd7) & 6'b111000) : hn;
-                if (o_spat && ycnt <= 16'd1) begin
-                    sy   <= o_srot ? o_sys : o_sy0;
-                    ycnt <= o_srot ? o_sh2 : o_sh1;
-                end else begin
-                    sy   <= o_yinc ? sy + 18'd1 : sy - 18'd1;
-                    ycnt <= ycnt - 16'd1;
-                end
-                if (r + 16'd1 < o_h) begin
-                    r    <= r + 16'd1;
-                    dy   <= o_yinc ? dy + 18'd1 : dy - 18'd1;
-                    drow <= o_yinc ? drow + o_dpb : drow - o_dpb;
-                    st <= S_ROW;
-                end else begin
-                    fl_ret <= S_IDLE;
-                    st <= S_FLUSH;
-                end
-            end
-        end
+        S_NEXT: next_px;
 
         S_HWAIT: if (hd_stb) begin
             hw <= hd_word;
@@ -614,7 +663,7 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         /* write back and drop the caches */
-        S_FLUSH: begin
+        S_FLUSH: if (!wb_pend) begin
             sc_v <= 1'b0;
             if (dc_v && dc_dirty != 4'd0) begin
                 m_req <= 1'b1; m_we <= 1'b1; m_addr <= dc_a; m_wdata <= dc_d; m_be <= dc_dirty;
@@ -631,7 +680,7 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         /* ---- cache op on chunk k_ch of the pixel at k_addr ---- */
-        S_K: begin
+        S_K: if (!wb_pend) begin
             if (k_ch && k_n1 == 3'd0) st <= k_ret;        /* no second chunk */
             else case (k_op)
             K_GETD, K_GETS: begin

@@ -742,7 +742,7 @@ static uint64_t timed(const char *what, uint32_t pixels)
 static int run_perf()
 {
     run_synth(7, 0);                             /* config + a random mode */
-    for (uint32_t pw : { 2u, 4u, 6u }) {
+    for (uint32_t pw : { 2u, 4u, 5u, 6u }) {
         set_mode(640, 480, pw, true);
         W(R_DST_OFF_PITCH, (640 / 8) << 22); W(R_SRC_OFF_PITCH, (640 / 8) << 22);
         W(R_SC_LEFT, 0); W(R_SC_RIGHT, 4095); W(R_SC_TOP, 0); W(R_SC_BOTTOM, 4095);
@@ -771,6 +771,15 @@ static int run_perf()
         mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 384u);
         timed("tiled blit 640x384 (desktop)", 640 * 384);
         W(R_SRC_CNTL, 0);
+        /* 8x8 mono pattern (frgd/bkgd) and 8x1 colour pattern fills */
+        W(R_PAT_REG0, 0x55aa55aa); W(R_PAT_REG1, 0x0ff00ff0); W(R_PAT_CNTL, 1);
+        W(R_DP_SRC, 0x10100); W(R_DST_X, 0); W(R_DST_Y, 0);
+        mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 480u);
+        timed("mono pattern fill 640x480", 640 * 480);
+        W(R_PAT_CNTL, 4); W(R_DP_SRC, 0x400);
+        mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 480u);
+        timed("colour pattern fill 640x480", 640 * 480);
+        W(R_PAT_CNTL, 0);
         W(R_DP_SRC, 0x20100); W(R_DST_X, 0); W(R_DST_Y, 0);
         mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 16u);
         for (uint32_t i = 0; i < 16 * 20; ++i) W(R_HOST_DATA0, rnd());
