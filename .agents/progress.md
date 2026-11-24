@@ -1211,3 +1211,9 @@ Not done: 8.6 on MiSTer2 (needs loading MacG3_hpsdisk core there: user OK). Not 
 only, both sides kept; checks not rerun here; not pushed). Boot-speed session since: 8.6 on MiSTer2 from USB, new fw
 Finder 62 s (was ~110 s), old fw stalls ~80 s (repeat running). MiSTer2 SD 8.6 image has 12-byte HFS header change;
 pristine copy kept; asked user whether to restore it.
+2026-11-24 boot-speed: 8.6 on MiSTer2 (user OK to load MacG3_hpsdisk), image moved to USB at user's request:
+/media/usb0/games/MacG3/macos86_scsi.img (+ .pristine, restored each run; MGL p3d/bs86/macg3_86usb.mgl, script
+p3d/bs86/f86.sh). New fw (jitrom_b9) Finder at 62 s (3,653 disk requests done by ~70 s) vs ~110 s before. Old fw
+(jitrom_b1) from USB stalled at 2,273 requests (~80 s, MMIO ~1.1 M/s), same signature as the 9.2.2 old-fw stall;
+repeat reached the Finder at 102 s. Second b9 run: 62 s again. docs/jit_j5.md updated. SD image macos86_scsi.img changed by 12 bytes in block 98 (HFS MDB) during the aborted SD run;
+left as is, pre-session copy kept as disks/macos86_scsi.img.pristine.

@@ -16,7 +16,8 @@ MBarHeight 20 (`tools/lowmem.c`, polled every 5 s, after having seen a non-Finde
 |---|---|---|
 | `test_bench` core #1, 1,036,179,152 instr, LE / BE8 | 69.22 / 69.06 MIPS (docs/jit_real_core.md) | **105.16 / 105.70 MIPS** |
 | Mac OS 9.2.2 to the Finder (USB image, SCSI 0) | 713 s (profiling build b1; product builds stall, below) | **361 s** (product build) |
-| Mac OS 8.6 to the Finder (copy of MiSTer2's SD image, SCSI 0, restored before each run) | 128 s | **78 s** |
+| Mac OS 8.6 to the Finder, MiSTer1 (copy of MiSTer2's SD image, SCSI 0, restored before each run) | 128 s | **78 s** |
+| Mac OS 8.6 to the Finder, MiSTer2 (`MacG3_hpsdisk` core, image on USB, restored before each run; `p3d/bs86/f86.sh`) | 102 s (1 of 2 runs; the other stalled, below); ~110 s in docs/jit_real_core.md | **62 s, 62 s** |
 | 9.2.2 profiling builds (2 kHz sampler) | 713 s, 10.5 MIPS average | 376 s, 18.1 MIPS average |
 
 Step by step (profiling firmware, same board and image, one run each):
@@ -34,7 +35,8 @@ Step by step (profiling firmware, same board and image, one run each):
 `0xD707FF`/`0xD72F83`, ~550 s): MMIO jumps to ~1.1 M/s, no more disk requests, guest in the 68k emulator
 (pc `68067f7c`), the signature of a slow-host polling stall like `debug_922_crash.md` §14. The b1 profiling build
 passed the same point earlier that night (713 s). Every run with the new firmware (8 profiling, 1 product) reached the
-Finder. Not investigated further (follow-up): it is old-firmware-only so far, but may be another timing race that a
+Finder. The same old firmware also stalled once in two 8.6 runs on MiSTer2 (2,273 of 3,653 disk requests, ~80 s,
+MMIO ~1.1 M/s, no more disk requests); the new firmware reached the Finder in both. Not investigated further (follow-up): it is old-firmware-only so far, but may be another timing race that a
 faster CPU only hides.
 
 About 110 s of the remaining boot are disk-bound (below): the same in every run from b4 on, whatever the CPU speed.
@@ -164,7 +166,7 @@ Next steps, in order of expected gain:
 | bare-metal lock-step firmware (`jitromls`, final series) on the real core, ROM boot, `timebase=icount`, 600 s (`tests/boot_lockstep.sh`) | 116 M instructions, 32.4 M blocks checked (0.97 M skipped: I/O), **clean** |
 | OF `ok` + `printenv` (ROM on the real core, LE/BE8), b4 and b6 | 6 s JIT, 11 s interpreter |
 | 9.2.2 to the Finder, b4–b9 profiling builds, b9 product build | Finder every run, DSErrCode 0 |
-| 8.6 to the Finder, b1 and b9 product builds | Finder (MBarHeight 20, DSErrCode 0) both |
+| 8.6 to the Finder, b1 and b9 product builds, MiSTer1 and MiSTer2 | Finder (MBarHeight 20, DSErrCode 0); b1 stalled once on MiSTer2 |
 
 Board kit (MiSTer1, `/media/fat/macg3/p922/bs/`): `prof922.sh TAG FW [HZ] [SECS]` (env `MGL`, `IMG`, `AFTER`,
 `MID`, `G3X`), `lowmem`, `profdrain`, `c1/c1check.sh` (core1_check.sh for this board), `macg3_86.mgl` +
