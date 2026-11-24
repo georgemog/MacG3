@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000147 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0147] MacG3: jitc_armv7: code-translation cache in the dispatcher
+
+With MSR[IR] = 1 every dispatch walked the IBATs and the hashed page
+table (ppc_effective_to_physical took 6 % of core #1 in the 9.2.2 boot at
+about 390,000 dispatches a second). The dispatcher now keeps 256
+direct-mapped EA page -> PA page entries per MSR[PR] for translatable
+pages (RAM, ROM), flushed with the translated soft-TLB contexts
+(jitcTlbFlush: tlbie, tlbia, mtsr, SDR1, BATs). Like the 750's ITLB a hit
+does not set the PTE R bit again. Misses and ISIs take the full walk.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    |  3 +++
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 45 +++++++++++++++++++++++++++++--
+ 2 files changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 23761d7..7f1821e 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -216,8 +216,11 @@ static void jitcTlbClear(JitcTlbEntry *t)
+ 
+ /* jit/0146: an MMU update (tlbie, tlbia, mtsr, SDR1, BATs): the translated
+  * contexts only. The DR = 0 table and the IR = 0 hash map EA = PA. */
++extern "C" void jitcItlbFlush();   /* ppc_cpu.cc, jit/0147 */
++
+ extern "C" void jitcTlbFlush()
+ {
++	jitcItlbFlush();
+ 	if (!gJitcTlbs[0]) return;
+ 	JPROF(JP_TLB_FLUSH);
+ 	jitcIbClear(gJitcIbs[1]);   /* jit/0127: same MMU events */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 8be83fc..3fc3a7c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -416,6 +416,47 @@ extern "C" NativeAddress ppc_link_c(uint32 ofs, uint32 *site)
+ 	return code;
+ }
+ 
++/*
++ * jit/0147: code-translation cache of the dispatcher. With MSR[IR] = 1
++ * every dispatch walked the IBATs and the hashed page table
++ * (ppc_effective_to_physical: 6 % of core #1 in the 9.2.2 boot, ~390,000
++ * dispatches/s). 256 direct-mapped EA page -> PA page entries per MSR[PR]
++ * (code protection depends on PR), flushed with the translated soft-TLB
++ * contexts (jitcTlbFlush: tlbie, tlbia, mtsr, SDR1, BATs). Like the 750's
++ * ITLB it does not set the PTE R bit again on a hit. Only successful
++ * translations of translatable pages (RAM, ROM) are cached; misses and
++ * ISIs take the full walk.
++ */
++#define JITC_ITLB_ENTRIES 256
++struct JitcItlbEntry { uint32 tag; uint32 pa; };
++static JitcItlbEntry gJitcItlb[2][JITC_ITLB_ENTRIES];
++
++extern "C" void jitcItlbFlush()
++{
++	for (int p = 0; p < 2; p++)
++		for (int i = 0; i < JITC_ITLB_ENTRIES; i++) gJitcItlb[p][i].tag = 1;   /* never matches */
++}
++
++static inline bool ppc_code_pa(PPC_CPU_State &c, uint32 ea, uint32 &pa)
++{
++	if (!(c.msr & MSR_IR)) {
++		pa = ea;
++		return true;
++	}
++	JitcItlbEntry &e = gJitcItlb[(c.msr & MSR_PR) ? 1 : 0][(ea >> 12) & (JITC_ITLB_ENTRIES - 1)];
++	if (e.tag == (ea & 0xfffff000)) {
++		pa = e.pa | (ea & 0xfff);
++		return true;
++	}
++	JPROF(JP_MMU_CODE);
++	if (ppc_effective_to_physical(c, ea, PPC_MMU_READ | PPC_MMU_CODE, pa) != PPC_MMU_OK) return false;
++	if (jitcCodePA(pa)) {
++		e.tag = ea & 0xfffff000;
++		e.pa = pa & 0xfffff000;
++	}
++	return true;
++}
++
+ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ {
+ 	PPC_CPU_State &c = *gCPU;
+@@ -465,8 +506,7 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 		uint32 pa;
+ 		c.pc = ea;
+ 		c.npc = ea + 4;
+-		JPROF(JP_MMU_CODE);
+-		if (ppc_effective_to_physical(c, ea, PPC_MMU_READ | PPC_MMU_CODE, pa) == PPC_MMU_OK) {
++		if (ppc_code_pa(c, ea, pa)) {   /* jit/0147 */
+ 			if (!jitcCodePA(pa)) {
+ 				ppc_fatal("[JITC] code outside RAM and ROM: ea %08x pa %08x\n", ea, pa);
+ 			}
+@@ -532,6 +572,7 @@ static void ppc_timebase_init()
+ 
+ bool ppc_cpu_init()
+ {
++	jitcItlbFlush();   /* jit/0147 */
+ 	if (!gCPU) {
+ 		/* 16-byte aligned for vr[] (bump allocator on bare-metal, malloc on Linux) */
+ 		size_t p = (size_t)cpu_platform_alloc(sizeof(PPC_CPU_State) + 15);

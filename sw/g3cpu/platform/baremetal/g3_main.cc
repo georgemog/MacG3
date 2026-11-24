@@ -25,6 +25,9 @@ extern "C" void fw_mailbox_init(void);
 extern char __heap_start[], __heap_end[];
 void bus_bm_init(uint32 backend, uint32 trace, uint32 rom_base, uint32 rom_size);
 void ppc_cpu_reset_750();
+#ifdef MACG3_JIT_PROF
+void prof_init(uint32 hz);	/* prof.cc */
+#endif
 
 extern "C" void fw_main(void)
 {
@@ -68,6 +71,9 @@ extern "C" void fw_main(void)
 		GCPU.gpr[5] = mb_read(G3MB_CFG_ENTRY_R5);
 		if (mb_read(G3MB_CFG_ENTRY_SDR1)) SET_SDR1(mb_read(G3MB_CFG_ENTRY_SDR1));
 	}
+#endif
+#ifdef MACG3_JIT_PROF
+	prof_init(mb_read(G3MB_CFG_PROF_HZ));
 #endif
 	fw_printf("[DBG] starting client PC=%08x...\n", GCPU.pc);
 	dsb();

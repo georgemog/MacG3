@@ -37,6 +37,12 @@
 #define G3_NVRAM_SIZE		0x2000
 #define G3_MBOX_BASE		0x27F00000	/* mailbox, uncached, LE */
 #define G3_MBOX_SIZE		0x10000
+/* profiling firmware (prof.cc): counters + sample ring, same uncached
+   1 MB section as the mailbox, after the device rings (bus_bm.cc) */
+#define G3_PROF_CNT		0x27FA1000
+#define G3_PROF_RING		0x27FB0000	/* 16-byte header + entries */
+#define G3_PROF_ENTRIES		16383
+#define G3_PROF_MAGIC		0x464F5250u	/* 'PROF' */
 #define G3_RAM_BASE		0x28000000	/* guest RAM (same as g3mem) */
 #define G3_RAM_SIZE_DEFAULT	G3_MB(64)
 #define G3_RAM_SIZE_MAX		G3_MB(256)

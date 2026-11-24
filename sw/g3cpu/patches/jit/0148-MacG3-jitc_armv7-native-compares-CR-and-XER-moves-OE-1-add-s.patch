@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000148 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0148] MacG3: jitc_armv7: native compares, CR and XER moves, OE=1
+ add/subf
+
+The 9.2.2 boot ran about a million interpreter fallbacks a second on the
+board, 12 % of all guest instructions. The biggest groups had no native
+code at all although comments said otherwise:
+
+  cmpi, cmpli, cmpl, cmp (any crfD)     167 M fallbacks over the boot
+  addco(.), subfco(.)                   183 M (the 68k emulator's V flag)
+  mtcrf, mfcr                            52 M
+  mfspr/mtspr XER                        part of 46 M mfspr/mtspr
+  eieio, sync                            13 M
+
+Now native: the compares (CR field from the NZCV flags, SO from XER),
+mfcr, mtcrf (masked insert), mfxer/mtxer (CA kept in xer_ca as the
+interpreter does), addo/addco/subfo/subfco with Rc (ARM V = OV, SO |= OV,
+CR0 after the XER update), and sync/eieio as no-ops (one core, strongly
+ordered bus accesses).
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 152 ++++++++++++++++++++++++++----
+ 1 file changed, 135 insertions(+), 17 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 85e0e19..cab9877 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -279,8 +279,34 @@ JITCFlow ppc_opc_gen_ori(JITC &jitc)
+ /*
+  *  cmpi crfD, rA, SIMM  (opcode 11)
+  *  Signed compare, set CR field.
++ *  jit/0148: native for every crfD (was the interpreter: the compares were
++ *  about 170 of every 1,000 fallbacks in the 9.2.2 boot). The L bit is
++ *  ignored as in the interpreter (32-bit implementation).
+  */
+-GEN_INTERPRET(cmpi)
++void gen_cr_insert_signed(JITC &jitc, int crfD);
++void gen_cr_insert_unsigned(JITC &jitc, int crfD);
++
++static void gen_cmp_common(JITC &jitc, bool imm, bool sgn)
++{
++    uint32 op = jitc.current_opc;
++    int crfD = (op >> 23) & 7, rA = (op >> 16) & 31, rB = (op >> 11) & 31;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    if (imm) {
++        uint32 v = sgn ? (uint32)(sint32)(sint16)(op & 0xffff) : (op & 0xffff);
++        jitc.asmMOV(W17, v);
++    } else {
++        jitc.asmLDRw_cpu(W17, GPR_OFS(rB));
++    }
++    jitc.asmCMPw(W16, W17);
++    if (sgn) gen_cr_insert_signed(jitc, crfD);
++    else gen_cr_insert_unsigned(jitc, crfD);
++}
++
++JITCFlow ppc_opc_gen_cmpi(JITC &jitc)
++{
++    gen_cmp_common(jitc, true, true);
++    return flowContinue;
++}
+ 
+ /*
+  *  b/bl target  (opcode 18)
+@@ -765,19 +791,31 @@ JITCFlow ppc_opc_gen_rlwnmx(JITC &jitc)
+ }
+ 
+ /*
+- *  cmp crfD, rA, rB  (signed register compare)
++ *  cmp crfD, rA, rB  (signed register compare)   jit/0148: native
+  */
+-GEN_INTERPRET(cmp)
++JITCFlow ppc_opc_gen_cmp(JITC &jitc)
++{
++    gen_cmp_common(jitc, false, true);
++    return flowContinue;
++}
+ 
+ /*
+- *  cmpl crfD, rA, rB  (unsigned register compare)
++ *  cmpl crfD, rA, rB  (unsigned register compare)   jit/0148: native
+  */
+-GEN_INTERPRET(cmpl)
++JITCFlow ppc_opc_gen_cmpl(JITC &jitc)
++{
++    gen_cmp_common(jitc, false, false);
++    return flowContinue;
++}
+ 
+ /*
+- *  cmpli crfD, rA, UIMM  (unsigned immediate compare)
++ *  cmpli crfD, rA, UIMM  (unsigned immediate compare)   jit/0148: native
+  */
+-GEN_INTERPRET(cmpli)
++JITCFlow ppc_opc_gen_cmpli(JITC &jitc)
++{
++    gen_cmp_common(jitc, true, false);
++    return flowContinue;
++}
+ 
+ /*
+  *  andi. rA, rS, UIMM — always updates CR0
+@@ -1073,11 +1111,36 @@ JITCFlow ppc_opc_gen_srawix(JITC &jitc)
+     return flowContinue;
+ }
+ 
+-/* mfcr rD — Move From Condition Register */
+-GEN_INTERPRET(mfcr)
++/* mfcr rD — Move From Condition Register   (jit/0148: native) */
++JITCFlow ppc_opc_gen_mfcr(JITC &jitc)
++{
++    int rD = (jitc.current_opc >> 21) & 31;
++    jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    return flowContinue;
++}
+ 
+-/* mtcrf CRM, rS — Move To Condition Register Fields */
+-GEN_INTERPRET(mtcrf)
++/* mtcrf CRM, rS — Move To Condition Register Fields   (jit/0148: native) */
++JITCFlow ppc_opc_gen_mtcrf(JITC &jitc)
++{
++    int rS = (jitc.current_opc >> 21) & 31;
++    uint32 crm = (jitc.current_opc >> 12) & 0xff;
++    uint32 mask = 0;
++    for (int i = 0; i < 8; i++)
++        if (crm & (0x80 >> i)) mask |= 0xf0000000u >> (4 * i);
++    if (!mask) return flowContinue;
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++    if (mask != 0xffffffffu) {
++        jitc.asmMOV(W0, mask);
++        jitc.asmANDw(W16, W16, W0);
++        jitc.asmMVNw(W0, W0);
++        jitc.asmLDRw_cpu(W17, offsetof(PPC_CPU_State, cr));
++        jitc.asmANDw(W17, W17, W0);
++        jitc.asmORRw(W16, W16, W17);
++    }
++    jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++    return flowContinue;
++}
+ 
+ /* mulhwx rD, rA, rB — Multiply High Word (signed)
+  * rD = (sint64(rA) * sint64(rB)) >> 32
+@@ -1245,6 +1308,17 @@ JITCFlow ppc_opc_gen_mtspr(JITC &jitc)
+     PPC_OPC_TEMPL_X(jitc.current_opc, rS, spr1, spr2);
+ 
+     int ofs = -1;
++    if (spr2 == 0 && spr1 == 1) {
++        /* jit/0148: mtxer, CA kept apart in xer_ca (as the interpreter) */
++        jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++        jitc.asmUBFXw(W17, W16, 29, 1);
++        jitc.asmSTRw_cpu(W17, XER_CA_OFS);
++        uint32 ca;
++        arm_try_encode_imm12(XER_CA, &ca);
++        jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, W16, W16, ca));
++        jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, xer));
++        return flowContinue;
++    }
+     if (spr2 == 0) {
+         switch (spr1) {
+         case 8:  ofs = offsetof(PPC_CPU_State, lr); break;
+@@ -1285,6 +1359,14 @@ JITCFlow ppc_opc_gen_mfspr(JITC &jitc)
+     PPC_OPC_TEMPL_XO(jitc.current_opc, rD, spr1, spr2);
+ 
+     int ofs = -1;
++    if (spr2 == 0 && spr1 == 1) {
++        /* jit/0148: mfxer = xer | xer_ca << 29 */
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, xer));
++        jitc.asmLDRw_cpu(W17, XER_CA_OFS);
++        jitc.asmBFIw(W16, W17, 29, 1);
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++        return flowContinue;
++    }
+     if (spr2 == 0) {
+         switch (spr1) {
+         case 8:  ofs = offsetof(PPC_CPU_State, lr); break;
+@@ -3607,13 +3689,14 @@ int ppc_opc_sync(PPC_CPU_State &aCPU)
+     return 0;
+ }
+ 
+-GEN_INTERPRET(sync)
++/* jit/0148: no-ops (one core, and the bus accesses are strongly ordered) */
++JITCFlow ppc_opc_gen_sync(JITC &jitc) { return flowContinue; }
+ 
+ /* jit/0121: isync leaves through the dispatcher, so code that modified
+  * itself (icbi + isync) runs the new translation */
+ GEN_INTERPRET_BRANCH(isync)
+ 
+-GEN_INTERPRET(eieio)
++JITCFlow ppc_opc_gen_eieio(JITC &jitc) { return flowContinue; }
+ 
+ GEN_INTERPRET(dcba)
+ 
+@@ -3743,13 +3826,48 @@ GEN_INTERPRET(twi)
+ 
+ /* jit/0118: OE=1 forms run through the interpreter fallback (rare in Mac
+  * OS code; the 68k emulator's addo. is the main user). */
+-GEN_INTERPRET(addox)
+-GEN_INTERPRET(addcox)
++/*
++ * jit/0148: addo, addco, subfo, subfco native (the 68k emulator computes
++ * its V flag with addco./subfco.: 180 million fallbacks in the 9.2.2
++ * boot). ARM V after ADDS/SUBS is the PowerPC OV: OV = V, SO |= V.
++ * The record form's CR0 reads the new SO, as on the 750.
++ */
++static void gen_xo_ov(JITC &jitc)
++{
++    uint32 ov, so_ov;
++    arm_try_encode_imm12(XER_OV, &ov);
++    arm_try_encode_imm12(XER_SO | XER_OV, &so_ov);
++    jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, xer));
++    jitc.emit32(arm_bic_imm(ARM_CC_VC, 0, W0, W0, ov));
++    jitc.emit32(arm_orr_imm(ARM_CC_VS, 0, W0, W0, so_ov));
++    jitc.asmSTRw_cpu(W0, offsetof(PPC_CPU_State, xer));
++}
++
++static JITCFlow gen_addsub_o(JITC &jitc, bool sub, bool carry)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(sub ? rB : rA));
++    jitc.asmLDRw_cpu(W17, GPR_OFS(sub ? rA : rB));
++    if (sub) jitc.asmSUBSw(W16, W16, W17);   /* rB - rA = ~rA + rB + 1: C = CA */
++    else jitc.asmADDSw(W16, W16, W17);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    if (carry) {
++        jitc.asmCSETw(W17, A64_CS);
++        jitc.asmSTRw_cpu(W17, XER_CA_OFS);
++    }
++    gen_xo_ov(jitc);
++    RC_UPDATE(W16);
++    return flowContinue;
++}
++
++JITCFlow ppc_opc_gen_addox(JITC &jitc) { return gen_addsub_o(jitc, false, false); }
++JITCFlow ppc_opc_gen_addcox(JITC &jitc) { return gen_addsub_o(jitc, false, true); }
+ GEN_INTERPRET(addeox)
+ GEN_INTERPRET(addmeox)
+ GEN_INTERPRET(addzeox)
+-GEN_INTERPRET(subfox)
+-GEN_INTERPRET(subfcox)
++JITCFlow ppc_opc_gen_subfox(JITC &jitc) { return gen_addsub_o(jitc, true, false); }
++JITCFlow ppc_opc_gen_subfcox(JITC &jitc) { return gen_addsub_o(jitc, true, true); }
+ GEN_INTERPRET(subfeox)
+ GEN_INTERPRET(subfmeox)
+ GEN_INTERPRET(subfzeox)

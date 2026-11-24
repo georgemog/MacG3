@@ -1,0 +1,525 @@
+From 0000000000000000000000000000000000000145 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0145] MacG3: jitc_armv7: profiling counters (MACG3_JIT_PROF)
+
+---
+ src/cpu/cpu_jitc_armv7/Makefile.am |  2 +-
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 45 ++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h      |  2 +
+ src/cpu/cpu_jitc_armv7/jitc_prof.h | 96 ++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc  |  9 +++
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc  |  6 ++
+ src/cpu/cpu_jitc_armv7/ppc_exc.cc  | 17 +++++-
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc  |  8 +++
+ src/cpu/cpu_jitc_armv7/ppc_opc.cc  |  5 +-
+ 9 files changed, 187 insertions(+), 3 deletions(-)
+ create mode 100644 src/cpu/cpu_jitc_armv7/jitc_prof.h
+
+diff --git a/src/cpu/cpu_jitc_armv7/Makefile.am b/src/cpu/cpu_jitc_armv7/Makefile.am
+index d5cb0e5..1bee2d5 100644
+--- a/src/cpu/cpu_jitc_armv7/Makefile.am
++++ b/src/cpu/cpu_jitc_armv7/Makefile.am
+@@ -2,7 +2,7 @@ AUTOMAKE_OPTIONS = foreign
+ 
+ noinst_LIBRARIES = libcpu.a
+ 
+-libcpu_a_SOURCES = ppc_alu.cc ppc_cpu.cc ppc_cpu.h \
++libcpu_a_SOURCES = ppc_alu.cc ppc_cpu.cc ppc_cpu.h jitc_prof.h \
+ ppc_dec.cc ppc_exc.cc \
+ ppc_fpu.cc ppc_mmu.cc ppc_opc.cc \
+ ppc_vec.cc jitc.cc jitc.h jitc_debug.cc jitc_debug.h \
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 4b81c25..1c017c5 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -157,9 +157,25 @@ extern uint32 gMemorySize;
+ 
+ extern "C" { JitcIbEntry *gJitcIbHash = NULL; }
+ 
++#ifdef MACG3_JIT_PROF
++/* jit/0145: event counters (jitc_prof.h) */
++extern "C" {
++uint32 gJitProf[JP_NUM];
++uint32 *gJitProfOps = NULL;
++uint32 *gJitProfDisp = NULL;
++uint32 gJitProfPrg[2 * JP_PRG_SLOTS];
++void jprof_interp(uint32 key)
++{
++	gJitProf[JP_INTERP]++;
++	gJitProfOps[key & (JP_OPS_KEYS - 1)]++;
++}
++}
++#endif
++
+ extern "C" void jitcIbFlush()
+ {
+ 	if (!gJitcIbHash) return;
++	JPROF(JP_IB_FLUSH);
+ 	for (int i = 0; i < JITC_IB_ENTRIES; i++) gJitcIbHash[i].ea = JITC_IB_INVALID;
+ }
+ 
+@@ -178,6 +194,7 @@ extern "C" void jitcTlbFlush()
+ {
+ 	jitcIbFlush();   /* jit/0127: same MMU-context events */
+ 	if (!gJitcTlb) return;
++	JPROF(JP_TLB_FLUSH);
+ 	for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+ 		gJitcTlb[i].tag_r = JITC_TLB_INVALID;
+ 		gJitcTlb[i].tag_w = JITC_TLB_INVALID;
+@@ -206,6 +223,8 @@ void jitcTlbFillR(uint32 ea, uint32 pa)
+ 		return;
+ 	}
+ 	uint32 addend = (uint32)(uintptr_t)host - (ea & 0xfffff000);
++	JPROF(JP_TLB_FILL);
++	if (e->tag_r != JITC_TLB_INVALID && e->tag_r != (ea & 0xfffff000)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) e->tag_w = JITC_TLB_INVALID;   /* the slot is one mapping */
+ 	e->addend = addend;
+ 	e->tag_r = ea & 0xfffff000;
+@@ -217,6 +236,8 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ 	JitcTlbEntry *e = jitcTlbSlot(ea, pa);
+ 	if (!e || gJitcCodePage[pa >> 12]) return;
+ 	uint32 addend = (uint32)(uintptr_t)(gMemory + (pa & 0xfffff000)) - (ea & 0xfffff000);
++	JPROF(JP_TLB_FILL);
++	if (e->tag_w != JITC_TLB_INVALID && e->tag_w != (ea & 0xfffff000)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) e->tag_r = JITC_TLB_INVALID;
+ 	e->addend = addend;
+ 	e->tag_w = ea & 0xfffff000;
+@@ -240,6 +261,7 @@ uint64 gJitcSmcDataStores = 0;   /* jit/0143: stores into code pages that missed
+ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp)
+ {
+ 	jitcIbFlush();   /* jit/0127: hash entries may point into this page */
++	JPROF(JP_PAGE_DESTROY);
+ 	if (cp->baseaddress < gMemorySize) gJitcCodePage[cp->baseaddress >> 12] = 0;
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+ 	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+@@ -285,6 +307,7 @@ extern "C" void jitcInvalidatePA(uint32 pa)
+ 	ClientPage *cp = jitc.clientPages[pa >> 12];
+ 	if (!cp) { gJitcCodePage[pa >> 12] = 0; return; }
+ 	gJitcSmcInvalidations++;
++	JPROF(JP_INV_PA);
+ 	jitcDestroyAndFreeClientPage(jitc, cp);
+ }
+ 
+@@ -317,8 +340,10 @@ extern "C" void jitcSmcStore(uint32 pa, uint32 size)
+ 					if (cp->xlated[w >> 5] & (1u << (w & 31))) { hit = true; break; }
+ 				if (hit) {
+ 					gJitcSmcInvalidations++;
++					JPROF(JP_SMC_DROP);
+ 					jitcDestroyAndFreeClientPage(jitc, cp);
+ 				} else {
++					JPROF(JP_SMC_DATA);
+ 					gJitcSmcDataStores++;
+ 				}
+ 			}
+@@ -342,6 +367,7 @@ static TranslationCacheFragment *jitcAllocFragment(JITC &jitc)
+ 	if (!jitc.freeFragmentsList) {
+ 		jitc.destroy_write--;
+ 		jitc.destroy_ootc++;
++		JPROF(JP_EVICT);
+ 		jitcDestroyAndFreeClientPage(jitc, jitc.LRUpage);
+ 	}
+ 	return jitcGetFragment(jitc);
+@@ -389,6 +415,7 @@ static ClientPage *jitcCreateClientPage(JITC &jitc, uint32 baseaddr)
+ 		cp->moreRU = NULL;
+ 	} else {
+ 		cp = jitc.LRUpage;
++		JPROF(JP_EVICT);
+ 		jitcDestroyAndTouchClientPage(jitc, cp);
+ 		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+ 		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+@@ -396,6 +423,7 @@ static ClientPage *jitcCreateClientPage(JITC &jitc, uint32 baseaddr)
+ 		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+ 	}
+ 	jitc.clientPages[jitcPageIndex(baseaddr)] = cp;
++	JPROF(JP_PAGE_CREATE);
+ 	cp->baseaddress = baseaddr;
+ 	if (baseaddr < gMemorySize) {           /* jit/0128: ROM is never written */
+ 		gJitcCodePage[baseaddr >> 12] = 1;
+@@ -459,6 +487,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	jitc.currentPage = cp;
+ 	jitc.currentCFG = NULL;
+ 	jitc.currentCFGBlockIdx = 0;
++	JPROF(JP_XLATE_ENTRY);
+ 
+ 	NativeAddress entry = cp->tcp;
+ 	jitcCreateEntrypoint(cp, ofs);
+@@ -477,6 +506,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 
+ 	while (1) {
+ 		cp->xlated[ofs >> 7] |= 1u << ((ofs >> 2) & 31);   /* jit/0143 */
++		JPROF(JP_XLATE_INSNS);
+ 		jitc.current_opc = ppc_word_from_BE(*(uint32 *)&physpage[ofs]);
+ 		jitcDebugLogNewInstruction(jitc);
+ 
+@@ -584,6 +614,12 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	memset(gJitcTlb, 0, JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+ 	gJitcIbHash = (JitcIbEntry *)jitcAlloc(JITC_IB_ENTRIES * sizeof(JitcIbEntry));
+ 	jitcTlbFlush();   /* and the IB hash */
++#ifdef MACG3_JIT_PROF
++	gJitProfOps = (uint32 *)jitcAlloc(JP_OPS_KEYS * 4);
++	memset(gJitProfOps, 0, JP_OPS_KEYS * 4);
++	gJitProfDisp = (uint32 *)jitcAlloc(JP_DISP_SLOTS * 8);
++	memset(gJitProfDisp, 0, JP_DISP_SLOTS * 8);
++#endif
+ 
+ 	/* Build fragment free list: slice TC into FRAGMENT_SIZE chunks.
+ 	 * jit/0119: descriptors and client pages come from one allocation
+@@ -1410,6 +1446,15 @@ void JITC::asmBForward(uint skip_bytes)
+ static void ppc_opc_gen_interpret_prologue(JITC &jitc)
+ {
+ 	jitc.clobberAll();
++#ifdef MACG3_JIT_PROF
++	{
++		/* jit/0145: count fallbacks by opcode at run time */
++		uint32 op = jitc.current_opc, pri = op >> 26;
++		uint32 xo = (pri == 19 || pri == 31 || pri == 59 || pri == 63) ? (op >> 1) & 0x3ff : 0;
++		jitc.asmMOV(REG_r0, (pri << 10) | xo);
++		jitc.asmCALL((NativeAddress)jprof_interp);
++	}
++#endif
+ 	jitc.asmMOV(REG_r0, jitc.current_opc);
+ 	jitc.asmSTRw_cpu(REG_r0, offsetof(PPC_CPU_State, current_opc));
+ 	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, current_code_base));
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 393f7c1..ea74d17 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -441,4 +441,6 @@ extern "C" JitcIbEntry *gJitcIbHash;
+ extern "C" void jitcIbFlush();
+ void jitcIbFill(uint32 ea, NativeAddress code);
+ 
++#include "jitc_prof.h"   /* jit/0145 */
++
+ #endif /* __JITC_H__ */
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+new file mode 100644
+index 0000000..cd0f108
+--- /dev/null
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -0,0 +1,96 @@
++/*
++ *  PearPC / MacG3  —  ARMv7 JIT
++ *  jitc_prof.h  —  jit/0145: event counters for profiling builds
++ *
++ *  Copyright (C) 2026 MacG3 ARMv7 port
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License version 2 as
++ *  published by the Free Software Foundation.
++ *
++ * Built only with -DMACG3_JIT_PROF (bare-metal g3cpu_fw_jitromprof.bin,
++ * docs/jit_j5.md). Plain uint32 counters (wrap; readers take deltas):
++ * the firmware copies gJitProf[] to uncached memory for a Linux reader.
++ * Without MACG3_JIT_PROF every JPROF() is empty.
++ */
++#ifndef __JITC_PROF_H__
++#define __JITC_PROF_H__
++
++#include "system/types.h"
++
++enum {
++	JP_DISPATCH = 0,	/* ppc_new_pc_common */
++	JP_DISP_LINK,		/* ... from an unlinked same-page jump (ppc_link_c) */
++	JP_DISP_EXT,		/* external interrupt taken by the dispatcher */
++	JP_DISP_DEC,		/* decrementer taken by the dispatcher */
++	JP_XLATE_ENTRY,		/* new entry points translated */
++	JP_XLATE_INSNS,		/* guest instructions translated */
++	JP_PAGE_CREATE,		/* client pages created */
++	JP_PAGE_DESTROY,	/* client pages destroyed (any reason) */
++	JP_SMC_DROP,		/* store covered a translated word: page dropped */
++	JP_SMC_DATA,		/* store into a code page, missed the code */
++	JP_INV_PA,		/* jitcInvalidatePA dropped a page (DBDMA snoop) */
++	JP_ICBI_DROP,		/* icbi dropped a page */
++	JP_TLB_FLUSH,		/* jitcTlbFlush (soft-TLB + IB hash) */
++	JP_TLBF_EXC,		/* ... from ppc_exception */
++	JP_TLBF_MSR,		/* ... from an MSR context change (mtmsr, rfi) */
++	JP_IB_FLUSH,		/* jitcIbFlush (includes page destroys) */
++	JP_LD_SLOW,		/* soft-TLB load misses (slow helpers) */
++	JP_ST_SLOW,		/* soft-TLB store misses (slow helpers) */
++	JP_INTERP,		/* interpreter fallbacks executed */
++	JP_EVICT,		/* LRU page evictions (cache full) */
++	JP_BUS_RD,		/* bus_read calls (MMIO) */
++	JP_BUS_WR,		/* bus_write calls */
++	JP_BUS_TICKS,		/* global-timer ticks inside bus_read/bus_write */
++	JP_MMU_CODE,		/* dispatcher EA->PA code translations (full walks) */
++	JP_TLBIE,		/* tlbie */
++	JP_MTSR,		/* mtsr, mtsrin */
++	JP_MTSR_SAME,		/* ... writing the value already there */
++	JP_BAT_SDR1,		/* BAT, SDR1 writes, tlbia */
++	JP_IB_HIT,		/* dispatcher target already in the IB hash (limit, exits) */
++	JP_IB_CONFLICT,		/* ... slot held another EA */
++	JP_IB_EMPTY,		/* ... slot empty (cold or flushed) */
++	JP_TLB_FILL,		/* soft-TLB fills (read or write tag) */
++	JP_TLB_CONFLICT,	/* ... replacing a valid entry of another page */
++	JP_NUM_EVENTS,
++	JP_EXC_BASE = 32,	/* + (vector >> 8): exceptions by vector, 32 */
++	JP_NUM = 64,
++};
++
++/* interpreter fallbacks by opcode: key = primary << 10 | XO (19/31/59/63) */
++#define JP_OPS_KEYS 65536
++/* dispatches by target EA: 4096 slots {ea, count}, last EA wins a slot */
++#define JP_DISP_SLOTS 4096
++/* program exceptions by instruction word: 256 slots {opcode, count} */
++#define JP_PRG_SLOTS 256
++
++#ifdef MACG3_JIT_PROF
++extern "C" {
++extern uint32 gJitProf[JP_NUM];
++extern uint32 *gJitProfOps;
++extern uint32 *gJitProfDisp;
++extern uint32 gJitProfPrg[2 * JP_PRG_SLOTS];
++void jprof_interp(uint32 key);
++}
++#define JPROF(i) (gJitProf[(i)]++)
++#define JPROF_ADD(i, n) (gJitProf[(i)] += (n))
++static inline void jprof_dispatch(uint32 ea)
++{
++	uint32 *s = &gJitProfDisp[2 * ((ea >> 2) & (JP_DISP_SLOTS - 1))];
++	if (s[0] != ea) { s[0] = ea; s[1] = 0; }
++	s[1]++;
++}
++static inline void jprof_program(uint32 opc)
++{
++	uint32 *s = &gJitProfPrg[2 * ((opc ^ (opc >> 11) ^ (opc >> 21)) & (JP_PRG_SLOTS - 1))];
++	if (s[0] != opc) { s[0] = opc; s[1] = 0; }
++	s[1]++;
++}
++#else
++static inline void jprof_program(uint32) {}
++#define JPROF(i) ((void)0)
++#define JPROF_ADD(i, n) ((void)0)
++static inline void jprof_dispatch(uint32) {}
++#endif
++
++#endif
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 6ba042f..85e0e19 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1328,6 +1328,7 @@ extern void FASTCALL writeTBU(PPC_CPU_State &aCPU, uint32 val);
+ 
+ static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx)
+ {
++    JPROF(JP_BAT_SDR1);
+     ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
+     if (dbat) {
+         aCPU.dbat_bl[idx] = ((~aCPU.dbatu[idx] << 15) & 0xfffe0000);
+@@ -1342,6 +1343,7 @@ static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx)
+ 
+ static inline void ppc_opc_batl_helper(PPC_CPU_State &aCPU, bool dbat, int idx)
+ {
++    JPROF(JP_BAT_SDR1);
+     ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
+     if (dbat) {
+         aCPU.dbat_brpn[idx] = (aCPU.dbatl[idx] & aCPU.dbat_bl[idx]);
+@@ -3028,6 +3030,7 @@ int ppc_opc_icbi(PPC_CPU_State &aCPU)
+     if (cp) {
+         uint32 w = (pa & 0xfe0) >> 2;   /* 8 words, inside one xlated[] element */
+         if ((cp->xlated[w >> 5] >> (w & 31)) & 0xff) {
++            JPROF(JP_ICBI_DROP);
+             jitcDestroyAndFreeClientPage(jitc, cp);
+         }
+     }
+@@ -3533,6 +3536,8 @@ int ppc_opc_mtsr(PPC_CPU_State &aCPU)
+     int rS, SR, rB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, rS, SR, rB);
+     // FIXME: check insn
++    JPROF(JP_MTSR);
++    if (aCPU.sr[SR & 0xf] == aCPU.gpr[rS]) JPROF(JP_MTSR_SAME);
+     aCPU.sr[SR & 0xf] = aCPU.gpr[rS];
+     ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
+     return 0;
+@@ -3551,6 +3556,8 @@ int ppc_opc_mtsrin(PPC_CPU_State &aCPU)
+     int rS, rA, rB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, rS, rA, rB);
+     // FIXME: check insn
++    JPROF(JP_MTSR);
++    if (aCPU.sr[aCPU.gpr[rB] >> 28] == aCPU.gpr[rS]) JPROF(JP_MTSR_SAME);
+     aCPU.sr[aCPU.gpr[rB] >> 28] = aCPU.gpr[rS];
+     ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
+     return 0;
+@@ -3631,6 +3638,7 @@ int ppc_opc_tlbia(PPC_CPU_State &aCPU)
+     int rS, rA, rB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, rS, rA, rB);
+     // FIXME: check rS.. for 0
++    JPROF(JP_BAT_SDR1);
+     ppc_mmu_tlb_invalidate(aCPU);
+     return 0;
+ }
+@@ -3648,6 +3656,7 @@ int ppc_opc_tlbie(PPC_CPU_State &aCPU)
+     int rS, rA, rB;
+     PPC_OPC_TEMPL_X(aCPU.current_opc, rS, rA, rB);
+     // FIXME: check rS.. for 0
++    JPROF(JP_TLBIE);
+     ppc_mmu_tlb_invalidate(aCPU);
+     return 0;
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index a2af988..4113af3 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -424,6 +424,8 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 	 * before any interrupt */
+ 	uint32 retired = ppc_jitc_retire_block(segment);
+ 	jitcLockstepBlockEnd(ea, retired);
++	JPROF(JP_DISPATCH);
++	if (!segment) JPROF(JP_DISP_LINK);
+ 	ppc_cpu_poll_timer();
+ 	if (c.exception_pending) {
+ 		if (c.stop_exception) {
+@@ -439,12 +441,14 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 			cpu_lock();
+ 			c.pc = ea;
+ 			if (c.ext_exception) {
++				JPROF(JP_DISP_EXT);
+ 				ppc_exception(c, PPC_EXC_EXT_INT, 0, 0);
+ 				c.ext_exception = false;
+ 				gBusIrqSeen = 0;
+ 				if (!c.dec_exception) c.exception_pending = false;
+ 				ea = c.npc;
+ 			} else if (c.dec_exception) {
++				JPROF(JP_DISP_DEC);
+ 				ppc_exception(c, PPC_EXC_DEC, 0, 0);
+ 				c.dec_exception = false;
+ 				c.exception_pending = false;
+@@ -453,10 +457,12 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 			cpu_unlock();
+ 		}
+ 	}
++	jprof_dispatch(ea);
+ 	for (;;) {
+ 		uint32 pa;
+ 		c.pc = ea;
+ 		c.npc = ea + 4;
++		JPROF(JP_MMU_CODE);
+ 		if (ppc_effective_to_physical(c, ea, PPC_MMU_READ | PPC_MMU_CODE, pa) == PPC_MMU_OK) {
+ 			if (!jitcCodePA(pa)) {
+ 				ppc_fatal("[JITC] code outside RAM and ROM: ea %08x pa %08x\n", ea, pa);
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_exc.cc b/src/cpu/cpu_jitc_armv7/ppc_exc.cc
+index 2d13ce0..448deae 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_exc.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_exc.cc
+@@ -22,6 +22,8 @@
+ #include "cpu/cpu_trace.h"
+ #include "ppc_cpu.h"
+ #include "ppc_exc.h"
++#include "jitc_prof.h"   /* jit/0145 */
++#include "system/arch/sysendian.h"
+ #include "ppc_mmu.h"
+ 
+ /*
+@@ -45,6 +47,16 @@ extern PPC_CPU_State *gCPU;
+  */
+ bool FASTCALL ppc_exception(PPC_CPU_State &aCPU, uint32 type, uint32 flags, uint32 a)
+ {
++    JPROF(JP_EXC_BASE + ((type >> 8) & 31));
++#ifdef MACG3_JIT_PROF
++    if (type == PPC_EXC_PROGRAM) {
++        uint32 pa;
++        byte *p;
++        if (ppc_effective_to_physical(aCPU, aCPU.pc, PPC_MMU_READ | PPC_MMU_CODE, pa) == PPC_MMU_OK &&
++            ppc_direct_physical_memory_handle(pa, p) == PPC_MMU_OK)
++            jprof_program(ppc_word_from_BE(*(uint32 *)p));
++    }
++#endif
+     // aCPU.pc must be set by the caller before ppc_exception() is
+     // reachable. For the interpreter path, ppc_opc_gen_interpret stores
+     // pc = current_code_base + pc_ofs. For native load/store, the asm
+@@ -117,7 +129,10 @@ bool FASTCALL ppc_exception(PPC_CPU_State &aCPU, uint32 type, uint32 flags, uint
+         PPC_EXC_ERR("unknown\n");
+         return false;
+     }
+-    if (aCPU.msr & (MSR_IR | MSR_DR | MSR_PR)) ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122 */
++    if (aCPU.msr & (MSR_IR | MSR_DR | MSR_PR)) {
++        JPROF(JP_TLBF_EXC);
++        ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122 */
++    }
+     /*
+      * jit/0128 (as phase1/0006 in the generic core, 750 UM 4.2): MSR[IP]
+      * and MSR[ME] are kept, MSR[LE] <- MSR[ILE], the rest cleared; MSR[IP]
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 426c18b..3e61631 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -185,6 +185,7 @@ static inline void tlb_fill_data_write(PPC_CPU_State *cpu, uint32 ea, uint32 pa)
+ 
+ extern "C" int ppc_read_effective_byte_slow(PPC_CPU_State *cpu, uint32 ea)
+ {
++    JPROF(JP_LD_SLOW);
+     uint32 pa;
+     if (ppc_effective_to_physical(*cpu, ea, PPC_MMU_READ, pa) == PPC_MMU_OK) {
+         tlb_fill_data_read(cpu, ea, pa);
+@@ -199,6 +200,7 @@ extern "C" int ppc_read_effective_byte_slow(PPC_CPU_State *cpu, uint32 ea)
+ 
+ extern "C" int ppc_read_effective_half_z_slow(PPC_CPU_State *cpu, uint32 ea)
+ {
++    JPROF(JP_LD_SLOW);
+     if ((ea & 0xFFF) > 0xFFE) {
+         // Access spans two pages — read byte-by-byte
+         uint32 result = 0;
+@@ -227,6 +229,7 @@ extern "C" int ppc_read_effective_half_z_slow(PPC_CPU_State *cpu, uint32 ea)
+ 
+ extern "C" int ppc_read_effective_word_slow(PPC_CPU_State *cpu, uint32 ea)
+ {
++    JPROF(JP_LD_SLOW);
+     if ((ea & 0xFFF) > 0xFFC) {
+         // Access spans two pages — read byte-by-byte
+         uint32 result = 0;
+@@ -255,6 +258,7 @@ extern "C" int ppc_read_effective_word_slow(PPC_CPU_State *cpu, uint32 ea)
+ 
+ extern "C" int ppc_read_effective_dword_slow(PPC_CPU_State *cpu, uint32 ea)
+ {
++    JPROF(JP_LD_SLOW);
+     if ((ea & 0xFFF) > 0xFF8) {
+         // Access spans two pages — read byte-by-byte
+         uint64 result = 0;
+@@ -285,6 +289,7 @@ extern "C" int ppc_read_effective_dword_slow(PPC_CPU_State *cpu, uint32 ea)
+ 
+ extern "C" int ppc_write_effective_byte_slow(PPC_CPU_State *cpu, uint32 ea, uint32 data)
+ {
++    JPROF(JP_ST_SLOW);
+     uint32 pa;
+     if (ppc_effective_to_physical(*cpu, ea, PPC_MMU_WRITE, pa) == PPC_MMU_OK) {
+         tlb_fill_data_write(cpu, ea, pa);
+@@ -297,6 +302,7 @@ extern "C" int ppc_write_effective_byte_slow(PPC_CPU_State *cpu, uint32 ea, uint
+ 
+ extern "C" int ppc_write_effective_half_slow(PPC_CPU_State *cpu, uint32 ea, uint32 data)
+ {
++    JPROF(JP_ST_SLOW);
+     if ((ea & 0xFFF) > 0xFFE) {
+         // Access spans two pages — write byte-by-byte (big-endian order)
+         for (int i = 0; i < 2; i++) {
+@@ -319,6 +325,7 @@ extern "C" int ppc_write_effective_half_slow(PPC_CPU_State *cpu, uint32 ea, uint
+ 
+ extern "C" int ppc_write_effective_word_slow(PPC_CPU_State *cpu, uint32 ea, uint32 data)
+ {
++    JPROF(JP_ST_SLOW);
+     if ((ea & 0xFFF) > 0xFFC) {
+         // Access spans two pages — write byte-by-byte (big-endian order)
+         for (int i = 0; i < 4; i++) {
+@@ -341,6 +348,7 @@ extern "C" int ppc_write_effective_word_slow(PPC_CPU_State *cpu, uint32 ea, uint
+ 
+ extern "C" int ppc_write_effective_dword_slow(PPC_CPU_State *cpu, uint32 ea, uint64 data)
+ {
++    JPROF(JP_ST_SLOW);
+     if ((ea & 0xFFF) > 0xFF8) {
+         // Access spans two pages — write byte-by-byte (big-endian order)
+         for (int i = 0; i < 8; i++) {
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_opc.cc b/src/cpu/cpu_jitc_armv7/ppc_opc.cc
+index 9264c29..229ba92 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_opc.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_opc.cc
+@@ -88,7 +88,10 @@ void ppc_set_msr(PPC_CPU_State &aCPU, uint32 newmsr)
+ {
+     /* jit/0122: the soft-TLB is one table for all contexts; flush only
+      * when the translation context changes (Mac OS toggles EE a lot) */
+-    if ((aCPU.msr ^ newmsr) & (MSR_IR | MSR_DR | MSR_PR)) ppc_mmu_tlb_invalidate(aCPU);
++    if ((aCPU.msr ^ newmsr) & (MSR_IR | MSR_DR | MSR_PR)) {
++        JPROF(JP_TLBF_MSR);
++        ppc_mmu_tlb_invalidate(aCPU);
++    }
+ #ifndef PPC_CPU_ENABLE_SINGLESTEP
+     if (newmsr & MSR_SE) {
+         SINGLESTEP("");

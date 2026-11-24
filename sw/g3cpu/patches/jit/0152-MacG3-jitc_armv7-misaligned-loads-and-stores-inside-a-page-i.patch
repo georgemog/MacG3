@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000152 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0152] MacG3: jitc_armv7: misaligned loads and stores inside a page
+ inline
+
+The inline soft-TLB compare kept the low address bits, so every
+misaligned integer access took the interpreter fallback. The 68k
+emulator fetches 68k code (2-byte aligned) with lwz, lwzu and lwzx: tens
+of millions of fallbacks in the 9.2.2 boot. The 750 does such accesses
+in hardware and ARMv7 loads and stores of normal memory may be
+unaligned, so gen_ls now compares the tag with the page of the access's
+last byte (index from its first byte): only an access that crosses a
+page boundary misses. lmw/stmw, dcbz and the FP accesses keep their
+alignment checks.
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 3e61631..67daf4d 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2248,11 +2248,25 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+         if ((sint32)d > 0) jitc.asmADDw(REG_r0, REG_r0, d);
+         else if ((sint32)d < 0) jitc.asmSUBw(REG_r0, REG_r0, (uint32)-(sint32)d);
+     }
++    /*
++     * jit/0152: a misaligned access inside one page takes the fast path
++     * too (the 750 does it in hardware, ARMv7 loads and stores of normal
++     * memory may be unaligned). The tag is compared with the page of the
++     * access's last byte, the index comes from its first: an access that
++     * crosses a page never matches. The 68k emulator fetches 68k code with
++     * lwz/lwzu/lwzx at 2-byte alignment: about 60 M slow-path fallbacks in
++     * the 9.2.2 boot.
++     */
+     jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
+     jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, store ? 4 : 0));
+-    jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r0, 0xeff));            /* #0xff0 */
+-    jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r3, 0xf & ~(size - 1)));
++    if (size > 1) {
++        jitc.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r3, REG_r0, size - 1));
++        jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r3, 0xeff));        /* #0xff0 */
++    } else {
++        jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r0, 0xeff));        /* #0xff0 */
++    }
++    jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r3, 0xf));
+     jitc.asmCMPw(REG_r2, REG_r3);
+     NativeAddress toSlow = jitc.asmBccFixup(CC_NE);
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 8));

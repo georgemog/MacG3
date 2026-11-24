@@ -59,6 +59,9 @@
 #define G3MB_CFG_BOOTSTATE	0x090	/* PA of guest start state words, 0 = use ENTRY_* */
 #define G3MB_CFG_NVRAM		0x094	/* mister: PA of an 8 KB NVRAM image to preload, 0 = none */
 #define G3MB_CFG_IRQ_MODE	0x098	/* mister: 0 = ACP-mirrored word at G3_CTRL_BASE, 1 = poll seam STATUS */
+#define G3MB_CFG_PROF_HZ	0x09C	/* profiling firmware: sample rate, 0 = off */
+#define G3MB_CFG_RING		0x0A0	/* mister: 1 = device access ring on (bus_bm.cc) */
+#define G3MB_CFG_IDE_EMPTY	0x0A4	/* mister: 1 = IDE status 0 reads as 0x7F (experiment) */
 #define G3MB_CFG_END		0x100
 
 /* guest state snapshot (DUMP_STATE, exit, fault) */

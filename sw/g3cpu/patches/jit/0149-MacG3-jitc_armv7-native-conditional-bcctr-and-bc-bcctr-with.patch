@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000149 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0149] MacG3: jitc_armv7: native conditional bcctr and bc/bcctr with
+ LK
+
+The 9.2.2 boot sent 68 million conditional bcctr (the 68k emulator's
+conditional dispatch) and 14 million bcl through the interpreter. Now:
+
+- bcctr/bcctrl with a CR condition (BO[2] = 1): test the CR bit, then the
+  IB-hash dispatch to CTR, as the conditional bclr already did;
+- bc with LK = 1 (CR-only, CTR-only and unconditional): LR = CIA + 4 is
+  stored first, since a not-taken bcl sets LR too (phase2/0024,
+  jit/0123), then the LK = 0 code.
+
+The combined CTR+CR forms and bcctr with BO[2] = 0 (invalid) stay with
+the interpreter.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 38 ++++++++++++++++++++++++++++---
+ 1 file changed, 35 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index cab9877..f351382 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -403,8 +403,8 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+         return flowContinue;
+     }
+ 
+-    /* LK=1 or combined CTR+CR: interpreter fallback */
+-    if (lk || (!ctr_ok_always && !cond_ok_always)) {
++    /* combined CTR+CR: interpreter fallback */
++    if (!ctr_ok_always && !cond_ok_always) {
+         jitc.clobberFlags();
+         ppc_opc_gen_interpret(jitc, ppc_opc_bcx);
+         gen_dispatch_npc(jitc);
+@@ -413,6 +413,16 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+ 
+     jitc.clobberAll();
+ 
++    /* jit/0149: LK=1 natively: LR = CIA + 4 whether or not the branch is
++     * taken (phase2/0024, jit/0123), so store it first; the rest is the
++     * LK=0 code (14 M bcl fallbacks in the 9.2.2 boot) */
++    if (lk) {
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
++        jitc.asmMOV(W17, jitc.pc + 4);
++        jitc.asmADDw(W16, W16, W17);
++        jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
++    }
++
+     /* Case C: unconditional */
+     if (ctr_ok_always && cond_ok_always) {
+         gen_bc_target(jitc, aa, BD);
+@@ -518,7 +528,7 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+ {
+     uint32 BO, BI, BD;
+     PPC_OPC_TEMPL_XL(jitc.current_opc, BO, BI, BD);
+-    (void)BI; (void)BD;
++    (void)BD;
+     bool lk             = jitc.current_opc & PPC_OPC_LK;
+     bool cond_ok_always = (BO & 16);
+ 
+@@ -536,6 +546,28 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+         return flowEndBlockUnreachable;
+     }
+ 
++    /* jit/0149: CR-conditional bcctr(l) natively (68 M fallbacks in the
++     * 9.2.2 boot: the 68k emulator's conditional dispatch). LR = CIA + 4
++     * whether or not taken; the target is the CTR read before that. A form
++     * with BO[2] = 0 (decrement CTR) is invalid for bcctr: interpreter. */
++    if (BO & 4) {
++        jitc.clobberAll();
++        uint dispatch_size = 4 + JITC::asmDispatchHash_size;
++        jitc.emitAssure(5 * 4 + 4 + 4 + 4 + dispatch_size);
++        if (lk) {
++            jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
++            jitc.asmMOV(W17, jitc.pc + 4);
++            jitc.asmADDw(W16, W16, W17);
++            jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
++        }
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++        jitc.asmTSTw_val(W16, 1u << (31 - BI));
++        jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, dispatch_size);
++        jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, ctr));
++        jitc.asmDispatchHash();
++        return flowContinue;
++    }
++
+     /* Conditional fallback */
+     ppc_opc_gen_interpret(jitc, ppc_opc_bcctrx);
+     gen_dispatch_npc(jitc);

@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000155 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0155] MacG3: jitc_armv7: J5 GPR cache across inline loads and
+ stores
+
+jit/0151 emptied the GPR cache before every load and store, and the 68k
+emulator's code is mostly short ALU runs between loads. The gen_ls ops
+(lwz/lbz/lhz/lha/stw/stb/sth, update and indexed forms, l/st{w,h}brx)
+now run with the cache too:
+
+- before the op, dirty cache registers are stored (its slow path is the
+  interpreter, which may raise DSI and leave the block, so gCPU must be
+  exact) but the cache is kept;
+- the address and store-data GPRs come from cache registers, a load's
+  destination (and rA of an update form) goes to one;
+- the op's interpreter slow path does not touch the cache (clobberAll is
+  a no-op inside it) and reloads the registers the interpreter wrote
+  (rD, rA) before joining the fast path.
+
+The forms gen_ls sends to the interpreter as a whole (update with
+rA = 0 or rA = rD) still empty the cache first.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 23 ++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc.h     |  7 ++++
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 65 +++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc |  1 +
+ 4 files changed, 95 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 8e9edc9..4de0c1c 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -832,7 +832,10 @@ void JITC::flushCarryAndFlagsDirty()
+ 
+ void JITC::clobberAll()
+ {
+-	rcFlush();   /* jit/0151: helpers and the interpreter read gCPU */
++	/* jit/0151: helpers and the interpreter read gCPU. jit/0155: not
++	 * inside an inline load/store, whose dirty registers were stored
++	 * before its code (the slow path is a conditional part of it) */
++	if (!rcMemOp) rcFlush();
+ 	for (uint i = 0; i < sizeof nativeReg / sizeof nativeReg[0]; i++) {
+ 		nativeReg[i]      = PPC_REG_NO;
+ 		nativeRegState[i] = rsUnused;
+@@ -947,6 +950,24 @@ void JITC::rcReset()
+ {
+ 	for (int i = 0; i < RC_SLOTS; i++) { rcGuest[i] = -1; rcDirty[i] = false; rcStamp[i] = 0; rcFresh[i] = false; }
+ 	rcActive = false;
++	rcMemOp = false;
++	rcMemWrites = 0;
++}
++
++void JITC::rcWriteBack()
++{
++	for (int i = 0; i < RC_SLOTS; i++) {
++		if (rcGuest[i] >= 0 && rcDirty[i])
++			emit32(arm_str_imm(ARM_CC_AL, gRcHost[i], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[i])));
++		rcDirty[i] = false;
++	}
++}
++
++void JITC::rcReloadAfterSlow()
++{
++	for (int i = 0; i < RC_SLOTS; i++)
++		if (rcGuest[i] >= 0 && (rcMemWrites & (1u << rcGuest[i])))
++			emit32(arm_ldr_imm(ARM_CC_AL, gRcHost[i], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[i])));
+ }
+ 
+ void JITC::rcFinish()
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 45852b6..bf423d5 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -199,6 +199,13 @@ struct JITC {
+ 	uint32 rcClock;
+ 	bool   rcActive;		/* inside a cached op */
+ 	bool   rcFresh[RC_SLOTS];	/* allocated for a pure destination, not written yet */
++	/* jit/0155: inside an inline load/store (gen_ls): the op's own
++	 * interpreter slow path must not touch the cache; it reloads the
++	 * registers the interpreter wrote (rcReloadAfterSlow) */
++	bool   rcMemOp;
++	uint32 rcMemWrites;		/* GPRs the load/store writes (rD, rA if update) */
++	void rcWriteBack();		/* store dirty registers, keep the cache */
++	void rcReloadAfterSlow();
+ 	void rcReset();			/* forget the cache (no code) */
+ 	void rcFlush();			/* store dirty, forget */
+ 	/* load the GPRs in readMask into cache registers; give the pure
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index d985096..4f96cce 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -1249,6 +1249,50 @@ static void rcInitTables()
+     for (auto &e : extOps) rcExt31[e.xo] = e.f;
+ }
+ 
++/*
++ * jit/0155: the gen_ls loads/stores (ppc_mmu.cc) also run with the cache:
++ * before one, dirty registers are stored (its slow path is the
++ * interpreter, which may raise DSI and leave the block, so gCPU must be
++ * exact), then its address/data GPRs are taken from cache registers and
++ * its destination goes to one; after the slow path the registers the
++ * interpreter wrote are reloaded. Value: 1 = load, 2 = store, | 4 update,
++ * | 8 X-form.
++ */
++static uint8 rcLsMain[64], rcLsExt31[1024];
++
++static void rcInitLsTables()
++{
++    static const struct { int op; uint8 f; } m[] = {
++        { 32, 1 }, { 33, 5 }, { 34, 1 }, { 35, 5 }, { 36, 2 }, { 37, 6 }, { 38, 2 }, { 39, 6 },
++        { 40, 1 }, { 41, 5 }, { 42, 1 }, { 43, 5 }, { 44, 2 }, { 45, 6 },
++    };
++    static const struct { int xo; uint8 f; } x[] = {
++        { 23, 9 }, { 55, 13 }, { 87, 9 }, { 119, 13 }, { 279, 9 }, { 311, 13 }, { 343, 9 },
++        { 375, 13 }, { 151, 10 }, { 183, 14 }, { 215, 10 }, { 247, 14 }, { 407, 10 },
++        { 439, 14 }, { 534, 9 }, { 790, 9 }, { 662, 10 }, { 918, 10 },
++    };
++    for (auto &e : m) rcLsMain[e.op] = e.f;
++    for (auto &e : x) rcLsExt31[e.xo] = e.f;
++}
++
++static inline bool rcLsOperands(uint32 opc, uint32 &rd, uint32 &wr)
++{
++    uint32 pri = opc >> 26;
++    uint8 f = pri == 31 ? rcLsExt31[(opc >> 1) & 0x3ff] : rcLsMain[pri];
++    if (!f) return false;
++    uint32 rS = (opc >> 21) & 31, rA = (opc >> 16) & 31, rB = (opc >> 11) & 31;
++    bool load = f & 1, update = f & 4, xform = f & 8;
++    /* gen_ls sends these forms to the interpreter as a whole */
++    if (update && (rA == 0 || (load && rA == rS))) return false;
++    rd = wr = 0;
++    if (rA) rd |= 1u << rA;
++    if (xform) rd |= 1u << rB;
++    if (!load) rd |= 1u << rS;
++    if (load) wr |= 1u << rS;
++    if (update) wr |= 1u << rA;
++    return true;
++}
++
+ static inline bool rcOperands(uint32 opc, uint32 &rd, uint32 &wr)
+ {
+     uint32 pri = opc >> 26;
+@@ -1270,6 +1314,26 @@ JITCFlow FASTCALL ppc_gen_opc(JITC &aJITC)
+ #ifndef MACG3_JIT_NO_RC
+     {
+         uint32 rd, wr;
++        if (rcLsOperands(aJITC.current_opc, rd, wr)) {
++            aJITC.rcWriteBack();
++            /* a load's destination is read by nothing before the op writes
++             * it, but the slow path's reload needs a slot either way */
++            aJITC.rcPrepare(rd, wr & ~rd);
++            aJITC.rcMemWrites = wr;
++            aJITC.rcActive = true;
++            aJITC.rcMemOp = true;
++            uint32 mainopc = PPC_OPC_MAIN(aJITC.current_opc);
++            JITCFlow f = ppc_opc_table_gen_main[mainopc](aJITC);
++            aJITC.rcActive = false;
++            aJITC.rcMemOp = false;
++            aJITC.rcMemWrites = 0;
++            /* a fresh destination is written on both paths (fast: move,
++             * slow: reload), so rcFinish keeps it */
++            for (int i = 0; i < JITC::RC_SLOTS; i++) aJITC.rcFresh[i] = false;
++            aJITC.rcFinish();
++            if (f != flowContinue) aJITC.rcFlush();
++            return f;
++        }
+         if (!rcOperands(aJITC.current_opc, rd, wr)) {
+             aJITC.rcFlush();
+         } else {
+@@ -1298,6 +1362,7 @@ void ppc_dec_init()
+ {
+     ppc_opc_init_group2();
+     rcInitTables();   /* jit/0151 */
++    rcInitLsTables();   /* jit/0155 */
+     if ((ppc_cpu_get_pvr(0) & 0xffff0000) == 0x000c0000) {
+         cpu_log(CPU_LOG_NOTE, "[PPC/VEC] AltiVec enabled\n");
+         ppc_opc_table_main[4] = ppc_opc_group_v;
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 67daf4d..af12286 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2290,6 +2290,7 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+     NativeAddress toDone = jitc.asmBFixup();
+     jitc.asmResolveFixup(toSlow);
+     ppc_opc_gen_interpret(jitc, slow);
++    if (jitc.rcMemOp) jitc.rcReloadAfterSlow();   /* jit/0155: what the interpreter wrote */
+     jitc.asmResolveFixup(toDone);
+     return flowContinue;
+ }

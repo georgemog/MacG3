@@ -20,6 +20,11 @@
 #                        (MACG3_JIT_LOCKSTEP: every block replayed by the
 #                        interpreter and compared; first mismatch -> exit 97).
 #                        Not in 'all': make PP=<tree> jitls
+#   g3cpu_fw_jitromprof.bin  profiling build (MACG3_JIT_PROF: jit/0145
+#                        counters + prof.cc timer sampler, docs/jit_j5.md).
+#                        Not in 'all': make PP=<tree> jitprof
+# JITFLAGS=-D... adds defines to the PearPC objects (e.g. -DMACG3_JIT_NO_RC
+# for a JIT without the J5 GPR cache); use with -B into a clean out/.
 
 CROSS ?= $(HOME)/toolchains/gcc-arm-10.2-2020.11-x86_64-arm-none-linux-gnueabihf/bin/arm-none-linux-gnueabihf-
 CC := $(CROSS)gcc
@@ -36,7 +41,8 @@ BASE := $(ARCH) -O2 -g -ffreestanding -nostdinc -isystem include -isystem $(GCCI
 	-fno-asynchronous-unwind-tables -fno-unwind-tables -fno-strict-aliasing \
 	-Wall -Wno-unused-function -MMD -MP
 CXXONLY := -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
-PPFLAGS := -DHAVE_CONFIG_H -DMACG3_BAREMETAL -I$(PP)/src -Wno-unused-variable -Wno-unused-but-set-variable \
+JITFLAGS ?=
+PPFLAGS := $(JITFLAGS) -DHAVE_CONFIG_H -DMACG3_BAREMETAL -I$(PP)/src -Wno-unused-variable -Wno-unused-but-set-variable \
 	-Wno-sign-compare -Wno-parentheses -Wno-misleading-indentation -Wno-class-memaccess \
 	-Wno-strict-aliasing -Wno-maybe-uninitialized -Wno-implicit-fallthrough -Wno-narrowing \
 	-Wno-unused-label -Wno-address -Wno-format -Wno-deprecated-declarations
@@ -66,6 +72,7 @@ hello: $(foreach o,$(ORDERS),out/$(o)/fw_hello_nommu.bin out/$(o)/fw_hello.bin)
 pearpc: $(foreach o,$(ORDERS),$(foreach f,testelf rom selftest $(if $(HAVE_JIT),jit jitrom),out/$(o)/g3cpu_fw_$(f).bin))
 jit: $(foreach o,$(ORDERS),out/$(o)/g3cpu_fw_jit.bin out/$(o)/g3cpu_fw_jitrom.bin)
 jitls: $(foreach o,$(ORDERS),out/$(o)/g3cpu_fw_jitromls.bin)
+jitprof: $(foreach o,$(ORDERS),out/$(o)/g3cpu_fw_jitromprof.bin)
 
 clean:
 	rm -rf out
@@ -149,6 +156,23 @@ out/$(1)/pp-jitromls/glue_%.o: %.cc fw.h | out/$(1)/pp-jitromls/.dir
 	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) -DMACG3_JITC -DMACG3_ROM_BOOT -DMACG3_JIT_LOCKSTEP -std=gnu++14 -c $$< -o $$@
 PPOBJ_$(1)_jitromls := $$(addprefix out/$(1)/pp-jitromls/,$$(addsuffix .o,$$(PPJIT)) jitc_mmu.o $$(addprefix glue_,$$(PPGLUE:.cc=.o)))
 out/$(1)/g3cpu_fw_jitromls.elf: $$(FWOBJ_$(1)) $$(PPOBJ_$(1)_jitromls) $$(RTOBJ_$(1))
+	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
+# ARMv7 JIT, boot-ROM flavour, profiling build (jit/0145 counters + prof.cc sampler)
+PROFDEF := -DMACG3_JITC -DMACG3_ROM_BOOT -DMACG3_JIT_PROF
+out/$(1)/pp-jitromprof/%.o: $$(PP)/src/cpu/cpu_jitc_armv7/%.cc | out/$(1)/pp-jitromprof/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) $$(PROFDEF) -std=gnu++14 -c $$< -o $$@
+out/$(1)/pp-jitromprof/%.o: $$(PP)/src/cpu/cpu_jitc_armv7/%.S | out/$(1)/pp-jitromprof/.dir
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) $$(PPFLAGS) $$(PROFDEF) -c $$< -o $$@
+out/$(1)/pp-jitromprof/glue_%.o: %.cc fw.h | out/$(1)/pp-jitromprof/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) $$(PROFDEF) -std=gnu++14 -c $$< -o $$@
+out/$(1)/pp-jitromprof/glue_prof.o: prof.cc fw.h | out/$(1)/pp-jitromprof/.dir
+	$$(CXX) $$(BASE) $$(CXXONLY) $$(FLAGS_$(1)) $$(PPFLAGS) $$(PROFDEF) -mgeneral-regs-only -std=gnu++14 -c $$< -o $$@
+out/$(1)/pp-jitromprof/start.o: start.S memmap.h mailbox.h | out/$(1)/pp-jitromprof/.dir
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) -DMACG3_JIT_PROF -c $$< -o $$@
+out/$(1)/pp-jitromprof/mmu.o: mmu.c fw.h memmap.h | out/$(1)/pp-jitromprof/.dir
+	$$(CC) $$(BASE) $$(FLAGS_$(1)) -DMACG3_JIT_PROF -std=gnu11 -c $$< -o $$@
+PPOBJ_$(1)_jitromprof := $$(addprefix out/$(1)/pp-jitromprof/,$$(addsuffix .o,$$(PPJIT)) jitc_mmu.o $$(addprefix glue_,$$(PPGLUE:.cc=.o)) glue_prof.o)
+out/$(1)/g3cpu_fw_jitromprof.elf: out/$(1)/pp-jitromprof/start.o out/$(1)/pp-jitromprof/mmu.o out/$(1)/obj/fw.o $$(PPOBJ_$(1)_jitromprof) $$(RTOBJ_$(1))
 	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
 out/$(1)/g3cpu_fw_selftest.elf: $$(FWOBJ_$(1)) out/$(1)/obj/selftest.o $$(RTOBJ_$(1))
 	$$(CC) $$(ARCH) $$(LDF_$(1)) $$(LDFLAGS) -Wl,-Map,$$@.map $$^ -o $$@
