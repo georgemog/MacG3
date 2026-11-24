@@ -707,11 +707,14 @@ assign irq = (int_cntl[2] & int_cntl[1]) | (int_cntl[4] & int_cntl[3]);
 /* ------------------------------------------------------------------ */
 /* VRAM arbiter: CRTC > bus > engine                                    */
 /* A command is presented until vr_ack; a read's words then come back in */
-/* order. Up to two reads may be in flight (the scanout overlaps the   */
-/* DDR latency of its next burst), and writes go out while reads return */
-/* (the Avalon port keeps order). The bus and the engine have one       */
-/* transaction at a time and hold their request until done, so neither  */
-/* is granted while a read of its own is in flight.                     */
+/* order. Up to two scanout reads may be in flight (the CRTC overlaps   */
+/* the DDR latency of its next burst); anything else - every write, bus */
+/* and engine reads - waits until no read is in flight. On the board,   */
+/* letting writes and other reads in alongside open reads broke 9.2.2   */
+/* (boot stall at the Finder, 2 of 2 runs; never in the sim): the HPS   */
+/* f2sdram port queues reads and writes separately, so a read can pass  */
+/* an earlier posted write. The bus and the engine have one transaction */
+/* at a time and hold their request until done.                         */
 /* ------------------------------------------------------------------ */
 wire        c_vr_req;
 wire [20:0] c_vr_addr;
@@ -771,14 +774,10 @@ always @(posedge clk or negedge rst_n) begin
                 if (!v0) begin v0 = 1'b1; o0 = a_own; l0 = vr_len; end
                 else     begin v1 = 1'b1; o1 = a_own; l1 = vr_len; end
             end
-        end else if (!a_cmd) begin : grant
-            reg room, bfree, efree;
-            room  = !q1v;
-            bfree = !(q0v && q0o == 2'd2) && !(q1v && q1o == 2'd2);
-            efree = !(q0v && q0o == 2'd3) && !(q1v && q1o == 2'd3);
-            if (c_vr_req && room)                         begin a_cmd <= 1'b1; a_own <= 2'd1; a_we <= 1'b0; end
-            else if (b_vr_req && bfree && (b_vr_we || room)) begin a_cmd <= 1'b1; a_own <= 2'd2; a_we <= b_vr_we; end
-            else if (e_vr_req && efree && (e_vr_we || room)) begin a_cmd <= 1'b1; a_own <= 2'd3; a_we <= e_vr_we; end
+        end else if (!a_cmd) begin
+            if (c_vr_req && !q1v && (!q0v || q0o == 2'd1)) begin a_cmd <= 1'b1; a_own <= 2'd1; a_we <= 1'b0; end
+            else if (b_vr_req && !q0v && !q1v)          begin a_cmd <= 1'b1; a_own <= 2'd2; a_we <= b_vr_we; end
+            else if (e_vr_req && !q0v && !q1v)          begin a_cmd <= 1'b1; a_own <= 2'd3; a_we <= e_vr_we; end
         end
         q0v <= v0; q1v <= v1; q0o <= o0; q1o <= o1; q0l <= l0; q1l <= l1;
     end

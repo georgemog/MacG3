@@ -22,10 +22,13 @@
  *          the last high half dropped when the span ends on an even word.
  *          A second read is accepted while the first one's words are still
  *          coming (two read descriptors, a 64-qword FIFO), so the DDR
- *          latency of the next burst overlaps the current one; writes are
- *          taken while reads are open (in order on the Avalon port).
- * Ordering: the Avalon port is in order (reads see earlier writes of the
- * same port), so posted writes need no further tracking.
+ *          latency of the next burst overlaps the current one; a write
+ *          waits until no read is open (on the board the HPS f2sdram port
+ *          let reads pass posted writes when they overlapped).
+ * Ordering: a read issued after a write was taken is assumed to see it
+ * (posted writes are not tracked, as before). Writes are never taken while
+ * a read is open: doing so broke 9.2.2 on the board (HPS f2sdram keeps a
+ * port's reads and writes in separate queues).
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
@@ -88,7 +91,7 @@ ragepro_fifo #(.AW(6), .W(64)) u_rq (
 assign dbg_busy = rd_open || ddr_rd || ddr_we;
 
 /* this clock: a command taken, the open read's last word delivered */
-wire acc = !(ddr_rd || ddr_we) && vr_req && !vr_ack && (!rd_open || vr_we || !d1v);
+wire acc = !(ddr_rd || ddr_we) && vr_req && !vr_ack && (!rd_open || (!vr_we && !d1v));
 wire fin = rd_open && !f_empty && left == 6'd1;
 
 always @(posedge clk or negedge rst_n) begin
