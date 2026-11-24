@@ -1235,3 +1235,5 @@ it present): `open-dev ide0/disk@0[,0][:n]` returns 0 at once with no ATA regist
 were never exercised on the RTL. Ring (--cfg 0xa0=1) stayed empty, not chased. Stopped here per task scope; next step is
 a Verilator OF open-dev trace vs DingusPPC (docs/boards.md section 4a). Guest left running in that hang on MiSTer2.
 Script fix: OF 2.0f1 has no boot-args variable; args go on the boot line.
+2026-11-24 puma: user reports MiSTer2 HDMI black during the OF hang (console ttya, OF never draws). The grey "?" seen in
+a VRAM dump was stale from an earlier boot (VRAM survives core reloads): Toolbox never ran. docs/boards.md 4a noted.

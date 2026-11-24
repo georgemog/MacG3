@@ -142,6 +142,9 @@ raw Mach-O BootX (`feedface`, `mflr r0` at +0x510). Copying 10 GiB over ssh ran 
 - IDE0 (drive present per `g3disk --status`, 20,971,520 sectors): `open-dev` of `ide0/disk@0`, `@0,0`, `:0`, `:2`
   returns 0 at once, with **no** ATA register access (ATA_CNT stays 2 from POST); the `disk` node has only a `name`
   property, i.e. OF's POST probe did not find the drive.
+- HDMI during the hang: **black** (user, 2026-11-24). OF's console is `ttya`, so it never draws; a VRAM dump
+  (PA 0x3C000000, 640x480x8) still held a grey desktop + "?" from an earlier boot, i.e. stale: VRAM is not cleared by
+  core reloads, so don't read the screen state from a dump without knowing who drew last. The Toolbox never ran.
 - Mac OS 9 boots from the same MESH path because the Toolbox's own SCSI driver does the I/O (OF's MESH and ATA
   packages had never been exercised on the RTL before).
 - The device ring (`--cfg 0xa0=1`) stayed empty with this g3core/firmware pair (not even POST PIC/VIA traffic), so it
