@@ -137,10 +137,11 @@ struct Ring { volatile uint32 *mem; uint32 size, n, fold; };
 /* 0: everything (4096); 1: Cuda only (VIA port B, SR, ACR, IER, DDRB, IFR
    SR-bit changes; 16384); 2: disk only (MESH, DBDMA ch0; 16384). Each ring
    has its own 16-byte header (magic, entries written, size). */
-static Ring gRings[3] = {
+static Ring gRings[4] = {
 	{ (volatile uint32 *)(G3_RING_BASE), 4096, 0, 0 },
 	{ (volatile uint32 *)(G3_RING_BASE + 0x10010), 16384, 0, 0 },
 	{ (volatile uint32 *)(G3_RING_BASE + 0x50020), 16384, 0, 0 },
+	{ (volatile uint32 *)(G3_RING_BASE + 0xE0000), 4000, 0, 0 },	/* 0x27FF0000: after G3_PROF_RING */
 };
 static uint32 gRingIrq = 2, gRingIfrSr = 2;
 static bool gRingOn = false;
@@ -172,9 +173,52 @@ static inline void ring_dev(uint32 pa, uint32 data, bool w)
 	if (__builtin_expect(gRingOn, 0)) ring_dev_log(pa, data, w);
 }
 
+/*
+ * Ring 3 (2026-11-24, 9.2.2 VBL interrupt switched off at the Finder): guest
+ * WRITES to the Rage Pro control registers in register block 0 (the top
+ * 1 KB of either aperture, (pa & 0x7FFC00) == 0x7FFC00 in PCI memory
+ * 0x80000000-0x83FFFFFF): CRTC_INT_CNTL 0x18, CRTC_GEN_CNTL 0x1C,
+ * BUS_CNTL 0xA0, GEN_TEST_CNTL 0xD0, CONFIG_CNTL 0xDC; and to the PCI
+ * configuration ports (Grackle CF8 0xFEC00000, CFC 0xFEE00000).
+ * A write equal to the previous one to the same register is not logged
+ * (GEN_TEST_CNTL is rewritten for every cursor update), nor a
+ * CRTC_INT_CNTL write that differs only in the status (ack) bits 2, 4, 8,
+ * 10 (either byte order): the VBL handler acks 60 times a second.
+ * Also every guest MMIO access that took longer than 5 ms (kind 8 read,
+ * 9 write), e.g. an H2F timeout (~63 ms) while the card waits for its 2D
+ * engine.
+ * Entry: info = [30:24] kind (5 card reg, 6 CF8, 7 CFC, 8 slow read,
+ * 9 slow write), [23:0] pa (kinds 8/9: the duration in 1.28 us units);
+ * data (kinds 8/9: the full PA); guest pc (JIT: the block's pc); guest r24. At 0x27FF0000 (after
+ * G3_PROF_RING), 4000 entries.
+ */
+static uint32 gCardLast[5] = { ~0u, ~0u, ~0u, ~0u, ~0u };
+static void ring_card_log(uint32 pa, uint32 data)
+{
+	uint32 kind;
+	if (pa - 0x80000000u < 0x04000000u && (pa & 0x7FFC00u) == 0x7FFC00u) {
+		uint32 off = pa & 0x3FC, k;
+		switch (off) {
+		case 0x18: k = 0; data &= ~0x14050514u; break;
+		case 0x1C: k = 1; break;
+		case 0xA0: k = 2; break;
+		case 0xD0: k = 3; break;
+		case 0xDC: k = 4; break;
+		default: return;
+		}
+		if (gCardLast[k] == data) return;
+		gCardLast[k] = data;
+		kind = 5;
+	} else if ((pa & 0xFFFFF000u) == 0xFEC00000u) kind = 6;
+	else if ((pa & 0xFFFFF000u) == 0xFEE00000u) kind = 7;
+	else return;
+	ring_put(gRings[3], (kind << 24) | (pa & 0xFFFFFF), data, ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 24));
+}
+
 static void ring_dev_log(uint32 pa, uint32 data, bool w)
 {
 	uint32 kind, reg;
+	if (w) ring_card_log(pa, data);
 	if (pa - 0xF3016000u < 0x2000) { kind = 0; reg = (pa >> 9) & 15; }
 	else if (pa - 0xF3000010u < 0x20) { kind = 1; reg = (pa >> 2) & 15; }
 	else if (pa - 0xF3010000u < 0x100) { kind = 3; reg = (pa >> 4) & 15; }
@@ -214,7 +258,7 @@ static void ring_init()
 {
 	gRingOn = mb_read(G3MB_CFG_RING) != 0;
 	gIdeEmpty = mb_read(G3MB_CFG_IDE_EMPTY) != 0;
-	for (int j = 0; j < 3; j++) {
+	for (int j = 0; j < 4; j++) {
 		Ring &r = gRings[j];
 		for (uint32 i = 0; i < 4 + 4 * r.size; i++) r.mem[i] = 0;
 		ring_wr(r, 0, G3_RING_MAGIC);
@@ -234,9 +278,20 @@ static inline void prof_mmio(uint32 pa)
 static inline void prof_mmio(uint32) {}
 #endif
 
+static inline void ring_slow(uint32 pa, uint64 t0, bool w)
+{
+	if (__builtin_expect(gRingOn, 0)) {
+		uint64 dt = gt_read() - t0;
+		if (dt > 1000000u)	/* 5 ms at 200 MHz */
+			ring_put(gRings[3], ((w ? 9u : 8u) << 24) | (dt >> 8 > 0xFFFFFF ? 0xFFFFFFu : (uint32)(dt >> 8)), pa,
+				 ppc_cpu_get_pc(0), ppc_cpu_get_gpr(0, 24));
+	}
+}
+
 static int bm_mister_read(uint32 pa, uint64 &data, int size)
 {
 	prof_mmio(pa);
+	uint64 t0 = gRingOn ? gt_read() : 0;
 	if (!h2f_ok(pa)) {
 		/* PCI memory outside the window: nothing there */
 		data = size == 8 ? ~0ULL : ((1ULL << (size * 8)) - 1);
@@ -249,6 +304,7 @@ static int bm_mister_read(uint32 pa, uint64 &data, int size)
 	if (__builtin_expect(gIdeEmpty, 0) && size == 1 && data == 0 &&
 	    (pa & 0xFFFFE000u) == 0xF3020000u && ((pa & 0xfff) == 0x70 || (pa & 0xfff) == 0x160))
 		data = 0x7F;
+	ring_slow(pa, t0, false);
 	ring_dev(pa, (uint32)data, false);
 	return BUS_OK;
 }
@@ -310,11 +366,13 @@ static int bm_mister_write(uint32 pa, uint64 data, int size)
 	if (!h2f_ok(pa)) return BUS_OK;
 	if (jitcInvalidatePA && pa - DBDMA_BASE < 0x1000) dbdma_snoop(pa, (uint32)data, size);
 	ring_dev(pa, (uint32)data, true);
+	uint64 t0 = gRingOn ? gt_read() : 0;
 	if (size == 8) {
 		mister_wr(pa, (uint32)(data >> 32), 4);
 		mister_wr(pa + 4, (uint32)data, 4);
 	} else
 		mister_wr(pa, (uint32)data, size);
+	ring_slow(pa, t0, true);
 	return BUS_OK;
 }
 

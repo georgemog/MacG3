@@ -475,3 +475,57 @@ accept only handlers 1 and 2 (a 9.2.2 driver asking for handler 4, extended mous
 hardware), and `ms_srq` doubles as the SRQ-enable bit and the autopoll gate. Neither was changed; the PS/2 path feeds
 the same ports as the sim, so it inherits whatever the cause is.
 
+
+### 7.1 Mouse at the 9.2.2 Finder on the board (2026-11-24)
+
+Symptom on MiSTer1 (KVM USB mouse via Main_MiSTer): the pointer moved during boot but stuck at the Finder; clicks
+were erratic (spurious presses, a Control Strip menu held open); the keyboard worked. Two separate faults:
+
+1. **`macg3_ps2adb.v` read the hps_io mouse word in the wrong byte order.** hps_io (`sys/hps_io.sv`, cmd 4) stores
+   the PS/2 packet bytes in order: byte 1 (status) → `ps2_mouse[7:0]`, X → `[15:8]`, Y → `[23:16]`. The translator
+   took `[7:0]` as X, `[15:8]` as Y and `[23:16]` as the status byte. So horizontal hand motion moved the Mac pointer
+   vertically (negated), the status byte (`0x08` | signs | buttons) became dx, and Y bits 0/1 acted as the button
+   (spurious clicks; MBState stuck at "down"). The bench encoded the same wrong layout, so it passed. Fixed in RTL and
+   in the bench's `mev()`; three new checks build literal hps_io words by hand (L + X+5/up 3, Y-sign down 2, X-sign
+   left 7 + R): `tb_ps2adb` **98/98**.
+2. **No cursor update at the Finder: the Rage Pro VBL interrupt was off.** Live checks (new board tools
+   `sw/g3cpu/tools/crsrmem.c`, `vblwatch.c`; guest RAM via `/dev/mem` at `0x28000000`, card registers through the
+   H2F window `0xC27FFCxx`, byte-swapped):
+   - Seam-injected ADB motion (`devmem 0xFF200070`) changed `MBState` but not `MTemp`/`RawMouse`/`Mouse`, so Cuda's
+     Talk R0 reaches the guest. The ADB device table (`ADBBase` `0x6dd50`) has the mouse at address 3 with the ROM
+     service routine `ffc093c2`; that routine only adds the deltas into its cursor-device record (+$70/$74, pending
+     flag +$84) and handles the button at once. The record held large summed deltas with +$84 = `FF`: never consumed.
+   - The consumer is `JCrsrTask` (`0x8EE` → `ffc098c8`), which runs from the main screen's VBL interrupt.
+     `CRTC_INT_CNTL` read `0x14`: VBLANK/VLINE status pending, **both enables (bits 1, 3) clear**. Heathrow `IntMask1`
+     had source 22 enabled; nothing reached it.
+   - Writing `CRTC_INT_CNTL` = 6 from Linux (enable + ack) made the guest's handler run at once (register back to 2
+     after each ack), the queued deltas were applied, and the pointer then followed the mouse (user-confirmed; at
+     that point the PS/2 byte-order bug still made vertical motion far too sensitive).
+   - Earlier at the Toolbox stage the board read `0x17` (enabled), so the guest turns VBL off somewhere later in the
+     boot. The sim's 9.2.2 Finder runs had the same stuck pointer: the model card raises no interrupt unless
+     `MACG3_RAGEPRO_IRQ=1`, so its motion failure (`docs/debug_922_crash.md` §13) is this, not Cuda.
+   - **Who turns it off** (firmware ring 3, `bus_bm.cc`, `g3core --cfg 0xa0=1`: Rage Pro control register and PCI
+     config writes, and every MMIO access slower than 5 ms, with guest pc/r24; read with
+     `memdump 27FF0000 FA10 f`). At the Finder: a guest write to a draw-engine register (`0x827FFD80`) takes
+     62.9 ms = the H2F timeout (the card's 16-entry command FIFO was full behind a long, slow 2D operation); the
+     next access, the VBL handler's `CRTC_INT_CNTL` read, completes 19.6 ms later — when the card finishes the
+     abandoned write — and returns **0**; the handler writes back what it read, `CRTC_INT_CNTL` = 0. Cause in
+     `rtl/macg3_top.v`: when the master gave up (cpu_re/we dropped), `req_busy` cleared while `px_req` was still
+     out at the card; the next access overwrote `px_addr`/`px_we` (never sent to the card) and was completed by the
+     old access's `pci_ack` with its data (0 for a write). `MMIO_TMO` showed 150+ such timeouts per boot.
+   - **Fix**: `macg3_top` starts no access while a PCI request is outstanding and swallows the ack of one the master
+     abandoned (`px_orphan`); `macg3_h2f` gives the PCI memory window a ~1 s timeout (other ranges keep ~63 ms, which
+     ROM-range writes and the guest's NULL-handle writes near `0xFFFFFExx` cost each), so the guest waits for the
+     card as a real PCI bus would. Bench `make -C sim tb_pcix` (`sim/tb/tb_pcix.v`: `macg3_top` + a slow fake card;
+     abandoned write then read, abandoned twice then idle): **13/13**, the old RTL fails 4. `make tb` 292/292,
+     `tb_ragepro` PASS, `tb_blk` 6815/6815.
+   - Left open: the RTL 2D engine is slow (one VRAM word at a time, one-word caches); register reads still wait for
+     the engine to go idle (`B_WAITQ`), unlike a mach64. With the fix that costs guest time, not correctness.
+   - **Board result** (2026-11-24, MiSTer1, core RTL 9ce9779, fit 24,081 ALMs, clk_sys setup +1.398 ns, HDMI PLL
+     +0.417 ns, hold ≥ +0.188 ns, rbf md5 `ec620926…` as `/media/fat/macg3/p922/MacG3_mouse2.rbf` +
+     `macg3_mouse2.mgl`; firmware `bs/jitrom_ring3d.bin` with the ring on; `run922m.sh`, env `MGL`, `FW`, `G3X`):
+     9.2.2 reaches the Finder with the VBL interrupt still enabled, no H2F timeout at the old break point, and the
+     **user confirms pointer motion, clicks and window dragging at the Finder** (desktop usable) through the KVM's USB
+     mouse.
+     Note: Main_MiSTer does not reprogram the FPGA when an MGL names the rbf that is already loaded; give each build
+     its own rbf file name.

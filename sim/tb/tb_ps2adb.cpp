@@ -78,7 +78,8 @@ static uint32_t mev(int dx, int dy, int btns, bool xovf = false, bool yovf = fal
 {
     mtog ^= 1;
     uint32_t st = (yovf ? 0x80 : 0) | (xovf ? 0x40 : 0) | (dy < 0 ? 0x20 : 0) | (dx < 0 ? 0x10 : 0) | 0x08 | (btns & 7);
-    return mtog << 24 | st << 16 | (uint32_t)(dy & 0xFF) << 8 | (uint32_t)(dx & 0xFF);
+    /* hps_io: PS/2 packet bytes in order, status [7:0], X [15:8], Y [23:16] */
+    return mtog << 24 | (uint32_t)(dy & 0xFF) << 16 | (uint32_t)(dx & 0xFF) << 8 | st;
 }
 
 static void key(bool pressed, bool ext, uint8_t scan)
@@ -102,6 +103,25 @@ int main(int argc, char **argv)
     t->ps2_key = 1 << 10; t->ps2_mouse = 1u << 24;
     t->rst_n = 0; tick(); tick(); t->rst_n = 1; ticks(4);
     check(keys.empty() && mice.empty(), "no event from toggles after reset", keys.size() + mice.size(), 0);
+
+    /* ---- mouse: literal hps_io words, independent of mev() ----
+     * hps_io sys/hps_io.sv: PS/2 byte 1 (status) -> [7:0], byte 2 (X) ->
+     * [15:8], byte 3 (Y) -> [23:16]. 2026-11-24: the translator had status
+     * and X/Y swapped (horizontal moved the Mac pointer vertically, Y bits
+     * acted as the button). */
+    mice.clear();
+    mtog ^= 1; t->ps2_mouse = mtog << 24 | 0x03u << 16 | 0x05u << 8 | 0x09u;   /* L, X +5, Y up 3 */
+    ticks(4);
+    check(mice.size() == 1 && mice[0] == mw(5, -3, 1), "raw word: X+5 up3 L", mice.empty() ? 0xFFFFFFFF : mice[0], mw(5, -3, 1));
+    mice.clear();
+    mtog ^= 1; t->ps2_mouse = mtog << 24 | 0xFEu << 16 | 0x00u << 8 | 0x28u;   /* Y sign: down 2, no button */
+    ticks(4);
+    check(mice.size() == 1 && mice[0] == mw(0, 2, 0), "raw word: down 2", mice.empty() ? 0xFFFFFFFF : mice[0], mw(0, 2, 0));
+    mice.clear();
+    mtog ^= 1; t->ps2_mouse = mtog << 24 | 0x00u << 16 | 0xF9u << 8 | 0x1Au;   /* X sign: left 7, right button */
+    ticks(4);
+    check(mice.size() == 1 && mice[0] == mw(-7, 0, 1), "raw word: left 7 R", mice.empty() ? 0xFFFFFFFF : mice[0], mw(-7, 0, 1));
+    mice.clear();
 
     /* ---- keyboard: make/break, map spot checks ---- */
     struct { bool ext; uint8_t scan; uint8_t adb; const char *n; } km[] = {

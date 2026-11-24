@@ -58,7 +58,7 @@ RP_SRCS  := $(RTL_DIR)/ragepro_sys.v $(RTL_DIR)/ragepro.v $(RTL_DIR)/ragepro_2d.
 RP_VFLAGS := --cc --Mdir $(RP_DIR) --prefix Vragepro --top-module ragepro_sys -I$(RTL_DIR) \
              -GVRAM_SIZE=$(RP_VRAM) -GSCAN_BURST=$(RP_BURST) -GVRAM_BASE=0 -O3 -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-INITIALDLY
 
-.PHONY: all verilate clean sim tb tb_ragepro tb_blk tb_ps2adb
+.PHONY: all verilate clean sim tb tb_ragepro tb_blk tb_ps2adb tb_pcix
 
 all: $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/tb_ragepro
 
@@ -135,6 +135,16 @@ $(PS2_DIR)/Vtb_ps2adb_top: tb/tb_ps2adb.cpp tb/tb_ps2adb_top.v $(FPGA_DIR)/macg3
 
 tb_ps2adb: $(PS2_DIR)/Vtb_ps2adb_top
 	$(PS2_DIR)/Vtb_ps2adb_top
+
+# macg3_top PCI path when the master abandons an access (H2F timeout on the board)
+PCIX_DIR := $(VOBJ_DIR)/pcix
+$(PCIX_DIR)/Vtb_pcix: tb/tb_pcix.v $(RTL_SRCS)
+	@mkdir -p $(PCIX_DIR)
+	$(VERILATOR) --binary --timing --Mdir $(PCIX_DIR) --top-module tb_pcix -I$(RTL_DIR) -Wno-fatal -Wno-lint -Wno-style \
+		-o Vtb_pcix tb/tb_pcix.v $(RTL_SRCS)
+
+tb_pcix: $(PCIX_DIR)/Vtb_pcix
+	$(PCIX_DIR)/Vtb_pcix
 
 clean:
 	rm -rf $(VOBJ_DIR) $(SIM_BIN)

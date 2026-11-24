@@ -1239,3 +1239,40 @@ Brief warns g3mem.ko is kernel-specific (keep MiSTer2's own if uname differs).
 (fw drops guest ROM-window writes -> MMIO_TMO 0; escc slow-host EOM fix), puma claude/elastic-volhard-e769f7 (MiSTer2
 kit synced; OS X 10.1 stops in OF: OF MESH/ATA packages can't read the disk, BootX never loads). Rage Pro engine
 speed-up (claude/frosty-shamir-4d1ce1, contains board-mouse) still running. Asked user: merge the three now or wait.
+2026-11-24 mouse: 9.2.2 Finder mouse on MiSTer1 = two faults. (1) fpga/rtl/macg3_ps2adb.v read hps_io ps2_mouse
+in the wrong byte order (hps_io: status [7:0], X [15:8], Y [23:16]): horizontal -> vertical, status byte -> dx,
+Y bits -> button (spurious clicks). Fixed + literal-word bench checks (tb_ps2adb 98/98); core MacG3_mouse.rbf
+(md5 a17fb200, 23,861 ALMs, clk_sys +0.939, HDMI +0.658, hold >= +0.252) on MiSTer1: user confirms pointer
+controllable during boot. (2) At the Finder the guest writes Rage Pro CRTC_INT_CNTL enables to 0 (after a moment
+where the card reads FFFFFFFF), so no VBL -> JCrsrTask never runs -> deltas pile up in the ROM mouse driver's
+record. Enabling VBL from Linux (devmem 0xC27FFC18 = 0x06000000) makes the pointer work. Tracing the writer with a
+firmware ring 3 (bus_bm.cc: card ctrl regs + PCI config writes, cfg 0xa0=1); board tools crsrmem/vblwatch.
+
+2026-11-24 mouse: VBL-off root cause = stale PCI ack in rtl/macg3_top.v. A Rage Pro register write stuck behind the
+full command FIFO hit the 63 ms H2F timeout; the next access (VBL handler's CRTC_INT_CNTL read) got the abandoned
+write's ack + data 0 and the handler wrote 0 back. Fix: no new access while px_req outstanding, abandoned ack
+swallowed (px_orphan); H2F PCI-window timeout ~1 s. tb_pcix 13/13 (old RTL fails 4), tb 292/292. Core build on box
+running; MiSTer1 guest currently hung (last trace run, black screen), to be replaced by the fixed core.
+
+2026-11-24 mouse: fixed core (9ce9779 RTL) fit 24,081 ALMs, clk_sys setup +1.398, HDMI +0.417, hold >= +0.188;
+rbf md5 ec620926 on MiSTer1 as p922/MacG3_mouse.rbf (v1 kept as MacG3_mouse_v1.rbf), 9.2.2 booting with
+bs/jitrom_ring3d.bin (ring on). Waiting for the Finder + user check.
+
+2026-11-24 mouse: learned Main_MiSTer does not reprogram the FPGA when an MGL names the rbf already loaded: the
+in-place overwrite of p922/MacG3_mouse.rbf kept running the v1 core (63 ms timeouts + stale 0 read again). Use a
+new rbf name per build (now p922/MacG3_mouse2.rbf + macg3_mouse2.mgl; run922m.sh takes MGL=). With the fixed core
+the guest reached the Finder with VBL still enabled (INT_CNTL 2 at 364/394 s, no timeout at the old break point).
+MiSTer1 HDMI went black / OSD dead during that run (card CRTC on, VRAM has desktop): power-cycled by the user after
+g3core stop + sync; rebooting 9.2.2 on the fixed core for the user check.
+
+2026-11-24 mouse: DONE on MiSTer1 (user-confirmed): pointer moves, clicks and window drag work at the 9.2.2 Finder,
+VBL stays enabled past the old break point (INT_CNTL 2 at 346 s with ATI Video Accelerator). Core = RTL 9ce9779
+(p922/MacG3_mouse2.rbf, md5 ec620926). Benches: tb_ps2adb 98/98 (hps_io byte order), tb_pcix 13/13 (abandoned PCI
+access), tb 292/292, tb_ragepro PASS, tb_blk 6815/6815. Not re-run: the full Verilator 9.2.2 sim mouse test (its
+motion failure is the same missing VBL: model card IRQ off unless MACG3_RAGEPRO_IRQ=1). Open: slow RTL 2D engine
+(+ register reads wait for engine idle), guest NULL-handle writes near 0xFFFFFExx (63 ms each, the sim crash race).
+Not merged, not pushed. Guest left running on MiSTer1 for the user.
+
+2026-11-24 mouse: user asked to shut down: MiSTer1 guest stopped (g3core stop), run scripts killed, sync, Linux
+poweroff (board needs a power cycle). Follow-ups started by the user: ragepro-engine-speed (claude/frosty-shamir-4d1ce1)
+and null-handle-race (claude/relaxed-swartz-f290c8); the latter waits on a board run and MiSTer1 is off.
