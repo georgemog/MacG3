@@ -1217,3 +1217,12 @@ p3d/bs86/f86.sh). New fw (jitrom_b9) Finder at 62 s (3,653 disk requests done by
 (jitrom_b1) from USB stalled at 2,273 requests (~80 s, MMIO ~1.1 M/s), same signature as the 9.2.2 old-fw stall;
 repeat reached the Finder at 102 s. Second b9 run: 62 s again. docs/jit_j5.md updated. SD image macos86_scsi.img changed by 12 bytes in block 98 (HFS MDB) during the aborted SD run;
 left as is, pre-session copy kept as disks/macos86_scsi.img.pristine.
+
+2026-11-24 mouse: 9.2.2 Finder mouse on MiSTer1 = two faults. (1) fpga/rtl/macg3_ps2adb.v read hps_io ps2_mouse
+in the wrong byte order (hps_io: status [7:0], X [15:8], Y [23:16]): horizontal -> vertical, status byte -> dx,
+Y bits -> button (spurious clicks). Fixed + literal-word bench checks (tb_ps2adb 98/98); core MacG3_mouse.rbf
+(md5 a17fb200, 23,861 ALMs, clk_sys +0.939, HDMI +0.658, hold >= +0.252) on MiSTer1: user confirms pointer
+controllable during boot. (2) At the Finder the guest writes Rage Pro CRTC_INT_CNTL enables to 0 (after a moment
+where the card reads FFFFFFFF), so no VBL -> JCrsrTask never runs -> deltas pile up in the ROM mouse driver's
+record. Enabling VBL from Linux (devmem 0xC27FFC18 = 0x06000000) makes the pointer work. Tracing the writer with a
+firmware ring 3 (bus_bm.cc: card ctrl regs + PCI config writes, cfg 0xa0=1); board tools crsrmem/vblwatch.
