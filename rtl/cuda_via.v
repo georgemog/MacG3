@@ -47,7 +47,9 @@
  *     READ_WRITE_I2C, TOGGLE_WAKEUP, TIMER_TICKLE, COMB_FMT_I2C,
  *     OUT_PB0, SET_POWER_UPTIME, MONO_STABLE_RESET -> ack; others ->
  *     error packet [2, 2, type, cmd]. RESTART_SYSTEM / POWER_DOWN:
- *     no response (sim keeps running).
+ *     no response (a real Cuda cuts the power / resets the board right
+ *     away); sticky pwr_restart / pwr_off outputs (cleared by rst_n) tell
+ *     the host, which stops or restarts the guest (seam POWER register).
  *   - ADB: keyboard (address 2, handler 2 = extended keyboard) and
  *     one-button mouse (address 3, handler 1, 100 cpi standard
  *     protocol). Response [0, 0x80, cmd, data...], no answer to a Talk
@@ -113,7 +115,13 @@ module cuda_via #(
     input  wire [7:0]  adb_mouse_dx,     /* signed counts, + = right */
     input  wire [7:0]  adb_mouse_dy,     /* signed counts, + = down */
     input  wire        adb_mouse_btn,    /* 1 = pressed */
-    input  wire        adb_mouse_stb
+    input  wire        adb_mouse_stb,
+
+    /* Power control (sticky until rst_n): Cuda POWER_DOWN / RESTART_SYSTEM
+       were received. A real Cuda cuts the power supply / pulses the system
+       reset; here the host (seam POWER register) acts on them. */
+    output wire        pwr_off,
+    output wire        pwr_restart
 );
 
 /* ------------------------------------------------------------------ */
@@ -172,6 +180,9 @@ reg [31:0] rtc;
 reg [19:0] rtc_div;
 
 reg        autopoll, file_server, power_msgs;
+reg        pwr_off_r, pwr_restart_r;
+assign pwr_off = pwr_off_r;
+assign pwr_restart = pwr_restart_r;
 reg [7:0]  poll_rate, one_sec_mode;
 reg        sec_tick;                  /* RTC second elapsed, one-second packet due */
 reg        sec_full;                  /* next one-second packet carries the time */
@@ -593,7 +604,11 @@ task process_packet;
                             i2c_write_bytes(6'd5);
                     end
                 end
-                8'h0A, 8'h11: begin /* POWER_DOWN / RESTART: no reply */
+                8'h0A, 8'h11: begin /* POWER_DOWN / RESTART: no reply (a real
+                    Cuda drops the power / resets the board at once); latch the
+                    request for the host */
+                    if (in_buf[1] == 8'h0A) pwr_off_r = 1'b1;
+                    else                    pwr_restart_r = 1'b1;
                     out_count  = 5'd0;
                     out_pos    = 5'd0;
                     open_ended = 1'b0;
@@ -663,6 +678,7 @@ always @(posedge clk or negedge rst_n) begin
         rtc = 32'hBA000000;          /* 2002-12-05, overwritten by restore */
         rtc_div = 20'd0;
         autopoll = 1'b0; file_server = 1'b0; power_msgs = 1'b0;
+        pwr_off_r = 1'b0; pwr_restart_r = 1'b0;
         poll_rate = 8'd11; one_sec_mode = 8'd0; dev_bitmap = 16'h0000;
         sec_tick = 1'b0; sec_full = 1'b1;
         kbd_reset;

@@ -108,7 +108,20 @@ int main(int argc, char **argv)
 
     /* seam still there, version bumped, block ID */
     check(rd(0x00) == 0x4D473353, "seam ID", rd(0x00), 0x4D473353);
-    check(rd(0x04) == 0x00030004, "seam VERSION", rd(0x04), 0x00030004);
+    check(rd(0x04) == 0x00030005, "seam VERSION", rd(0x04), 0x00030005);
+
+    /* POWER (0x78, v3.5): Cuda power request, mirrored in STATUS bits 3/4;
+       read-only and not cleared by seam writes (the chipset reset clears it
+       in cuda_via) */
+    check(rd(0x78) == 0 && (rd(0x0C) & 0x18) == 0, "POWER idle", rd(0x78), 0);
+    t->p_off = 1; tick();
+    check(rd(0x78) == 1 && (rd(0x0C) & 0x18) == 0x08, "POWER power-down", rd(0x78), 1);
+    wr(0x78, 0); wr(0x24, 0);
+    check(rd(0x78) == 1, "POWER not cleared by writes", rd(0x78), 1);
+    t->p_off = 0; t->p_restart = 1; tick();
+    check(rd(0x78) == 2 && (rd(0x0C) & 0x18) == 0x10, "POWER restart", rd(0x78), 2);
+    t->p_restart = 0; tick();
+    check(rd(0x78) == 0, "POWER follows cuda_via", rd(0x78), 0);
 
     /* ATA_CNT (0x74): H2F accesses to IDE0, PA 0xF3020000-0xF3020FFF, only */
     check(rd(0x74) == 0, "ATA_CNT reset", rd(0x74), 0);

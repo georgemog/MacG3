@@ -87,6 +87,9 @@ static Vmacg3_top *top = nullptr;
 static const char *con_in = nullptr;   /* console input, see console_feed() */
 static volatile sig_atomic_t stop_req = 0;
 static void on_signal(int) { stop_req = 1; }
+/* Cuda POWER_DOWN (1) / RESTART_SYSTEM (2) seen by sim_top_poll_irq: the
+   run stops and sim_top_done exits with SIM_EXIT_POWER_OFF / _RESTART */
+static int pwr_event = 0;
 static volatile sig_atomic_t fb_req = 0;
 static void on_usr1(int) { fb_req = 1; }
 static const char *fb_prefix = nullptr;
@@ -589,6 +592,31 @@ void sim_top_done(void)
         delete top;
         top = nullptr;
     }
+    if (pwr_event) {
+        /* the backend saved NVRAM/PRAM before calling us */
+        fprintf(stderr, "[sim] exit %d: guest %s\n",
+                pwr_event == 1 ? SIM_EXIT_POWER_OFF : SIM_EXIT_RESTART,
+                pwr_event == 1 ? "power-down" : "restart (re-run the sim to boot again)");
+        exit(pwr_event == 1 ? SIM_EXIT_POWER_OFF : SIM_EXIT_RESTART);
+    }
+}
+
+int sim_top_power_state(void)
+{
+    if (!top) return 0;
+    top->eval();
+    return (top->pwr_off ? 1 : 0) | (top->pwr_restart ? 2 : 0);
+}
+
+void sim_top_chip_reset(void)
+{
+    if (!top) return;
+    bus_idle();
+    top->rst_n = 0;
+    for (int i = 0; i < 8; ++i) tick();
+    top->rst_n = 1;
+    tick();
+    pwr_event = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -949,6 +977,12 @@ uint32_t sim_top_poll_irq(uint32_t clocks)
     console_feed();
     adb_poll();
     if (fb_req) { fb_req = 0; fb_dump("usr", ++fb_usr); }
+    if (!pwr_event && (top->pwr_off || top->pwr_restart)) {
+        pwr_event = top->pwr_off ? 1 : 2;
+        fprintf(stderr, "\n[sim] Cuda %s: stopping\n", pwr_event == 1 ? "POWER_DOWN" : "RESTART_SYSTEM");
+        tr_note(pwr_event == 1 ? "Cuda POWER_DOWN" : "Cuda RESTART_SYSTEM", pwr_event);
+        stop_req = 1;
+    }
     uint32_t n = top->irq_out ? 1u : 0u;
     if (n != irq_state) tr_note(n ? "IRQ on" : "IRQ off", n);
     irq_state = n;

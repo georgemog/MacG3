@@ -30,6 +30,14 @@
  *   g3core adb tap|down|up CODE...   Phase 3: ADB key to Cuda (seam >= 3.3);
  *                                    tap = down, 100 ms, up (codes hex/dec)
  *   g3core adb mouse DX DY [BTN]     relative mouse move / button
+ *   g3core power                     Cuda power request (seam >= 3.5): prints
+ *                                    none|power-down|restart; exit 0/10/11
+ *   g3core powerwatch [SEC]          poll the request every 100 ms for SEC s
+ *                                    (0 = for ever). power-down: stop core #1,
+ *                                    hold the chipset in reset (HDMI blank),
+ *                                    exit 10. restart: stop core #1, exit 11
+ *                                    (re-run "g3core run": the firmware pulses
+ *                                    the chipset reset). Timeout: exit 0
  *
  * Build: arm-linux-gnueabihf-gcc -O2 -static -o g3core g3core.c
  *        -I../../platform/baremetal -I../../../kernel/g3mem
@@ -234,6 +242,8 @@ static void cmd_seam(void)
 		       "UART_OVR", seam[G3SEAM_UART_OVR / 4], "ESCC_RX", seam[G3SEAM_ESCC_RX / 4]);
 	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_ATA)
 		printf("%-10s %08x\n", "ATA_CNT", seam[G3SEAM_ATA_CNT / 4]);
+	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_POWER)
+		printf("%-10s %08x\n", "POWER", seam[G3SEAM_POWER / 4]);
 }
 
 static void cmd_console(void)
@@ -292,6 +302,53 @@ static void cmd_adb(int argc, char **argv)
 }
 
 struct cfgword { uint32_t off, val; };
+
+/* ---- Cuda power control (seam >= 3.5) ---- */
+static uint32_t power_req(void)
+{
+	if (seam[G3SEAM_VERSION / 4] < G3SEAM_VERSION_POWER)
+		die("seam version %08x has no POWER register (need %08x)", seam[G3SEAM_VERSION / 4],
+		    G3SEAM_VERSION_POWER);
+	return seam[G3SEAM_POWER / 4] & (G3SEAM_POWER_OFF | G3SEAM_POWER_RESTART);
+}
+
+static int power_code(uint32_t p)
+{
+	return (p & G3SEAM_POWER_OFF) ? 10 : (p & G3SEAM_POWER_RESTART) ? 11 : 0;
+}
+
+static int cmd_power(void)
+{
+	seam_open();
+	uint32_t p = power_req();
+	printf("%s\n", (p & G3SEAM_POWER_OFF) ? "power-down" : (p & G3SEAM_POWER_RESTART) ? "restart" : "none");
+	return power_code(p);
+}
+
+static int cmd_powerwatch(double secs)
+{
+	seam_open();
+	open_dev();
+	double t0 = now_s();
+	uint32_t p;
+	for (;;) {
+		/* a core change unmaps the seam: a LW access with no slave hangs the HPS */
+		if (!macg3_core_loaded()) die("the MacG3 core is no longer loaded");
+		p = power_req();
+		if (p) break;
+		if (secs > 0 && now_s() - t0 >= secs) return 0;
+		usleep(100000);
+	}
+	stop(1);		/* core #1 first: no guest bridge access into a reset chipset */
+	if (p & G3SEAM_POWER_OFF) {
+		/* chipset held in reset: Rage Pro CRTC off (no video), audio, disks idle */
+		seam[G3SEAM_CTRL / 4] = G3SEAM_CTRL_RESET;
+		printf("power-down: core #1 stopped, chipset held in reset\n");
+	} else
+		printf("restart: core #1 stopped\n");
+	fflush(stdout);
+	return power_code(p);
+}
 
 struct runopts {
 	const char *fw;
@@ -635,13 +692,15 @@ static int parse_run(int argc, char **argv, struct runopts *o)
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
-		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW|seam|console|adb\n");
+		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW|seam|console|adb|power|powerwatch [SEC]\n");
 		return 2;
 	}
 	const char *c = argv[1];
 	if (!strcmp(c, "seam")) { cmd_seam(); return 0; }
 	if (!strcmp(c, "console")) { cmd_console(); return 0; }
 	if (!strcmp(c, "adb")) { cmd_adb(argc - 2, argv + 2); return 0; }
+	if (!strcmp(c, "power")) return cmd_power();
+	if (!strcmp(c, "powerwatch")) return cmd_powerwatch(argc > 2 ? atof(argv[2]) : 0);
 	open_dev();
 	if (!strcmp(c, "info")) cmd_info();
 	else if (!strcmp(c, "status")) cmd_status();

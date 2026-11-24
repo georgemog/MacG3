@@ -4,7 +4,8 @@
  * Register map (byte offsets, 32-bit little-endian words; docs/phase3.md):
  *   0x00 ID        0x4D473353            0x04 VERSION
  *   0x08 CTRL      bit0 chipset reset, bit1 DMA enable, bit2 IRQ mirror
- *   0x0C STATUS    bit0 irq, bit1 ESCC RX ready, bit2 UART TX FIFO empty
+ *   0x0C STATUS    bit0 irq, bit1 ESCC RX ready, bit2 UART TX FIFO empty,
+ *                  bit3 power-down, bit4 restart (= POWER, v3.5)
  *   0x10 RAM_BASE  0x14 RAM_SIZE  0x18 ROM_BASE  0x1C ROM_SIZE
  *   0x20 IRQ_ADDR
  *   0x24 MMIO_CNT  0x28 MMIO_TMO  0x2C DMA_CNT  0x30 DMA_ERR
@@ -26,13 +27,16 @@
  *   0x70 ADB_MOUSE write: [7:0] dx, [15:8] dy (signed), bit16 button
  *   0x74 ATA_CNT   guest CPU (H2F) accesses to IDE0, PA 0xF3020000-0xF3020FFF
  *                  (reads + writes, counted as issued like MMIO_CNT)  (v3.4)
+ *   0x78 POWER     read-only: bit0 Cuda POWER_DOWN received, bit1 Cuda
+ *                  RESTART_SYSTEM received (sticky in cuda_via, cleared by
+ *                  the chipset reset, CTRL bit0); not cleared by writes  (v3.5)
  *   0x10000-0x1FFFF block-device server (macg3_blk.v, bk_* port)  (v3.3)
  * Counters clear on any write. Seam registers: single beats, bursts
  * answered beat for beat; block window: INCR bursts, one word per beat.
  * The seam registers alias in LW 0x00000-0x0FFFF (address bits 7:2).
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h00030004
+    parameter [31:0] VERSION = 32'h00030005
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -75,6 +79,8 @@ module macg3_seam #(
     input  wire        irq,
     input  wire        escc_rx_ready,
     input  wire        uart_tx_empty,
+    input  wire        pwr_off,
+    input  wire        pwr_restart,
 
     input  wire        mmio_stb,
     input  wire        mmio_tmo_stb,
@@ -154,7 +160,7 @@ function [31:0] rd(input [5:0] a);
         6'h00: rd = 32'h4D473353;
         6'h01: rd = VERSION;
         6'h02: rd = {29'h0, irq_en, dma_en, chip_reset};
-        6'h03: rd = {29'h0, uart_tx_empty, escc_rx_ready, irq};
+        6'h03: rd = {27'h0, pwr_restart, pwr_off, uart_tx_empty, escc_rx_ready, irq};
         6'h04: rd = ram_base;
         6'h05: rd = ram_size;
         6'h06: rd = rom_base;
@@ -178,6 +184,7 @@ function [31:0] rd(input [5:0] a);
         6'h19: rd = c_uovr;
         6'h1A: rd = c_erx;
         6'h1D: rd = c_ata;
+        6'h1E: rd = {30'h0, pwr_restart, pwr_off};
         default: rd = 32'h0;
     endcase
 endfunction

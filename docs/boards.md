@@ -156,7 +156,7 @@ opens disks) to find which MESH status/interrupt OF waits for and why the POST A
 (2) After OF can read the disk: `boot scsi-int/sd@0:2 -v` should load BootX at 0x01C00000; Apple's OS X installer
 also writes OF 2.0f1 `nvramrc` patches that this QEMU-installed image will not have, which may be needed next.
 
-## 5a. Known issue: Shut Down ends in "error type 10" (2026-11-24)
+## 5a. Shut Down / Restart (2026-11-24: was "error type 10"; fixed, seam v3.5)
 
 On MiSTer1 (core `MacG3_rp2d2`, fw `bs/jitrom_romwr.bin`, 9.2.2) the user chose Shut Down at the Finder. Mac OS
 showed "It is now safe to switch off your computer", then a bomb box: "Sorry, a system error occurred. error type 10"
@@ -168,9 +168,26 @@ Cause (from the RTL): `rtl/cuda_via.v` takes Cuda `POWER_DOWN` (0x0A) and `RESTA
 code after the "safe to switch off" screen. Here the CPU carries on and hits a 68k F-line (1111) trap (error 10
 = `dsLineFErr`, an unimplemented F-line instruction). Restart has the same gap.
 
-Fix to do: have Cuda raise a seam flag on `POWER_DOWN` / `RESTART_SYSTEM`; `g3core` (or the firmware) stops core #1
-on power-down (optionally blanks the card / returns the board to an idle state) and does a full guest reset + ROM
-re-run on restart. Add a tb_blocks check for both commands.
+Fix (branch `claude/jovial-turing-646636`):
+
+- Real Cuda: no reply packet to either command; power is cut / the board reset straight away (DingusPPC, read only,
+  also builds no reply and ends or re-creates the machine at once). `cuda_via.v` still sends no reply, but now latches
+  `pwr_off` / `pwr_restart` (sticky until the chipset reset).
+- Seam v3.5 (`0x00030005`): POWER register 0x78 (bit0 power-down, bit1 restart), mirrored in STATUS bits 3/4
+  (docs/phase3.md seam table).
+- `g3core power` prints `none|power-down|restart` (exit 0/10/11). `g3core powerwatch [SEC]` polls every 100 ms
+  (usleep, no busy loop): power-down → stop core #1 and hold the chipset in reset (CTRL bit0: Rage Pro CRTC off, so
+  HDMI goes blank; audio and disks idle), exit 10; restart → stop core #1, exit 11. A restart is then a plain re-run of
+  the same `g3core run` command: the firmware pulses the chipset reset at start-up (`bus_bm.cc`), which also clears
+  POWER, and the ROM boots again.
+- Run script `sw/g3cpu/tests/run922_power.sh` (kit `/media/fat/macg3/p922`): boots as run922m.sh, then loops on
+  `g3core powerwatch 30` (progress line every 30 s); on restart it re-runs the guest and types `bye` at the OF
+  prompt again (up to `MAXBOOTS`), on power-down it logs and ends with the board idle.
+- Verilator sim: on either command `sim_top` stops the run (NVRAM/PRAM saved) and the process exits with
+  `SIM_EXIT_POWER_OFF` (0) or `SIM_EXIT_RESTART` (3). A restart in place would need a PearPC CPU reset, so the
+  caller re-runs the sim instead (exit code 3 = "boot again").
+- Tests: tb_blocks sends both commands (no reply, latched, sticky, cleared by the chipset reset, Cuda answers after
+  it; fails with the latch removed); tb_blk checks POWER / STATUS and that seam writes do not clear it.
 
 ## 5. Board gotchas
 

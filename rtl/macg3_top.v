@@ -90,6 +90,10 @@ module macg3_top #(
     input  wire        adb_mouse_btn,
     input  wire        adb_mouse_stb,
 
+    /* Cuda POWER_DOWN / RESTART_SYSTEM received (sticky until rst_n) */
+    output wire        pwr_off,
+    output wire        pwr_restart,
+
     /* DBDMA memory master: word accesses to guest RAM/ROM (PPC
        significance, dma_be[3] = byte at dma_addr+0). dma_req is held until
        a one-clock dma_ack; reads return data with the ack. Served by
@@ -283,6 +287,8 @@ heathrow_top u_heathrow (
     .adb_mouse_dy (adb_mouse_dy),
     .adb_mouse_btn(adb_mouse_btn),
     .adb_mouse_stb(adb_mouse_stb),
+    .pwr_off      (pwr_off),
+    .pwr_restart  (pwr_restart),
     .disk_present (disk_present),
     .disk_size    (disk_size),
     .disk_req     (disk_req),

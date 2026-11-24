@@ -20,6 +20,8 @@
 #define  G3SEAM_ST_IRQ		(1u << 0)
 #define  G3SEAM_ST_RXREADY	(1u << 1)
 #define  G3SEAM_ST_TXEMPTY	(1u << 2)
+#define  G3SEAM_ST_PWROFF	(1u << 3)	/* = POWER bit0 (v3.5) */
+#define  G3SEAM_ST_RESTART	(1u << 4)	/* = POWER bit1 (v3.5) */
 #define G3SEAM_RAM_BASE		0x10
 #define G3SEAM_RAM_SIZE		0x14
 #define G3SEAM_ROM_BASE		0x18
@@ -52,6 +54,11 @@
 /* VERSION >= 0x00030004 */
 #define G3SEAM_ATA_CNT		0x74	/* guest CPU accesses to IDE0 (PA 0xF3020000-0xF3020FFF); write clears */
 #define G3SEAM_VERSION_ATA	0x00030004u
+/* VERSION >= 0x00030005: Cuda power control */
+#define G3SEAM_POWER		0x78	/* read-only, sticky until the chipset reset (CTRL bit0) */
+#define  G3SEAM_POWER_OFF	(1u << 0)	/* Cuda POWER_DOWN (pseudo 0x0A) received */
+#define  G3SEAM_POWER_RESTART	(1u << 1)	/* Cuda RESTART_SYSTEM (pseudo 0x11) received */
+#define G3SEAM_VERSION_POWER	0x00030005u
 
 /* block-device server (fpga/rtl/macg3_blk.v): LW offsets from G3SEAM_BASE */
 #define G3BLK_DATA(u)		(0x10000 + (u) * 0x2000)	/* 8 KB, byte 4k in lane 0 */
