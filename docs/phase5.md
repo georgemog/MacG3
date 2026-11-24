@@ -325,7 +325,7 @@ for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdum
    guest does not ack it; check the IRQ mirror → PIC source 22 path and the guest handler); the JIT ROM firmware
    with the card (only the interpreter firmware was run); 9.2.2 from a disk on the board once `hps-disks` lands.
 2. ~~2D throughput (word-wide fill/blit, read bursts)~~ — word path 2026-11-24 (§ "2D word path and direct
-   registers" below); left: 24 bpp and pattern / host-data operations still go pixel by pixel.
+   registers" below); left: 24 bpp, mono/colour 8×8 pattern and host-data (text) operations still go pixel by pixel.
 3. Trace the OS's accelerated paths once 8.x/9.x boot past the extensions; replay with `tb_ragepro trace`; check the
    model's engine semantics against real mach64 behaviour there (e.g. `DP_MONO_SRC` vs the model's
    frgd=host/bkgd≠host mono rule, `SC_LEFT_RIGHT`/`SC_TOP_BOTTOM` packed writes, `DST_X/Y` update after an op).
@@ -352,13 +352,15 @@ and framebuffer accesses still wait for the engine (QuickDraw itself waits for i
 framebuffer; the sequential model needs it).
 
 **Word path** (`rtl/ragepro_2d.v`, header comment). Fills and blits with 1/2/4-byte pixels, mono source 1, a
-constant colour or a plain blit source, no host data / pattern colour / linear or tiled source: each row is drawn
+constant colour or a blit source (plain or tiled; not linear), no host data / pattern colour: each row is drawn
 in whole VRAM words, in chunks of up to 16 words — one burst read of the 17 source words (funnel shift by the
 source-destination byte offset), one of the destination words if the mix or write mask uses them, then the
 writes back to back (`m_req` stays up, the next word goes out on the previous one's ack: 3 clocks a word).
-Scissor and span edges become byte enables. A row whose clipped bytes leave VRAM, or whose source overlaps the
-destination row against the x direction, goes pixel by pixel; the pixel caches are written back and dropped
-before the first word row. The card arbiter passes the engine's burst length (`m_len`) to the VRAM port.
+Scissor and span edges become byte enables. A tiled source (`SRC_CNTL` patt/rotation, the 9.2.2 desktop picture)
+splits the row into segments, one per source span, each with its own source offset. A segment whose clipped bytes
+leave VRAM, or whose source overlaps the destination row against the x direction, hands the rest of the row to
+the pixel path (from that segment's pixel, source x and span count); the pixel caches are written back and dropped
+before the first word segment. The card arbiter passes the engine's burst length (`m_len`) to the VRAM port.
 
 Throughput, `tb_ragepro perf` (clocks per pixel, 640×480, 8 / 16 / 32 bpp):
 
@@ -367,6 +369,7 @@ Throughput, `tb_ragepro perf` (clocks per pixel, 640×480, 8 / 16 / 32 bpp):
 | fill copy | 11.5 / 16.1 / 38.8 | **1.14 / 3.32** / 64.8 | 1.18 / 3.65 / 69.3 | 1.01 / 2.51 / 10.2 |
 | fill xor (reads dst) | 33.9 / 44.4 / 92.2 | **2.23 / 6.50** / 78.7 | 2.43 / 7.42 / 84.4 | 1.58 / 3.97 / 15.9 |
 | blit 600×400 | 37.5 / 51.7 / 92.3 | **2.33 / 6.59** / 79.0 | 2.54 / 7.61 / 85.2 | 1.64 / 4.11 / 16.4 |
+| tiled blit 640×384, 64×64 tile | (pixel path, as blit) | **2.40 / 6.76** / 78.7 | — | — |
 | mono expand (pixel path) | 12.2 / 16.3 / 40.2 | 10.9 / 15.8 / 78.9 | — | 9.8 / 12.9 / 28.6 |
 
 8 bpp is 10–16× faster, 16 bpp 5–8×: a 1024×768 8 bpp blit drops from ~440 ms to ~27 ms at the sim's
