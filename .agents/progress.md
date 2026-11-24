@@ -1342,3 +1342,11 @@ ATA access (POST probe gives up after 2 accesses); the ring doesn't cover IDE, n
 2026-11-24 puma: paused at the user's request ("Not now", via coordinator) after the MESH fix: compile in
 ~/Development/MacG3-mesh left to finish, rbf kept on the box, no board run of it, MiSTer2 left as is (guest at OF ok,
 MacOSPuma2 on IDE0, ring fw). Resume steps in docs/boards.md 4a.
+2026-11-24 puma mesh1: user OK'd deploy+test (via coordinator). Core 1 (d2bca23, box ~/Development/MacG3-mesh,
+24,001 ALMs, clk_sys +0.944 ns, HDMI +0.237, hold >= +0.252, rbf a0df4565) on MiSTer2 as macg3/puma/MacG3_mesh.rbf
+(MGLs macg3_puma2_mesh.mgl / macg3_puma_mesh.mgl; _Computer/MacG3.rbf untouched), MacOSPuma2 restored from .pristine,
+fw jitrom_romwr + ring. `boot scsi-int/sd@0:3 -v`: OF now gets the status byte (START STOP UNIT -> status 00), then
+issues BusFree straight from MESSAGE IN (no MessageIn) -> RTL phase-mismatch exception -> OF prints "RESETing SCSI bus"
+(RST ~1 s), retries with READ CAPACITY (0x25) and then loops issuing Status while the target is in DATA IN (intr 3).
+Still 0 hps_io requests. Fix 2 (8a24bcf): BusFree in MESSAGE IN releases the target with or without MessageIn
+(mesh.v + scsi_disk.v T_MSGIN), as DingusPPC; tb 300/300. Core 2 compiling (core 1 rbf kept as MacG3_mesh1.rbf on box).
