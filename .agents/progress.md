@@ -1236,3 +1236,10 @@ running; MiSTer1 guest currently hung (last trace run, black screen), to be repl
 2026-11-24 mouse: fixed core (9ce9779 RTL) fit 24,081 ALMs, clk_sys setup +1.398, HDMI +0.417, hold >= +0.188;
 rbf md5 ec620926 on MiSTer1 as p922/MacG3_mouse.rbf (v1 kept as MacG3_mouse_v1.rbf), 9.2.2 booting with
 bs/jitrom_ring3d.bin (ring on). Waiting for the Finder + user check.
+
+2026-11-24 mouse: learned Main_MiSTer does not reprogram the FPGA when an MGL names the rbf already loaded: the
+in-place overwrite of p922/MacG3_mouse.rbf kept running the v1 core (63 ms timeouts + stale 0 read again). Use a
+new rbf name per build (now p922/MacG3_mouse2.rbf + macg3_mouse2.mgl; run922m.sh takes MGL=). With the fixed core
+the guest reached the Finder with VBL still enabled (INT_CNTL 2 at 364/394 s, no timeout at the old break point).
+MiSTer1 HDMI went black / OSD dead during that run (card CRTC on, VRAM has desktop): power-cycled by the user after
+g3core stop + sync; rebooting 9.2.2 on the fixed core for the user check.
