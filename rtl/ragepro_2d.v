@@ -30,11 +30,13 @@
  *
  * Word path: an operation with 1, 2 or 4-byte pixels, no host data, mono
  * source 1 (msel 0/3, so fsel and mix_f for every pixel), a constant
- * colour (fsel 0/1/5-7) or a plain blit source (no patt, no linear), and
- * no x wrap below 0, draws each row in whole VRAM words when the row's
- * clipped destination (and source) bytes lie in VRAM and the source does
- * not overlap the destination row against the x direction; otherwise that
- * row goes pixel by pixel as above. Rows are cut into chunks of up to 16
+ * colour (fsel 0/1/5-7) or a blit source (not linear; a tiled source is
+ * cut into segments, one per source span, each with its own source
+ * offset), and no x wrap below 0, draws each row segment in whole VRAM
+ * words when its clipped destination (and source) bytes lie in VRAM and
+ * the source does not overlap the destination row against the x
+ * direction; otherwise the rest of the row goes pixel by pixel as above
+ * (from that segment's pixel, source x and span count). Segments are cut into chunks of up to 16
  * words: one burst read of the source words (17, funnel shifted by the
  * source-destination byte offset), one of the destination words when the
  * mix or write mask needs them, then one write per word, back to back,
@@ -168,21 +170,24 @@ reg [20:0] sc_a;
 reg [31:0] sc_d;
 
 /* ---- state ---- */
-localparam S_IDLE = 5'd0, S_INIT = 5'd1, S_ROW = 5'd2, S_PIX = 5'd3, S_GETS = 5'd4,
-           S_GETD = 5'd5, S_CALC = 5'd6, S_PUT = 5'd7, S_NEXT = 5'd8, S_HWAIT = 5'd9,
-           S_FLUSH = 5'd10, S_K = 5'd11, S_KWB = 5'd12, S_KFD = 5'd13, S_KFS = 5'd14,
-           S_FLUSH2 = 5'd15, S_SV = 5'd16, S_ROW2 = 5'd17,
-           S_W1 = 5'd18, S_W2 = 5'd19, S_W3 = 5'd20, S_WC = 5'd21, S_WSR = 5'd22, S_WSR2 = 5'd23,
-           S_WDR = 5'd24, S_WDR2 = 5'd25, S_WW0 = 5'd26, S_WW1 = 5'd27, S_WW2 = 5'd28, S_WWC = 5'd29,
-           S_WWW = 5'd30, S_WEND = 5'd31;
-reg [4:0]  st, k_ret;
-reg [4:0]  fl_ret;                /* flush: then S_HWAIT, S_IDLE or the word path */
+localparam S_IDLE = 6'd0, S_INIT = 6'd1, S_ROW = 6'd2, S_PIX = 6'd3, S_GETS = 6'd4,
+           S_GETD = 6'd5, S_CALC = 6'd6, S_PUT = 6'd7, S_NEXT = 6'd8, S_HWAIT = 6'd9,
+           S_FLUSH = 6'd10, S_K = 6'd11, S_KWB = 6'd12, S_KFD = 6'd13, S_KFS = 6'd14,
+           S_FLUSH2 = 6'd15, S_SV = 6'd16, S_ROW2 = 6'd17,
+           S_W1 = 6'd18, S_W2 = 6'd19, S_W3 = 6'd20, S_WC = 6'd21, S_WSR = 6'd22, S_WSR2 = 6'd23,
+           S_WDR = 6'd24, S_WDR2 = 6'd25, S_WW0 = 6'd26, S_WW1 = 6'd27, S_WW2 = 6'd28, S_WWC = 6'd29,
+           S_WWW = 6'd30, S_WEND = 6'd31, S_W0 = 6'd32, S_WSEG = 6'd33, S_W0B = 6'd34;
+reg [5:0]  st, k_ret;
+reg [5:0]  fl_ret;                /* flush: then S_HWAIT, S_IDLE or the word path */
 
 /* ---- word path (rows of whole VRAM words, see the header) ---- */
 localparam [31:0] VWORDS = VRAM_SIZE / 4;
 reg        o_wok, o_blit, o_ud;   /* op may use it; blit source; old destination needed */
 reg [31:0] o_cw, o_wmr;           /* constant source / write mask, replicated per pixel */
-reg [17:0] o_dmin, o_dmax, o_sxoff;
+reg [17:0] w_dmin, w_dmax, w_sxoff;   /* segment: destination x span, source x - destination x */
+reg [15:0] w_c, w_len, w_xn;      /* row pixels done, segment length, span count (as xcnt) */
+reg [17:0] w_ds, w_sst;           /* segment start x, source x */
+reg [31:0] w_da;                  /* its destination byte address */
 reg [17:0] w_pxl, w_pxh;          /* clipped pixel span of the row */
 reg [33:0] w_lo, w_hi, w_slo, w_shi;   /* its destination / source bytes */
 reg [20:0] w_wl, w_wh, w_cur, w_q, w_clo;
@@ -301,7 +306,8 @@ always @(posedge clk or negedge rst_n) begin
         st <= S_IDLE; k_ret <= S_IDLE; fl_ret <= S_IDLE;
         m_len <= 6'd1;
         o_wok <= 1'b0; o_blit <= 1'b0; o_ud <= 1'b0; o_cw <= 32'd0; o_wmr <= 32'd0;
-        o_dmin <= 18'd0; o_dmax <= 18'd0; o_sxoff <= 18'd0;
+        w_dmin <= 18'd0; w_dmax <= 18'd0; w_sxoff <= 18'd0;
+        w_c <= 16'd0; w_len <= 16'd0; w_xn <= 16'd0; w_ds <= 18'd0; w_sst <= 18'd0; w_da <= 32'd0;
         w_pxl <= 18'd0; w_pxh <= 18'd0; w_lo <= 34'd0; w_hi <= 34'd0; w_slo <= 34'd0; w_shi <= 34'd0;
         w_wl <= 21'd0; w_wh <= 21'd0; w_cur <= 21'd0; w_q <= 21'd0; w_clo <= 21'd0;
         w_sh <= 2'd0; w_cn <= 4'd0; w_last <= 1'b0; w_i <= 5'd0; w_bi <= 5'd0;
@@ -363,13 +369,10 @@ always @(posedge clk or negedge rst_n) begin
             o_ud   <= uses_dst(o_mf) || o_wm_on;
             o_cw   <= rep_px((o_fsel == 3'd0) ? o_bkgd : (o_fsel == 3'd1) ? o_frgd : 32'd0, o_bpb);
             o_wmr  <= rep_px(o_wmask, o_bpb);
-            o_dmin <= o_xr ? o_x0 : o_x0 - {2'b0, o_w} + 18'd1;
-            o_dmax <= o_xr ? o_x0 + {2'b0, o_w} - 18'd1 : o_x0;
-            o_sxoff <= o_sx0 - o_x0;
             o_wok  <= (o_bpb != 3'd3) && (o_hmode == 2'd0) && (o_msel == 2'd0 || o_msel == 2'd3) &&
                       (o_fsel != 3'd4) &&
                       (o_xr || o_x0 + 18'd1 >= {2'b0, o_w}) &&
-                      (o_fsel != 3'd3 || (!o_spat && !o_slin && (o_xr || o_sx0 + 18'd1 >= {2'b0, o_w})));
+                      (o_fsel != 3'd3 || !o_slin);
             st <= S_ROW;
         end
 
@@ -383,21 +386,48 @@ always @(posedge clk or negedge rst_n) begin
             sx    <= o_sx0;
             xcnt  <= o_sw1;
             daddr <= drow + times_bpb(o_x0, o_bpb);
-            st <= o_wok ? S_W1 : S_PIX;
+            w_c   <= 16'd0;
+            w_sst <= o_sx0;
+            w_xn  <= o_sw1;
+            st <= o_wok ? S_W0 : S_PIX;
+        end
+
+        /* ---- word path: segment = the rest of the row, or (tiled blit
+         * source) one source span ---- */
+        S_W0: begin : w0
+            reg [15:0] rem, sl;
+            rem = o_w - w_c;
+            sl  = (w_xn <= 16'd1) ? 16'd1 : w_xn;
+            w_len <= (o_blit && o_spat && sl < rem) ? sl : rem;
+            w_ds  <= o_xr ? o_x0 + {2'b0, w_c} : o_x0 - {2'b0, w_c};
+            st <= S_W0B;
+        end
+        S_W0B: begin
+            w_dmin  <= o_xr ? w_ds : w_ds - {2'b0, w_len} + 18'd1;
+            w_dmax  <= o_xr ? w_ds + {2'b0, w_len} - 18'd1 : w_ds;
+            w_sxoff <= w_sst - w_ds;
+            w_da    <= drow + times_bpb(w_ds, o_bpb);
+            st <= S_W1;
+        end
+        S_WSEG: begin                                     /* next segment */
+            w_c   <= w_c + w_len;
+            w_sst <= o_srot ? o_sxs : o_sx0;
+            w_xn  <= o_srot ? o_sw2 : o_sw1;
+            st <= (w_c + w_len >= o_w) ? S_WEND : S_W0;
         end
 
         /* ---- word path: row set-up ---- */
         S_W1: begin
-            w_pxl <= (o_dmin > {2'b0, o_scl}) ? o_dmin : {2'b0, o_scl};
-            w_pxh <= (o_dmax < {2'b0, o_scr}) ? o_dmax : {2'b0, o_scr};
+            w_pxl <= (w_dmin > {2'b0, o_scl}) ? w_dmin : {2'b0, o_scl};
+            w_pxh <= (w_dmax < {2'b0, o_scr}) ? w_dmax : {2'b0, o_scr};
             st <= (dy >= {2'b0, o_sct} && dy <= {2'b0, o_scb}) ? S_W2 : S_WEND;
         end
         S_W2: begin
             w_lo  <= {2'b0, drow} + {2'b0, times_bpb(w_pxl, o_bpb)};
             w_hi  <= {2'b0, drow} + {2'b0, times_bpb(w_pxh, o_bpb)} + {31'b0, o_bpb} - 34'd1;
-            w_slo <= {2'b0, srow} + {2'b0, times_bpb(w_pxl + o_sxoff, o_bpb)};
-            w_shi <= {2'b0, srow} + {2'b0, times_bpb(w_pxh + o_sxoff, o_bpb)} + {31'b0, o_bpb} - 34'd1;
-            st <= (w_pxl > w_pxh) ? S_WEND : S_W3;
+            w_slo <= {2'b0, srow} + {2'b0, times_bpb(w_pxl + w_sxoff, o_bpb)};
+            w_shi <= {2'b0, srow} + {2'b0, times_bpb(w_pxh + w_sxoff, o_bpb)} + {31'b0, o_bpb} - 34'd1;
+            st <= (w_pxl > w_pxh) ? S_WSEG : S_W3;
         end
         S_W3: begin : w3
             reg [33:0] dl;
@@ -405,14 +435,22 @@ always @(posedge clk or negedge rst_n) begin
             dl = w_slo - w_lo;
             ov = (w_slo <= w_hi) && (w_lo <= w_shi);
             ok = (w_hi < {2'b0, VSZ}) &&
-                 (!o_blit || ((w_shi[33:2] + 32'd1) < VWORDS &&
+                 (!o_blit || ((o_xr || w_sst + 18'd1 >= {2'b0, w_len}) &&     /* source x >= 0 */
+                              (w_shi[33:2] + 32'd1) < VWORDS &&
                               !(ov && (o_xr ? (w_slo < w_lo) : (w_slo > w_lo)))));
             w_q  <= dl[22:2];
             w_sh <= dl[1:0];
             w_wl <= w_lo[22:2];
             w_wh <= w_hi[22:2];
             w_cur <= o_xr ? w_lo[22:2] : w_hi[22:2];
-            if (!ok) st <= S_PIX;                         /* this row pixel by pixel */
+            if (!ok) begin                                /* rest of the row pixel by pixel */
+                c     <= w_c;
+                dx    <= w_ds;
+                sx    <= w_sst;
+                xcnt  <= w_xn;
+                daddr <= w_da;
+                st <= S_PIX;
+            end
             else if (dc_v || sc_v) begin fl_ret <= S_WC; st <= S_FLUSH; end
             else st <= S_WC;
         end
@@ -462,7 +500,7 @@ always @(posedge clk or negedge rst_n) begin
                 st <= S_WWW;
             end else if (m_done) begin                    /* chunk written */
                 m_req <= 1'b0;
-                st <= w_last ? S_WEND : S_WC;
+                st <= w_last ? S_WSEG : S_WC;
             end
         end
         S_WEND: begin                                     /* row end, as S_NEXT */

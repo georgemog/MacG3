@@ -660,7 +660,13 @@ static void check_int_direct()
     /* CRTC_GEN_CNTL (the engine's default depth) waits for the engine */
     RW(R_DST_X, 0); RW(R_DST_Y, 0); RW(R_DST_HEIGHT_WIDTH, (g_w << 16) | g_h);
     RW(R_CRTC_GEN_CNTL, (2u << 8) | CRTC_EN);
-    if (!R->quiet()) { fprintf(stderr, "INTCHK FAIL: CRTC_GEN_CNTL write did not wait for the engine\n"); ++n_bad; }
+    /* GUI_STAT is answered at once: idle, 128 free entries (R->quiet() also
+       counts scanout reads in flight in the VRAM controller) */
+    uint32_t gs = bswap(R->access(0, 0, 0, BAR0 + 0x7FFC00 + R_GUI_STAT, 0, 4, &sel));
+    if (gs != 0x00800000u) {
+        fprintf(stderr, "INTCHK FAIL: CRTC_GEN_CNTL write did not wait for the engine (GUI_STAT %08x)\n", gs);
+        ++n_bad;
+    }
     R->access(0, 1, 1, BAR1 + R_DAC_MASK, 0xFF, 1, &sel);
     run_until_quiet(true);
     RW(R_CRTC_INT_CNTL, 0x14);                     /* interrupts off */
@@ -758,6 +764,13 @@ static int run_perf()
         W(R_SRC_X, 0); W(R_SRC_Y, 8); W(R_DST_X, 16); W(R_DST_Y, 0);
         mark(); W(R_DST_HEIGHT_WIDTH, (600u << 16) | 400u);
         timed("blit 600x400 (window drag)", 600 * 400);
+        /* tiled blit (desktop picture): 64x64 tile at y 400, source wraps */
+        W(R_SRC_X, 0); W(R_SRC_Y, 400); W(R_SRC_X_START, 0); W(R_SRC_Y_START, 400);
+        W(R_SRC_WIDTH1, 64); W(R_SRC_HEIGHT1, 64); W(R_SRC_WIDTH2, 64); W(R_SRC_HEIGHT2, 64);
+        W(R_SRC_CNTL, 3); W(R_DST_X, 0); W(R_DST_Y, 0);
+        mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 384u);
+        timed("tiled blit 640x384 (desktop)", 640 * 384);
+        W(R_SRC_CNTL, 0);
         W(R_DP_SRC, 0x20100); W(R_DST_X, 0); W(R_DST_Y, 0);
         mark(); W(R_DST_HEIGHT_WIDTH, (640u << 16) | 16u);
         for (uint32_t i = 0; i < 16 * 20; ++i) W(R_HOST_DATA0, rnd());
