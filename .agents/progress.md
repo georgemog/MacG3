@@ -1268,3 +1268,9 @@ Mouse=(h,v)); slow card writes during drags max 18.6 ms (start-up tiled desktop 
 R->quiet() in the tb includes VRAM-controller busy (scanout), use GUI_STAT for card state; never `git checkout` an
 uncommitted file to drop a debug edit (lost my 2D work once, restored from a backup copy). Fit 2 + sim rerun +
 baseline (mouse2 core) drag run in progress.
+
+2026-11-24 ragepro-load: fit 2 (tiled word path, 69f9f9d): 25,099 ALMs, clk_sys +1.042, HDMI +0.556, hold >= +0.244;
+rbf MacG3_rp2d2.rbf (md5 6a9efb01) on MiSTer1, run queued behind another session's board lock. Baseline drag run
+(mouse2 core, old engine, same script): TMO flat too (1 s PCI timeout), 9 slow card writes max 31.4 ms vs fit-1
+core 13 max 18.6 ms: drag-time stalls are tiled desktop repaints, which only fit 2 accelerates. Lesson: on
+MiSTer1 busybox, `kill` by `ps | grep <script>` also hits the ssh `bash -c` running it.
