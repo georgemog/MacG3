@@ -1232,3 +1232,7 @@ full command FIFO hit the 63 ms H2F timeout; the next access (VBL handler's CRTC
 write's ack + data 0 and the handler wrote 0 back. Fix: no new access while px_req outstanding, abandoned ack
 swallowed (px_orphan); H2F PCI-window timeout ~1 s. tb_pcix 13/13 (old RTL fails 4), tb 292/292. Core build on box
 running; MiSTer1 guest currently hung (last trace run, black screen), to be replaced by the fixed core.
+
+2026-11-24 mouse: fixed core (9ce9779 RTL) fit 24,081 ALMs, clk_sys setup +1.398, HDMI +0.417, hold >= +0.188;
+rbf md5 ec620926 on MiSTer1 as p922/MacG3_mouse.rbf (v1 kept as MacG3_mouse_v1.rbf), 9.2.2 booting with
+bs/jitrom_ring3d.bin (ring on). Waiting for the Finder + user check.
