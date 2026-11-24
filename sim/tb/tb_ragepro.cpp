@@ -632,7 +632,7 @@ static void check_int_direct()
     RW(R_DP_MIX, 0x00050005); RW(R_DP_SRC, 0x100); RW(R_DP_FRGD_CLR, 0x5a5a5a5a);
     RW(R_DST_CNTL, 3); RW(R_SC_LEFT, 0); RW(R_SC_RIGHT, 4095); RW(R_SC_TOP, 0); RW(R_SC_BOTTOM, 16383);
     RW(R_DST_X, 0); RW(R_DST_Y, 0); RW(R_DST_HEIGHT_WIDTH, (g_w << 16) | g_h);
-    for (int k = 0; k < 8; ++k) { RW(R_DST_X, 0); RW(R_DST_Y, 0); RW(R_DST_HEIGHT_WIDTH, (g_w << 16) | g_h); }
+    for (int k = 0; k < 24; ++k) { RW(R_DST_X, 0); RW(R_DST_Y, 0); RW(R_DST_HEIGHT_WIDTH, (g_w << 16) | g_h); }
     bool busy_before = !R->idle();
     int sel;
     uint32_t v = bswap(R->access(0, 0, 0, BAR0 + 0x7FFC00 + R_CRTC_INT_CNTL, 0, 4, &sel));
@@ -640,11 +640,28 @@ static void check_int_direct()
     RW(R_CRTC_INT_CNTL, 0x2 | 0x4);                /* ack VBLANK_INT, keep it enabled */
     R->clock(); R->clock();
     bool irq_after = R->irq() != 0, busy_after = !R->idle();
-    if (!busy_before || !busy_read || !busy_after || !(v & 0x4) || irq_after) {
-        fprintf(stderr, "INTCHK FAIL: busy %d/%d/%d, INT_CNTL read %08x (want bit 2), irq after ack %d\n",
-                busy_before, busy_read, busy_after, v, irq_after);
+    /* the other block-0 registers are not queued either (mach64): a CRTC
+     * read, a cursor colour write + read back, a DAC mask byte, all while
+     * the fills still run */
+    uint32_t hs = bswap(R->access(0, 0, 0, BAR0 + 0x7FFC00 + R_CRTC_H_SYNC_STRT_WID, 0, 4, &sel));
+    RW(R_CUR_CLR0, 0x00a1b2c3);
+    uint32_t cc = bswap(R->access(0, 0, 0, BAR0 + 0x7FFC00 + R_CUR_CLR0, 0, 4, &sel));
+    R->access(0, 1, 1, BAR1 + R_DAC_MASK, 0x5a, 1, &sel);
+    uint32_t dm = R->access(0, 1, 0, BAR1 + R_DAC_MASK, 0, 1, &sel);
+    bool busy_dir = !R->idle();
+    uint32_t hs_want = (2u << 16) | ((g_w + 16) / 8);
+    if (!busy_before || !busy_read || !busy_after || !(v & 0x4) || irq_after || !busy_dir ||
+        hs != hs_want || cc != 0x00a1b2c3 || dm != 0x5a) {
+        fprintf(stderr, "INTCHK FAIL: busy %d/%d/%d/%d, INT_CNTL read %08x (want bit 2), irq after ack %d, "
+                "H_SYNC %08x (want %08x), CUR_CLR0 %08x, DAC_MASK %02x\n",
+                busy_before, busy_read, busy_after, busy_dir, v, irq_after, hs, hs_want, cc, dm);
         ++n_bad;
     }
+    /* CRTC_GEN_CNTL (the engine's default depth) waits for the engine */
+    RW(R_DST_X, 0); RW(R_DST_Y, 0); RW(R_DST_HEIGHT_WIDTH, (g_w << 16) | g_h);
+    RW(R_CRTC_GEN_CNTL, (2u << 8) | CRTC_EN);
+    if (!R->quiet()) { fprintf(stderr, "INTCHK FAIL: CRTC_GEN_CNTL write did not wait for the engine\n"); ++n_bad; }
+    R->access(0, 1, 1, BAR1 + R_DAC_MASK, 0xFF, 1, &sel);
     run_until_quiet(true);
     RW(R_CRTC_INT_CNTL, 0x14);                     /* interrupts off */
 }
