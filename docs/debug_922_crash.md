@@ -516,6 +516,23 @@ real mach64 does (framebuffer reads while the engine draws are not held off by t
 itself), and either narrow the RTL's wait-for-idle to what the hardware does or speed up the engine; then find the
 guest race (68k code storing "Recent Applications" through a NULL handle at ~request 13 030).
 
+### 13.3 RTL card reaches the Finder (2026-11-24)
+
+After the card stopped holding register reads behind the engine and the engine got its word path
+(`docs/phase5.md` "2D word path and direct registers"): 9.2.2 lock-step run, x86 co-sim from this branch,
+`MACG3_RAGEPRO_IMPL=both`, RTL interrupt, `VRAM_LAT=24 VRAM_BUSY=20`, SCSI, `bye`, Return on the Disk First Aid alert
+at 9 092 requests. The boot passes the old stop (13 341) and reaches the **Finder** (disk idle at 17 894 reads /
+108 writes, the model-only runs' signature; desktop, menu bar, Control Strip; NK log without "Blue task
+terminated"). Lock-step: 1 496 211 accesses, 367 656 reads, VRAM compared 354 times with 0 differences, exit frames
+identical; 187 mismatches, all of the known class (GUI_STAT read by the driver's idle poll at `0086cef0` while the
+RTL is still busy, §13.1; the old runs had 370–388). RTL access latency histogram: 1.40 M of 1.51 M accesses
+under 8 clocks; 70 accesses over 1 000 clocks (engine-register writes behind a full FIFO, framebuffer accesses
+behind a running operation).
+
+So the RTL-only crash was the card's access timing — interrupts landing while the CPU sat for milliseconds inside
+register reads that waited for a slow engine — and it is gone with mach64-like register timing. The guest race
+itself (68k code writing "Recent Applications" through a NULL handle) was not chased further.
+
 ## 14. Board stall after disk I/O stops: Cuda SR interrupt swallowed by a slow host (2026-11-23)
 
 **Symptom** (MiSTer1, merged core main `b9d77fa`, seam v3.4, image on SCSI ID 0 via Main_MiSTer): the interpreter run

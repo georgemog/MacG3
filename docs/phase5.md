@@ -324,9 +324,61 @@ for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdum
    flight); the VBLANK interrupt stays pending on the board after `bye` (`CRTC_INT_CNTL` 0x17, IRQ LED on: the
    guest does not ack it; check the IRQ mirror → PIC source 22 path and the guest handler); the JIT ROM firmware
    with the card (only the interpreter firmware was run); 9.2.2 from a disk on the board once `hps-disks` lands.
-2. 2D throughput (word-wide fill/blit, read bursts).
+2. ~~2D throughput (word-wide fill/blit, read bursts)~~ — word path 2026-11-24 (§ "2D word path and direct
+   registers" below); left: 24 bpp and pattern / host-data operations still go pixel by pixel.
 3. Trace the OS's accelerated paths once 8.x/9.x boot past the extensions; replay with `tb_ragepro trace`; check the
    model's engine semantics against real mach64 behaviour there (e.g. `DP_MONO_SRC` vs the model's
    frgd=host/bkgd≠host mono rule, `SC_LEFT_RIGHT`/`SC_TOP_BOTTOM` packed writes, `DST_X/Y` update after an op).
 4. Pixel clock from the PLL registers (now a fixed `clk*9/20`: VBLANK rate depends on the mode's totals).
 5. Cursor bit order to be confirmed on a screen with the arrow drawn by the OS.
+
+## 2D word path and direct registers (2026-11-24)
+
+Board finding behind it (`docs/phase3.md` §7.1): at the 9.2.2 Finder a long slow 2D operation filled the card's
+16-entry command FIFO, guest writes stalled past the H2F timeout, and (with the stale-ack bug since fixed in
+`macg3_top`) the VBL interrupt got turned off. Two changes make the card behave more like a mach64 under load:
+
+**Direct registers** (`rtl/ragepro.v`). Only draw-engine registers are queued now, as on the mach64. Block 0
+dwords 0x00–0x3F (CRTC, cursor, GP_IO, CLOCK_CNTL, BUS/CONFIG/MEM_CNTL, DAC, GEN_TEST_CNTL, CONFIG_CHIP_ID/STAT0;
+the range the I/O BAR shows) are read and written directly: the bus takes the register RAM port between two FIFO
+entries (`dr_lock`: the consumer pops nothing while the bus holds it; the bus waits until the consumer is not
+between a pop and its RAM write, at most a few clocks), reads or read-merge-writes the dword, and applies the side
+effects (PLL, DAC index/palette/mask, shadows) through the same code as the consumer (`ap_*`). No wait for the
+engine. Writes bypass the FIFO too, so a read after a write sees it, and no queued engine write can be overtaken
+in a way the model would notice: the engine only reads two block-0 registers, when an operation starts
+(CRTC_H_TOTAL_DISP for the default pitch, CRTC_GEN_CNTL for the default depth), and a write to those two waits
+until the FIFO is empty and the engine idle. `CRTC_INT_CNTL` keeps its own path (`B_INTW`). Engine-register reads
+and framebuffer accesses still wait for the engine (QuickDraw itself waits for idle before touching the
+framebuffer; the sequential model needs it).
+
+**Word path** (`rtl/ragepro_2d.v`, header comment). Fills and blits with 1/2/4-byte pixels, mono source 1, a
+constant colour or a plain blit source, no host data / pattern colour / linear or tiled source: each row is drawn
+in whole VRAM words, in chunks of up to 16 words — one burst read of the 17 source words (funnel shift by the
+source-destination byte offset), one of the destination words if the mix or write mask uses them, then the
+writes back to back (`m_req` stays up, the next word goes out on the previous one's ack: 3 clocks a word).
+Scissor and span edges become byte enables. A row whose clipped bytes leave VRAM, or whose source overlaps the
+destination row against the x direction, goes pixel by pixel; the pixel caches are written back and dropped
+before the first word row. The card arbiter passes the engine's burst length (`m_len`) to the VRAM port.
+
+Throughput, `tb_ragepro perf` (clocks per pixel, 640×480, 8 / 16 / 32 bpp):
+
+| Case | before, `-l 24 -b 25` | after, `-l 24 -b 25` | after, `-l 30 -b 30` | after, `-l 1 -b 0` |
+|---|---|---|---|---|
+| fill copy | 11.5 / 16.1 / 38.8 | **1.14 / 3.32** / 64.8 | 1.18 / 3.65 / 69.3 | 1.01 / 2.51 / 10.2 |
+| fill xor (reads dst) | 33.9 / 44.4 / 92.2 | **2.23 / 6.50** / 78.7 | 2.43 / 7.42 / 84.4 | 1.58 / 3.97 / 15.9 |
+| blit 600×400 | 37.5 / 51.7 / 92.3 | **2.33 / 6.59** / 79.0 | 2.54 / 7.61 / 85.2 | 1.64 / 4.11 / 16.4 |
+| mono expand (pixel path) | 12.2 / 16.3 / 40.2 | 10.9 / 15.8 / 78.9 | — | 9.8 / 12.9 / 28.6 |
+
+8 bpp is 10–16× faster, 16 bpp 5–8×: a 1024×768 8 bpp blit drops from ~440 ms to ~27 ms at the sim's
+66 MHz. **32 bpp at 640×480 does not improve**: the scanout alone needs more than the one-burst-in-flight VRAM
+port gives at DDR latency (it underflows even with the engine idle, left item 1), so the CRTC — which has
+priority — always has a request waiting and the engine gets one write between two scanout bursts (measured:
+243 k CRTC grants, 307 k engine writes over the fill). Two bursts in flight / wider writes would fix both.
+
+Checks: `tb_ragepro` seeds 1–16 at `-l 1/7/24` and `-b 0–35` all PASS (VRAM compared after every operation;
+the random blits overlap their destination in both directions, instrumented runs showed every row class: word
+rows with and without source, overlapping in the safe direction, overlap fallbacks, cache flushes). New in the
+bench (`check_int_direct`, RTL only): during a run of fills, a CRTC register read, a cursor colour write + read
+back and a DAC mask byte write + read complete with the engine still busy; a CRTC_GEN_CNTL write returns only once
+the card is quiet. `make tb` 292/292, `tb_pcix` 13/13.
+

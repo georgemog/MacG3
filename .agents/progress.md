@@ -1251,3 +1251,20 @@ access), tb 292/292, tb_ragepro PASS, tb_blk 6815/6815. Not re-run: the full Ver
 motion failure is the same missing VBL: model card IRQ off unless MACG3_RAGEPRO_IRQ=1). Open: slow RTL 2D engine
 (+ register reads wait for engine idle), guest NULL-handle writes near 0xFFFFFExx (63 ms each, the sim crash race).
 Not merged, not pushed. Guest left running on MiSTer1 for the user.
+
+2026-11-24 ragepro-load (branch claude/frosty-shamir-4d1ce1, on top of the mouse branch): Rage Pro RTL under load.
+Decided: block-0 dwords 0x00-0x3F (CRTC/cursor/GP_IO/CLOCK/BUS/CONFIG/MEM/DAC/GEN_TEST) read AND written directly
+(bus takes the register RAM port between FIFO entries, dr_lock), no engine wait; writes bypass the FIFO too so reads
+stay consistent; CRTC_H_TOTAL / CRTC_GEN_CNTL writes still wait for quiet (engine reads them at op start). 2D word
+path: whole-word rows, 16-word chunks, burst reads of src (funnel) / dst, back-to-back writes; tiled blit sources as
+one segment per span; mid-row fallback to the pixel path on overlap-against-direction / out-of-VRAM. tb_ragepro perf
+lat 24: 8 bpp fill 11.5->1.1, blit 37.5->2.3, tiled blit ->2.4 clk/px; 16 bpp 5-8x; 32 bpp no gain (scanout saturates
+the port, engine gets one write per CRTC gap). tb_ragepro 48 seed/latency runs PASS, tb 292/292, tb_pcix 13/13.
+Sim 9.2.2 lock-step (RTL + model, RTL irq, lat 24 busy 20): reaches the Finder (17,894 reads), VRAM 354 compares 0
+diff, 187 GUI_STAT-poll mismatches only: the old RTL-only crash at 13,341 is gone. Fit 1 (no tiles): 24,763 ALMs,
+clk_sys +0.859, HDMI +0.512, hold >= +0.198. MiSTer1 (MacG3_rp2d.rbf): Finder at 15 bpp, MMIO_TMO flat (0x98, all
+from NULL-handle 0xFFFFFExx writes) over 12 scripted window drags (seam ADB 0xFF200070 + crsrmem; crsrmem prints
+Mouse=(h,v)); slow card writes during drags max 18.6 ms (start-up tiled desktop 83-134 ms -> tiles added). Lessons:
+R->quiet() in the tb includes VRAM-controller busy (scanout), use GUI_STAT for card state; never `git checkout` an
+uncommitted file to drop a debug edit (lost my 2D work once, restored from a backup copy). Fit 2 + sim rerun +
+baseline (mouse2 core) drag run in progress.
