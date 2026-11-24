@@ -1312,3 +1312,9 @@ fit 2, and a 9.2.2 sim run with a 6 MB VRAM build (board size; sim boots used 2 
 with a 6 MB VRAM build (fit-3 RTL) reaches the Finder, VRAM 353 compares 0 diff -> the stall is board-only. Fit 4
 (fit 3 with read/write overlap off: 25,100 ALMs, clk_sys +1.418, HDMI +0.427) as MacG3_rp2d4.rbf, board run r7
 running.
+
+2026-11-24 ragepro-load bisect: fit 4 (overlap off) reaches the Finder on MiSTer1 -> the read/write overlap breaks
+the board. Suspect: HPS f2sdram splits a port's reads and writes into separate command queues, so a read can pass
+an earlier posted write; accepting writes while reads are open widens that window. Fit 5 = only CRTC reads overlap
+(2 in flight), writes and bus/engine commands wait for no open read (25,070 ALMs, clk_sys +1.371, HDMI +0.448),
+board run r8 running.
