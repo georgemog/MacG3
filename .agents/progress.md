@@ -1217,3 +1217,13 @@ p3d/bs86/f86.sh). New fw (jitrom_b9) Finder at 62 s (3,653 disk requests done by
 (jitrom_b1) from USB stalled at 2,273 requests (~80 s, MMIO ~1.1 M/s), same signature as the 9.2.2 old-fw stall;
 repeat reached the Finder at 102 s. Second b9 run: 62 s again. docs/jit_j5.md updated. SD image macos86_scsi.img changed by 12 bytes in block 98 (HFS MDB) during the aborted SD run;
 left as is, pre-session copy kept as disks/macos86_scsi.img.pristine.
+
+2026-11-24 null-handle: 9.2.2 "NULL handle" writes (0xFFFFFEAA.., 63 ms MMIO_TMO each on the board) = Apple Menu
+Options INIT running with A5 = 0 (922-rtl-card branch found the writer; deterministic, also in model-card sim runs),
+storing globals into the ROM window. Not a race. Real G3: Grackle drops ROM-space writes. Our bm_mister_write sent
+them over H2F (nothing answers -> bridge timeout). Fix: drop writes in [gBusRomPA, 2^32) in bus_bm.cc. Sim crash at
+~13 340 was the sim's 32-clock PCI timeout (fixed on main by fc11e58; 922-rtl-card §13.4), not this. Board MiSTer1
+(mouse2 core, fw bs/jitrom_romwr.bin = ring3 fw + fix): MMIO_TMO 0 all boot in 2 runs; run 2 Finder.
+Run 1 hung at ~180 s: LocalTalk 68k loop (r24 00786cfc) waiting for SCC RR0 EOM after a late WR0 C0 (RR0 14);
+rtl/escc.v fix (late latch reset restarts the underrun), tb_blocks 295/295 (old fails 1). docs/debug_922_crash.md §15.
+Quartus build of mouse2 tree + escc fix queued on the box behind rp2d (~/Development/MacG3-escc, ~/macg3-box.lock).

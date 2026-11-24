@@ -578,3 +578,75 @@ guest low memory MBarHeight 20, DSErrCode 0, CurApName "Control Strip Extension"
 Open (not blocking): `DMA_ERR` counts 9 in that run (first at ~470 s, `DMA_ERR_PA` `0xF3014050` = a DBDMA access
 aimed at the AWACS registers, most likely the sound channel's descriptor/buffer address); boot is slow at JIT ~11 MIPS
 through the 68k emulator (~14 min to the Finder).
+
+## 15. Guest writes through A5 = 0 into the ROM window: 63 ms each on the board (2026-11-24)
+
+**Symptom.** Board traces of the 9.2.2 boot (firmware ring 3, `bus_bm.cc` with `g3core --cfg 0xa0=1`, every MMIO
+access slower than 5 ms with pa/pc/r24, read with `memdump 27FF0000 FA10 f`) show bursts of 20–30 `MMIO_TMO` at
+~250–350 s: stores from the 68k emulator's store path (PPC pc `68061cb4`, 68k PC r24 ≈ `00916d48`) to
+`0xFFFFFEAA`, `0xFFFFFE6A`, `0xFFFFFE2A`, … and `0xFFFFFDDE`–`0xFFFFFDE4`, each one costing the H2F bridge's 63 ms
+timeout. In the Verilator sim the same 68k code copies the Pascal string "Recent Applications" to `0xFFFFFEAA`.
+
+**Which guest code, and why "NULL".** Not a NULL handle and not a race. The 922-rtl-card session (branch
+`claude/922-rtl-card-84b96e`, §13.3 there, not merged) identified the writer with `MACG3_SIM_PCWIN`: the **Apple Menu
+Options** INIT (prefs "Apple Menu Options Prefs", types `C&Jp`/`CDAA`) calls its own A5 glue
+(`move.l a5,-(a7); lea A5save(pc),a0; movea.l (a0),a5`) before it has stored A5 in `A5save`, so A5 = 0 and its
+A5-relative globals (negative offsets: `-0x156(a5)` = `0xFFFFFEAA`, the "Recent Applications" menu title, and the
+neighbouring Recent Documents/Servers fields) land at `0xFFFFFDxx`–`0xFFFFFFxx`. The prefs on disk are valid. The
+model-card sim run, the RTL-card sim run and the board all take the same path with A5 = 0: it is deterministic guest
+behaviour, independent of card or chipset timing, so a real Beige G3 running this extension should make the same
+stores (inferred; no real G3 here).
+
+**What real hardware does differently.** `0xFFC00000`–`0xFFFFFFFF` is the boot ROM behind the Grackle (MPC106 ROM
+space). With flash writes disabled (`PICR1` FLASH_WR_EN clear) the Grackle does not perform a write to ROM space; the
+ROM is mask ROM in any case. 9.2.2 with Apple Menu Options boots on real G3s, so these stores complete without a
+machine check and cost bus cycles, not milliseconds; later reads return ROM contents and the extension carries on.
+
+**Emulation side.** The CPU core reads ROM from the firmware's copy, but by the BusBackend contract passes ROM writes
+to the backend (`io/bus/bus.h`: "ROM writes (flash cycles) ARE passed to write()"). The PearPC legacy backend drops
+them ("ROM write ignored"); the sim's `sim_top_write` gives them 32 clocks and fakes a master abort (cheap). The
+bare-metal `mister` backend (`bm_mister_write`) sent everything `>= 0xC4000000` over H2F, so a ROM-window write went
+to H2F offset `0xFBFFxxxx`, where nothing in the FPGA answers, and waited out the bridge timeout (63 ms; see §14 and
+`docs/phase3.md` §7.1 for the PCI window's longer timeout).
+
+**Fix** (`sw/g3cpu/platform/baremetal/bus_bm.cc`): `bm_mister_write` drops writes in `[gBusRomPA, 2^32)` (the ROM
+image window, `0xFFC00000` for the 4 MB Beige ROM) before the H2F path, as the Grackle does. Reads of the ROM never
+reach the backend. The Linux-process `mister` backend (`phase2/0025`, test path, not the product) still forwards them;
+same one-line change there if it is ever used for 9.2.2.
+
+**Sim.** The RTL-card sim stop at ~13 340 requests (§13–13.2) was not this: it was the sim's 32-clock PCI timeout plus
+a late ack matched to the next access, fixed on main by `fc11e58` (PCI accesses wait like the board's bridge); with
+it 9.2.2 on `MACG3_RAGEPRO_IMPL=rtl` reaches the Finder (17 084 reads), and forcing `MACG3_SIM_PCI_WAIT=32` brings the
+stop back (922-rtl-card §13.4). The A5 = 0 stores happen in the passing runs too; the sim needs no change for them.
+
+**Board result** (2026-11-24, MiSTer1, core `p922/MacG3_mouse2.rbf` (RTL 9ce9779, mouse fix), JIT ROM firmware =
+the mouse branch's ring-3 firmware + this fix, `p922/bs/jitrom_romwr.bin` md5 `fac6cf79…`, `--cfg 0xa0=1`, USB image,
+`run922m.sh` via `p922/romwr/go.sh`; seam `MMIO_TMO` sampled every 15 s): **`MMIO_TMO` = 0 for the whole boot** in both
+runs (before: bursts of 20–30, ~63 ms each, at ~250–350 s). Run 2 reached the Finder (disk idle from ~400 s, Ticks at
+60 Hz, `CurApName` "Control Strip Extension", `MBarHeight` 20). Logs in `p922/romwr/` (run 1 in `romwr/run1/`).
+
+### 15.1 Run 1: LocalTalk send hangs on the ESCC's Tx underrun/EOM latch (slow host)
+
+Run 1 stopped at ~180 s (disk DMA flat from 197 s, Ticks frozen at 9955, MMIO ~5 M/s all to `0xF3012000`, no
+`MMIO_TMO`; NanoKernel log clean). Guest paused with `g3core doorbell 2`, GPRs from the mailbox (`+0x108`): r24 =
+`00786cfc`–`00786d02`, a 68k loop in the system heap:
+
+```
+00786cce  move.b d2,4(a1)        ; first byte of the frame to the data port
+00786cf0  bsr ...                ; further bytes (wait Tx empty, write)
+00786cf6  move.b #$C0,(a1)       ; WR0: reset Tx underrun/EOM latch
+00786cfc  btst #6,(a0) / beq.s   ; wait for RR0 bit 6 (underrun = frame out)
+00786d02  btst #2,(a0) / beq.s   ; then Tx empty
+```
+
+(a0/a1 = `0xF3012000`, legacy SCC channel B control: "SCC LocalTalk B", §12.) Live RR0 = `0x14`: Sync/Hunt and Tx
+empty, **EOM 0**. `rtl/escc.v` set the latch `CHAR_CLKS` (2320 clocks, ~35 µs) after the last byte written and cleared
+it on the reset command; a reset that arrives after that time (68k emulator under the JIT, block translation, an
+interrupt in between) clears a latch that has already set, and nothing sets it again. A 750 issues the reset within a
+few µs of the write, so this is the same slow-host class as §14. Run 2 (same core and firmware) did not hit it.
+
+**Fix** (`rtl/escc.v`): a latch reset with bytes sent since the previous reset and the character time over (or ending
+that clock) starts the countdown again, so the underrun comes `CHAR_CLKS` after the reset; a reset with no byte sent
+since the last one leaves EOM at 0 until data is sent, as on the chip. Bench: `tb_blocks` "slow host" (byte, 3000
+clocks, reset, expect EOM again; reset without data, expect EOM to stay 0): old RTL fails "EOM sets again after a late
+reset", new **295/295**.
