@@ -1206,3 +1206,8 @@ run-tests 11/11 LE+BE8, Linux 11/11 gen/JIT/LS, diff set 60/60, bare-metal lock-
 Found: ~110 s of the remaining 9.2.2 boot is disk-bound (READ(10) at ~26/s, 24 ms each via HPS disk path), constant
 across CPU speeds; IDE not involved. Old firmware product runs now stall 3/3 at ~550 s (MMIO poll), new firmware 9/9 ok.
 Not done: 8.6 on MiSTer2 (needs loading MacG3_hpsdisk core there: user OK). Not merged. docs/jit_j5.md.
+
+2026-11-24 coordinator: user OK'd merge; claude/boot-speed-6de78b merged into main as 9e0aaad (progress.md conflict
+only, both sides kept; checks not rerun here; not pushed). Boot-speed session since: 8.6 on MiSTer2 from USB, new fw
+Finder 62 s (was ~110 s), old fw stalls ~80 s (repeat running). MiSTer2 SD 8.6 image has 12-byte HFS header change;
+pristine copy kept; asked user whether to restore it.
