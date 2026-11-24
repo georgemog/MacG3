@@ -723,7 +723,7 @@ static int run_perf()
         set_mode(640, 480, pw, true);
         W(R_DST_OFF_PITCH, (640 / 8) << 22); W(R_SRC_OFF_PITCH, (640 / 8) << 22);
         W(R_SC_LEFT, 0); W(R_SC_RIGHT, 4095); W(R_SC_TOP, 0); W(R_SC_BOTTOM, 4095);
-        W(R_DP_WRITE_MASK, 0xFFFFFFFFu); W(R_DST_CNTL, 3);
+        W(R_DP_WRITE_MASK, 0xFFFFFFFFu); W(R_DST_CNTL, 3); W(R_SRC_CNTL, 0); W(R_DP_PIX_WIDTH, 0);
         uint64_t f0 = R->frames();
         while (R->frames() < f0 + 2) R->clock();       /* settle on the new mode */
         uint64_t u0 = R->underflows(); f0 = R->frames();

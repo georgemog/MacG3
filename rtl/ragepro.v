@@ -28,14 +28,19 @@
  * DAC_REGS (index/mask, palette data popped on a lane-1 read), FIFO_STAT,
  * GUI_STAT, CONFIG_CHIP_ID, CONFIG_STAT0.
  *
- * Ordering: every register write goes into a 16-entry FIFO and is applied
- * in order by one consumer (register RAM, shadows, PLL/DAC side effects,
- * 2D triggers, host data). Register reads (other than FIFO_STAT/GUI_STAT)
- * and framebuffer accesses wait until the FIFO is empty and the engine is
- * not drawing, so the CPU sees the same sequential state as the model.
- * Exception: CRTC_INT_CNTL is read and written directly (B_INTW), as on
- * the mach64, where only draw-engine registers are queued; an interrupt
- * ack must take effect before the handler returns, even mid-blit.
+ * Ordering: as on the mach64, only draw-engine registers are queued.
+ * Writes to block 0 dwords 0x40-0xFF and to block 1 go into a 16-entry
+ * FIFO and are applied in order by one consumer (register RAM, shadows,
+ * 2D triggers, host data); reads of them and framebuffer accesses wait
+ * until the FIFO is empty and the engine is not drawing, so the CPU sees
+ * the same sequential state as the model. Block 0 dwords 0x00-0x3F (CRTC,
+ * cursor, GP_IO, CLOCK_CNTL, BUS/CONFIG/MEM_CNTL, DAC, GEN_TEST_CNTL, ...)
+ * are read and written directly, between two FIFO entries, without waiting
+ * for the engine: the engine only uses them when an operation starts
+ * (CRTC_H_TOTAL_DISP: default pitch, CRTC_GEN_CNTL: default depth), so a
+ * write to those two still waits until the FIFO is empty and the engine
+ * idle. CRTC_INT_CNTL has its own path (B_INTW): an interrupt ack must
+ * take effect before the handler returns, even mid-blit.
  * FIFO_STAT: one bit per used entry from bit 15 down; GUI_STAT: bit 0 =
  * engine active (FIFO not empty, drawing, or waiting for host data),
  * [23:16] = 128 - used entries (model: 0x00800000 = idle).
@@ -309,6 +314,7 @@ wire        e_vr_req, e_vr_we;
 wire [20:0] e_vr_addr;
 wire [31:0] e_vr_wdata;
 wire [3:0]  e_vr_be;
+wire [5:0]  e_vr_len;
 reg         e_vr_done, e_vr_rvalid;
 
 ragepro_2d #(.VRAM_SIZE(VRAM_SIZE)) u_2d (
@@ -328,7 +334,7 @@ ragepro_2d #(.VRAM_SIZE(VRAM_SIZE)) u_2d (
     .pat0(s_pat0), .pat1(s_pat1), .pat_cntl(s_pat_cntl),
     .msb_first(!s_pix_order), .host_align(s_host_cntl[0]), .host_be(s_host_cntl[1]),
     .busy(e_busy), .hd_wait(e_hd_wait), .hd_stb(e_hd_stb), .hd_word(e_hd_word),
-    .m_req(e_vr_req), .m_we(e_vr_we), .m_addr(e_vr_addr), .m_wdata(e_vr_wdata), .m_be(e_vr_be),
+    .m_req(e_vr_req), .m_we(e_vr_we), .m_addr(e_vr_addr), .m_wdata(e_vr_wdata), .m_be(e_vr_be), .m_len(e_vr_len),
     .m_done(e_vr_done), .m_rvalid(e_vr_rvalid), .m_rdata(vr_rdata)
 );
 
@@ -424,23 +430,75 @@ always @(*) begin : unpack
 end
 
 /* shadow / register RAM update: the written dword (C_MERGE) or a component (C_UP) */
-wire        sh_en  = (c_st == C_MERGE && !c_ro) || (c_st == C_UP);
-wire [8:0]  sh_idx = (c_st == C_UP) ? u_idx : c_idx;
-wire [31:0] sh_val = (c_st == C_UP) ? u_val : c_merged;
 wire        c_hd_reg = (c_idx >= I_HOST_DATA0) && (c_idx <= I_HOST_DATAF);
 wire        c_ro = (c_idx == I_CHIP_ID) || (c_idx == I_STAT0) || (c_idx == I_FIFO_STAT) || (c_idx == I_GUI_STAT);
 
+/* bus access registers */
+reg        r_cfg, r_we, r_reg;
+reg [2:0]  r_n;                 /* bytes */
+reg [31:0] r_wdata, r_val;
+reg [10:0] r_roff;
+reg [22:0] r_voff;
+reg        r_upper;            /* VRAM access through the upper (BE) aperture */
+reg [7:0]  r_coff;              /* config byte pointer */
+reg [2:0]  r_i;                 /* byte counter */
+reg [31:0] r_w0;                /* first VRAM word read */
+reg        r_hit;
+wire [7:0] cfgram_q_byte = cfgram_q[r_coff[1:0]*8 +: 8];
+
+/* register lanes of the access */
+wire [1:0] r_l0 = r_roff[1:0];
+reg  [3:0] r_be;
+reg [31:0] r_d;                 /* LE dword with the written bytes in place */
+integer L;
+always @(*) begin
+    r_be = 4'd0;
+    r_d  = 32'd0;
+    for (L = 0; L < 4; L = L + 1) begin : lanes
+        reg [1:0] i;
+        i = L[1:0] - r_l0;
+        if ({1'b0, i} < r_n) begin
+            r_be[L] = 1'b1;
+            r_d[L*8 +: 8] = r_wdata >> (8 * (r_n - 1 - i));
+        end
+    end
+end
+
+wire [8:0] r_idx = r_roff[10:2];
+
 /* bus side */
-localparam B_IDLE = 4'd0, B_HOLD = 4'd1, B_CFG = 4'd2, B_CFGR = 4'd3, B_WAITQ = 4'd4,
-           B_RREG = 4'd5, B_RREG2 = 4'd6, B_PUSH = 4'd7, B_VW0 = 4'd8, B_VW1 = 4'd9,
-           B_VR0 = 4'd10, B_VR1 = 4'd11, B_ACK = 4'd12, B_CFGR2 = 4'd13, B_INTW = 4'd14;
-reg [3:0]  b_st;
+localparam B_IDLE = 5'd0, B_HOLD = 5'd1, B_CFG = 5'd2, B_CFGR = 5'd3, B_WAITQ = 5'd4,
+           B_RREG = 5'd5, B_RREG2 = 5'd6, B_PUSH = 5'd7, B_VW0 = 5'd8, B_VW1 = 5'd9,
+           B_VR0 = 5'd10, B_VR1 = 5'd11, B_ACK = 5'd12, B_CFGR2 = 5'd13, B_INTW = 5'd14,
+           B_DW1 = 5'd15, B_DW2 = 5'd16;
+reg [4:0]  b_st;
+/* direct registers (block 0 dwords 0x00-0x3F: CRTC, cursor, GP_IO, clock,
+ * bus/config/memory control, DAC, GEN_TEST): not queued, as on the mach64.
+ * The bus takes the register RAM port (dr_lock: the consumer pops no FIFO
+ * entry) once the consumer is between entries, then reads it or
+ * read-merge-writes it (dw_go). */
+reg        r_dir, r_dq;
+reg        dr_lock, dw_go;
 /* CRTC_INT_CNTL write from the bus, applied at once (not through the FIFO) */
 reg        ic_we;
 reg  [3:0] ic_be;
 reg [31:0] ic_d;
 
 wire quiet = (wf_count == 5'd0) && !wf_rd && (c_st == C_IDLE) && !e_busy && !wf_wr;
+/* consumer not using the register RAM (not between a pop and its write) */
+wire c_safe = (c_st != C_RD) && (c_st != C_MERGE) && (c_st != C_UP);
+/* direct write applied this clock: the bus's dword merged into the RAM word */
+wire [31:0] dw_mask   = {{8{r_be[3]}}, {8{r_be[2]}}, {8{r_be[1]}}, {8{r_be[0]}}};
+wire [31:0] dw_merged = (reg_q & ~dw_mask) | (r_d & dw_mask);
+wire        dw_ro     = (r_idx == I_CHIP_ID) || (r_idx == I_STAT0);
+/* register write applied (FIFO consumer or direct): RAM, PLL, DAC */
+wire        ap_en  = (c_st == C_MERGE && !c_ro) || (dw_go && !dw_ro);
+wire [8:0]  ap_idx = dw_go ? r_idx : c_idx;
+wire [3:0]  ap_be  = dw_go ? r_be : c_be;
+wire [31:0] ap_val = dw_go ? dw_merged : c_merged;
+wire        sh_en  = ap_en || (c_st == C_UP);
+wire [8:0]  sh_idx = (c_st == C_UP) ? u_idx : ap_idx;
+wire [31:0] sh_val = (c_st == C_UP) ? u_val : ap_val;
 wire idle  = quiet && !e_hd_wait;
 assign dbg_quiet = quiet;
 assign dbg_idle  = idle && (b_st == B_IDLE || b_st == B_HOLD);
@@ -481,7 +539,7 @@ always @(posedge clk or negedge rst_n) begin
         pal_we   <= 1'b0;
 
         case (c_st)
-        C_IDLE: if (!wf_empty && !wf_rd) begin
+        C_IDLE: if (!wf_empty && !wf_rd && !dr_lock) begin
             wf_rd <= 1'b1;
             c_be  <= wf_dout[44:41];
             c_idx <= wf_dout[40:32];
@@ -493,37 +551,6 @@ always @(posedge clk or negedge rst_n) begin
             c_nv <= c_merged;
             c_st <= C_IDLE;
             if (!c_ro) begin
-                if (c_idx != I_INT_CNTL) begin
-                    rf_we    <= 1'b1;
-                    rf_waddr <= c_idx;
-                    rf_wdata <= (c_idx == I_CLOCK_CNTL) ? (c_merged & ~32'h40) :
-                                (c_idx == I_DST_WIDTH && c_be == 4'hF) ? (c_merged & 32'h7FFFFFFF) : c_merged;
-                end
-                case (c_idx)
-                I_CLOCK_CNTL: begin
-                    s_clock_cntl <= c_merged & ~32'h40;
-                    if (c_be[2] && c_merged[9]) pll[c_merged[15:10]] <= c_merged[23:16];
-                end
-                I_DAC_REGS: begin : dacw
-                    reg [7:0] wi;
-                    reg [1:0] wc;
-                    wi = dac_widx; wc = dac_wcomp;
-                    if (c_be[0]) begin wi = c_merged[7:0]; wc = 2'd0; end
-                    if (c_be[1]) begin
-                        pal_we    <= 1'b1;
-                        pal_widx  <= wi;
-                        pal_wcomp <= wc;
-                        pal_wdata <= c_merged[15:8];
-                        if (wc == 2'd2) begin wc = 2'd0; wi = wi + 8'd1; end
-                        else wc = wc + 2'd1;
-                    end
-                    dac_widx  <= wi;
-                    dac_wcomp <= wc;
-                    if (c_be[2]) dac_mask <= c_merged[23:16];
-                end
-                default: ;
-                endcase
-
                 /* composites and triggers (full-dword writes), host data */
                 if (c_be == 4'hF) begin
                     if (c_comp(c_idx)) begin
@@ -565,6 +592,40 @@ always @(posedge clk or negedge rst_n) begin
         C_HD:   if (!e_hd_stb && !e_busy) c_st <= C_IDLE;
         default: c_st <= C_IDLE;
         endcase
+
+        /* a register write (consumer or direct): RAM word, PLL, DAC */
+        if (ap_en) begin
+            if (ap_idx != I_INT_CNTL) begin
+                rf_we    <= 1'b1;
+                rf_waddr <= ap_idx;
+                rf_wdata <= (ap_idx == I_CLOCK_CNTL) ? (ap_val & ~32'h40) :
+                            (ap_idx == I_DST_WIDTH && ap_be == 4'hF) ? (ap_val & 32'h7FFFFFFF) : ap_val;
+            end
+            case (ap_idx)
+            I_CLOCK_CNTL: begin
+                s_clock_cntl <= ap_val & ~32'h40;
+                if (ap_be[2] && ap_val[9]) pll[ap_val[15:10]] <= ap_val[23:16];
+            end
+            I_DAC_REGS: begin : dacw
+                reg [7:0] wi;
+                reg [1:0] wc;
+                wi = dac_widx; wc = dac_wcomp;
+                if (ap_be[0]) begin wi = ap_val[7:0]; wc = 2'd0; end
+                if (ap_be[1]) begin
+                    pal_we    <= 1'b1;
+                    pal_widx  <= wi;
+                    pal_wcomp <= wc;
+                    pal_wdata <= ap_val[15:8];
+                    if (wc == 2'd2) begin wc = 2'd0; wi = wi + 8'd1; end
+                    else wc = wc + 2'd1;
+                end
+                dac_widx  <= wi;
+                dac_wcomp <= wc;
+                if (ap_be[2]) dac_mask <= ap_val[23:16];
+            end
+            default: ;
+            endcase
+        end
 
         /* shadows of the registers the hardware uses */
         if (sh_en) begin
@@ -666,7 +727,7 @@ assign vr_we    = (a_own == 2'd2) ? b_vr_we : (a_own == 2'd3) ? e_vr_we : 1'b0;
 assign vr_addr  = (a_own == 2'd1) ? c_vr_addr : (a_own == 2'd2) ? b_vr_addr : e_vr_addr;
 assign vr_wdata = (a_own == 2'd2) ? b_vr_wdata : e_vr_wdata;
 assign vr_be    = (a_own == 2'd2) ? b_vr_be : (a_own == 2'd3) ? e_vr_be : 4'hF;
-assign vr_len   = (a_own == 2'd1) ? c_vr_len : 6'd1;
+assign vr_len   = (a_own == 2'd1) ? c_vr_len : (a_own == 2'd3) ? e_vr_len : 6'd1;
 
 wire a_fin = (a_own != 2'd0) && ((a_we && a_cmd && vr_ack) || (!a_we && vr_rvalid && a_left == 6'd1));
 always @(*) begin
@@ -684,7 +745,7 @@ always @(posedge clk or negedge rst_n) begin
     end else if (a_own == 2'd0) begin
         if (c_vr_req)      begin a_own <= 2'd1; a_cmd <= 1'b1; a_we <= 1'b0;     a_left <= c_vr_len; end
         else if (b_vr_req) begin a_own <= 2'd2; a_cmd <= 1'b1; a_we <= b_vr_we;  a_left <= 6'd1; end
-        else if (e_vr_req) begin a_own <= 2'd3; a_cmd <= 1'b1; a_we <= e_vr_we;  a_left <= 6'd1; end
+        else if (e_vr_req) begin a_own <= 2'd3; a_cmd <= 1'b1; a_we <= e_vr_we;  a_left <= e_vr_len; end
     end else begin
         if (a_cmd && vr_ack) a_cmd <= 1'b0;
         if (vr_rvalid && !a_we) a_left <= a_left - 6'd1;
@@ -726,36 +787,6 @@ ragepro_crtc #(.VRAM_SIZE(VRAM_SIZE), .BURST(SCAN_BURST)) u_crtc (
 /* ------------------------------------------------------------------ */
 /* Bus FSM                                                              */
 /* ------------------------------------------------------------------ */
-reg        r_cfg, r_we, r_reg;
-reg [2:0]  r_n;                 /* bytes */
-reg [31:0] r_wdata, r_val;
-reg [10:0] r_roff;
-reg [22:0] r_voff;
-reg        r_upper;            /* VRAM access through the upper (BE) aperture */
-reg [7:0]  r_coff;              /* config byte pointer */
-reg [2:0]  r_i;                 /* byte counter */
-reg [31:0] r_w0;                /* first VRAM word read */
-reg        r_hit;
-wire [7:0] cfgram_q_byte = cfgram_q[r_coff[1:0]*8 +: 8];
-
-/* register lanes of the access */
-wire [1:0] r_l0 = r_roff[1:0];
-reg  [3:0] r_be;
-reg [31:0] r_d;                 /* LE dword with the written bytes in place */
-integer L;
-always @(*) begin
-    r_be = 4'd0;
-    r_d  = 32'd0;
-    for (L = 0; L < 4; L = L + 1) begin : lanes
-        reg [1:0] i;
-        i = L[1:0] - r_l0;
-        if ({1'b0, i} < r_n) begin
-            r_be[L] = 1'b1;
-            r_d[L*8 +: 8] = r_wdata >> (8 * (r_n - 1 - i));
-        end
-    end
-end
-
 /* reads: the model passes ((1 << size) - 1) << (off & 3), truncated */
 wire [6:0] r_be_rd7 = (r_n == 3'd1 ? 7'h1 : r_n == 3'd2 ? 7'h3 : 7'hF) << r_l0;
 wire [3:0] r_be_rd  = r_be_rd7[3:0];
@@ -780,7 +811,6 @@ endfunction
 
 /* value of a register dword for a read (lane 1 of DAC_REGS filled in B_RREG2) */
 reg [31:0] rd_dword;
-wire [8:0] r_idx = r_roff[10:2];
 always @(*) begin
     case (r_idx)
     I_VLINE:      rd_dword = (reg_q & 32'h7FF) | {5'b0, vline, 16'b0};
@@ -852,7 +882,7 @@ function [31:0] vbytes(input [63:0] win, input [1:0] l0, input [2:0] n, input [1
     end
 endfunction
 
-assign rf_raddr = (c_st != C_IDLE) ? c_idx : r_idx;
+assign rf_raddr = (c_st == C_RD) ? c_idx : r_idx;
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -860,6 +890,7 @@ always @(posedge clk or negedge rst_n) begin
         r_cfg <= 1'b0; r_we <= 1'b0; r_reg <= 1'b0; r_n <= 3'd4; r_wdata <= 32'd0; r_val <= 32'd0;
         r_roff <= 11'd0; r_voff <= 23'd0; r_upper <= 1'b0; r_coff <= 8'd0; r_i <= 3'd0; r_w0 <= 32'd0; r_hit <= 1'b0;
         wf_wr <= 1'b0; wf_din <= 45'd0;
+        r_dir <= 1'b0; r_dq <= 1'b0; dr_lock <= 1'b0; dw_go <= 1'b0;
         ic_we <= 1'b0; ic_be <= 4'd0; ic_d <= 32'd0;
         b_vr_req <= 1'b0; b_vr_we <= 1'b0; b_vr_addr <= 21'd0; b_vr_wdata <= 32'd0; b_vr_be <= 4'd0;
         cfg_cmd_lo <= 8'd0; cfg_cmd_hi <= 1'b0; cfg_cls <= 8'd0; cfg_lat <= 8'd0; cfg_irqline <= 8'd0;
@@ -869,13 +900,14 @@ always @(posedge clk or negedge rst_n) begin
     end else begin
         pci_ack   <= 1'b0;
         wf_wr     <= 1'b0;
+        dw_go     <= 1'b0;
         ic_we     <= 1'b0;
         cfgram_we <= 1'b0;
         pal_re    <= 1'b0;
 
         /* DAC_REGS byte 3 written: read index (applied when the write is consumed) */
-        if (c_st == C_MERGE && !c_ro && c_idx == I_DAC_REGS && c_be[3]) begin
-            dac_ridx <= c_merged[31:24]; dac_rcomp <= 2'd0;
+        if (ap_en && ap_idx == I_DAC_REGS && ap_be[3]) begin
+            dac_ridx <= ap_val[31:24]; dac_rcomp <= 2'd0;
         end
 
         case (b_st)
@@ -892,11 +924,13 @@ always @(posedge clk or negedge rst_n) begin
             r_roff  <= d_roff;
             r_voff  <= d_voff;
             r_upper <= pci_addr[23];
+            r_dir   <= d_reg && d_roff[10:8] == 3'd0;
+            r_dq    <= pci_we && (d_roff[10:2] == I_H_TOTAL || d_roff[10:2] == I_GEN_CNTL);
             if (pci_cfg) b_st <= B_CFG;
             else if (!d_hit) begin
                 pci_rdata <= 32'hFFFFFFFF; pci_devsel <= 1'b0; pci_ack <= 1'b1; b_st <= B_HOLD;
             end else if (d_reg && d_roff[10:2] == I_INT_CNTL) b_st <= pci_we ? B_INTW : B_RREG2;
-            else if (d_reg && pci_we) b_st <= B_PUSH;
+            else if (d_reg && pci_we && d_roff[10:8] != 3'd0) b_st <= B_PUSH;
             else if (d_reg && (d_roff[10:2] == I_FIFO_STAT || d_roff[10:2] == I_GUI_STAT)) b_st <= B_RREG2;
             else b_st <= B_WAITQ;
         end
@@ -961,7 +995,19 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         /* ---- wait until the CPU may see sequential state ---- */
-        B_WAITQ: if (quiet && !wf_wr) begin
+        /* ---- direct register: take the RAM port; a write the engine
+         * reads (display width, depth) waits for the engine first ---- */
+        B_WAITQ: if (r_dir) begin
+            if (!dr_lock) begin
+                if (!r_dq || (quiet && !wf_wr)) dr_lock <= 1'b1;
+            end else if (c_safe) begin
+                if (r_we) b_st <= B_DW1;      /* RAM read address = r_idx now */
+                else begin
+                    b_st <= B_RREG;
+                    if (r_idx == I_DAC_REGS) pal_re <= 1'b1;
+                end
+            end
+        end else if (quiet && !wf_wr) begin
             if (r_reg) begin
                 b_st <= B_RREG;                /* RAM read address = r_idx now */
                 if (r_idx == I_DAC_REGS) pal_re <= 1'b1;
@@ -976,6 +1022,11 @@ always @(posedge clk or negedge rst_n) begin
             end
         end
         B_RREG: b_st <= B_RREG2;              /* reg_q / palette valid next clock */
+        B_DW1: begin dw_go <= 1'b1; b_st <= B_DW2; end   /* reg_q valid: merge + write */
+        B_DW2: begin
+            dr_lock <= 1'b0;
+            pci_rdata <= 32'd0; pci_devsel <= 1'b1; pci_ack <= 1'b1; b_st <= B_HOLD;
+        end
         B_RREG2: begin
             if (r_idx == I_FIFO_STAT)      pci_rdata <= lanes_out(fifo_stat, r_l0, r_n);
             else if (r_idx == I_GUI_STAT)  pci_rdata <= lanes_out(gui_stat, r_l0, r_n);
@@ -985,6 +1036,7 @@ always @(posedge clk or negedge rst_n) begin
                 else dac_rcomp <= dac_rcomp + 2'd1;
             end else
                 pci_rdata <= lanes_out(rd_dword, r_l0, r_n);
+            dr_lock <= 1'b0;
             pci_devsel <= 1'b1; pci_ack <= 1'b1; b_st <= B_HOLD;
         end
 
