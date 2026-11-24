@@ -1326,3 +1326,8 @@ partition 3 (block 262208), plain HFS+ (no HFS wrapper, unlike MacOSPuma.img), 1
 boot-code fields (lgBootStart 0x1900, bootSize 0xB4000, bootAddr 0x01C00000, bootEntry 0x01C00510, raw Mach-O
 BootX). macOS mounted it rw after install (.DS_Store/.fseventsd 19:06). Copying to MiSTer2 USB as MacOSPuma2.img
 (+ .pristine); run_puma.sh takes IMG=, MGLs macg3_puma2{,_ata}.mgl. Boot: `boot scsi-int/sd@0:3`.
+2026-11-24 puma2: MacOSPuma2.img on MiSTer2 USB (+ .pristine, md5 2730464b at both ends). Same wall as MacOSPuma.img:
+SCSI `boot scsi-int/sd@0:3 -v` never returns (180 s, 0 hps_io requests, DMA flat, MMIO_TMO 0, no BootX at 0x01C00000);
+IDE0 `boot ide0/disk@0:3 -v` -> "can't OPEN: ide0/disk@0:3", ATA_CNT 2, 0 requests. The layout (partition 3, plain
+HFS+) doesn't change anything: both still need OF's own disk driver for the APM boot code. Guest left at OF `ok`
+(IDE0 mount, HDMI black). docs/boards.md 4a.

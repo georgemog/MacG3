@@ -150,6 +150,21 @@ raw Mach-O BootX (`feedface`, `mflr r0` at +0x510). Copying 10 GiB over ssh ran 
 - The device ring (`--cfg 0xa0=1`) stayed empty with this g3core/firmware pair (not even POST PIC/VIA traffic), so it
   gave no MESH trace; not chased further.
 
+**Second image** (2026-11-24 evening, user's fresh QEMU **g3beige**/OpenBIOS install,
+`/Volumes/Home/nigelshearman/Development/qemu/puma.img`): raw 4 GiB (md5 `2730464bbff1d86b0730e9bb77e57456`), on MiSTer2 as
+`/media/usb0/games/MacG3/MacOSPuma2.img` + `.pristine` (md5 checked at both ends), MGLs `macg3_puma2.mgl` (SCSI ID 0) /
+`macg3_puma2_ata.mgl` (IDE0), `run_puma.sh` with `IMG=…`. Differences from MacOSPuma.img: raw, not QCOW2; 4 GiB, not 10 GiB;
+APM has a 128 MB `Apple_Free` first, so the volume is **partition 3** (block 262208); **plain HFS+**, no HFS wrapper. Same
+10.1 build 5G64 and the same Old World boot-code fields (lgBootStart 0x1900, bootSize 0xB4000, bootAddr 0x01C00000,
+bootEntry 0x01C00510, raw Mach-O BootX), so QEMU's OpenBIOS boots it through the APM boot code. macOS mounted the
+volume read-write after the install (`.DS_Store`, `.fseventsd` dated 19:06). Result: **the same wall**, nothing differs:
+- SCSI ID 0, `boot scsi-int/sd@0:3 -v`: OF never returns; after 180 s, 0 hps_io requests, disk DMA flat (0x195C8),
+  MMIO_TMO 0 (so not 63 ms bridge timeouts), guest 0x01C00000 still zero.
+- IDE0: OF's `disk` node has only `name`; `open-dev ide0/disk@0[,0]:3` returns 0; `boot ide0/disk@0:3 -v` prints
+  `can't OPEN: ide0/disk@0:3` and returns to `ok`; ATA_CNT stays 2, hps_io requests 0.
+Neither layout gives OF another way to load BootX: both rely on OF reading the APM boot-code blocks through its
+own disk driver.
+
 Next steps: (1) Verilator: ROM → OF `ok` with a SCSI disk on MESH and an ATA disk on IDE0, then type
 `" scsi-int/sd@0:0" open-dev .` and `" ide0/disk@0:0" open-dev .`; diff the MMIO trace against DingusPPC (whose g3beige OF
 opens disks) to find which MESH status/interrupt OF waits for and why the POST ATA probe gives up after 2 accesses.
