@@ -28,7 +28,7 @@
  *                     when the DBDMA has taken them all)
  *   Status (4), MessageIn (8): count bytes (0 = 1, as DingusPPC) into the FIFO, CMD_DONE;
  *                     after MessageIn the initiator holds ACK
- *   BusFree (0x9)     target in MESSAGE IN with ACK held: it disconnects,
+ *   BusFree (0x9)     target in MESSAGE IN (ACK held or not): it disconnects,
  *                     CMD_DONE; target still connected otherwise: PHASE_MM
  *                     exception (INT_EXCEPTION only); bus free: CMD_DONE
  *   Ena/DisReselect (0xC/0xD) CMD_DONE; Ena/DisParity, NoOp: nothing;
@@ -429,7 +429,7 @@ always @(posedge clk or negedge rst_n) begin
                             4'h9: begin                     /* BusFree */
                                 if (!t_conn)
                                     int_stat <= int_stat | INT_CMD_DONE;
-                                else if (t_phase == PH_MSGIN && ack_held) begin
+                                else if (t_phase == PH_MSGIN) begin   /* ACK held or not (OF skips MessageIn) */
                                     t_release <= 1'b1;
                                     ack_held  <= 1'b0;
                                     int_stat  <= int_stat | INT_CMD_DONE;

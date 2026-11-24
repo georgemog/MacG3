@@ -846,6 +846,12 @@ int main()
         CHECK(select(false) == 1 && cmd({0x1B, 1, 0, 0, 1, 0}) == 1 && rd(mr(4), 1) == 0x23,
               "START STOP UNIT -> STATUS phase");
         CHECK(finish(st, 0) && st == 0, "count 0: STATUS 00, MESSAGE IN 00, BusFree (one byte each)");
+        /* OF 2.0f1: Status (count 0), then BusFree straight from MESSAGE IN without a MessageIn */
+        CHECK(select(false) == 1 && cmd({0x00, 0, 0, 0, 0, 0}) == 1 && rd(mr(4), 1) == 0x23, "TEST UNIT READY -> STATUS");
+        wr(mr(0), 0, 1); wr(mr(3), 0x04, 1);
+        CHECK(wait_int() == 1 && rd(mr(6), 1) == 1 && rd(mr(2), 1) == 0 && (rd(mr(4), 1) & 7) == 7, "Status count 0 -> 00, MESSAGE IN");
+        wr(mr(3), 0x09, 1);
+        CHECK(wait_int() == 1 && rd(mr(4), 1) == 0 && rd(mr(5), 1) == 0, "BusFree from MESSAGE IN -> CMD_DONE, bus free");
         /* READ(10) LBA 5 x2 by DMA into RAM 0x8000 (one INPUT_LAST, interrupt), ATN + IDENTIFY first */
         memset(tb_ram + 0x8000, 0, 0x500);
         desc(0x1600, 0x3030, 0x400, 0x8000, 0);
