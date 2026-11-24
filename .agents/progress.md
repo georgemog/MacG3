@@ -1217,3 +1217,25 @@ p3d/bs86/f86.sh). New fw (jitrom_b9) Finder at 62 s (3,653 disk requests done by
 (jitrom_b1) from USB stalled at 2,273 requests (~80 s, MMIO ~1.1 M/s), same signature as the 9.2.2 old-fw stall;
 repeat reached the Finder at 102 s. Second b9 run: 62 s again. docs/jit_j5.md updated. SD image macos86_scsi.img changed by 12 bytes in block 98 (HFS MDB) during the aborted SD run;
 left as is, pre-session copy kept as disks/macos86_scsi.img.pristine.
+
+2026-11-24 coordinator: user asked to restart the core on MiSTer1. Merged 7230324 (8.6 MiSTer2 results) as 1d7bf8d
+first (user OK). Restarted 9.2.2 on MiSTer1 with the boot-speed product firmware: p922/run922f.sh with
+FW=bs/jitrom_kit.bin (latest J5 build on the board), MGL macg3_922fix (core a3ab2e9a), USB image; OF ok 6 s, bye 16 s,
+core #1 RUNNING. Guest left running for the user.
+
+2026-11-24 coordinator: 9.2.2 with boot-speed firmware reached the Finder on MiSTer1 (user-confirmed), but the mouse
+does not respond. Guest alive (core #1 RUNNING, instr + MMIO advancing). MiSTer1 has no physical mouse/keyboard; input
+is a KVM "USB Emulation Device" (1d6b:0104: boot kbd, HID mouse likely absolute, boot mouse, multitouch). Suspects:
+absolute pointer not turned into PS/2 motion by Main_MiSTer, and/or the core's ADB mouse motion (already fails in sim).
+Proposed session card "Board mouse" (task_02da3ec1); asked user to test keyboard and KVM relative-mouse mode.
+
+2026-11-24 coordinator: user started the board-mouse session (local_e4ef57fa, branch claude/optimistic-taussig-a6e921).
+User asked for a new task: MiSTer2 to match MiSTer1's executables (run922f.sh kit, jitrom_kit.bin, core a3ab2e9a) and
+boot sw/disks/MacOSPuma.img (likely OS X 10.1) from MiSTer2's USB; started session mister2-puma (local_68dadfe9).
+Brief warns g3mem.ko is kernel-specific (keep MiSTer2's own if uname differs).
+
+2026-11-24 coordinator status: unmerged finished branches: board-mouse claude/optimistic-taussig-a6e921 (mouse works at
+9.2.2 Finder, user-confirmed; ps2adb byte order + stale PCI ack RTL 9ce9779), null-handle claude/relaxed-swartz-f290c8
+(fw drops guest ROM-window writes -> MMIO_TMO 0; escc slow-host EOM fix), puma claude/elastic-volhard-e769f7 (MiSTer2
+kit synced; OS X 10.1 stops in OF: OF MESH/ATA packages can't read the disk, BootX never loads). Rage Pro engine
+speed-up (claude/frosty-shamir-4d1ce1, contains board-mouse) still running. Asked user: merge the three now or wait.
