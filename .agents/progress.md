@@ -1251,3 +1251,7 @@ access), tb 292/292, tb_ragepro PASS, tb_blk 6815/6815. Not re-run: the full Ver
 motion failure is the same missing VBL: model card IRQ off unless MACG3_RAGEPRO_IRQ=1). Open: slow RTL 2D engine
 (+ register reads wait for engine idle), guest NULL-handle writes near 0xFFFFFExx (63 ms each, the sim crash race).
 Not merged, not pushed. Guest left running on MiSTer1 for the user.
+
+2026-11-24 mouse: user asked to shut down: MiSTer1 guest stopped (g3core stop), run scripts killed, sync, Linux
+poweroff (board needs a power cycle). Follow-ups started by the user: ragepro-engine-speed (claude/frosty-shamir-4d1ce1)
+and null-handle-race (claude/relaxed-swartz-f290c8); the latter waits on a board run and MiSTer1 is off.
