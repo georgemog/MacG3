@@ -179,7 +179,7 @@ reg [4:0]  st, k_ret;
 reg [4:0]  fl_ret;                /* flush: then S_HWAIT, S_IDLE or the word path */
 
 /* ---- word path (rows of whole VRAM words, see the header) ---- */
-localparam [20:0] VWORDS = VRAM_SIZE / 4;
+localparam [31:0] VWORDS = VRAM_SIZE / 4;
 reg        o_wok, o_blit, o_ud;   /* op may use it; blit source; old destination needed */
 reg [31:0] o_cw, o_wmr;           /* constant source / write mask, replicated per pixel */
 reg [17:0] o_dmin, o_dmax, o_sxoff;
@@ -405,7 +405,7 @@ always @(posedge clk or negedge rst_n) begin
             dl = w_slo - w_lo;
             ov = (w_slo <= w_hi) && (w_lo <= w_shi);
             ok = (w_hi < {2'b0, VSZ}) &&
-                 (!o_blit || ((w_shi[33:2] + 32'd1) < {11'b0, VWORDS} &&
+                 (!o_blit || ((w_shi[33:2] + 32'd1) < VWORDS &&
                               !(ov && (o_xr ? (w_slo < w_lo) : (w_slo > w_lo)))));
             w_q  <= dl[22:2];
             w_sh <= dl[1:0];
