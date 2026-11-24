@@ -1202,3 +1202,10 @@ run-tests 11/11 LE+BE8, Linux 11/11 gen/JIT/LS, diff set 60/60, bare-metal lock-
 Found: ~110 s of the remaining 9.2.2 boot is disk-bound (READ(10) at ~26/s, 24 ms each via HPS disk path), constant
 across CPU speeds; IDE not involved. Old firmware product runs now stall 3/3 at ~550 s (MMIO poll), new firmware 9/9 ok.
 Not done: 8.6 on MiSTer2 (needs loading MacG3_hpsdisk core there: user OK). Not merged. docs/jit_j5.md.
+
+2026-11-24 boot-speed: 8.6 on MiSTer2 (user OK to load MacG3_hpsdisk), image moved to USB at user's request:
+/media/usb0/games/MacG3/macos86_scsi.img (+ .pristine, restored each run; MGL p3d/bs86/macg3_86usb.mgl, script
+p3d/bs86/f86.sh). New fw (jitrom_b9) Finder at 62 s (3,653 disk requests done by ~70 s) vs ~110 s before. Old fw
+(jitrom_b1) from USB stalled at 2,273 requests (~80 s, MMIO ~1.1 M/s), same signature as the 9.2.2 old-fw stall;
+repeat reached the Finder at 102 s. Second b9 run: 62 s again. docs/jit_j5.md updated. SD image macos86_scsi.img changed by 12 bytes in block 98 (HFS MDB) during the aborted SD run;
+left as is, pre-session copy kept as disks/macos86_scsi.img.pristine.
