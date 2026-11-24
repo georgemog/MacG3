@@ -5,9 +5,14 @@
  * Inputs (hps_io encoding, sys/hps_io.sv):
  *   ps2_key[10:0]   = {toggle, pressed, extended, scan[7:0]} (set 2; toggle
  *                     flips once per make/break; PrtScr = E0 7C, Pause = E0 77)
- *   ps2_mouse[24:0] = {toggle, yovf, xovf, ysign, xsign, 1, mid, right, left,
- *                     Y[7:0], X[7:0]}  (9-bit two's complement {sign, byte},
- *                     PS/2 +Y = up)
+ *   ps2_mouse[24:0] = {toggle, Y[7:0], X[7:0], status[7:0]}: the PS/2 packet
+ *                     bytes in order (hps_io: byte 1 -> [7:0], 2 -> [15:8],
+ *                     3 -> [23:16]); status = {yovf, xovf, ysign, xsign, 1,
+ *                     mid, right, left}; X/Y are 9-bit two's complement
+ *                     {sign, byte}, PS/2 +Y = up. (Until 2026-11-24 this file
+ *                     read [23:16] as status and [7:0] as X: horizontal motion
+ *                     moved the Mac pointer vertically, the status byte became
+ *                     dx and Y bits 0/1 acted as the button.)
  *   s_*             = seam ADB events (macg3_seam G3SEAM_ADB_KEY / _MOUSE)
  *
  * Outputs (rtl/cuda_via.v conventions):
@@ -192,8 +197,8 @@ function [7:0] negsat8(input ovf, input [8:0] v);
 endfunction
 
 wire [7:0] k_adb = ps2_to_adb(ps2_key[8], ps2_key[7:0]);
-wire [8:0] m_x   = {ps2_mouse[20], ps2_mouse[7:0]};
-wire [8:0] m_y   = {ps2_mouse[21], ps2_mouse[15:8]};
+wire [8:0] m_x   = {ps2_mouse[4], ps2_mouse[15:8]};
+wire [8:0] m_y   = {ps2_mouse[5], ps2_mouse[23:16]};
 
 reg        primed;                /* toggles sampled once after reset */
 reg        k_tog, m_tog;          /* last toggle taken */
@@ -251,9 +256,9 @@ always @(posedge clk or negedge rst_n) begin
         end
         if (ps2_mouse[24] != m_tog && (!m_full || !s_mouse_stb)) begin
             m_tog  <= ps2_mouse[24];
-            m_dx   <= sat8(ps2_mouse[22], m_x);
-            m_dy   <= negsat8(ps2_mouse[23], m_y);
-            m_btn  <= ps2_mouse[16] | ps2_mouse[17];
+            m_dx   <= sat8(ps2_mouse[6], m_x);
+            m_dy   <= negsat8(ps2_mouse[7], m_y);
+            m_btn  <= ps2_mouse[0] | ps2_mouse[1];
             m_full <= 1'b1;
         end
     end

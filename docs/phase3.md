@@ -475,3 +475,32 @@ accept only handlers 1 and 2 (a 9.2.2 driver asking for handler 4, extended mous
 hardware), and `ms_srq` doubles as the SRQ-enable bit and the autopoll gate. Neither was changed; the PS/2 path feeds
 the same ports as the sim, so it inherits whatever the cause is.
 
+
+### 7.1 Mouse at the 9.2.2 Finder on the board (2026-11-24)
+
+Symptom on MiSTer1 (KVM USB mouse via Main_MiSTer): the pointer moved during boot but stuck at the Finder; clicks
+were erratic (spurious presses, a Control Strip menu held open); the keyboard worked. Two separate faults:
+
+1. **`macg3_ps2adb.v` read the hps_io mouse word in the wrong byte order.** hps_io (`sys/hps_io.sv`, cmd 4) stores
+   the PS/2 packet bytes in order: byte 1 (status) → `ps2_mouse[7:0]`, X → `[15:8]`, Y → `[23:16]`. The translator
+   took `[7:0]` as X, `[15:8]` as Y and `[23:16]` as the status byte. So horizontal hand motion moved the Mac pointer
+   vertically (negated), the status byte (`0x08` | signs | buttons) became dx, and Y bits 0/1 acted as the button
+   (spurious clicks; MBState stuck at "down"). The bench encoded the same wrong layout, so it passed. Fixed in RTL and
+   in the bench's `mev()`; three new checks build literal hps_io words by hand (L + X+5/up 3, Y-sign down 2, X-sign
+   left 7 + R): `tb_ps2adb` **98/98**.
+2. **No cursor update at the Finder: the Rage Pro VBL interrupt was off.** Live checks (new board tools
+   `sw/g3cpu/tools/crsrmem.c`, `vblwatch.c`; guest RAM via `/dev/mem` at `0x28000000`, card registers through the
+   H2F window `0xC27FFCxx`, byte-swapped):
+   - Seam-injected ADB motion (`devmem 0xFF200070`) changed `MBState` but not `MTemp`/`RawMouse`/`Mouse`, so Cuda's
+     Talk R0 reaches the guest. The ADB device table (`ADBBase` `0x6dd50`) has the mouse at address 3 with the ROM
+     service routine `ffc093c2`; that routine only adds the deltas into its cursor-device record (+$70/$74, pending
+     flag +$84) and handles the button at once. The record held large summed deltas with +$84 = `FF`: never consumed.
+   - The consumer is `JCrsrTask` (`0x8EE` → `ffc098c8`), which runs from the main screen's VBL interrupt.
+     `CRTC_INT_CNTL` read `0x14`: VBLANK/VLINE status pending, **both enables (bits 1, 3) clear**. Heathrow `IntMask1`
+     had source 22 enabled; nothing reached it.
+   - Writing `CRTC_INT_CNTL` = 6 from Linux (enable + ack) made the guest's handler run at once (register back to 2
+     after each ack), the queued deltas were applied, and the pointer then followed the mouse (user-confirmed; at
+     that point the PS/2 byte-order bug still made vertical motion far too sensitive).
+   - Earlier at the Toolbox stage the board read `0x17` (enabled), so the guest turns VBL off somewhere later in the
+     boot. The sim's 9.2.2 Finder runs had the same stuck pointer: the model card raises no interrupt unless
+     `MACG3_RAGEPRO_IRQ=1`, so its motion failure (`docs/debug_922_crash.md` §13) is this, not Cuda.
