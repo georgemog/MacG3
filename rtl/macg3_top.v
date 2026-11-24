@@ -163,8 +163,16 @@ module macg3_top #(
 /* ------------------------------------------------------------------ */
 /* Request strobe: one clock per access                                */
 /* ------------------------------------------------------------------ */
+/* A new access does not start while a PCI request is still outstanding:
+ * the master (H2F on the board) may give up on a slow PCI access (Rage Pro
+ * write stuck behind a full command FIFO), and the card still finishes it
+ * later. Starting the next access then overwrote px_addr/px_we under the
+ * card and completed the next access with the old one's ack and data (the
+ * 9.2.2 VBL handler read CRTC_INT_CNTL as 0 and wrote 0 back, turning the
+ * VBL interrupt off for good: no cursor movement, docs/phase3.md 7.1). */
 reg  req_busy;
-wire req_start = (cpu_re || cpu_we) && !req_busy;
+reg  px_req;
+wire req_start = (cpu_re || cpu_we) && !req_busy && !px_req;
 wire req_we    = cpu_we && req_start;
 wire req_re    = cpu_re && req_start;
 always @(posedge clk or negedge rst_n) begin
@@ -330,7 +338,8 @@ wire cs_pcimem = (RAGEPRO_PRESENT != 0) && (cpu_addr[31] == 1'b1) &&
 wire cs_pciio  = (RAGEPRO_PRESENT != 0) && (cpu_addr >= 32'hFE000000) &&
                  (cpu_addr < 32'hFEC00000);
 
-reg         px_req, px_io, px_we;
+reg         px_io, px_we;
+reg         px_orphan;                /* outstanding request the master gave up on */
 reg  [31:0] px_addr, px_wdata;
 reg  [1:0]  px_size;
 reg         px_ack, px_err;
@@ -338,15 +347,20 @@ reg  [31:0] px_rdata;
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-        px_req <= 1'b0; px_io <= 1'b0; px_we <= 1'b0;
+        px_req <= 1'b0; px_io <= 1'b0; px_we <= 1'b0; px_orphan <= 1'b0;
         px_addr <= 32'h0; px_wdata <= 32'h0; px_size <= 2'd0;
         px_ack <= 1'b0; px_err <= 1'b0; px_rdata <= 32'h0;
     end else begin
         px_ack <= 1'b0;
         px_err <= 1'b0;
+        /* the master drops cpu_re/cpu_we for at least a clock between
+           accesses (H2F: response phase), so a request it abandoned is
+           seen here before any new access can be presented */
+        if (px_req && !(cpu_re || cpu_we)) px_orphan <= 1'b1;
         if (px_req && pci_ack) begin
-            px_req   <= 1'b0;
-            px_ack   <= 1'b1;
+            px_req    <= 1'b0;
+            px_orphan <= 1'b0;
+            px_ack    <= !px_orphan && (cpu_re || cpu_we);   /* abandoned: swallow the ack */
             px_err   <= !pci_devsel;
             px_rdata <= pci_devsel ? pci_rdata : 32'hFFFFFFFF;
         end

@@ -20,12 +20,18 @@
  * first beat's data, writes perform only the first beat. Reads and writes
  * alternate when both are pending.
  *
- * No cpu_ack within TIMEOUT clocks: read data 0xFFFFFFFF, OKAY response
+ * No cpu_ack within TIMEOUT clocks (PCI_TIMEOUT for the PCI memory window,
+ * guest 0x80000000-0x83FFFFFF): read data 0xFFFFFFFF, OKAY response
  * (the sim's master abort); tmo_stb pulses. SLVERR is never returned: an
  * external abort would take down core #1.
  */
 module macg3_h2f #(
-    parameter integer TIMEOUT = 4194303    /* ~63 ms: a Rage Pro register read waits for the 2D engine */
+    parameter integer TIMEOUT = 4194303,   /* ~63 ms (ROM-range / unmapped writes cost this each) */
+    /* ~1 s: a Rage Pro access waits for its 2D engine (reads) or for room in
+     * its command FIFO (writes); a long blit took > 63 ms on the board and the
+     * guest then lost accesses (9.2.2 VBL off at the Finder, phase3.md 7.1).
+     * A real card would hold the bus (PCI retry) the same way. */
+    parameter integer PCI_TIMEOUT = 67108863
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -80,7 +86,8 @@ localparam [2:0] S_IDLE = 3'd0, S_WDATA = 3'd1, S_WBUS = 3'd2, S_WDRAIN = 3'd3,
 reg [2:0]  st;
 reg [1:0]  lane;          /* addr[1:0] of the access */
 reg [3:0]  beats;         /* remaining beats after the current one */
-reg [21:0] tmo;
+reg [25:0] tmo;
+reg [25:0] tlim;                           /* this access's timeout */
 function [31:0] guest_pa(input [29:0] off);
     guest_pa = (off[29:26] == 4'd0) ? {6'b100000, off[25:0]} : {2'b00, off} + 32'hC4000000;
 endfunction
@@ -123,7 +130,8 @@ always @(posedge clk or negedge rst_n) begin
         cpu_size  <= 2'd2;
         lane      <= 2'd0;
         beats     <= 4'd0;
-        tmo       <= 22'd0;
+        tmo       <= 26'd0;
+        tlim      <= 26'd0;
         prefer_rd <= 1'b0;
         acc_stb   <= 1'b0;
         tmo_stb   <= 1'b0;
@@ -141,9 +149,10 @@ always @(posedge clk or negedge rst_n) begin
                 beats     <= arlen;
                 lane      <= araddr[1:0];
                 cpu_addr  <= guest_pa(araddr);
+                tlim      <= (araddr[29:26] == 4'd0) ? PCI_TIMEOUT[25:0] : TIMEOUT[25:0];
                 cpu_size  <= sz(arsize);
                 cpu_re    <= 1'b1;
-                tmo       <= 22'd0;
+                tmo       <= 26'd0;
                 acc_stb   <= 1'b1;
                 prefer_rd <= 1'b0;
                 st        <= S_RBUS;
@@ -153,6 +162,7 @@ always @(posedge clk or negedge rst_n) begin
                 beats     <= awlen;
                 lane      <= awaddr[1:0];
                 cpu_addr  <= guest_pa(awaddr);
+                tlim      <= (awaddr[29:26] == 4'd0) ? PCI_TIMEOUT[25:0] : TIMEOUT[25:0];
                 cpu_size  <= sz(awsize);
                 wready    <= 1'b1;
                 prefer_rd <= 1'b1;
@@ -170,15 +180,15 @@ always @(posedge clk or negedge rst_n) begin
                 else wready <= 1'b1;
             end else begin
                 cpu_we  <= 1'b1;
-                tmo     <= 22'd0;
+                tmo     <= 26'd0;
                 acc_stb <= 1'b1;
                 st      <= S_WBUS;
             end
         end
 
         S_WBUS: begin
-            tmo <= tmo + 22'd1;
-            if (cpu_ack || tmo == TIMEOUT[21:0]) begin
+            tmo <= tmo + 26'd1;
+            if (cpu_ack || tmo == tlim) begin
                 cpu_we  <= 1'b0;
                 tmo_stb <= !cpu_ack;
                 if (beats == 4'd0) begin
@@ -206,8 +216,8 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         S_RBUS: begin
-            tmo <= tmo + 22'd1;
-            if (cpu_ack || tmo == TIMEOUT[21:0]) begin
+            tmo <= tmo + 26'd1;
+            if (cpu_ack || tmo == tlim) begin
                 cpu_re  <= 1'b0;
                 tmo_stb <= !cpu_ack;
                 rdata   <= cpu_ack ? (cpu_rdata << {lane, 3'b000}) : 32'hFFFFFFFF;

@@ -1,7 +1,8 @@
 /*
  * vblwatch.c -- watch the Rage Pro CRTC_INT_CNTL enable bits (VBLANK_INT_EN
  * bit 1, VLINE_INT_EN bit 3) of the guest running on core #1, from Linux,
- * and print every change with the guest's CurApName / Ticks. Used to find
+ * and print every change with the guest's CurApName / Ticks, plus every
+ * change of the seam's MMIO_TMO (H2F accesses that timed out). Used to find
  * when Mac OS 9.2.2 turns the VBL interrupt off (no VBL -> JCrsrTask never
  * runs -> the pointer does not move, docs/phase3.md section 7).
  *   vblwatch [secs] [ms]     defaults 1800 s, 10 ms
@@ -25,7 +26,9 @@ int main(int argc, char **argv)
 	if (fd < 0) { perror("/dev/mem"); return 1; }
 	const volatile unsigned char *m = mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0x28000000);
 	volatile unsigned *rp = mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0xC27FF000);
-	if (m == MAP_FAILED || rp == MAP_FAILED) { perror("mmap"); return 1; }
+	volatile unsigned *seam = mmap(0, 4096, PROT_READ, MAP_SHARED, fd, 0xFF200000);
+	if (m == MAP_FAILED || rp == MAP_FAILED || seam == MAP_FAILED) { perror("mmap"); return 1; }
+	unsigned tmo_last = seam[0x28 / 4];
 	double t0 = now();
 	unsigned last = 0xFFFFFFFF, nchg = 0;
 	double hb = 0;
@@ -33,6 +36,12 @@ int main(int argc, char **argv)
 		unsigned v = __builtin_bswap32(rp[0xC18 / 4]);
 		unsigned en = v & 0xA;
 		double t = now() - t0;
+		unsigned tmo = seam[0x28 / 4];
+		if (tmo != tmo_last) {
+			printf("%8.2f TMO %u (+%u)\n", t, tmo, tmo - tmo_last);
+			fflush(stdout);
+			tmo_last = tmo;
+		}
 		if (en != last || t - hb >= 30) {
 			char app[32]; unsigned n = m[0x910]; if (n > 31) n = 0;
 			for (unsigned i = 0; i < n; i++) { unsigned char c = m[0x911 + i]; app[i] = (c > 32 && c < 127) ? c : '_'; }
