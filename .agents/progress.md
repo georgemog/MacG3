@@ -1290,3 +1290,7 @@ CRTC issues the next burst on m_ack, room counts words in flight. perf lat 24: 3
 64.8 -> 3.5, blit 79 -> 8.5; 8 bpp fill 0.87, patterns 2.0, text 2.9 clk/px. tb_ragepro 64 runs (lat 1-40,
 busy 0-49) + 6 MB build PASS, tb 292, tb_pcix 13. 24 bpp blits stay slow (straddling pixels; Mac OS uses 32 bpp).
 Fit 3 and sim boot run 3 in progress.
+
+2026-11-24 ragepro-load: fit 3 (fast pixel path + scanout pipelining, 4ee... rbf md5 718fb0e2): 25,032 ALMs,
+clk_sys +1.107, HDMI +0.505, hold >= +0.192; MacG3_rp2d3.rbf + macg3_rp2d3.mgl on MiSTer1, drag run 4 queued behind
+another session's lock (it is running MacG3_rp2d2 with jitrom_romwr).
