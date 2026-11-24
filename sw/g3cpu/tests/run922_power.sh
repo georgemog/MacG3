@@ -7,14 +7,14 @@
 # Run (kit dir /media/fat/macg3/p922, needs g3core with "powerwatch"):
 #   cd /media/fat/macg3/p922 && flock /media/fat/macg3/board.lock sh run922_power.sh
 # env: MGL (core to load, default macg3_power.mgl; NOLOAD=1 keeps the loaded core), FW (firmware,
-#      default bs/jitrom_romwr.bin), SECS (total run time, default 3600), MAXBOOTS (default 5).
+#      default bs/jitrom_romwr.bin), G3CORE (default ./g3core), SECS (total run time, default 3600), MAXBOOTS (default 5).
 # progress.txt: one line per 30 s and one per power event. After SECS the guest keeps running
 # (as run922m.sh) but nothing watches for Shut Down any more: run "g3core powerwatch" again.
 cd /media/fat/macg3/p922 || exit 1
-FW=${FW:-bs/jitrom_romwr.bin}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
+FW=${FW:-bs/jitrom_romwr.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
 [ -e /media/usb0/games/MacG3/macos922.img ] || { echo "image missing"; exit 1; }
-./g3core stop >/dev/null 2>&1
+$G3CORE stop >/dev/null 2>&1
 if [ -z "$NOLOAD" ]; then
   echo "load_core /media/fat/macg3/p922/${MGL:-macg3_power.mgl}" > /dev/MiSTer_cmd
   sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
@@ -35,7 +35,7 @@ boot() {
   boots=$((boots + 1))
   [ -n "$CAT" ] && kill $CAT 2>/dev/null
   cat /dev/ttyS1 > tty.$boots.log & CAT=$!
-  ./g3core run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size 0x8000000 ${G3X} \
+  $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size 0x8000000 ${G3X} \
       --nvram nvram_ab_false.bin --timebase host > run.$boots.log 2>&1
   i=0; while ! grep -q " ok" tty.$boots.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
   log "boot $boots: OF ok after ${i}s"; sleep 1
@@ -47,9 +47,9 @@ boot() {
 boot
 rc=0
 while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
-  ./g3core powerwatch 30; rc=$?
+  $G3CORE powerwatch 30; rc=$?
   case $rc in
-    0)  log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $(./g3core status | head -1 | sed s/.*state//)" ;;
+    0)  log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)" ;;
     10) log "guest Shut Down: Cuda POWER_DOWN, board idle"; break ;;
     11) log "guest Restart: Cuda RESTART_SYSTEM"
         [ $boots -ge $MAXBOOTS ] && { log "MAXBOOTS $MAXBOOTS reached, stopping"; break; }
@@ -57,5 +57,5 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
     *)  log "powerwatch exit $rc"; break ;;
   esac
 done
-kill $CAT $VW 2>/dev/null; ./g3core status | head -4; tail -3 progress.txt; sync
+kill $CAT $VW 2>/dev/null; $G3CORE status | head -4; tail -3 progress.txt; sync
 exit 0
