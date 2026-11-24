@@ -811,13 +811,13 @@ int main()
             }
             return wait_int();
         };
-        auto finish = [&](uint8_t &status) {
+        auto finish = [&](uint8_t &status, uint32_t n = 1) {
             std::vector<uint8_t> b;
-            wr(mr(0), 1, 1); wr(mr(3), 0x04, 1);
+            wr(mr(1), 0, 1); wr(mr(0), n, 1); wr(mr(3), 0x04, 1);
             uint32_t i1 = wait_int();
             status = (uint8_t)rd(mr(2), 1);
             bool msg_ph = rd(mr(4), 1) == 0x07;
-            wr(mr(0), 1, 1); wr(mr(3), 0x08, 1);
+            wr(mr(0), n, 1); wr(mr(3), 0x08, 1);
             uint32_t i2 = wait_int();
             uint8_t msg = (uint8_t)rd(mr(2), 1);
             bool ackh = rd(mr(4), 1) == 0x17;
@@ -842,6 +842,10 @@ int main()
         CHECK(pio_in(36, b) == 1 && b.size() == 36 && b[0] == 0 && b[2] == 2 && b[4] == 31 &&
               std::string(b.begin() + 8, b.begin() + 13) == "MACG3", "INQUIRY data via the FIFO");
         CHECK(finish(st) && st == 0, "STATUS 00, MESSAGE IN 00 (ACK held), BusFree");
+        /* Open Firmware's MESH driver issues Status and MessageIn with count 0 (DingusPPC: one byte either way) */
+        CHECK(select(false) == 1 && cmd({0x1B, 1, 0, 0, 1, 0}) == 1 && rd(mr(4), 1) == 0x23,
+              "START STOP UNIT -> STATUS phase");
+        CHECK(finish(st, 0) && st == 0, "count 0: STATUS 00, MESSAGE IN 00, BusFree (one byte each)");
         /* READ(10) LBA 5 x2 by DMA into RAM 0x8000 (one INPUT_LAST, interrupt), ATN + IDENTIFY first */
         memset(tb_ram + 0x8000, 0, 0x500);
         desc(0x1600, 0x3030, 0x400, 0x8000, 0);
