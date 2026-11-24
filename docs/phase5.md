@@ -320,12 +320,12 @@ for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdum
 ## Left / next
 
 1. ~~VRAM controller and `fpga/` integration~~ — done 2026-11-22/23, DDR3, Toolbox screen on HDMI (§ Board).
-   Left there: Linux `mister` backend PCI window (`phase2/0025`); 32 bpp scanout bandwidth (two bursts in
-   flight); the VBLANK interrupt stays pending on the board after `bye` (`CRTC_INT_CNTL` 0x17, IRQ LED on: the
+   Left there: Linux `mister` backend PCI window (`phase2/0025`); ~~32 bpp scanout bandwidth (two bursts in
+   flight)~~ done 2026-11-24; the VBLANK interrupt stays pending on the board after `bye` (`CRTC_INT_CNTL` 0x17, IRQ LED on: the
    guest does not ack it; check the IRQ mirror → PIC source 22 path and the guest handler); the JIT ROM firmware
    with the card (only the interpreter firmware was run); 9.2.2 from a disk on the board once `hps-disks` lands.
-2. ~~2D throughput (word-wide fill/blit, read bursts)~~ — word path 2026-11-24 (§ "2D word path and direct
-   registers" below); left: 24 bpp, mono/colour 8×8 pattern and host-data (text) operations still go pixel by pixel.
+2. ~~2D throughput (word-wide fill/blit, read bursts)~~ — word path + fast pixel path 2026-11-24 (§ "2D word path
+   and direct registers" below); left: 24 bpp blits / dst-reading mixes.
 3. Trace the OS's accelerated paths once 8.x/9.x boot past the extensions; replay with `tb_ragepro trace`; check the
    model's engine semantics against real mach64 behaviour there (e.g. `DP_MONO_SRC` vs the model's
    frgd=host/bkgd≠host mono rule, `SC_LEFT_RIGHT`/`SC_TOP_BOTTOM` packed writes, `DST_X/Y` update after an op).
@@ -362,23 +362,39 @@ leave VRAM, or whose source overlaps the destination row against the x direction
 the pixel path (from that segment's pixel, source x and span count); the pixel caches are written back and dropped
 before the first word segment. The card arbiter passes the engine's burst length (`m_len`) to the VRAM port.
 
-Throughput, `tb_ragepro perf` (clocks per pixel, 640×480, 8 / 16 / 32 bpp):
+**Fast pixel path** (`rtl/ragepro_2d.v`). Everything the word path does not take (8×8 mono / colour patterns,
+host data = text and icons, 24 bpp, pixel-path blit rows) used to cost ~7 states a pixel. Now a pixel that lies in
+one word goes from `S_GETD` straight to the next pixel when its word is in the destination cache (with valid data
+if the mix or write mask reads it) or the old value is not needed; a dirty word it replaces is written back in the
+background (`wb_pend`; any state that starts another VRAM access waits for it). Two clocks a pixel.
 
-| Case | before, `-l 24 -b 25` | after, `-l 24 -b 25` | after, `-l 30 -b 30` | after, `-l 1 -b 0` |
-|---|---|---|---|---|
-| fill copy | 11.5 / 16.1 / 38.8 | **1.14 / 3.32** / 64.8 | 1.18 / 3.65 / 69.3 | 1.01 / 2.51 / 10.2 |
-| fill xor (reads dst) | 33.9 / 44.4 / 92.2 | **2.23 / 6.50** / 78.7 | 2.43 / 7.42 / 84.4 | 1.58 / 3.97 / 15.9 |
-| blit 600×400 | 37.5 / 51.7 / 92.3 | **2.33 / 6.59** / 79.0 | 2.54 / 7.61 / 85.2 | 1.64 / 4.11 / 16.4 |
-| tiled blit 640×384, 64×64 tile | (pixel path, as blit) | **2.40 / 6.76** / 78.7 | — | — |
-| mono expand (pixel path) | 12.2 / 16.3 / 40.2 | 10.9 / 15.8 / 78.9 | — | 9.8 / 12.9 / 28.6 |
+**Two scanout reads in flight** (`rtl/ragepro_vram.v`, `rtl/ragepro.v` arbiter, `rtl/ragepro_crtc.v`). The VRAM
+controller takes a second read while one is returning words (two descriptors, 64-qword FIFO) and takes writes while
+reads are open (the Avalon port keeps order). The card arbiter splits the command phase (`vr_req` until `vr_ack`)
+from the data phase (a queue of two reads); the bus and the engine have one transaction at a time and are not
+granted while a read of their own is in flight. The CRTC issues its next burst on the command ack (`m_ack`) and
+counts the words still on the way in its FIFO room check. So the DDR latency of the next scanout burst overlaps the
+current one, and engine writes go out while scanout data comes back.
 
-8 bpp is 10–16× faster, 16 bpp 5–8×: a 1024×768 8 bpp blit drops from ~440 ms to ~27 ms at the sim's
-66 MHz. **32 bpp at 640×480 does not improve**: the scanout alone needs more than the one-burst-in-flight VRAM
-port gives at DDR latency (it underflows even with the engine idle, left item 1), so the CRTC — which has
-priority — always has a request waiting and the engine gets one write between two scanout bursts (measured:
-243 k CRTC grants, 307 k engine writes over the fill). Two bursts in flight / wider writes would fix both.
+Throughput, `tb_ragepro perf -l 24 -b 25` (clocks per pixel, 640×480, 8 / 16 / 24 / 32 bpp):
 
-Checks: `tb_ragepro` seeds 1–16 at `-l 1/7/24` and `-b 0–35` all PASS (VRAM compared after every operation;
+| Case | before (pixel FSM) | after |
+|---|---|---|
+| fill copy | 11.5 / 16.1 / — / 38.8 | **0.87 / 1.74** / 6.55 / **3.53** |
+| fill xor (reads dst) | 33.9 / 44.4 / — / 92.2 | **1.76 / 4.06** / 70.5 / **8.48** |
+| blit 600×400 | 37.5 / 51.7 / — / 92.3 | **1.84 / 4.12** / 45.9 / **8.50** |
+| tiled blit 640×384 (64×64 tile) | as blit | **1.90 / 4.07** / 45.9 / **8.49** |
+| 8×8 mono / colour pattern fill | ~11–12 / ~16 / — / ~40 | **2.00 / 2.04** / 6.54 / **4.16** |
+| mono expand 640×16 (text) | 12.2 / 16.3 / — / 40.2 | **2.87 / 4.08** / 8.24 / 26.1 |
+| scanout underflows while drawing (and idle) | 0 / 0 / — / **3.6 M** (600+ idle) | 0 / 0 / 0 / **0** |
+
+A 1024×768 8 bpp blit drops from ~440 ms to ~22 ms at the sim's 66 MHz. 24 bpp (packed, not used by Mac OS, whose
+"millions" is 32 bpp) stays slow for blits and dst-reading mixes: two of its four pixels straddle a word and take
+the old per-pixel states. Text at 32 bpp is one word write per pixel through the cache (26 clocks a pixel with the
+scanout using most of the port).
+
+Checks: `tb_ragepro` seeds 1–16 at `-l 1/7/24/40` and `-b 0–49` all PASS (2 MB build; a 6 MB build with 32-word
+bursts, the board's configuration, PASSes seeds 1/2/3/5/8 at `-l 7/24` and has no underflow at any depth) (VRAM compared after every operation;
 the random blits overlap their destination in both directions, instrumented runs showed every row class: word
 rows with and without source, overlapping in the safe direction, overlap fallbacks, cache flushes). New in the
 bench (`check_int_direct`, RTL only): during a run of fills, a CRTC register read, a cursor colour write + read

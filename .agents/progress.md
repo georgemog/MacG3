@@ -1280,3 +1280,13 @@ MiSTer1 busybox, `kill` by `ps | grep <script>` also hits the ssh `bash -c` runn
 drags (old engine: 9, max 31.4 ms), start-up max 19.1 ms (was 83-134). docs/phase3.md 7.2, phase5.md, debug 13.3.
 Board left: MiSTer1 running the rp2d2 core + g3cpu (run922m loop until ~17:43), rbfs/mgls + rp2d/ scripts in p922.
 Follow-ups: mono/colour 8x8 pattern + host-data (text) on the word path; 32 bpp needs two scanout bursts in flight.
+
+2026-11-24 ragepro-load follow-ups: decided one general fast pixel path (S_GETD -> next pixel in 2 clocks when the
+word is cached or the old value is not needed, background write-back wb_pend) instead of separate pattern/host word
+paths: covers 8x8 patterns, text, pixel-path blit rows with one mechanism and keeps timing (operands registered).
+32 bpp: VRAM controller takes a 2nd read while one streams + writes while reads are open; card arbiter split into
+command phase + 2-entry read queue (bus/engine one transaction each, never granted with their own read in flight);
+CRTC issues the next burst on m_ack, room counts words in flight. perf lat 24: 32 bpp underflows 3.6 M -> 0, fill
+64.8 -> 3.5, blit 79 -> 8.5; 8 bpp fill 0.87, patterns 2.0, text 2.9 clk/px. tb_ragepro 64 runs (lat 1-40,
+busy 0-49) + 6 MB build PASS, tb 292, tb_pcix 13. 24 bpp blits stay slow (straddling pixels; Mac OS uses 32 bpp).
+Fit 3 and sim boot run 3 in progress.
