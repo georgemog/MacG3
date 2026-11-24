@@ -55,6 +55,18 @@ void mmu_enable(void)
 		(1u << 9) | (1u << 4) |		/* AP2:AP = 101: privileged read-only */
 		(1u << 2) |			/* B, TEX 000: shareable device */
 		0x2 | 0x1;			/* small page, XN */
+#ifdef MACG3_JIT_PROF
+	/*
+	 * Profiling firmware (prof.cc) only: the private page read/write (GIC
+	 * CPU interface, private timer, both banked per core) and the GIC
+	 * distributor page, of which it writes only core #1's banked PPI enable
+	 * and priority words.
+	 */
+	l2[(A9_PERIPH_BASE >> 12) & 0xff] = (A9_PERIPH_BASE & 0xFFFFF000u) |
+		(3u << 4) | (1u << 2) | 0x2 | 0x1;	/* AP = 011: read/write */
+	l2[(A9_GICD_BASE >> 12) & 0xff] = (A9_GICD_BASE & 0xFFFFF000u) |
+		(3u << 4) | (1u << 2) | 0x2 | 0x1;
+#endif
 	l1[A9_PERIPH_BASE >> 20] = (uint32_t)l2 | 0x1;		/* page table, domain 0 */
 
 	/*

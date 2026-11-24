@@ -244,9 +244,22 @@ vec_dabt:
 	push	{r0-r12, lr}
 	mov	r0, #G3FAULT_DABT
 	b	fault_common
+#ifdef MACG3_JIT_PROF
+/* profiling firmware: private-timer sample (prof.cc); r8 = the running
+   JIT segment's page offset, passed along */
+vec_irq:
+	sub	lr, lr, #4
+	push	{r0-r3, r12, lr}	@ 24 bytes: sp stays 8-byte aligned
+	mov	r0, lr
+	mov	r1, r8
+	bl	prof_sample
+	ldmfd	sp!, {r0-r3, r12, pc}^
+#endif
 vec_svc:
 vec_other:
+#ifndef MACG3_JIT_PROF
 vec_irq:
+#endif
 vec_fiq:
 	sub	lr, lr, #4
 	push	{r0-r12, lr}

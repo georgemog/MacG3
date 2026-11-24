@@ -127,6 +127,9 @@ static void mister_wr(uint32 pa, uint32 v, int size)
  * folded since the previous entry (saturating); data; global timer >> 8
  * (1.28 us); guest r24 (the 68k PC in the NanoKernel emulator).
  * Header at G3_RING_BASE: magic, entries written (free-running), size.
+ * Off unless the loader sets G3MB_CFG_RING (g3core --cfg 0xa0=1): it cost
+ * ~1.8 % of core #1 in the 9.2.2 boot (a global-timer read and uncached
+ * stores per device access). The header is written either way.
  */
 #define G3_RING_BASE	(G3_MBOX_BASE + 0x10000)
 #define G3_RING_MAGIC	0x474E4952u	/* 'RING' */
@@ -140,6 +143,12 @@ static Ring gRings[3] = {
 	{ (volatile uint32 *)(G3_RING_BASE + 0x50020), 16384, 0, 0 },
 };
 static uint32 gRingIrq = 2, gRingIfrSr = 2;
+static bool gRingOn = false;
+/* experiment (cfg G3MB_CFG_IDE_EMPTY): an IDE status read of 0 (the core's
+   ata.v with no disk reads the task file as 0) returns 0x7F, what an empty
+   IDE bus with the DD7 pull-down reads */
+static bool gIdeEmpty = false;
+
 static uint32 gRingLast[5 * 64];
 static uint8 gRingValid[5 * 64];
 
@@ -157,7 +166,13 @@ static void ring_put(Ring &r, uint32 info, uint32 data, uint32 t, uint32 r24)
 	ring_wr(r, 1, r.n);
 }
 
-static void ring_dev(uint32 pa, uint32 data, bool w)
+static void ring_dev_log(uint32 pa, uint32 data, bool w);
+static inline void ring_dev(uint32 pa, uint32 data, bool w)
+{
+	if (__builtin_expect(gRingOn, 0)) ring_dev_log(pa, data, w);
+}
+
+static void ring_dev_log(uint32 pa, uint32 data, bool w)
 {
 	uint32 kind, reg;
 	if (pa - 0xF3016000u < 0x2000) { kind = 0; reg = (pa >> 9) & 15; }
@@ -197,6 +212,8 @@ static void ring_dev(uint32 pa, uint32 data, bool w)
 
 static void ring_init()
 {
+	gRingOn = mb_read(G3MB_CFG_RING) != 0;
+	gIdeEmpty = mb_read(G3MB_CFG_IDE_EMPTY) != 0;
 	for (int j = 0; j < 3; j++) {
 		Ring &r = gRings[j];
 		for (uint32 i = 0; i < 4 + 4 * r.size; i++) r.mem[i] = 0;
@@ -205,8 +222,21 @@ static void ring_init()
 	}
 }
 
+#ifdef MACG3_JIT_PROF
+/* profiling build: guest MMIO by 256-byte block of the Heathrow (PA
+   0xF3000000-0xF30FFFFF); slot 4096 = anything else */
+uint32 gProfMmio[4097];
+static inline void prof_mmio(uint32 pa)
+{
+	gProfMmio[pa - 0xF3000000u < 0x100000 ? (pa - 0xF3000000u) >> 8 : 4096]++;
+}
+#else
+static inline void prof_mmio(uint32) {}
+#endif
+
 static int bm_mister_read(uint32 pa, uint64 &data, int size)
 {
+	prof_mmio(pa);
 	if (!h2f_ok(pa)) {
 		/* PCI memory outside the window: nothing there */
 		data = size == 8 ? ~0ULL : ((1ULL << (size * 8)) - 1);
@@ -216,6 +246,9 @@ static int bm_mister_read(uint32 pa, uint64 &data, int size)
 		data = ((uint64)mister_rd(pa, 4) << 32) | mister_rd(pa + 4, 4);
 	else
 		data = mister_rd(pa, size);
+	if (__builtin_expect(gIdeEmpty, 0) && size == 1 && data == 0 &&
+	    (pa & 0xFFFFE000u) == 0xF3020000u && ((pa & 0xfff) == 0x70 || (pa & 0xfff) == 0x160))
+		data = 0x7F;
 	ring_dev(pa, (uint32)data, false);
 	return BUS_OK;
 }
@@ -273,6 +306,7 @@ static void dbdma_snoop(uint32 pa, uint32 v, int size)
 
 static int bm_mister_write(uint32 pa, uint64 data, int size)
 {
+	prof_mmio(pa);
 	if (!h2f_ok(pa)) return BUS_OK;
 	if (jitcInvalidatePA && pa - DBDMA_BASE < 0x1000) dbdma_snoop(pa, (uint32)data, size);
 	ring_dev(pa, (uint32)data, true);
@@ -393,9 +427,20 @@ static inline void trace(char rw, uint32 pa, uint64 data, int size, int r)
 		  r == BUS_OK ? "" : (r == BUS_EXC ? " EXC" : " FATAL"));
 }
 
+#ifdef MACG3_JIT_PROF
+#include "cpu/cpu_jitc_armv7/jitc_prof.h"
+#define PROF_T0() uint32 t0 = le32_read(A9_GT_CNT_LO)
+#define PROF_T1(ev) do { JPROF(ev); JPROF_ADD(JP_BUS_TICKS, le32_read(A9_GT_CNT_LO) - t0); } while (0)
+#else
+#define PROF_T0() do {} while (0)
+#define PROF_T1(ev) do {} while (0)
+#endif
+
 int bus_read(uint32 pa, uint64 &data, int size)
 {
+	PROF_T0();
 	int r = gBus->read(pa, data, size);
+	PROF_T1(JP_BUS_RD);
 	trace('R', pa, data, size, r);
 	if (r == BUS_FATAL) fw_printf("[MacG3] testmem: MMIO read pa=%08x pc=%08x\n", pa, ppc_cpu_get_pc(0));
 	return r;
@@ -403,7 +448,9 @@ int bus_read(uint32 pa, uint64 &data, int size)
 
 int bus_write(uint32 pa, uint64 data, int size)
 {
+	PROF_T0();
 	int r = gBus->write(pa, data, size);
+	PROF_T1(JP_BUS_WR);
 	trace('W', pa, data, size, r);
 	if (r == BUS_FATAL) fw_printf("[MacG3] testmem: MMIO write pa=%08x pc=%08x\n", pa, ppc_cpu_get_pc(0));
 	return r;
@@ -419,4 +466,27 @@ int bus_write_burst(uint32 pa, const byte *src, uint32 len)
 }
 
 bool bus_platform_gt_init() { return true; }
-uint64 bus_platform_gt_read() { return gt_read(); }
+
+/*
+ * The CPU core's timer reads (the JIT dispatcher polls the DEC deadline on
+ * every dispatch): one strongly-ordered load of the global timer's low
+ * word, extended in software, instead of gt_read()'s three. The counter
+ * wraps its low word every 21 s; the dispatcher runs at least every 4096
+ * guest instructions, so no wrap is missed.
+ */
+uint64 bus_platform_gt_read()
+{
+	static uint32 hi, last;
+	static bool init = false;
+	if (__builtin_expect(!init, 0)) {
+		uint64 t = gt_read();
+		hi = (uint32)(t >> 32);
+		last = (uint32)t;
+		init = true;
+		return t;
+	}
+	uint32 lo = le32_read(A9_GT_CNT_LO);
+	if (lo < last) hi++;
+	last = lo;
+	return ((uint64)hi << 32) | lo;
+}

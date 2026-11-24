@@ -1,0 +1,280 @@
+From 0000000000000000000000000000000000000151 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0151] MacG3: jitc_armv7: J5 block-local GPR cache in r4-r7, r9
+
+Every translated op loaded its GPR operands from [r11] and stored its
+result back. Now the native integer ALU ops (D-form immediates,
+rlwinm/rlwimi/rlwnm, the X/XO arithmetic, logical and shift ops with and
+without Rc, the compares, mfcr/mtcrf, addo/addco/subfo/subfco) keep
+their GPRs in the callee-saved host registers r4-r7 and r9, which no
+emitter and no helper touches:
+
+- before such an op, its GPR operands are loaded into cache registers
+  (LRU, a dirty victim is stored first), unconditionally ahead of the
+  op's code, so no allocation or eviction ever sits in a sequence the
+  op skips at run time;
+- inside it, asmLDRw_cpu/asmSTRw_cpu of those GPRs become register moves
+  (a skipped move mirrors a skipped store; a stored register is dirty);
+- every other op (loads/stores, branches, SPR moves, FP, fallbacks)
+  starts with rcFlush(): dirty registers are stored and the cache is
+  emptied, so gCPU is exact at every helper call, interpreter fallback,
+  exit and block end; clobberAll() flushes too (page end, block end).
+
+A run of ALU ops between two memory ops or branches now touches [r11]
+once per GPR instead of once per use. Built without it with
+-DMACG3_JIT_NO_RC.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 86 +++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h     | 28 ++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 71 +++++++++++++++++++++++++
+ 3 files changed, 185 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 7f1821e..13c95cf 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -806,6 +806,7 @@ void JITC::flushCarryAndFlagsDirty()
+ 
+ void JITC::clobberAll()
+ {
++	rcFlush();   /* jit/0151: helpers and the interpreter read gCPU */
+ 	for (uint i = 0; i < sizeof nativeReg / sizeof nativeReg[0]; i++) {
+ 		nativeReg[i]      = PPC_REG_NO;
+ 		nativeRegState[i] = rsUnused;
+@@ -818,6 +819,7 @@ void JITC::clobberAll()
+ 
+ void JITC::invalidateAll()
+ {
++	rcReset();   /* jit/0151: a new translation starts with an empty cache */
+ 	clobberAll();
+ 	nativeFlags = PPC_NO_CRx;
+ }
+@@ -907,13 +909,97 @@ void JITC::asmMOV(NativeReg rd, NativeReg rs)
+ 
+ /* ---------- CPU-state load / store ---------- */
+ 
++/* jit/0151: GPR cache (jitc.h) */
++static const NativeReg gRcHost[JITC::RC_SLOTS] = { REG_r4, REG_r5, REG_r6, REG_r7, REG_r9 };
++#define RC_GPR0 ((uint32)offsetof(PPC_CPU_State, gpr))
++static inline int rcGprOf(uint32 offset)
++{
++	return (offset - RC_GPR0 < 128 && !(offset & 3)) ? (int)((offset - RC_GPR0) >> 2) : -1;
++}
++
++void JITC::rcReset()
++{
++	for (int i = 0; i < RC_SLOTS; i++) { rcGuest[i] = -1; rcDirty[i] = false; rcStamp[i] = 0; rcFresh[i] = false; }
++	rcActive = false;
++}
++
++void JITC::rcFinish()
++{
++	for (int i = 0; i < RC_SLOTS; i++) {
++		if (rcFresh[i]) rcGuest[i] = -1;   /* never written: the register holds nothing */
++		rcFresh[i] = false;
++	}
++}
++
++int JITC::rcFind(int gpr)
++{
++	for (int i = 0; i < RC_SLOTS; i++) if (rcGuest[i] == gpr) return i;
++	return -1;
++}
++
++void JITC::rcFlush()
++{
++	for (int i = 0; i < RC_SLOTS; i++) {
++		if (rcGuest[i] >= 0 && rcDirty[i])
++			emit32(arm_str_imm(ARM_CC_AL, gRcHost[i], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[i])));
++		rcGuest[i] = -1;
++		rcDirty[i] = false;
++	}
++}
++
++void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
++{
++	uint32 gprMask = readMask | writeMask;
++	/* keep every operand of this op: never evict one for another */
++	for (int i = 0; i < RC_SLOTS; i++)
++		if (rcGuest[i] >= 0 && (gprMask & (1u << rcGuest[i]))) rcStamp[i] = ++rcClock;
++	for (int g = 0; g < 32; g++) {
++		if (!(gprMask & (1u << g)) || rcFind(g) >= 0) continue;
++		int v = -1;
++		for (int i = 0; i < RC_SLOTS; i++) if (rcGuest[i] < 0) { v = i; break; }
++		if (v < 0) {
++			for (int i = 0; i < RC_SLOTS; i++) {
++				if (gprMask & (1u << rcGuest[i])) continue;
++				if (v < 0 || rcStamp[i] < rcStamp[v]) v = i;
++			}
++			if (rcDirty[v])
++				emit32(arm_str_imm(ARM_CC_AL, gRcHost[v], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[v])));
++		}
++		bool load = (readMask & (1u << g)) != 0;
++		if (load) emit32(arm_ldr_imm(ARM_CC_AL, gRcHost[v], REG_r11, (int)(RC_GPR0 + 4 * g)));
++		rcGuest[v] = (sint8)g;
++		rcDirty[v] = false;
++		rcFresh[v] = !load;
++		rcStamp[v] = ++rcClock;
++	}
++}
++
+ void JITC::asmLDRw_cpu(NativeReg rd, uint32 offset)
+ {
++	int g = rcGprOf(offset), i;
++	if (g >= 0 && (i = rcFind(g)) >= 0) {
++		if (rcFresh[i])   /* read before the op wrote it: from memory */
++			ppc_fatal("[JITC] J5: op %08x reads its destination r%d first\n", current_opc, g);
++		emit32(arm_mov_reg(ARM_CC_AL, 0, rd, gRcHost[i]));
++		return;
++	}
+ 	emit32(arm_ldr_imm(ARM_CC_AL, rd, REG_r11, (int)offset));
+ }
+ 
+ void JITC::asmSTRw_cpu(NativeReg rs, uint32 offset)
+ {
++	int g = rcGprOf(offset), i;
++	if (g >= 0 && (i = rcFind(g)) >= 0) {
++		if (rcActive) {
++			emit32(arm_mov_reg(ARM_CC_AL, 0, gRcHost[i], rs));
++			rcDirty[i] = true;
++			rcFresh[i] = false;
++			return;
++		}
++		/* not expected (other ops start with an empty cache): keep the
++		 * cached copy right */
++		emit32(arm_mov_reg(ARM_CC_AL, 0, gRcHost[i], rs));
++	}
+ 	emit32(arm_str_imm(ARM_CC_AL, rs, REG_r11, (int)offset));
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 2710ec9..cb13700 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -179,6 +179,34 @@ struct JITC {
+ 	uint32       pc;
+ 	uint32       current_opc;
+ 
++	/*
++	 * jit/0151 (J5): block-local write-back cache of guest GPRs in the
++	 * callee-saved host registers r4-r7, r9 (no emitter and no helper
++	 * touches them; C helpers preserve them). Used only around the native
++	 * integer ALU ops listed in ppc_dec.cc (rcOperands): before such an op
++	 * its GPR operands are loaded into cache registers (unconditionally,
++	 * before the op's code, so no allocation or eviction ever sits in a
++	 * conditionally skipped sequence); inside it asmLDRw_cpu/asmSTRw_cpu
++	 * of those GPRs become register moves (a skipped move mirrors a skipped
++	 * store). Every other op starts with rcFlush(): dirty registers are
++	 * stored and the cache is emptied, so memory is exact at every helper
++	 * call, interpreter fallback, load/store, exit and block end.
++	 */
++	static constexpr int RC_SLOTS = 5;
++	sint8  rcGuest[RC_SLOTS];	/* guest GPR held, -1 = free */
++	bool   rcDirty[RC_SLOTS];
++	uint32 rcStamp[RC_SLOTS];	/* LRU */
++	uint32 rcClock;
++	bool   rcActive;		/* inside a cached op */
++	bool   rcFresh[RC_SLOTS];	/* allocated for a pure destination, not written yet */
++	void rcReset();			/* forget the cache (no code) */
++	void rcFlush();			/* store dirty, forget */
++	/* load the GPRs in readMask into cache registers; give the pure
++	 * destinations in writeMask a register without loading it */
++	void rcPrepare(uint32 readMask, uint32 writeMask);
++	void rcFinish();		/* after the op: drop fresh slots it did not write */
++	int  rcFind(int gpr);
++
+ 	JitcVectorReg  n2cVectorReg[17];
+ 	NativeVectorReg c2nVectorReg[36];
+ 	RegisterState nativeVectorRegState[9];
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 4b4e135..d985096 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -1212,8 +1212,78 @@ void FASTCALL ppc_exec_opc(PPC_CPU_State &aCPU)
+     ppc_opc_table_main[mainopc](aCPU);
+ }
+ 
++/*
++ * jit/0151 (J5): native integer ALU ops that may run with the GPR cache
++ * (jitc.h): no helper call, no exit, GPRs only through asmLDRw_cpu /
++ * asmSTRw_cpu, every destination stored unconditionally. Value = GPR
++ * fields read (D = bits 21-25, rD / rS; A = bits 16-20; B = bits 11-15)
++ * and the field written (WD: rD, WA: rA). A written field that is not
++ * also read gets a register without a load.
++ */
++enum { RC_D = 1, RC_A = 2, RC_B = 4, RC_WD = 8, RC_WA = 16 };
++static uint8 rcMain[64], rcExt31[1024];
++
++static void rcInitTables()
++{
++    const uint8 dA = RC_WD | RC_A;           /* rD = f(rA [, imm]) */
++    const uint8 dAB = RC_WD | RC_A | RC_B;   /* rD = f(rA, rB) */
++    const uint8 aS = RC_WA | RC_D;           /* rA = f(rS [, imm]) */
++    const uint8 aSB = RC_WA | RC_D | RC_B;   /* rA = f(rS, rB) */
++    static const struct { int op; uint8 f; } mainOps[] = {
++        { 7, dA }, { 8, dA }, { 10, RC_A }, { 11, RC_A }, { 12, dA }, { 13, dA }, { 14, dA },
++        { 15, dA }, { 20, aS | RC_A }, { 21, aS }, { 23, aSB }, { 24, aS }, { 25, aS },
++        { 26, aS }, { 27, aS }, { 28, aS }, { 29, aS },
++    };
++    static const struct { int xo; uint8 f; } extOps[] = {
++        { 0, RC_A | RC_B }, { 32, RC_A | RC_B },                       /* cmp, cmpl */
++        { 8, dAB }, { 10, dAB }, { 11, dAB }, { 75, dAB }, { 40, dAB }, { 136, dAB },
++        { 138, dAB }, { 235, dAB }, { 266, dAB },                     /* XO arithmetic */
++        { 520, dAB }, { 522, dAB }, { 552, dAB }, { 778, dAB },       /* subfco addco subfo addo */
++        { 104, dA }, { 200, dA }, { 202, dA }, { 232, dA }, { 234, dA },  /* neg, (sub|add)(z|m)e */
++        { 28, aSB }, { 60, aSB }, { 124, aSB }, { 284, aSB }, { 316, aSB }, { 412, aSB },
++        { 444, aSB }, { 476, aSB }, { 24, aSB }, { 536, aSB }, { 792, aSB },  /* logical, shifts */
++        { 824, aS }, { 26, aS }, { 922, aS }, { 954, aS },            /* srawi cntlzw extsh extsb */
++        { 19, RC_WD }, { 144, RC_D },                                 /* mfcr, mtcrf */
++    };
++    for (auto &e : mainOps) rcMain[e.op] = e.f;
++    for (auto &e : extOps) rcExt31[e.xo] = e.f;
++}
++
++static inline bool rcOperands(uint32 opc, uint32 &rd, uint32 &wr)
++{
++    uint32 pri = opc >> 26;
++    uint8 f = pri == 31 ? rcExt31[(opc >> 1) & 0x3ff] : rcMain[pri];
++    if (!f) return false;
++    rd = wr = 0;
++    if (f & RC_D) rd |= 1u << ((opc >> 21) & 31);
++    if ((f & RC_A) && !((pri == 14 || pri == 15) && !((opc >> 16) & 31)))   /* addi(s) rA = 0: literal */
++        rd |= 1u << ((opc >> 16) & 31);
++    if (f & RC_B) rd |= 1u << ((opc >> 11) & 31);
++    if (f & RC_WD) wr |= 1u << ((opc >> 21) & 31);
++    if (f & RC_WA) wr |= 1u << ((opc >> 16) & 31);
++    wr &= ~rd;
++    return true;
++}
++
+ JITCFlow FASTCALL ppc_gen_opc(JITC &aJITC)
+ {
++#ifndef MACG3_JIT_NO_RC
++    {
++        uint32 rd, wr;
++        if (!rcOperands(aJITC.current_opc, rd, wr)) {
++            aJITC.rcFlush();
++        } else {
++            aJITC.rcPrepare(rd, wr);
++            aJITC.rcActive = true;
++            uint32 mainopc = PPC_OPC_MAIN(aJITC.current_opc);
++            JITCFlow f = ppc_opc_table_gen_main[mainopc](aJITC);
++            aJITC.rcActive = false;
++            aJITC.rcFinish();
++            if (f != flowContinue) aJITC.rcFlush();
++            return f;
++        }
++    }
++#endif
+     // Flush deferred CR flags before most instructions.
+     // Safe opcodes that don't clobber NZCV or read CR can skip the flush,
+     // No central clobberFlags(). Each gen function handles its own:
+@@ -1227,6 +1297,7 @@ JITCFlow FASTCALL ppc_gen_opc(JITC &aJITC)
+ void ppc_dec_init()
+ {
+     ppc_opc_init_group2();
++    rcInitTables();   /* jit/0151 */
+     if ((ppc_cpu_get_pvr(0) & 0xffff0000) == 0x000c0000) {
+         cpu_log(CPU_LOG_NOTE, "[PPC/VEC] AltiVec enabled\n");
+         ppc_opc_table_main[4] = ppc_opc_group_v;

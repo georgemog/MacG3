@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000154 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0154] MacG3: jitc_armv7: BAT writes of an unchanged value do not
+ flush
+
+The 9.2.2 boot wrote BATs about 190 times a second on the board, each
+write flushing the translated soft-TLB contexts, the IR = 1 IB hash and
+the code-translation cache. The derived BAT fields are still recomputed
+on every write (as before); only the flush is skipped when the register
+value did not change.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 122 +++++++++++++++++++++---------
+ 1 file changed, 86 insertions(+), 36 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 44642db..a1b7223 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1440,10 +1440,11 @@ extern void readDEC(PPC_CPU_State &aCPU);
+ extern void FASTCALL writeTBL(PPC_CPU_State &aCPU, uint32 val);
+ extern void FASTCALL writeTBU(PPC_CPU_State &aCPU, uint32 val);
+ 
+-static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx)
++static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx, bool changed)
+ {
+     JPROF(JP_BAT_SDR1);
+-    ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
++    /* jit/0154: rewriting a BAT with its value changes no translation */
++    if (changed) ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
+     if (dbat) {
+         aCPU.dbat_bl[idx] = ((~aCPU.dbatu[idx] << 15) & 0xfffe0000);
+         aCPU.dbat_nbl[idx] = ~aCPU.dbat_bl[idx];
+@@ -1455,10 +1456,11 @@ static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx)
+     }
+ }
+ 
+-static inline void ppc_opc_batl_helper(PPC_CPU_State &aCPU, bool dbat, int idx)
++static inline void ppc_opc_batl_helper(PPC_CPU_State &aCPU, bool dbat, int idx, bool changed)
+ {
+     JPROF(JP_BAT_SDR1);
+-    ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
++    /* jit/0154: rewriting a BAT with its value changes no translation */
++    if (changed) ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
+     if (dbat) {
+         aCPU.dbat_brpn[idx] = (aCPU.dbatl[idx] & aCPU.dbat_bl[idx]);
+     } else {
+@@ -3534,68 +3536,116 @@ int ppc_opc_mtspr(PPC_CPU_State &aCPU)
+     case 16:
+         switch (spr1) {
+         case 16:
+-            aCPU.ibatu[0] = aCPU.gpr[rS];
+-            ppc_opc_batu_helper(aCPU, false, 0);
++            {
++                bool chg = aCPU.ibatu[0] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.ibatu[0] = aCPU.gpr[rS];
++                ppc_opc_batu_helper(aCPU, false, 0, chg);
++            }
+             return 0;
+         case 17:
+-            aCPU.ibatl[0] = aCPU.gpr[rS];
+-            ppc_opc_batl_helper(aCPU, false, 0);
++            {
++                bool chg = aCPU.ibatl[0] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.ibatl[0] = aCPU.gpr[rS];
++                ppc_opc_batl_helper(aCPU, false, 0, chg);
++            }
+             return 0;
+         case 18:
+-            aCPU.ibatu[1] = aCPU.gpr[rS];
+-            ppc_opc_batu_helper(aCPU, false, 1);
++            {
++                bool chg = aCPU.ibatu[1] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.ibatu[1] = aCPU.gpr[rS];
++                ppc_opc_batu_helper(aCPU, false, 1, chg);
++            }
+             return 0;
+         case 19:
+-            aCPU.ibatl[1] = aCPU.gpr[rS];
+-            ppc_opc_batl_helper(aCPU, false, 1);
++            {
++                bool chg = aCPU.ibatl[1] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.ibatl[1] = aCPU.gpr[rS];
++                ppc_opc_batl_helper(aCPU, false, 1, chg);
++            }
+             return 0;
+         case 20:
+-            aCPU.ibatu[2] = aCPU.gpr[rS];
+-            ppc_opc_batu_helper(aCPU, false, 2);
++            {
++                bool chg = aCPU.ibatu[2] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.ibatu[2] = aCPU.gpr[rS];
++                ppc_opc_batu_helper(aCPU, false, 2, chg);
++            }
+             return 0;
+         case 21:
+-            aCPU.ibatl[2] = aCPU.gpr[rS];
+-            ppc_opc_batl_helper(aCPU, false, 2);
++            {
++                bool chg = aCPU.ibatl[2] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.ibatl[2] = aCPU.gpr[rS];
++                ppc_opc_batl_helper(aCPU, false, 2, chg);
++            }
+             return 0;
+         case 22:
+-            aCPU.ibatu[3] = aCPU.gpr[rS];
+-            ppc_opc_batu_helper(aCPU, false, 3);
++            {
++                bool chg = aCPU.ibatu[3] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.ibatu[3] = aCPU.gpr[rS];
++                ppc_opc_batu_helper(aCPU, false, 3, chg);
++            }
+             return 0;
+         case 23:
+-            aCPU.ibatl[3] = aCPU.gpr[rS];
+-            ppc_opc_batl_helper(aCPU, false, 3);
++            {
++                bool chg = aCPU.ibatl[3] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.ibatl[3] = aCPU.gpr[rS];
++                ppc_opc_batl_helper(aCPU, false, 3, chg);
++            }
+             return 0;
+         case 24:
+-            aCPU.dbatu[0] = aCPU.gpr[rS];
+-            ppc_opc_batu_helper(aCPU, true, 0);
++            {
++                bool chg = aCPU.dbatu[0] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.dbatu[0] = aCPU.gpr[rS];
++                ppc_opc_batu_helper(aCPU, true, 0, chg);
++            }
+             return 0;
+         case 25:
+-            aCPU.dbatl[0] = aCPU.gpr[rS];
+-            ppc_opc_batl_helper(aCPU, true, 0);
++            {
++                bool chg = aCPU.dbatl[0] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.dbatl[0] = aCPU.gpr[rS];
++                ppc_opc_batl_helper(aCPU, true, 0, chg);
++            }
+             return 0;
+         case 26:
+-            aCPU.dbatu[1] = aCPU.gpr[rS];
+-            ppc_opc_batu_helper(aCPU, true, 1);
++            {
++                bool chg = aCPU.dbatu[1] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.dbatu[1] = aCPU.gpr[rS];
++                ppc_opc_batu_helper(aCPU, true, 1, chg);
++            }
+             return 0;
+         case 27:
+-            aCPU.dbatl[1] = aCPU.gpr[rS];
+-            ppc_opc_batl_helper(aCPU, true, 1);
++            {
++                bool chg = aCPU.dbatl[1] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.dbatl[1] = aCPU.gpr[rS];
++                ppc_opc_batl_helper(aCPU, true, 1, chg);
++            }
+             return 0;
+         case 28:
+-            aCPU.dbatu[2] = aCPU.gpr[rS];
+-            ppc_opc_batu_helper(aCPU, true, 2);
++            {
++                bool chg = aCPU.dbatu[2] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.dbatu[2] = aCPU.gpr[rS];
++                ppc_opc_batu_helper(aCPU, true, 2, chg);
++            }
+             return 0;
+         case 29:
+-            aCPU.dbatl[2] = aCPU.gpr[rS];
+-            ppc_opc_batl_helper(aCPU, true, 2);
++            {
++                bool chg = aCPU.dbatl[2] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.dbatl[2] = aCPU.gpr[rS];
++                ppc_opc_batl_helper(aCPU, true, 2, chg);
++            }
+             return 0;
+         case 30:
+-            aCPU.dbatu[3] = aCPU.gpr[rS];
+-            ppc_opc_batu_helper(aCPU, true, 3);
++            {
++                bool chg = aCPU.dbatu[3] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.dbatu[3] = aCPU.gpr[rS];
++                ppc_opc_batu_helper(aCPU, true, 3, chg);
++            }
+             return 0;
+         case 31:
+-            aCPU.dbatl[3] = aCPU.gpr[rS];
+-            ppc_opc_batl_helper(aCPU, true, 3);
++            {
++                bool chg = aCPU.dbatl[3] != aCPU.gpr[rS];   /* jit/0154 */
++                aCPU.dbatl[3] = aCPU.gpr[rS];
++                ppc_opc_batl_helper(aCPU, true, 3, chg);
++            }
+             return 0;
+         }
+         break;

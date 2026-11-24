@@ -1,0 +1,174 @@
+/*
+ * MacG3: sampling profiler for the JIT firmware on core #1 (profiling
+ * build g3cpu_fw_jitromprof.bin, -DMACG3_JIT_PROF; docs/jit_j5.md).
+ *
+ * The A9 private timer of core #1 (PPI 29, banked, unused by Linux, which
+ * has core #1 offline) interrupts at G3MB_CFG_PROF_HZ. The IRQ handler
+ * (start.S vec_irq in this build) records one 16-byte sample into an
+ * uncached ring that a Linux reader (tools/profdrain.c) drains:
+ *
+ *   w0  interrupted host PC
+ *   w1  guest page being run (gCPU->current_code_base) | low 12 bits:
+ *       host PC in the translation cache: the running segment's page
+ *       offset (r8, jit/0121); otherwise 1 (C code: helper, dispatcher,
+ *       interpreter fallback, bus access)
+ *   w2  guest r24 (the 68k PC inside the Mac OS ROM 68k emulator)
+ *   w3  guest MSR
+ *
+ * Ring header (16 bytes): magic 'PROF', samples written (free-running),
+ * size (entries), rate. Counters (jitc_prof.h gJitProf[], JP_NUM words) are
+ * copied to G3_PROF_CNT from cpu_platform_poll (every 2^20 guest
+ * instructions) with the instruction count and global timer.
+ *
+ * The handler runs in IRQ mode on its own stack, touches only r0-r3, r12,
+ * lr (saved by the vector) and no VFP register (this file is built with
+ * -mgeneral-regs-only), so translated code and helpers are unaffected.
+ */
+#include "fw.h"
+#include "system/types.h"
+#include "cpu/cpu.h"
+#include "cpu/cpu_platform.h"
+#include "cpu/cpu_jitc_armv7/ppc_cpu.h"
+#include "cpu/cpu_jitc_armv7/jitc_prof.h"
+
+extern PPC_CPU_State *gCPU;
+
+#define GICD_ISENABLER0	(A9_GICD_BASE + 0x100)
+#define GICD_IPRIORITY	(A9_GICD_BASE + 0x400)
+#define GICC_CTLR	(A9_GIC_CPU_BASE + 0x00)
+#define GICC_PMR	(A9_GIC_CPU_BASE + 0x04)
+#define GICC_IAR	(A9_GIC_CPU_BASE + 0x0C)
+#define GICC_EOIR	(A9_GIC_CPU_BASE + 0x10)
+#define PT_LOAD		(A9_PTIMER_BASE + 0x00)
+#define PT_CTRL		(A9_PTIMER_BASE + 0x08)
+#define PT_ISR		(A9_PTIMER_BASE + 0x0C)
+#define PPI_PTIMER	29
+
+static volatile uint32 *const gRing = (volatile uint32 *)G3_PROF_RING;
+static uint32 gProfN;
+
+static inline void dev_wr(uintptr_t a, uint32 v) { le32_write(a, v); }
+static inline uint32 dev_rd(uintptr_t a) { return le32_read(a); }
+static inline void ring_wr(uint32 i, uint32 v) { gRing[i] = le32_swap(v); }
+
+extern "C" void prof_sample(uint32 host_pc, uint32 r8)
+{
+	uint32 iar = dev_rd(GICC_IAR);
+	if ((iar & 0x3ff) == PPI_PTIMER) {
+		dev_wr(PT_ISR, 1);
+		PPC_CPU_State *c = gCPU;
+		uint32 w1 = c ? c->current_code_base : 0;
+		if (host_pc - G3_JIT_BASE < G3_JIT_SIZE) w1 |= r8 & 0xffc;
+		else w1 |= 1;
+		uint32 i = 4 + 4 * (gProfN % G3_PROF_ENTRIES);
+		ring_wr(i, host_pc);
+		ring_wr(i + 1, w1);
+		ring_wr(i + 2, c ? c->gpr[24] : 0);
+		ring_wr(i + 3, c ? c->msr : 0);
+		gProfN++;
+		ring_wr(1, gProfN);
+	}
+	if ((iar & 0x3ff) < 1020) dev_wr(GICC_EOIR, iar);
+}
+
+void prof_init(uint32 hz)
+{
+	ring_wr(0, G3_PROF_MAGIC);
+	ring_wr(1, 0);
+	ring_wr(2, G3_PROF_ENTRIES);
+	ring_wr(3, hz);
+	/* counters left by an earlier run would look like this run's */
+	volatile uint32 *cnt = (volatile uint32 *)G3_PROF_CNT;
+	for (int i = 0; i < 8 + JP_NUM; i++) cnt[i] = 0;
+	if (!hz) return;
+	/* banked for this core: PPI 29 enable + priority, CPU interface on */
+	/* word access (a byte store to the distributor takes an external abort here) */
+	uintptr_t pr = GICD_IPRIORITY + (PPI_PTIMER & ~3);
+	uint32 sh = 8 * (PPI_PTIMER & 3);
+	dev_wr(pr, (dev_rd(pr) & ~(0xffu << sh)) | (0x80u << sh));
+	dev_wr(GICD_ISENABLER0, 1u << PPI_PTIMER);
+	dev_wr(GICC_PMR, 0xF0);
+	dev_wr(GICC_CTLR, 0x7);			/* group 0 + 1 as IRQ, AckCtl */
+	dev_wr(PT_CTRL, 0);
+	dev_wr(PT_ISR, 1);
+	dev_wr(PT_LOAD, A9_GT_HZ / hz - 1);	/* PERIPHCLK = the global timer's 200 MHz */
+	dev_wr(PT_CTRL, 0x7);			/* enable, auto-reload, IRQ */
+	dsb();
+	__asm__ volatile("cpsie i" ::: "memory");
+	fw_printf("[MacG3] profiler: %u Hz, ring %u samples at %08x\n", hz, G3_PROF_ENTRIES, G3_PROF_RING);
+}
+
+/* counters for the Linux reader (from cpu_platform_poll) */
+void prof_publish(uint64 ops)
+{
+	volatile uint32 *p = (volatile uint32 *)G3_PROF_CNT;
+	uint64 t = gt_read();
+	p[0] = le32_swap(G3_PROF_MAGIC);
+	p[1] = le32_swap((uint32)ops);
+	p[2] = le32_swap((uint32)(ops >> 32));
+	p[3] = le32_swap((uint32)t);
+	p[4] = le32_swap((uint32)(t >> 32));
+	for (int i = 0; i < JP_NUM; i++) p[8 + i] = le32_swap(gJitProf[i]);
+	dmb();
+	p[5] = le32_swap(p[5] + 1);	/* sequence, last */
+}
+
+static const char *const gJpNames[JP_NUM_EVENTS] = {
+	"dispatch", "disp_link", "disp_ext", "disp_dec", "xlate_entry", "xlate_insns",
+	"page_create", "page_destroy", "smc_drop", "smc_data", "inv_pa", "icbi_drop",
+	"tlb_flush", "tlbf_exc", "tlbf_msr", "ib_flush", "ld_slow", "st_slow", "interp",
+	"evict", "bus_rd", "bus_wr", "bus_ticks", "mmu_code", "tlbie", "mtsr", "mtsr_same",
+	"bat_sdr1", "ib_hit", "ib_conflict", "ib_empty", "tlb_fill", "tlb_conflict",
+	"tlbie_page", "emit_words", "emit_gpr_ld", "emit_gpr_st", "emit_rc_mov",
+};
+
+/* doorbell DUMP_STATE in this build: counters + top fallbacks/dispatch EAs to the log */
+void prof_report()
+{
+	fw_printf("[PROF] ops %llu\n", (unsigned long long)gCpuOps);
+	for (int i = 0; i < JP_NUM_EVENTS; i++) fw_printf("[PROF] %-12s %u\n", gJpNames[i], gJitProf[i]);
+	for (int v = 0; v < 32; v++)
+		if (gJitProf[JP_EXC_BASE + v]) fw_printf("[PROF] exc %04x %u\n", v << 8, gJitProf[JP_EXC_BASE + v]);
+	/* top 32 fallback opcodes (selection, the table is 64K) */
+	static uint32 used[32];
+	for (int k = 0; k < 32; k++) {
+		uint32 best = 0, bi = 0;
+		for (uint32 i = 0; i < JP_OPS_KEYS; i++) {
+			bool taken = false;
+			for (int j = 0; j < k; j++) if (used[j] == i) taken = true;
+			if (!taken && gJitProfOps[i] > best) { best = gJitProfOps[i]; bi = i; }
+		}
+		if (!best) break;
+		used[k] = bi;
+		fw_printf("[PROF] interp op %2u xo %4u: %u\n", bi >> 10, bi & 0x3ff, best);
+	}
+	for (int k = 0; k < 24; k++) {
+		uint32 best = 0, bi = 0;
+		for (uint32 i = 0; i < JP_PRG_SLOTS; i++)
+			if (gJitProfPrg[2 * i + 1] > best) { best = gJitProfPrg[2 * i + 1]; bi = i; }
+		if (!best) break;
+		fw_printf("[PROF] program exc opcode %08x: %u\n", gJitProfPrg[2 * bi], best);
+		gJitProfPrg[2 * bi + 1] = 0;	/* report once */
+	}
+	extern uint32 gProfMmio[4097];
+	for (int k = 0; k < 24; k++) {
+		uint32 best = 0, bi = 0;
+		for (uint32 i = 0; i < 4097; i++) if (gProfMmio[i] > best) { best = gProfMmio[i]; bi = i; }
+		if (!best) break;
+		if (bi == 4096) fw_printf("[PROF] mmio other: %u\n", best);
+		else fw_printf("[PROF] mmio %08x: %u\n", 0xF3000000u + (bi << 8), best);
+		gProfMmio[bi] = 0;	/* report once: the next report shows what came after */
+	}
+	static uint32 dused[32];
+	for (int k = 0; k < 32; k++) {
+		uint32 best = 0, bi = 0;
+		for (uint32 i = 0; i < JP_DISP_SLOTS; i++) {
+			bool taken = false;
+			for (int j = 0; j < k; j++) if (dused[j] == i) taken = true;
+			if (!taken && gJitProfDisp[2 * i + 1] > best) { best = gJitProfDisp[2 * i + 1]; bi = i; }
+		}
+		if (!best) break;
+		dused[k] = bi;
+		fw_printf("[PROF] dispatch %08x: %u\n", gJitProfDisp[2 * bi], best);
+	}
+}

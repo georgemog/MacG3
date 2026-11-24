@@ -18,6 +18,10 @@ extern PPC_CPU_State *gCPU;
 #endif
 
 static uint64_t gRunStart;
+#ifdef MACG3_JIT_PROF
+void prof_publish(uint64 ops);
+void prof_report();
+#endif
 
 bool cpu_platform_load_config(CpuConfig &c)
 {
@@ -97,6 +101,9 @@ void cpu_platform_poll(uint32 ops)
 	fw_heartbeat();
 	mb_write(G3MB_INSTR_LO, (uint32_t)gCpuOps);	/* live progress for 'g3core status' */
 	mb_write(G3MB_INSTR_HI, (uint32_t)(gCpuOps >> 32));
+#ifdef MACG3_JIT_PROF
+	prof_publish(gCpuOps);
+#endif
 	uint32_t db = fw_doorbell();
 	if (db == G3DB_NONE) return;
 	switch (db) {
@@ -106,6 +113,9 @@ void cpu_platform_poll(uint32 ops)
 		fw_stop(G3ST_STOPPED);
 	case G3DB_DUMP_STATE:
 		guest_snapshot();
+#ifdef MACG3_JIT_PROF
+		prof_report();
+#endif
 		fw_doorbell_ack();
 		break;
 	case G3DB_PAUSE:

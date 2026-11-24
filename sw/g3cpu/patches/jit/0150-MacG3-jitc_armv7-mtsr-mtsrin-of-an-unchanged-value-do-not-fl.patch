@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000150 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0150] MacG3: jitc_armv7: mtsr/mtsrin of an unchanged value do not
+ flush
+
+The NanoKernel rewrites segment registers with the value they already hold:
+585 of 688 mtsr a second in the 9.2.2 boot on the board, each one
+flushing the translated soft-TLB contexts, the IR = 1 IB hash and the
+dispatcher's code-translation cache. The architected result of such an
+mtsr is no change, so it now returns without the flush.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index f351382..87f3c88 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3651,7 +3651,12 @@ int ppc_opc_mtsr(PPC_CPU_State &aCPU)
+     PPC_OPC_TEMPL_X(aCPU.current_opc, rS, SR, rB);
+     // FIXME: check insn
+     JPROF(JP_MTSR);
+-    if (aCPU.sr[SR & 0xf] == aCPU.gpr[rS]) JPROF(JP_MTSR_SAME);
++    /* jit/0150: the NanoKernel rewrites unchanged segment registers (85 %
++     * of 690 mtsr/s in the 9.2.2 boot): no flush then */
++    if (aCPU.sr[SR & 0xf] == aCPU.gpr[rS]) {
++        JPROF(JP_MTSR_SAME);
++        return 0;
++    }
+     aCPU.sr[SR & 0xf] = aCPU.gpr[rS];
+     ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
+     return 0;
+@@ -3671,7 +3676,10 @@ int ppc_opc_mtsrin(PPC_CPU_State &aCPU)
+     PPC_OPC_TEMPL_X(aCPU.current_opc, rS, rA, rB);
+     // FIXME: check insn
+     JPROF(JP_MTSR);
+-    if (aCPU.sr[aCPU.gpr[rB] >> 28] == aCPU.gpr[rS]) JPROF(JP_MTSR_SAME);
++    if (aCPU.sr[aCPU.gpr[rB] >> 28] == aCPU.gpr[rS]) {   /* jit/0150 */
++        JPROF(JP_MTSR_SAME);
++        return 0;
++    }
+     aCPU.sr[aCPU.gpr[rB] >> 28] = aCPU.gpr[rS];
+     ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
+     return 0;

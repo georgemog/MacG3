@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000153 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0153] MacG3: jitc_armv7: per-page tlbie, 16K-entry IB hash,
+ dispatcher trims
+
+Profile of the 9.2.2 boot with jit/0146-0152 on the board: 228,000
+dispatches a second, of which 114,000 were IB-hash conflict misses and
+59,000 misses on a flushed table (tlbie flushed every translated context
+about 450 times a second). Also:
+
+- tlbie drops one EA page (EA bits 12-27, any segment, as the 750's TLB
+  congruence class) from the DR = 1 soft-TLBs (one slot each), the code-
+  translation cache (one slot per PR) and the IR = 1 IB hash (the page's
+  entries are in one aligned group of 1024 slots), instead of flushing
+  them all;
+- the IB hash has 16384 entries per MSR[IR] (was 4096);
+- jitcMmuContext returns at once when MSR[IR|DR|PR] did not change (it
+  runs on every dispatch: 1.6 %);
+- clobberAll() no longer clears clientReg[] (one entry per byte of
+  PPC_CPU_State, never read: 1.3 % at translation time);
+- TB and DEC reads divide by GT_PER_TB without the libgcc 64-bit division
+  (0.8 %).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 30 ++++++++++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.h      |  6 +++++-
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  5 +++--
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc  |  4 +++-
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc  | 28 ++++++++++++++++++++++++++--
+ 5 files changed, 65 insertions(+), 8 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 13c95cf..8e9edc9 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -188,9 +188,14 @@ extern "C" void jitcIbFlush()
+ 	jitcIbClear(gJitcIbs[1]);
+ }
+ 
++static uint32 gJitcCtxKey = ~0u;   /* jit/0153: MSR[IR|DR|PR] of the current tables */
++
+ extern "C" void jitcMmuContext(uint32 msr)
+ {
+ 	if (!gJitcIbs[0]) return;
++	uint32 key = msr & (MSR_IR | MSR_DR | MSR_PR);
++	if (key == gJitcCtxKey) return;
++	gJitcCtxKey = key;
+ 	gJitcTlb = gJitcTlbs[!(msr & MSR_DR) ? 0 : (msr & MSR_PR) ? 2 : 1];
+ 	gJitcIbHash = gJitcIbs[(msr & MSR_IR) ? 1 : 0];
+ }
+@@ -218,6 +223,27 @@ static void jitcTlbClear(JitcTlbEntry *t)
+  * contexts only. The DR = 0 table and the IR = 0 hash map EA = PA. */
+ extern "C" void jitcItlbFlush();   /* ppc_cpu.cc, jit/0147 */
+ 
++extern "C" void jitcItlbInvalidatePage(uint32 ea);   /* ppc_cpu.cc */
++
++extern "C" void jitcTlbInvalidatePage(uint32 ea)
++{
++	if (!gJitcTlbs[0]) return;
++	JPROF(JP_TLBIE_PAGE);
++	uint32 i = (ea >> 12) & (JITC_TLB_ENTRIES - 1);   /* the one slot of EA bits 12-21 */
++	for (int t = 1; t < JITC_TLB_CTX; t++) {
++		gJitcTlbs[t][i].tag_r = JITC_TLB_INVALID;
++		gJitcTlbs[t][i].tag_w = JITC_TLB_INVALID;
++	}
++	jitcItlbInvalidatePage(ea);
++	/* IB entries of the page sit in one aligned group of 1024 slots: the
++	 * index's low 10 bits come from the page offset, the rest from EA
++	 * bits 12-15 and 24-27 (jitcIbIndex) */
++	JitcIbEntry *t = gJitcIbs[1];
++	uint32 g = jitcIbIndex(ea & 0x0ffff000) & ~0x3ffu;
++	for (uint32 k = g; k < g + 1024; k++)
++		if (!((t[k].ea ^ ea) & 0x0ffff000)) t[k].ea = JITC_IB_INVALID;
++}
++
+ extern "C" void jitcTlbFlush()
+ {
+ 	jitcItlbFlush();
+@@ -811,8 +837,8 @@ void JITC::clobberAll()
+ 		nativeReg[i]      = PPC_REG_NO;
+ 		nativeRegState[i] = rsUnused;
+ 	}
+-	for (uint i = 0; i < sizeof clientReg / sizeof clientReg[0]; i++)
+-		clientReg[i] = REG_NO;
++	/* jit/0153: clientReg[] (one entry per byte of PPC_CPU_State) is
++	 * never read; clearing it on every clobberAll() was 1.3 % of core #1 */
+ 	clobberFlags();
+ 	nativeCarryState = rsUnused;
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index cb13700..45852b6 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -449,6 +449,10 @@ extern "C" JitcTlbEntry *gJitcTlb;
+ extern "C" void jitcTlbFlush();
+ /* jit/0146: select the soft-TLB and IB hash of this MSR's context */
+ extern "C" void jitcMmuContext(uint32 msr);
++/* jit/0153: tlbie: drop one EA page (EA bits 12-27, any segment) from the
++ * translated soft-TLB contexts, the IR = 1 IB hash and the dispatcher's
++ * code-translation cache, instead of flushing them all */
++extern "C" void jitcTlbInvalidatePage(uint32 ea);
+ void jitcTlbFillR(uint32 ea, uint32 pa);
+ void jitcTlbFillW(uint32 ea, uint32 pa);
+ extern "C" void jitcInvalidatePA(uint32 pa);
+@@ -474,7 +478,7 @@ struct JitcIbEntry {
+ 	uint32 ea;               /* JITC_IB_INVALID: empty */
+ 	NativeAddress code;
+ };
+-#define JITC_IB_BITS 12
++#define JITC_IB_BITS 14   /* jit/0153: was 12 (114,000 conflict misses/s in the 9.2.2 boot) */
+ #define JITC_IB_ENTRIES (1 << JITC_IB_BITS)
+ #define JITC_IB_INVALID 1u     /* never matches: probed EAs are word-aligned */
+ extern "C" JitcIbEntry *gJitcIbHash;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index cd0f108..0522f1f 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -52,9 +52,10 @@ enum {
+ 	JP_IB_EMPTY,		/* ... slot empty (cold or flushed) */
+ 	JP_TLB_FILL,		/* soft-TLB fills (read or write tag) */
+ 	JP_TLB_CONFLICT,	/* ... replacing a valid entry of another page */
++	JP_TLBIE_PAGE,		/* jitcTlbInvalidatePage (jit/0153) */
+ 	JP_NUM_EVENTS,
+-	JP_EXC_BASE = 32,	/* + (vector >> 8): exceptions by vector, 32 */
+-	JP_NUM = 64,
++	JP_EXC_BASE = 48,	/* + (vector >> 8): exceptions by vector, 32 */
++	JP_NUM = 80,
+ };
+ 
+ /* interpreter fallbacks by opcode: key = primary << 10 | XO (19/31/59/63) */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 87f3c88..44642db 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3780,7 +3780,9 @@ int ppc_opc_tlbie(PPC_CPU_State &aCPU)
+     PPC_OPC_TEMPL_X(aCPU.current_opc, rS, rA, rB);
+     // FIXME: check rS.. for 0
+     JPROF(JP_TLBIE);
+-    ppc_mmu_tlb_invalidate(aCPU);
++    /* jit/0153: one page (was a flush of every translated context: 450 a
++     * second in the 9.2.2 boot) */
++    jitcTlbInvalidatePage(aCPU.gpr[rB]);
+     return 0;
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 3fc3a7c..40908a8 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -214,9 +214,25 @@ uint64 gDecDeadline = 0;
+ /* pdec value that an icount decrement never reaches in host mode */
+ #define PDEC_PARKED	0xffffffffffffffffULL
+ 
++/* jit/0153: x / d for a small constant d (GT_PER_TB = 12) without the
++ * libgcc 64-bit division (0.8 % of core #1: the NanoKernel reads TB and
++ * DEC often): long division in 16-bit digits, each step a 32-bit division
++ * by a constant, which the compiler turns into a multiply. d <= 65536. */
++static inline uint64 udiv64_small(uint64 x, uint32 d)
++{
++	uint32 r = 0;
++	uint64 q = 0;
++	for (int s = 48; s >= 0; s -= 16) {
++		uint32 cur = (r << 16) | (uint32)((x >> s) & 0xffff);
++		q = (q << 16) | (cur / d);
++		r = cur % d;
++	}
++	return q;
++}
++
+ uint64 ppc_tb_read()
+ {
+-	if (gTimebaseHost) return (bus_platform_gt_read() - gTbBase) / GT_PER_TB;
++	if (gTimebaseHost) return udiv64_small(bus_platform_gt_read() - gTbBase, GT_PER_TB);
+ 	return gCPU->ptb / TB_TO_PTB_FACTOR;
+ }
+ 
+@@ -245,7 +261,10 @@ uint32 ppc_dec_read()
+ 	if (gTimebaseHost) {
+ 		/* ticks left until the 0 -> -1 transition, minus one */
+ 		sint64 left = (sint64)(gDecDeadline - bus_platform_gt_read());
+-		gCPU->dec = (uint32)(left / GT_PER_TB) - 1;
++		/* signed division as before (left < 0 once the deadline passed) */
++		sint64 q = left >= 0 ? (sint64)udiv64_small((uint64)left, GT_PER_TB)
++		                     : -(sint64)udiv64_small((uint64)-left, GT_PER_TB);
++		gCPU->dec = (uint32)q - 1;
+ 	} else {
+ 		gCPU->dec = gCPU->pdec / TB_TO_PTB_FACTOR;
+ 	}
+@@ -437,6 +456,11 @@ extern "C" void jitcItlbFlush()
+ 		for (int i = 0; i < JITC_ITLB_ENTRIES; i++) gJitcItlb[p][i].tag = 1;   /* never matches */
+ }
+ 
++extern "C" void jitcItlbInvalidatePage(uint32 ea)   /* jit/0153 */
++{
++	for (int p = 0; p < 2; p++) gJitcItlb[p][(ea >> 12) & (JITC_ITLB_ENTRIES - 1)].tag = 1;
++}
++
+ static inline bool ppc_code_pa(PPC_CPU_State &c, uint32 ea, uint32 &pa)
+ {
+ 	if (!(c.msr & MSR_IR)) {

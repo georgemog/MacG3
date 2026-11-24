@@ -1,0 +1,397 @@
+From 0000000000000000000000000000000000000146 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0146] MacG3: jitc_armv7: soft-TLB per MMU context, IB hash per
+ MSR[IR]
+
+The 9.2.2 boot on the board flushed the soft-TLB and the IB hash about
+5,700 times a second (every exception, rfi and mtmsr that changed
+MSR[IR/DR/PR]); the flush loop alone took 16 % of core #1 and every
+flush emptied the IB hash, so the next indirect branches all went
+through the C dispatcher.
+
+Now there is one soft-TLB per data context (DR = 0; DR = 1, PR = 0;
+DR = 1, PR = 1) and one IB hash per MSR[IR]. jitcMmuContext(msr) selects
+them (ppc_set_msr, ppc_exception, the dispatcher, reset/restore, the
+lock-step replay); the dispatcher's way back to translated code reloads
+r10 from gJitcTlb. Only MMU updates (tlbie, tlbia, mtsr, SDR1, BATs)
+flush, and only the translated contexts: the DR = 0 table and the IR = 0
+hash map EA = PA.
+
+The IB hash index is now (ea ^ ea >> 12) >> 2 over 4096 entries (was
+EA bits 12:2 over 2048, which put all handlers at the same page offset
+of the 68k emulator into one slot); the probe reads the current table
+pointer (+2 instructions).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc          | 80 ++++++++++++++++++-------
+ src/cpu/cpu_jitc_armv7/jitc.h           | 21 +++++--
+ src/cpu/cpu_jitc_armv7/jitc_lockstep.cc |  3 +
+ src/cpu/cpu_jitc_armv7/jitc_mmu.S       |  2 +
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc       | 11 ++++
+ src/cpu/cpu_jitc_armv7/ppc_exc.cc       |  8 +--
+ src/cpu/cpu_jitc_armv7/ppc_opc.cc       | 10 ++--
+ 7 files changed, 99 insertions(+), 36 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 1c017c5..23761d7 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -152,10 +152,12 @@ bool jitcCodePA(uint32 pa)
+ 	return (pa & 0xfffff000) < gMemorySize || jitcIsRomPA(pa);
+ }
+ extern "C" { JitcTlbEntry *gJitcTlb = NULL; }
++static JitcTlbEntry *gJitcTlbs[JITC_TLB_CTX];   /* jit/0146 */
+ extern byte *gMemory;
+ extern uint32 gMemorySize;
+ 
+ extern "C" { JitcIbEntry *gJitcIbHash = NULL; }
++static JitcIbEntry *gJitcIbs[2];   /* jit/0146: by MSR[IR] */
+ 
+ #ifdef MACG3_JIT_PROF
+ /* jit/0145: event counters (jitc_prof.h) */
+@@ -172,17 +174,31 @@ void jprof_interp(uint32 key)
+ }
+ #endif
+ 
+-extern "C" void jitcIbFlush()
++static void jitcIbClear(JitcIbEntry *t)
+ {
+-	if (!gJitcIbHash) return;
++	if (!t) return;
+ 	JPROF(JP_IB_FLUSH);
+-	for (int i = 0; i < JITC_IB_ENTRIES; i++) gJitcIbHash[i].ea = JITC_IB_INVALID;
++	for (int i = 0; i < JITC_IB_ENTRIES; i++) t[i].ea = JITC_IB_INVALID;
++}
++
++/* both tables (a client page went away) */
++extern "C" void jitcIbFlush()
++{
++	jitcIbClear(gJitcIbs[0]);
++	jitcIbClear(gJitcIbs[1]);
++}
++
++extern "C" void jitcMmuContext(uint32 msr)
++{
++	if (!gJitcIbs[0]) return;
++	gJitcTlb = gJitcTlbs[!(msr & MSR_DR) ? 0 : (msr & MSR_PR) ? 2 : 1];
++	gJitcIbHash = gJitcIbs[(msr & MSR_IR) ? 1 : 0];
+ }
+ 
+ void jitcIbFill(uint32 ea, NativeAddress code)
+ {
+ #ifndef MACG3_JIT_LOCKSTEP
+-	JitcIbEntry &e = gJitcIbHash[(ea >> 2) & (JITC_IB_ENTRIES - 1)];
++	JitcIbEntry &e = gJitcIbHash[jitcIbIndex(ea)];
+ 	e.ea = ea;
+ 	e.code = code;
+ #else
+@@ -190,17 +206,25 @@ void jitcIbFill(uint32 ea, NativeAddress code)
+ #endif
+ }
+ 
+-extern "C" void jitcTlbFlush()
++static void jitcTlbClear(JitcTlbEntry *t)
+ {
+-	jitcIbFlush();   /* jit/0127: same MMU-context events */
+-	if (!gJitcTlb) return;
+-	JPROF(JP_TLB_FLUSH);
+ 	for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+-		gJitcTlb[i].tag_r = JITC_TLB_INVALID;
+-		gJitcTlb[i].tag_w = JITC_TLB_INVALID;
++		t[i].tag_r = JITC_TLB_INVALID;
++		t[i].tag_w = JITC_TLB_INVALID;
+ 	}
+ }
+ 
++/* jit/0146: an MMU update (tlbie, tlbia, mtsr, SDR1, BATs): the translated
++ * contexts only. The DR = 0 table and the IR = 0 hash map EA = PA. */
++extern "C" void jitcTlbFlush()
++{
++	if (!gJitcTlbs[0]) return;
++	JPROF(JP_TLB_FLUSH);
++	jitcIbClear(gJitcIbs[1]);   /* jit/0127: same MMU events */
++	jitcTlbClear(gJitcTlbs[1]);
++	jitcTlbClear(gJitcTlbs[2]);
++}
++
+ static inline JitcTlbEntry *jitcTlbSlot(uint32 ea, uint32 pa)
+ {
+ 	uint32 pa_page = pa & 0xfffff000;
+@@ -250,9 +274,12 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ static void jitcTlbPurgeWrites(uint32 pa_page)
+ {
+ 	uint32 host = (uint32)(uintptr_t)(gMemory + pa_page);
+-	for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+-		JitcTlbEntry &e = gJitcTlb[i];
+-		if (e.tag_w != JITC_TLB_INVALID && e.tag_w + e.addend == host) e.tag_w = JITC_TLB_INVALID;
++	for (int t = 0; t < JITC_TLB_CTX; t++) {   /* jit/0146: every context */
++		JitcTlbEntry *tbl = gJitcTlbs[t];
++		for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
++			JitcTlbEntry &e = tbl[i];
++			if (e.tag_w != JITC_TLB_INVALID && e.tag_w + e.addend == host) e.tag_w = JITC_TLB_INVALID;
++		}
+ 	}
+ }
+ uint64 gJitcSmcInvalidations = 0;
+@@ -610,10 +637,17 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	/* jit/0143: one spare entry, JITC_SMC_CHECK reads the page of a store's last byte */
+ 	gJitcCodePage = (byte *)jitcAlloc(maxPages + 1);
+ 	memset(gJitcCodePage, 0, maxPages + 1);
+-	gJitcTlb = (JitcTlbEntry *)jitcAlloc(JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+-	memset(gJitcTlb, 0, JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+-	gJitcIbHash = (JitcIbEntry *)jitcAlloc(JITC_IB_ENTRIES * sizeof(JitcIbEntry));
+-	jitcTlbFlush();   /* and the IB hash */
++	/* jit/0146: a soft-TLB per data context, an IB hash per MSR[IR] */
++	for (int t = 0; t < JITC_TLB_CTX; t++) {
++		gJitcTlbs[t] = (JitcTlbEntry *)jitcAlloc(JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
++		memset(gJitcTlbs[t], 0, JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
++		jitcTlbClear(gJitcTlbs[t]);
++	}
++	for (int t = 0; t < 2; t++) {
++		gJitcIbs[t] = (JitcIbEntry *)jitcAlloc(JITC_IB_ENTRIES * sizeof(JitcIbEntry));
++		jitcIbClear(gJitcIbs[t]);
++	}
++	jitcMmuContext(gCPU ? gCPU->msr : 0);
+ #ifdef MACG3_JIT_PROF
+ 	gJitProfOps = (uint32 *)jitcAlloc(JP_OPS_KEYS * 4);
+ 	memset(gJitProfOps, 0, JP_OPS_KEYS * 4);
+@@ -977,8 +1011,8 @@ void JITC::asmJumpRel(uint32 target)
+  *    movw r1, #(pc + 4) ; sub r1, r1, r8
+  *    ldr  r2, [r11, #jit_linked_ops] ; add r2, r2, r1, lsr #2
+  *    ldr  r3, [r11, #jit_link_limit] ; cmp r2, r3 ; bhs slow
+- *    movw/movt r12, #gJitcIbHash
+- *    ubfx r3, r0, #2, #11 ; add r12, r12, r3, lsl #3
++ *    movw/movt r12, #&gJitcIbHash ; ldr r12, [r12]     (jit/0146)
++ *    eor r3, r0, r0, lsr #12 ; ubfx r3, r3, #2, #12 ; add r12, r12, r3, lsl #3
+  *    ldr  r3, [r12] ; cmp r3, r0 ; bne slow
+  *    str  r2, [r11, #jit_linked_ops]
+  *    ldr  r12, [r12, #4]
+@@ -995,7 +1029,7 @@ void JITC::asmDispatchHash()
+ 	emitAssure(asmDispatchHash_size);
+ #ifndef MACG3_JIT_LOCKSTEP
+ 	NativeAddress start = currentPage->tcp;
+-	uint32 tbl = (uint32)(uintptr_t)gJitcIbHash;
++	uint32 tbl = (uint32)(uintptr_t)&gJitcIbHash;   /* jit/0146: current table */
+ 	emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r0, REG_r0, 3));
+ 	emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)(pc + 4)));
+ 	emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r1, REG_r1, REG_r8, ARM_SHIFT_LSL, 0));
+@@ -1003,10 +1037,12 @@ void JITC::asmDispatchHash()
+ 	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r2, REG_r2, REG_r1, ARM_SHIFT_LSR, 2));
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r11, offsetof(PPC_CPU_State, jit_link_limit)));
+ 	emit32(arm_cmp_reg(ARM_CC_AL, REG_r2, REG_r3, ARM_SHIFT_LSL, 0));
+-	emit32(arm_b(ARM_CC_CS, 14));                                   /* bhs slow */
++	emit32(arm_b(ARM_CC_CS, 16));                                   /* bhs slow */
+ 	emit32(arm_movw(ARM_CC_AL, REG_r12, (uint16)tbl));
+ 	emit32(arm_movt(ARM_CC_AL, REG_r12, (uint16)(tbl >> 16)));
+-	emit32(arm_ubfx(ARM_CC_AL, REG_r3, REG_r0, 2, JITC_IB_BITS));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r12, 0));
++	emit32(arm_eor_reg(ARM_CC_AL, 0, REG_r3, REG_r0, REG_r0, ARM_SHIFT_LSR, 12));
++	emit32(arm_ubfx(ARM_CC_AL, REG_r3, REG_r3, 2, JITC_IB_BITS));
+ 	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r12, REG_r12, REG_r3, ARM_SHIFT_LSL, 3));
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r12, 0));
+ 	emit32(arm_cmp_reg(ARM_CC_AL, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index ea74d17..2710ec9 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -272,7 +272,7 @@ public:
+ #ifdef MACG3_JIT_LOCKSTEP
+ 	static constexpr uint asmDispatchHash_size = asmCALL_cpu_size;
+ #else
+-	static constexpr uint asmDispatchHash_size = 21 * 4 + asmCALL_cpu_size;
++	static constexpr uint asmDispatchHash_size = 23 * 4 + asmCALL_cpu_size;
+ #endif
+ 	/* r0 = current_code_base + ofs, then asmDispatchHash() (fixed size) */
+ 	void asmDispatchRel(uint32 ofs);
+@@ -400,8 +400,13 @@ extern byte *gJitcCodePage;
+  * (low bits set) misses into the slow path. Only RAM pages are inserted
+  * (never MMIO or ROM), tag_w never for pages with translated code
+  * (gJitcCodePage) and never under lock-step (its RAM write log sits in
+- * ppc_write_physical_*). One table for all MSR contexts: it is flushed
+- * whenever MSR[IR/DR/PR] change, on every exception and MMU update.
++ * ppc_write_physical_*).
++ * jit/0146: one table per data-translation context (JITC_TLB_CTX: DR = 0;
++ * DR = 1, PR = 0; DR = 1, PR = 1); gJitcTlb is the current one (r10, the
++ * dispatcher reloads it). An exception, rfi or mtmsr only switches tables
++ * (jitcMmuContext); MMU updates (tlbie, tlbia, mtsr, SDR1, BATs) flush the
++ * DR = 1 tables (jitcTlbFlush). The DR = 0 table maps EA = PA and is never
++ * flushed. The 9.2.2 boot took ~5,700 flushes/s, 16 % of the time, before.
+  */
+ struct JitcTlbEntry {
+ 	uint32 tag_r;
+@@ -412,7 +417,10 @@ struct JitcTlbEntry {
+ #define JITC_TLB_ENTRIES 1024
+ #define JITC_TLB_INVALID 0xff0u
+ extern "C" JitcTlbEntry *gJitcTlb;
++#define JITC_TLB_CTX 3
+ extern "C" void jitcTlbFlush();
++/* jit/0146: select the soft-TLB and IB hash of this MSR's context */
++extern "C" void jitcMmuContext(uint32 msr);
+ void jitcTlbFillR(uint32 ea, uint32 pa);
+ void jitcTlbFillW(uint32 ea, uint32 pa);
+ extern "C" void jitcInvalidatePA(uint32 pa);
+@@ -429,17 +437,22 @@ bool jitcCodePA(uint32 pa);
+  * page (JITC::asmDispatchHash). Filled by the dispatcher (never under
+  * lock-step), flushed whenever the soft-TLB is (MMU context change) and
+  * whenever a client page is destroyed (its native code goes away).
++ * jit/0146: one table per MSR[IR] (gJitcIbHash = current, read by the
++ * probe at run time); MMU updates flush the IR = 1 table only. Index
++ * (ea ^ ea >> 12) >> 2: the old index (EA bits 12:2) put every handler at
++ * the same page offset of the 68k emulator's code into one slot.
+  */
+ struct JitcIbEntry {
+ 	uint32 ea;               /* JITC_IB_INVALID: empty */
+ 	NativeAddress code;
+ };
+-#define JITC_IB_BITS 11
++#define JITC_IB_BITS 12
+ #define JITC_IB_ENTRIES (1 << JITC_IB_BITS)
+ #define JITC_IB_INVALID 1u     /* never matches: probed EAs are word-aligned */
+ extern "C" JitcIbEntry *gJitcIbHash;
+ extern "C" void jitcIbFlush();
+ void jitcIbFill(uint32 ea, NativeAddress code);
++static inline uint32 jitcIbIndex(uint32 ea) { return ((ea ^ (ea >> 12)) >> 2) & (JITC_IB_ENTRIES - 1); }
+ 
+ #include "jitc_prof.h"   /* jit/0145 */
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+index beb208a..d9402b8 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+@@ -40,6 +40,7 @@
+ 
+ extern PPC_CPU_State *gCPU;
+ extern byte *gMemory;
++extern "C" void jitcMmuContext(uint32 msr);   /* jit/0146 */
+ 
+ bool gJitcLsLogWrites = false;
+ bool gJitcLsSideEffect = false;
+@@ -348,6 +349,7 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+ 	undo(gLsJitLog);
+ 
+ 	c = gLsPre;
++	jitcMmuContext(c.msr);   /* jit/0146: the replay's soft-TLB context */
+ 	gLsIntLog.n = 0;
+ 	gLsIntLog.overflow = false;
+ 	gLsCur = &gLsIntLog;
+@@ -440,6 +442,7 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+ 		memcpy(gMemory + w.pa, w.fin, w.size);
+ 	}
+ 	c = gLsJit;
++	jitcMmuContext(c.msr);
+ 	gLsChecked++;
+ 	gLsInsns += steps;
+ 	if (gLsInsns >= gLsNextProgress) {
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index 996836f..92f5ff4 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -145,6 +145,8 @@ ppc_no_fpu_exception_asm:
+ .Ljump:
+ 	cmp	r0, #0
+ 	beq	jitc_exit_asm
++	ldr	r10, =gJitcTlb		@ jit/0146: the current context's soft-TLB
++	ldr	r10, [r10]
+ 	ldr	r8, =gJitcEntryOfs	@ jit/0121: segment entry for the counts
+ 	ldr	r8, [r8]
+ 	bx	r0
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 4113af3..8be83fc 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -458,6 +458,9 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 		}
+ 	}
+ 	jprof_dispatch(ea);
++	/* jit/0146: the context's soft-TLB and IB hash; jitc_mmu.S reloads
++	 * r10 from gJitcTlb on the way back to translated code */
++	jitcMmuContext(c.msr);
+ 	for (;;) {
+ 		uint32 pa;
+ 		c.pc = ea;
+@@ -469,6 +472,12 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 			}
+ 			c.current_code_base = ea & 0xfffff000;
+ 			NativeAddress code = jitcNewPC(*c.jitc, pa);
++#ifdef MACG3_JIT_PROF
++			{
++				uint32 old = gJitcIbHash[jitcIbIndex(ea)].ea;
++				JPROF(old == ea ? JP_IB_HIT : old == JITC_IB_INVALID ? JP_IB_EMPTY : JP_IB_CONFLICT);
++			}
++#endif
+ 			jitcIbFill(ea, code);   /* jit/0127 */
+ 			gJitcEntryOfs = ea & 0xfff;
+ 			gJitcInBlock = true;
+@@ -643,6 +652,7 @@ bool ppc_cpu_restore_state(const uint32 *w)
+ 	c.exception_pending = c.dec_exception = c.ext_exception = c.stop_exception = false;
+ 	c.have_reservation = false;
+ 	ppc_mmu_tlb_invalidate(c);
++	jitcMmuContext(c.msr);   /* jit/0146 */
+ 	return true;
+ }
+ 
+@@ -671,4 +681,5 @@ void ppc_cpu_reset_750()
+ 	ppc_tb_write(0);
+ 	ppc_dec_write(0xffffffff);
+ 	ppc_mmu_tlb_invalidate(c);
++	jitcMmuContext(c.msr);   /* jit/0146 */
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_exc.cc b/src/cpu/cpu_jitc_armv7/ppc_exc.cc
+index 448deae..83f5316 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_exc.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_exc.cc
+@@ -24,6 +24,7 @@
+ #include "ppc_exc.h"
+ #include "jitc_prof.h"   /* jit/0145 */
+ #include "system/arch/sysendian.h"
++extern "C" void jitcMmuContext(uint32 msr);   /* jit/0146 */
+ #include "ppc_mmu.h"
+ 
+ /*
+@@ -129,10 +130,8 @@ bool FASTCALL ppc_exception(PPC_CPU_State &aCPU, uint32 type, uint32 flags, uint
+         PPC_EXC_ERR("unknown\n");
+         return false;
+     }
+-    if (aCPU.msr & (MSR_IR | MSR_DR | MSR_PR)) {
+-        JPROF(JP_TLBF_EXC);
+-        ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122 */
+-    }
++    /* jit/0146: the handler runs in the real-mode context (switched below) */
++    if (aCPU.msr & (MSR_IR | MSR_DR | MSR_PR)) JPROF(JP_TLBF_EXC);
+     /*
+      * jit/0128 (as phase1/0006 in the generic core, 750 UM 4.2): MSR[IP]
+      * and MSR[ME] are kept, MSR[LE] <- MSR[ILE], the rest cleared; MSR[IP]
+@@ -141,6 +140,7 @@ bool FASTCALL ppc_exception(PPC_CPU_State &aCPU, uint32 type, uint32 flags, uint
+     uint32 msr = aCPU.msr;
+     aCPU.msr = (msr & (MSR_IP | MSR_ME | MSR_ILE)) | ((msr & MSR_ILE) ? MSR_LE : 0);
+     aCPU.npc = type | ((msr & MSR_IP) ? 0xfff00000 : 0);
++    jitcMmuContext(aCPU.msr);
+     return true;
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_opc.cc b/src/cpu/cpu_jitc_armv7/ppc_opc.cc
+index 229ba92..c16c40b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_opc.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_opc.cc
+@@ -86,12 +86,9 @@ void FASTCALL writeTBU(PPC_CPU_State &aCPU, uint32 newtbu)
+ 
+ void ppc_set_msr(PPC_CPU_State &aCPU, uint32 newmsr)
+ {
+-    /* jit/0122: the soft-TLB is one table for all contexts; flush only
+-     * when the translation context changes (Mac OS toggles EE a lot) */
+-    if ((aCPU.msr ^ newmsr) & (MSR_IR | MSR_DR | MSR_PR)) {
+-        JPROF(JP_TLBF_MSR);
+-        ppc_mmu_tlb_invalidate(aCPU);
+-    }
++    /* jit/0146: switch to the new context's soft-TLB and IB hash (below) */
++    bool ctx = ((aCPU.msr ^ newmsr) & (MSR_IR | MSR_DR | MSR_PR)) != 0;
++    if (ctx) JPROF(JP_TLBF_MSR);
+ #ifndef PPC_CPU_ENABLE_SINGLESTEP
+     if (newmsr & MSR_SE) {
+         SINGLESTEP("");
+@@ -114,4 +111,5 @@ void ppc_set_msr(PPC_CPU_State &aCPU, uint32 newmsr)
+         newmsr &= ~MSR_POW;
+     }
+     aCPU.msr = newmsr;
++    if (ctx) jitcMmuContext(newmsr);
+ }

@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000156 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 23 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0156] MacG3: jitc_armv7: translation-time counters of [r11] GPR
+ accesses
+
+Profiling build only (MACG3_JIT_PROF): instruction words emitted, GPR
+loads and stores through [r11] (including the J5 cache fills and write-
+backs) and GPR accesses that J5 turned into register moves, for the
+[r11] traffic figures in docs/jit_j5.md.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 13 ++++++++-----
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  4 ++++
+ 2 files changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 4de0c1c..1c45034 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -880,6 +880,7 @@ void JITC::flushCarry()                           {}
+ 
+ void JITC::emit32(uint32 insn)
+ {
++	JPROF(JP_EMIT_WORDS);
+ 	/* jit/0112: never run off the end of a fragment (multi-instruction
+ 	 * sequences with precomputed offsets call emitAssure() first) */
+ 	emitAssure(4);
+@@ -958,7 +959,7 @@ void JITC::rcWriteBack()
+ {
+ 	for (int i = 0; i < RC_SLOTS; i++) {
+ 		if (rcGuest[i] >= 0 && rcDirty[i])
+-			emit32(arm_str_imm(ARM_CC_AL, gRcHost[i], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[i])));
++			{ JPROF(JP_EMIT_GPR_ST); emit32(arm_str_imm(ARM_CC_AL, gRcHost[i], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[i]))); }
+ 		rcDirty[i] = false;
+ 	}
+ }
+@@ -967,7 +968,7 @@ void JITC::rcReloadAfterSlow()
+ {
+ 	for (int i = 0; i < RC_SLOTS; i++)
+ 		if (rcGuest[i] >= 0 && (rcMemWrites & (1u << rcGuest[i])))
+-			emit32(arm_ldr_imm(ARM_CC_AL, gRcHost[i], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[i])));
++			{ JPROF(JP_EMIT_GPR_LD); emit32(arm_ldr_imm(ARM_CC_AL, gRcHost[i], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[i]))); }
+ }
+ 
+ void JITC::rcFinish()
+@@ -988,7 +989,7 @@ void JITC::rcFlush()
+ {
+ 	for (int i = 0; i < RC_SLOTS; i++) {
+ 		if (rcGuest[i] >= 0 && rcDirty[i])
+-			emit32(arm_str_imm(ARM_CC_AL, gRcHost[i], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[i])));
++			{ JPROF(JP_EMIT_GPR_ST); emit32(arm_str_imm(ARM_CC_AL, gRcHost[i], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[i]))); }
+ 		rcGuest[i] = -1;
+ 		rcDirty[i] = false;
+ 	}
+@@ -1010,10 +1011,10 @@ void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
+ 				if (v < 0 || rcStamp[i] < rcStamp[v]) v = i;
+ 			}
+ 			if (rcDirty[v])
+-				emit32(arm_str_imm(ARM_CC_AL, gRcHost[v], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[v])));
++				{ JPROF(JP_EMIT_GPR_ST); emit32(arm_str_imm(ARM_CC_AL, gRcHost[v], REG_r11, (int)(RC_GPR0 + 4 * rcGuest[v]))); }
+ 		}
+ 		bool load = (readMask & (1u << g)) != 0;
+-		if (load) emit32(arm_ldr_imm(ARM_CC_AL, gRcHost[v], REG_r11, (int)(RC_GPR0 + 4 * g)));
++		if (load) { JPROF(JP_EMIT_GPR_LD); emit32(arm_ldr_imm(ARM_CC_AL, gRcHost[v], REG_r11, (int)(RC_GPR0 + 4 * g))); }
+ 		rcGuest[v] = (sint8)g;
+ 		rcDirty[v] = false;
+ 		rcFresh[v] = !load;
+@@ -1024,6 +1025,7 @@ void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
+ void JITC::asmLDRw_cpu(NativeReg rd, uint32 offset)
+ {
+ 	int g = rcGprOf(offset), i;
++	if (g >= 0) JPROF(rcFind(g) >= 0 ? JP_EMIT_RC_MOV : JP_EMIT_GPR_LD);
+ 	if (g >= 0 && (i = rcFind(g)) >= 0) {
+ 		if (rcFresh[i])   /* read before the op wrote it: from memory */
+ 			ppc_fatal("[JITC] J5: op %08x reads its destination r%d first\n", current_opc, g);
+@@ -1036,6 +1038,7 @@ void JITC::asmLDRw_cpu(NativeReg rd, uint32 offset)
+ void JITC::asmSTRw_cpu(NativeReg rs, uint32 offset)
+ {
+ 	int g = rcGprOf(offset), i;
++	if (g >= 0) JPROF(rcActive && rcFind(g) >= 0 ? JP_EMIT_RC_MOV : JP_EMIT_GPR_ST);
+ 	if (g >= 0 && (i = rcFind(g)) >= 0) {
+ 		if (rcActive) {
+ 			emit32(arm_mov_reg(ARM_CC_AL, 0, gRcHost[i], rs));
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 0522f1f..d074c20 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -53,6 +53,10 @@ enum {
+ 	JP_TLB_FILL,		/* soft-TLB fills (read or write tag) */
+ 	JP_TLB_CONFLICT,	/* ... replacing a valid entry of another page */
+ 	JP_TLBIE_PAGE,		/* jitcTlbInvalidatePage (jit/0153) */
++	JP_EMIT_WORDS,		/* translation time: instruction words emitted */
++	JP_EMIT_GPR_LD,		/* ... ldr of a guest GPR from [r11] */
++	JP_EMIT_GPR_ST,		/* ... str of a guest GPR to [r11] */
++	JP_EMIT_RC_MOV,		/* ... GPR access turned into a register move (J5) */
+ 	JP_NUM_EVENTS,
+ 	JP_EXC_BASE = 48,	/* + (vector >> 8): exceptions by vector, 32 */
+ 	JP_NUM = 80,

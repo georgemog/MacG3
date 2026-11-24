@@ -553,7 +553,8 @@ new RTL `tb` **292/292**.
 **Not this**: interrupt delivery (ring shows PIC acks and Time Manager running normally up to the stall), MESH/DBDMA
 (channel stopped, MESH idle, completion interrupts acked), the disk host.
 
-**Debug ring** (kept in the firmware, both cores): `bus_bm.cc` logs guest accesses to the PIC, VIA, MESH and DBDMA ch 0
+**Debug ring** (kept in the firmware, both cores; since docs/jit_j5.md off unless the loader passes
+`--cfg 0xa0=1`, it cost up to 1.8 % of core #1): `bus_bm.cc` logs guest accesses to the PIC, VIA, MESH and DBDMA ch 0
 plus IRQ-word changes into uncached memory after the mailbox (PA `0x27F10000`): ring 0 all (4096), ring 1 Cuda only
 (port B/SR/ACR/IER/DDRB + IFR SR-bit changes, 16384) at `+0x10010`, ring 2 disk only (16384) at `+0x50020`. Each: 16-byte
 header (magic `RING`, entries written, size), 16-byte entries (info, data, global timer >> 8, guest r24). Reads that
