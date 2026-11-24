@@ -1301,3 +1301,9 @@ during the boot; the boot then stalled at "Starting Up" (disk DMA flat from ~120
 VBL pending, LAST_PA = ESCC 0xF3012000 polled ~700 k/s, no serial output, MBState down). Cause not known yet (mouse
 injection during boot vs RTL); clean run 5 queued that waits 300 s + last vbl line = Finder. Lesson: never trust
 the first app=Finder in vbl.log after a core reload.
+
+2026-11-24 ragepro-load: run 5 (rp2d3, no mouse injection) stalls the same way -> fit-3 RTL regression on the board
+(fit 2 reached the Finder). Stop state: grey desktop + empty menu bar at 8 bpp, NK log clean, low memory trashed,
+LAST_PA ESCC (ROM debugger polling serial, like the old sim crash of debug_922 13). Bisecting: fit 4 on the box =
+fit 3 with read/write overlap disabled (box-only edit of rtl/, fit-3 tree kept in rtl.fit3), board control run of
+fit 2, and a 9.2.2 sim run with a 6 MB VRAM build (board size; sim boots used 2 MB).
