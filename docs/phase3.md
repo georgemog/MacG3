@@ -554,3 +554,13 @@ during the drags. Screens (VRAM dumps) after the drags: desktop picture, icons a
 32 bpp (the scanout already saturates the VRAM port there) and text-heavy screens (host-data expansion is still
 pixel by pixel).
 
+Follow-ups (same day): fast pixel path (patterns, text) and scanout pipelining (`docs/phase5.md`). The first
+pipelined core (`MacG3_rp2d3.rbf`, writes also taken while reads were open) stalled 9.2.2 near the Finder on
+MiSTer1 in 2 of 2 runs (Ticks frozen, VBL pending, disk idle, guest polling the ESCC; grey desktop, empty menu
+bar; NK log clean); no sim run reproduced it. A run with the scripted drags during the boot was invalid anyway: after
+a core reload `vblwatch` shows the previous run's `app=Finder` from guest RAM, so wait for the boot before
+trusting it. Bisect on the board: overlap off (`MacG3_rp2d4.rbf`, 25,100 ALMs) → Finder; scanout-only overlap
+(`MacG3_rp2d5.rbf` `a8accfb1…`, 25,070 ALMs, clk_sys +1.371 ns, HDMI +0.448, hold ≥ +0.246) → Finder, and with it
+the 12 drags: MMIO_TMO flat (0x98), **0** card accesses over 5 ms, start-up max 19.1 ms, screen intact. This is the
+committed RTL; the fit-2 core (no follow-ups) also reached the Finder again in a control run.
+

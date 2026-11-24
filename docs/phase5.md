@@ -369,29 +369,34 @@ if the mix or write mask reads it) or the old value is not needed; a dirty word 
 background (`wb_pend`; any state that starts another VRAM access waits for it). Two clocks a pixel.
 
 **Two scanout reads in flight** (`rtl/ragepro_vram.v`, `rtl/ragepro.v` arbiter, `rtl/ragepro_crtc.v`). The VRAM
-controller takes a second read while one is returning words (two descriptors, 64-qword FIFO) and takes writes while
-reads are open (the Avalon port keeps order). The card arbiter splits the command phase (`vr_req` until `vr_ack`)
-from the data phase (a queue of two reads); the bus and the engine have one transaction at a time and are not
-granted while a read of their own is in flight. The CRTC issues its next burst on the command ack (`m_ack`) and
-counts the words still on the way in its FIFO room check. So the DDR latency of the next scanout burst overlaps the
-current one, and engine writes go out while scanout data comes back.
+controller takes a second read while one is returning words (two descriptors, 64-qword FIFO). The card arbiter
+splits the command phase (`vr_req` until `vr_ack`) from the data phase (a queue of two reads); only the CRTC may
+put a second read behind its own first one, and every write and every bus or engine command waits until no read is
+in flight. The CRTC issues its next burst on the command ack (`m_ack`) and counts the words still on the way in its
+FIFO room check. So the DDR latency of the next scanout burst overlaps the current one.
+
+A first version also took writes (and bus/engine reads) while reads were open: in the sim the engine got 2–9× more
+of the port at 32 bpp, but on MiSTer1 9.2.2 then stalled near the Finder in 2 of 2 runs (grey desktop, empty menu
+bar, ROM debugger polling the serial port; never in any sim run, 2 MB or 6 MB). Board bisect: overlap off → Finder;
+scanout-only overlap → Finder (kept). The likely cause is the HPS f2sdram port queueing reads and writes
+separately, so a read can pass an earlier posted write; the original design already assumed a read issued after a
+write was taken sees it, and that window stays as small as it was.
 
 Throughput, `tb_ragepro perf -l 24 -b 25` (clocks per pixel, 640×480, 8 / 16 / 24 / 32 bpp):
 
 | Case | before (pixel FSM) | after |
 |---|---|---|
-| fill copy | 11.5 / 16.1 / — / 38.8 | **0.87 / 1.74** / 6.55 / **3.53** |
-| fill xor (reads dst) | 33.9 / 44.4 / — / 92.2 | **1.76 / 4.06** / 70.5 / **8.48** |
-| blit 600×400 | 37.5 / 51.7 / — / 92.3 | **1.84 / 4.12** / 45.9 / **8.50** |
-| tiled blit 640×384 (64×64 tile) | as blit | **1.90 / 4.07** / 45.9 / **8.49** |
-| 8×8 mono / colour pattern fill | ~11–12 / ~16 / — / ~40 | **2.00 / 2.04** / 6.54 / **4.16** |
-| mono expand 640×16 (text) | 12.2 / 16.3 / — / 40.2 | **2.87 / 4.08** / 8.24 / 26.1 |
+| fill copy | 11.5 / 16.1 / — / 38.8 | **1.14 / 3.33** / 20.5 / 34.0 |
+| fill xor (reads dst) | 33.9 / 44.4 / — / 92.2 | **2.23 / 6.50** / 173 / 59.2 |
+| blit 600×400 | 37.5 / 51.7 / — / 92.3 | **2.33 / 6.59** / 109 / 60.1 |
+| tiled blit 640×384 (64×64 tile) | as blit | **2.40 / 6.76** / 109 / 63.8 |
+| 8×8 mono / colour pattern fill | ~11–12 / ~16 / — / ~40 | **2.56 / 3.9** / 20.5 / 39.9 |
+| mono expand 640×16 (text) | 12.2 / 16.3 / — / 40.2 | **3.08 / 4.45** / 22.4 / 39.4 |
 | scanout underflows while drawing (and idle) | 0 / 0 / — / **3.6 M** (600+ idle) | 0 / 0 / 0 / **0** |
 
-A 1024×768 8 bpp blit drops from ~440 ms to ~22 ms at the sim's 66 MHz. 24 bpp (packed, not used by Mac OS, whose
-"millions" is 32 bpp) stays slow for blits and dst-reading mixes: two of its four pixels straddle a word and take
-the old per-pixel states. Text at 32 bpp is one word write per pixel through the cache (26 clocks a pixel with the
-scanout using most of the port).
+8 bpp is 5–16× faster, 16 bpp 4–8×: a 1024×768 8 bpp blit drops from ~440 ms to ~28 ms at the sim's 66 MHz. At
+32 bpp the scanout is now clean but takes most of the port at DDR latency, so the engine gains only ~1.5×. 24 bpp
+(packed; Mac OS's "millions" is 32 bpp) stays slow: two of its four pixels straddle a word and take the old states.
 
 Checks: `tb_ragepro` seeds 1–16 at `-l 1/7/24/40` and `-b 0–49` all PASS (2 MB build; a 6 MB build with 32-word
 bursts, the board's configuration, PASSes seeds 1/2/3/5/8 at `-l 7/24` and has no underflow at any depth) (VRAM compared after every operation;

@@ -1318,3 +1318,9 @@ the board. Suspect: HPS f2sdram splits a port's reads and writes into separate c
 an earlier posted write; accepting writes while reads are open widens that window. Fit 5 = only CRTC reads overlap
 (2 in flight), writes and bus/engine commands wait for no open read (25,070 ALMs, clk_sys +1.371, HDMI +0.448),
 board run r8 running.
+
+2026-11-24 ragepro-load: fit 5 rules committed (only CRTC reads overlap; writes and bus/engine commands wait for
+no open read). Board: fit 5 reaches the Finder and passes the 12-drag test (TMO flat, 0 card accesses > 5 ms).
+Repo RTL = box fit-5 tree except comments/unused locals. tb_ragepro 64 runs PASS; perf: 32 bpp underflow 0, engine
+at 32 bpp only ~1.5x (scanout owns the port), 8/16 bpp as before. Lesson: sim lock-step cannot model HPS f2sdram
+read/write reordering; anything that changes DDR command overlap needs a board run.
