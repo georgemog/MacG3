@@ -1320,3 +1320,9 @@ screen, then "system error, error type 10" bomb (DSErrCode 10, core #1 still RUN
 Cuda POWER_DOWN (0x0A) / RESTART_SYSTEM (0x11), so the CPU runs past the point where a real G3 loses power. Noted as
 docs/boards.md 5a with the photo docs/phase5a/board-shutdown-error10.webp; fix (seam flag -> g3core stop / reset) not
 started.
+2026-11-24 puma2: user's fresh qemu image /Volumes/Home/nigelshearman/Development/qemu/puma.img (QEMU g3beige +
+OpenBIOS, IDE, installed 18:57-19:06 today): raw 4 GiB (md5 2730464b), APM with 128 MB Apple_Free then Apple_HFS as
+partition 3 (block 262208), plain HFS+ (no HFS wrapper, unlike MacOSPuma.img), 10.1 build 5G64, same Old World
+boot-code fields (lgBootStart 0x1900, bootSize 0xB4000, bootAddr 0x01C00000, bootEntry 0x01C00510, raw Mach-O
+BootX). macOS mounted it rw after install (.DS_Store/.fseventsd 19:06). Copying to MiSTer2 USB as MacOSPuma2.img
+(+ .pristine); run_puma.sh takes IMG=, MGLs macg3_puma2{,_ata}.mgl. Boot: `boot scsi-int/sd@0:3`.

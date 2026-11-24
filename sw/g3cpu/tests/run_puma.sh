@@ -10,11 +10,11 @@
 # env: FW (default ../p922/bs/jitrom_kit.bin), SECS (progress log length, default 1200), BOOTDEV (default
 #      scsi-int/sd@0:2), BARGS (default "-v"), RAM (default 0x8000000), NOBOOT=1 (stop at ok, type nothing),
 #      KEEPIMG=1 (don't restore from .pristine). Leaves g3cpu running.
-#      MGL (default macg3_puma.mgl = SCSI ID 0; macg3_puma_ata.mgl = IDE0), EXTRA (more g3core run args).
+#      MGL (default macg3_puma.mgl = SCSI ID 0; macg3_puma_ata.mgl = IDE0), EXTRA (more g3core run args), IMG.
 cd /media/fat/macg3/puma || exit 1
 FW=${FW:-../p922/bs/jitrom_kit.bin}; SECS=${SECS:-1200}; BOOTDEV=${BOOTDEV:-scsi-int/sd@0:2}
 BARGS=${BARGS:--v}; RAM=${RAM:-0x8000000}
-IMG=/media/usb0/games/MacG3/MacOSPuma.img
+IMG=${IMG:-/media/usb0/games/MacG3/MacOSPuma.img}   # must match the MGL's path (MacOSPuma2.img: macg3_puma2*.mgl)
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
 [ -e $IMG ] || { echo "image missing"; exit 1; }
 if [ -z "$KEEPIMG" ] && [ -e $IMG.pristine ]; then cp $IMG.pristine $IMG || exit 1; sync; fi
