@@ -99,6 +99,63 @@ variables), fixed by jit/0143; with it and the DBDMA snoop in `bus_bm.cc` the JI
 the Finder (docs/jit_real_core.md). Not yet checked on MiSTer2: the `maxcpus=1` product boot (needs Computer → MacG3
 picked in the OSD).
 
+## 4a. MiSTer2: 9.2.2 kit and Mac OS X 10.1 (2026-11-24)
+
+**Kit.** MiSTer2 now carries MiSTer1's 9.2.2 kit under the same paths (`/media/fat/macg3/p922/…`, `p1/beige.rom`),
+md5-identical after the copy; nothing was overwritten (the directories did not exist):
+
+| File | md5 | MiSTer2 |
+|---|---|---|
+| `p922/run922f.sh` | `a2481e17` | copied |
+| `p922/bs/jitrom_kit.bin` (J5 boot-speed firmware) | `7bbbe5b0` | copied |
+| `p922/bs/lowmem` | `dd8f6fc6` | copied (same as `p3d/bs86/lowmem`) |
+| `p922/macg3_922fix.mgl` | `c81e1180` | copied (points at MiSTer1's `macos922.img`; not on MiSTer2) |
+| `p922/MacG3_cudafix.rbf` | `a3ab2e9a` | copied (= `_Computer/MacG3.rbf`, already identical on both) |
+| `p922/g3core` | `0c541bbf` | copied (MiSTer2's `core1/g3core` `f35ddac8` kept) |
+| `p922/nvram_ab_false.bin` | `ae483c19` | copied (= `p3b/nvram_ab_false.bin`, already there) |
+| `p1/beige.rom` | `b8612cc3` | copied (= `p3b/beige.rom`, already there) |
+| `p922/memdump` | `54728660` | copied (static ARM binary) |
+| `p3b/g3mem.ko` | `81db5323` (5.15.1) | **not copied**: MiSTer2 runs 6.18.38, uses its own `core1/g3mem.ko` (`8e63a7d7`) |
+
+**Image.** `sw/disks/MacOSPuma.img` is **QCOW2** (v3, 10 GiB virtual, 1.03 GiB on disk), not raw: converted with
+`qemu-img convert -O raw` first. Raw md5 `c194cb91cac857d26d8fd4d0318384c7`, on MiSTer2 as
+`/media/usb0/games/MacG3/MacOSPuma.img` + `.pristine` (both verified). Contents (read-only mount): APM with one
+`Apple_HFS` "Untitled" (blocks 64…, HFS wrapper `BD` with embedded `H+`), Mac OS X **10.1 build 5G64** (files dated
+2022: installed under an emulator), no driver partitions, BootX in CoreServices (CHRP-BOOT, type `tbxi`), kexts
+AppleHeathrow, HeathrowATA, AppleMesh, ATIRagePro present. The partition's APM entry carries **Old World boot code**:
+lgBootStart 0x20E0, bootSize 0xB4000, bootAddr 0x01C00000, bootEntry 0x01C00510, processor `powerpc`; the region is a
+raw Mach-O BootX (`feedface`, `mflr r0` at +0x510). Copying 10 GiB over ssh ran at ~8 MB/s (exFAT USB mounted
+`sync`), a local `cp` to `.pristine` took 25 min, so `run_puma.sh` restores from `.pristine` only without `KEEPIMG=1`.
+
+**Run kit** `/media/fat/macg3/puma/` (repo `sw/g3cpu/tests/run_puma.sh`, `of.sh`, `ofq.sh`): MGL `macg3_puma.mgl`
+(SCSI ID 0) or `macg3_puma_ata.mgl` (`index="1"` = IDE0), same firmware/ROM/NVRAM/RAM as `run922f.sh`, MiSTer2's
+`g3mem.ko`; at OF `ok` it types `boot scsi-int/sd@0:2 -v` instead of `bye`. `of.sh "line"` types at the OF prompt;
+`ofq.sh WAIT "line"…` types and prints the console reply.
+
+**How far it gets: Open Firmware cannot read the disk, so BootX never loads.**
+- OF 2.0f1 `ok` in 6 s; `devalias`: `scsi-int` = `/pci/mac-io/mesh` (children `sd@0,0`, `st@0,0`), `ide0` =
+  `/pci/mac-io/ide@20000` (child `disk@0,0`); `boot-device /AAPL,ROM`, `auto-boot? false`, console `ttya`; there is no
+  `boot-args` variable in 2.0f1.
+- MESH (`scsi-int/sd@0:0` or `:2`, via `open-dev` or `boot`): OF never returns; the CPU sits in OF (pc 0x409B44, DEC
+  reloads), disk DMA counter flat, hps_io requests 0, nothing at guest 0x01C00000 after minutes; OF's input buffer in RAM
+  holds the command, so it was received. 300 s product run (`run6.out`): same.
+- IDE0 (drive present per `g3disk --status`, 20,971,520 sectors): `open-dev` of `ide0/disk@0`, `@0,0`, `:0`, `:2`
+  returns 0 at once, with **no** ATA register access (ATA_CNT stays 2 from POST); the `disk` node has only a `name`
+  property, i.e. OF's POST probe did not find the drive.
+- HDMI during the hang: **black** (user, 2026-11-24). OF's console is `ttya`, so it never draws; a VRAM dump
+  (PA 0x3C000000, 640x480x8) still held a grey desktop + "?" from an earlier boot, i.e. stale: VRAM is not cleared by
+  core reloads, so don't read the screen state from a dump without knowing who drew last. The Toolbox never ran.
+- Mac OS 9 boots from the same MESH path because the Toolbox's own SCSI driver does the I/O (OF's MESH and ATA
+  packages had never been exercised on the RTL before).
+- The device ring (`--cfg 0xa0=1`) stayed empty with this g3core/firmware pair (not even POST PIC/VIA traffic), so it
+  gave no MESH trace; not chased further.
+
+Next steps: (1) Verilator: ROM → OF `ok` with a SCSI disk on MESH and an ATA disk on IDE0, then type
+`" scsi-int/sd@0:0" open-dev .` and `" ide0/disk@0:0" open-dev .`; diff the MMIO trace against DingusPPC (whose g3beige OF
+opens disks) to find which MESH status/interrupt OF waits for and why the POST ATA probe gives up after 2 accesses.
+(2) After OF can read the disk: `boot scsi-int/sd@0:2 -v` should load BootX at 0x01C00000; Apple's OS X installer
+also writes OF 2.0f1 `nvramrc` patches that this QEMU-installed image will not have, which may be needed next.
+
 ## 5. Board gotchas
 
 - Main_MiSTer can drift to `SCHED_FIFO` after a long uptime; with one Linux CPU, RT throttling then leaves

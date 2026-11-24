@@ -1294,3 +1294,22 @@ compile by mistake, killed it). Board run (romwr/go2.sh -> romwr/escc/) queued u
 2026-11-24 null-handle: board run with MacG3_escc.rbf (9a12953c) + fw jitrom_romwr: Finder (DMA 0x01299758, Control
 Strip Extension, MBarHeight 20), MMIO_TMO 0 all run. Done: fw ROM-write drop + escc slow-host fix + docs §15/15.1.
 Not merged, not pushed. Board left to the rp2d session (its run started after mine).
+2026-11-24 puma: MacOSPuma.img is QCOW2 v3 (10 GiB virtual, 1.03 GiB on disk), not raw: converted with qemu-img to
+raw before copying. Contents: APM, one Apple_HFS "Untitled" (HFS wrapper + embedded HFS+), Mac OS X 10.1 build 5G64,
+BootX (CHRP-BOOT bootinfo), AppleHeathrow/HeathrowATA/AppleMesh/ATIRagePro kexts. The HFS partition's APM entry has
+Old World boot-code fields (lgBootStart 0x20e0, bootSize 0xB4000, bootAddr 0x01C00000, bootEntry 0x01C00510;
+region = raw Mach-O BootX), so plan is OF `boot scsi-int/sd@0:2` instead of `bye`. MiSTer2 kit synced from MiSTer1
+(p922/{run922f.sh,bs/jitrom_kit.bin,bs/lowmem,macg3_922fix.mgl,MacG3_cudafix.rbf,g3core,nvram_ab_false.bin},
+p1/beige.rom; all md5-identical after copy); g3mem.ko kept as MiSTer2's core1/ (kernel 6.18 vs 5.15). New
+sw/g3cpu/tests/run_puma.sh + of.sh, installed in MiSTer2 /media/fat/macg3/puma/. Raw image streamed to MiSTer2 USB
+(~8 MB/s, exFAT mounted sync).
+2026-11-24 puma: boot result on MiSTer2: OF 2.0f1 `ok` in 6 s, but OF cannot read the disk, so BootX never loads.
+MESH (`boot scsi-int/sd@0:2 -v`, or `" scsi-int/sd@0:0" open-dev .`): OF never returns (pc 0x409B44 DEC loop, no disk
+DMA, 0 hps_io requests, guest 0x01C00000 still zero; 300 s run same). Disk moved to IDE0 (MGL index="1", g3disk shows
+it present): `open-dev ide0/disk@0[,0][:n]` returns 0 at once with no ATA register access; the OF disk node has only
+`name`, so POST's ATA probe (2 accesses) didn't find the drive. Toolbox SCSI works (9.2.2/8.6), OF's MESH/ATA packages
+were never exercised on the RTL. Ring (--cfg 0xa0=1) stayed empty, not chased. Stopped here per task scope; next step is
+a Verilator OF open-dev trace vs DingusPPC (docs/boards.md section 4a). Guest left running in that hang on MiSTer2.
+Script fix: OF 2.0f1 has no boot-args variable; args go on the boot line.
+2026-11-24 puma: user reports MiSTer2 HDMI black during the OF hang (console ttya, OF never draws). The grey "?" seen in
+a VRAM dump was stale from an earlier boot (VRAM survives core reloads): Toolbox never ran. docs/boards.md 4a noted.
