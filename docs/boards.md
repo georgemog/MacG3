@@ -165,8 +165,8 @@ core #1 still RUNNING, guest pc 0x680A51C0, ticks advancing.
 
 Cause (from the RTL): `rtl/cuda_via.v` takes Cuda `POWER_DOWN` (0x0A) and `RESTART_SYSTEM` (0x11) and does nothing
 ("no reply, sim keeps running"). On a real Beige G3, Cuda cuts the power at that point, so the CPU never runs the
-code after the "safe to switch off" screen. Here the CPU carries on and hits an unimplemented A-line trap (error 10
-= `dsCoreErr`/unimplemented trap). Restart has the same gap.
+code after the "safe to switch off" screen. Here the CPU carries on and hits a 68k F-line (1111) trap (error 10
+= `dsLineFErr`, an unimplemented F-line instruction). Restart has the same gap.
 
 Fix to do: have Cuda raise a seam flag on `POWER_DOWN` / `RESTART_SYSTEM`; `g3core` (or the firmware) stops core #1
 on power-down (optionally blanks the card / returns the board to an idle state) and does a full guest reset + ROM
