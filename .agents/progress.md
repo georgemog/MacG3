@@ -1189,3 +1189,16 @@ effect at the next core load; OSD load still doesn't start core #1.
 2026-11-23 coordinator: user rule — reach the boards by hostname only: MiSTer1 `root@mister`, MiSTer2 `root@mister2`
 (both verified), never by IP (the saved key for 192.168.1.31 is stale). boards.md, HANDOVER_2026-11-23.md,
 HANDOFF_ragepro_board.md updated; history docs and older log entries left as written.
+
+2026-11-24 boot-speed (J5): profiled the 9.2.2 boot on MiSTer1 (new core #1 timer sampler prof.cc + jit/0145
+counters, profdrain/profreport): before = 19 % soft-TLB/IB flushes on every exception/rfi, ~25 % C dispatcher
+(396k/s), 9 % of instructions interpreted (cmp*, addco./subfco., cond. bcctr, mtcrf, misaligned 68k fetches had no
+inline code). jit/0146-0156: per-context soft-TLB + per-IR IB hash, dispatcher ITLB, native compares/CR/XER/OE adds,
+cond. bcctr/bcl, unchanged mtsr/BAT skip, J5 GPR cache r4-r7/r9 (ALU + across loads/stores), misaligned inline
+ld/st, per-page tlbie, IB 16K. Firmware: device ring off unless --cfg 0xa0=1, one-load GT read.
+Results (MiSTer1, core a3ab2e9a): test_bench 69.2 -> 105.4 MIPS; 9.2.2 Finder 713 s (prof b1) -> 361 s (product);
+8.6 Finder (copy of MiSTer2 image on MiSTer1) 128 -> 78 s. Checks: J1-U 364/364, check_series ok (79 warnings),
+run-tests 11/11 LE+BE8, Linux 11/11 gen/JIT/LS, diff set 60/60, bare-metal lock-step 116 M instr clean.
+Found: ~110 s of the remaining 9.2.2 boot is disk-bound (READ(10) at ~26/s, 24 ms each via HPS disk path), constant
+across CPU speeds; IDE not involved. Old firmware product runs now stall 3/3 at ~550 s (MMIO poll), new firmware 9/9 ok.
+Not done: 8.6 on MiSTer2 (needs loading MacG3_hpsdisk core there: user OK). Not merged. docs/jit_j5.md.

@@ -15,8 +15,8 @@ MBarHeight 20 (`tools/lowmem.c`, polled every 5 s, after having seen a non-Finde
 | | before (`jit/0144`) | after (`jit/0156`) |
 |---|---|---|
 | `test_bench` core #1, 1,036,179,152 instr, LE / BE8 | 69.22 / 69.06 MIPS (docs/jit_real_core.md) | **105.16 / 105.70 MIPS** |
-| Mac OS 9.2.2 to the Finder (USB image, SCSI 0) | FINAL_922_B1 | **FINAL_922_B9** |
-| Mac OS 8.6 to the Finder (copy of MiSTer2's SD image, SCSI 0, restored before each run) | FINAL_86_B1 | **FINAL_86_B9** |
+| Mac OS 9.2.2 to the Finder (USB image, SCSI 0) | 713 s (profiling build b1; product builds stall, below) | **361 s** (product build) |
+| Mac OS 8.6 to the Finder (copy of MiSTer2's SD image, SCSI 0, restored before each run) | 128 s | **78 s** |
 | 9.2.2 profiling builds (2 kHz sampler) | 713 s, 10.5 MIPS average | 376 s, 18.1 MIPS average |
 
 Step by step (profiling firmware, same board and image, one run each):
@@ -28,6 +28,14 @@ Step by step (profiling firmware, same board and image, one run each):
 | b7 | + 0149 branches, 0150 mtsr, 0151 J5, 0152 misaligned | 391 s | 19.8 | 209,000 | 142,000 | 631 |
 | b8 | + 0153 per-page tlbie, IB 16K | 375 s | 17.7 | 136,000 | 143,000 | 418 |
 | b9 | + 0154 BAT, 0155 J5 across loads/stores | 376 s | 18.1 | 136,000 | 118,000 | 364 |
+
+**9.2.2 "before" product runs stall.** Three product-firmware runs of the old JIT (`jitrom_b1.bin` twice, the kit's
+`p922/g3cpu_fw_jitrom_be8.bin` once) on the current USB image all stopped at the same disk position (DMA_CNT
+`0xD707FF`/`0xD72F83`, ~550 s): MMIO jumps to ~1.1 M/s, no more disk requests, guest in the 68k emulator
+(pc `68067f7c`), the signature of a slow-host polling stall like `debug_922_crash.md` §14. The b1 profiling build
+passed the same point earlier that night (713 s). Every run with the new firmware (8 profiling, 1 product) reached the
+Finder. Not investigated further (follow-up): it is old-firmware-only so far, but may be another timing race that a
+faster CPU only hides.
 
 About 110 s of the remaining boot are disk-bound (below): the same in every run from b4 on, whatever the CPU speed.
 
@@ -74,9 +82,11 @@ bits.
 
 Exceptions: 2,900/s program exceptions, all `twi` (`0x0fff0000/1/3`): the NanoKernel's emulator calls, legitimate.
 
-`[r11]` traffic: every op loaded its GPRs from `gCPU` and stored its result back (no register allocation). With
-J5 (0151/0155) the translations of the 9.2.2 boot emit GPR_LD_PCT % of their GPR accesses as `[r11]` loads,
-GPR_ST_PCT % as stores and RC_MOV_PCT % as register moves (translation-time counters `jit/0156`).
+`[r11]` traffic: every op loaded its GPRs from `gCPU` and stored its result back (no register allocation). Not
+measured before the change; with J5 (0151/0155) the translation-time counters (`jit/0156`, 9.2.2 boot, b10) give
+3.31 M GPR accesses in 27.5 M emitted instruction words: 0.96 M `[r11]` loads (29 %, cache fills included), 0.68 M
+`[r11]` stores (21 %, write-backs included) and 1.67 M register moves (51 %). Without the cache every one of those
+accesses is an `[r11]` load or store (12 % of the emitted words); with it 6 %.
 
 ## 3. Changes
 
@@ -151,10 +161,10 @@ Next steps, in order of expected gain:
 | `test_bench` core #1, b9 | PASSED, exact count 1,036,179,152, 105.16 / 105.70 MIPS |
 | Linux process on MiSTer2 CPU0, b9 (0145–0155): 11 ELFs | 11/11 generic, 11/11 JIT, 11/11 JIT lock-step |
 | differential set (`mk_jit_diff_set.sh`, `run_jit_diff.sh`), b9 | **60/60** (three-way, lock-step 0 mismatches) |
-| bare-metal lock-step firmware (`jitromls`, b9) on the real core, ROM boot | LOCKSTEP_RESULT |
+| bare-metal lock-step firmware (`jitromls`, final series) on the real core, ROM boot, `timebase=icount`, 600 s (`tests/boot_lockstep.sh`) | 116 M instructions, 32.4 M blocks checked (0.97 M skipped: I/O), **clean** |
 | OF `ok` + `printenv` (ROM on the real core, LE/BE8), b4 and b6 | 6 s JIT, 11 s interpreter |
 | 9.2.2 to the Finder, b4–b9 profiling builds, b9 product build | Finder every run, DSErrCode 0 |
-| 8.6 to the Finder, b9 product build | FINAL_86_OK |
+| 8.6 to the Finder, b1 and b9 product builds | Finder (MBarHeight 20, DSErrCode 0) both |
 
 Board kit (MiSTer1, `/media/fat/macg3/p922/bs/`): `prof922.sh TAG FW [HZ] [SECS]` (env `MGL`, `IMG`, `AFTER`,
 `MID`, `G3X`), `lowmem`, `profdrain`, `c1/c1check.sh` (core1_check.sh for this board), `macg3_86.mgl` +
