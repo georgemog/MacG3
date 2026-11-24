@@ -1227,3 +1227,8 @@ them over H2F (nothing answers -> bridge timeout). Fix: drop writes in [gBusRomP
 Run 1 hung at ~180 s: LocalTalk 68k loop (r24 00786cfc) waiting for SCC RR0 EOM after a late WR0 C0 (RR0 14);
 rtl/escc.v fix (late latch reset restarts the underrun), tb_blocks 295/295 (old fails 1). docs/debug_922_crash.md §15.
 Quartus build of mouse2 tree + escc fix queued on the box behind rp2d (~/Development/MacG3-escc, ~/macg3-box.lock).
+
+2026-11-24 null-handle: escc fix core built (box ~/Development/MacG3-escc = mouse2 tree + escc.v): 23,861 ALMs,
+setup worst +0.458 (HDMI), clk_sys +0.920, hold >= +0.196; rbf md5 9a12953c on MiSTer1 as p922/MacG3_escc.rbf +
+macg3_escc.mgl. Box compiles go under flock ~/macg3-box.lock (rp2d session uses it; I briefly started a parallel
+compile by mistake, killed it). Board run (romwr/go2.sh -> romwr/escc/) queued under board.lock behind rp2d's runs.
