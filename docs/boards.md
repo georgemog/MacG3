@@ -165,6 +165,18 @@ volume read-write after the install (`.DS_Store`, `.fseventsd` dated 19:06). Res
 Neither layout gives OF another way to load BootX: both rely on OF reading the APM boot-code blocks through its
 own disk driver.
 
+**MESH cause found** (board ring trace, MiSTer2, firmware `p922/bs/jitrom_romwr.bin` `fac6cf79` + `--cfg 0xa0=1`; the
+J5 kit firmware does not log): OF's `open` arbitrates, selects ID 0, sends START STOP UNIT (`1B 01 00 00 01 00`); the
+target goes to STATUS; OF then writes **count 0** and Status (seq 4). `rtl/mesh.v` moved `count` bytes, so it raised
+CMD_DONE with nothing moved, the phase stayed STATUS and OF retried every ~0.5 ms forever. DingusPPC's
+`RCV_STATUS`/`RCV_MESSAGE` move one byte whatever the count. Fix d2bca23: count 0 = 1 byte for Status/MessageIn;
+tb 297/297, the new count-0 check fails on the old RTL. **Paused here (user, 2026-11-24): not yet run on a board.**
+Core with the fix compiled on the box in `~/Development/MacG3-mesh/fpga` (this branch = main + fix); its rbf is kept
+there, not copied to a board. To resume: copy it to MiSTer2 as `macg3/puma/MacG3_mesh.rbf`, point `macg3_puma2.mgl`'s
+`<rbf>` at it, run `run_puma.sh` with `IMG=…MacOSPuma2.img MGL=macg3_puma2.mgl BOOTDEV=scsi-int/sd@0:3`, expect
+hps_io requests > 0 and BootX at guest 0x01C00000. IDE0 is still open (OF's POST ATA probe gives up after 2 accesses;
+the ring doesn't cover IDE).
+
 Next steps: (1) Verilator: ROM → OF `ok` with a SCSI disk on MESH and an ATA disk on IDE0, then type
 `" scsi-int/sd@0:0" open-dev .` and `" ide0/disk@0:0" open-dev .`; diff the MMIO trace against DingusPPC (whose g3beige OF
 opens disks) to find which MESH status/interrupt OF waits for and why the POST ATA probe gives up after 2 accesses.

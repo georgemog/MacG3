@@ -1339,3 +1339,6 @@ retried every ~0.5 ms forever. DingusPPC (dingusdev/dingusppc scsibusctrl.cpp RC
 whatever the count. Fix rtl/mesh.v: count 0 -> 1 for Status/MessageIn (d2bca23), tb 297/297, new check fails on the
 old RTL. Core compiling on the box (~/Development/MacG3-mesh, this branch = main + fix). IDE0 open still fails with no
 ATA access (POST probe gives up after 2 accesses); the ring doesn't cover IDE, not traced yet.
+2026-11-24 puma: paused at the user's request ("Not now", via coordinator) after the MESH fix: compile in
+~/Development/MacG3-mesh left to finish, rbf kept on the box, no board run of it, MiSTer2 left as is (guest at OF ok,
+MacOSPuma2 on IDE0, ring fw). Resume steps in docs/boards.md 4a.
