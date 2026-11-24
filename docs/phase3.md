@@ -504,3 +504,20 @@ were erratic (spurious presses, a Control Strip menu held open); the keyboard wo
    - Earlier at the Toolbox stage the board read `0x17` (enabled), so the guest turns VBL off somewhere later in the
      boot. The sim's 9.2.2 Finder runs had the same stuck pointer: the model card raises no interrupt unless
      `MACG3_RAGEPRO_IRQ=1`, so its motion failure (`docs/debug_922_crash.md` §13) is this, not Cuda.
+   - **Who turns it off** (firmware ring 3, `bus_bm.cc`, `g3core --cfg 0xa0=1`: Rage Pro control register and PCI
+     config writes, and every MMIO access slower than 5 ms, with guest pc/r24; read with
+     `memdump 27FF0000 FA10 f`). At the Finder: a guest write to a draw-engine register (`0x827FFD80`) takes
+     62.9 ms = the H2F timeout (the card's 16-entry command FIFO was full behind a long, slow 2D operation); the
+     next access, the VBL handler's `CRTC_INT_CNTL` read, completes 19.6 ms later — when the card finishes the
+     abandoned write — and returns **0**; the handler writes back what it read, `CRTC_INT_CNTL` = 0. Cause in
+     `rtl/macg3_top.v`: when the master gave up (cpu_re/we dropped), `req_busy` cleared while `px_req` was still
+     out at the card; the next access overwrote `px_addr`/`px_we` (never sent to the card) and was completed by the
+     old access's `pci_ack` with its data (0 for a write). `MMIO_TMO` showed 150+ such timeouts per boot.
+   - **Fix**: `macg3_top` starts no access while a PCI request is outstanding and swallows the ack of one the master
+     abandoned (`px_orphan`); `macg3_h2f` gives the PCI memory window a ~1 s timeout (other ranges keep ~63 ms, which
+     ROM-range writes and the guest's NULL-handle writes near `0xFFFFFExx` cost each), so the guest waits for the
+     card as a real PCI bus would. Bench `make -C sim tb_pcix` (`sim/tb/tb_pcix.v`: `macg3_top` + a slow fake card;
+     abandoned write then read, abandoned twice then idle): **13/13**, the old RTL fails 4. `make tb` 292/292,
+     `tb_ragepro` PASS, `tb_blk` 6815/6815.
+   - Left open: the RTL 2D engine is slow (one VRAM word at a time, one-word caches); register reads still wait for
+     the engine to go idle (`B_WAITQ`), unlike a mach64. With the fix that costs guest time, not correctness.

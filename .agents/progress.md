@@ -1226,3 +1226,9 @@ controllable during boot. (2) At the Finder the guest writes Rage Pro CRTC_INT_C
 where the card reads FFFFFFFF), so no VBL -> JCrsrTask never runs -> deltas pile up in the ROM mouse driver's
 record. Enabling VBL from Linux (devmem 0xC27FFC18 = 0x06000000) makes the pointer work. Tracing the writer with a
 firmware ring 3 (bus_bm.cc: card ctrl regs + PCI config writes, cfg 0xa0=1); board tools crsrmem/vblwatch.
+
+2026-11-24 mouse: VBL-off root cause = stale PCI ack in rtl/macg3_top.v. A Rage Pro register write stuck behind the
+full command FIFO hit the 63 ms H2F timeout; the next access (VBL handler's CRTC_INT_CNTL read) got the abandoned
+write's ack + data 0 and the handler wrote 0 back. Fix: no new access while px_req outstanding, abandoned ack
+swallowed (px_orphan); H2F PCI-window timeout ~1 s. tb_pcix 13/13 (old RTL fails 4), tb 292/292. Core build on box
+running; MiSTer1 guest currently hung (last trace run, black screen), to be replaced by the fixed core.
