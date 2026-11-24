@@ -1294,3 +1294,10 @@ Fit 3 and sim boot run 3 in progress.
 2026-11-24 ragepro-load: fit 3 (fast pixel path + scanout pipelining, 4ee... rbf md5 718fb0e2): 25,032 ALMs,
 clk_sys +1.107, HDMI +0.505, hold >= +0.192; MacG3_rp2d3.rbf + macg3_rp2d3.mgl on MiSTer1, drag run 4 queued behind
 another session's lock (it is running MacG3_rp2d2 with jitrom_romwr).
+
+2026-11-24 ragepro-load: sim run 3 (final RTL) Finder, VRAM 343/0 diff. MiSTer1 run 4 (rp2d3) invalid: vbl.log
+showed app=Finder right after bye (guest RAM keeps the old app name across core reloads), so the scripted drags ran
+during the boot; the boot then stalled at "Starting Up" (disk DMA flat from ~120 s, Ticks frozen, CRTC_INT_CNTL
+VBL pending, LAST_PA = ESCC 0xF3012000 polled ~700 k/s, no serial output, MBState down). Cause not known yet (mouse
+injection during boot vs RTL); clean run 5 queued that waits 300 s + last vbl line = Finder. Lesson: never trust
+the first app=Finder in vbl.log after a core reload.
