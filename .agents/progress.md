@@ -1307,3 +1307,8 @@ the first app=Finder in vbl.log after a core reload.
 LAST_PA ESCC (ROM debugger polling serial, like the old sim crash of debug_922 13). Bisecting: fit 4 on the box =
 fit 3 with read/write overlap disabled (box-only edit of rtl/, fit-3 tree kept in rtl.fit3), board control run of
 fit 2, and a 9.2.2 sim run with a 6 MB VRAM build (board size; sim boots used 2 MB).
+
+2026-11-24 ragepro-load bisect: fit-2 board control run reaches Control Strip / Finder (Ticks advancing); 9.2.2 sim
+with a 6 MB VRAM build (fit-3 RTL) reaches the Finder, VRAM 353 compares 0 diff -> the stall is board-only. Fit 4
+(fit 3 with read/write overlap off: 25,100 ALMs, clk_sys +1.418, HDMI +0.427) as MacG3_rp2d4.rbf, board run r7
+running.
