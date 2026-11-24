@@ -1274,3 +1274,9 @@ rbf MacG3_rp2d2.rbf (md5 6a9efb01) on MiSTer1, run queued behind another session
 (mouse2 core, old engine, same script): TMO flat too (1 s PCI timeout), 9 slow card writes max 31.4 ms vs fit-1
 core 13 max 18.6 ms: drag-time stalls are tiled desktop repaints, which only fit 2 accelerates. Lesson: on
 MiSTer1 busybox, `kill` by `ps | grep <script>` also hits the ssh `bash -c` running it.
+
+2026-11-24 ragepro-load: done. Sim rerun with tiles: Finder, VRAM 346 compares 0 diff, longest access < 2 M clocks
+(was > 8 M). MiSTer1 run 3 (MacG3_rp2d2.rbf): MMIO_TMO flat over 12 window drags, 0 card accesses > 5 ms during
+drags (old engine: 9, max 31.4 ms), start-up max 19.1 ms (was 83-134). docs/phase3.md 7.2, phase5.md, debug 13.3.
+Board left: MiSTer1 running the rp2d2 core + g3cpu (run922m loop until ~17:43), rbfs/mgls + rp2d/ scripts in p922.
+Follow-ups: mono/colour 8x8 pattern + host-data (text) on the word path; 32 bpp needs two scanout bursts in flight.

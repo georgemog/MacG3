@@ -529,3 +529,28 @@ were erratic (spurious presses, a Control Strip menu held open); the keyboard wo
      mouse.
      Note: Main_MiSTer does not reprogram the FPGA when an MGL names the rbf that is already loaded; give each build
      its own rbf file name.
+
+### 7.2 Rage Pro under load: direct registers, 2D word path (2026-11-24)
+
+The "left open" items of §7.1, done in `rtl/ragepro.v` / `rtl/ragepro_2d.v` (design and sim numbers:
+`docs/phase5.md` "2D word path and direct registers"; sim 9.2.2 with the RTL card now reaches the Finder,
+`docs/debug_922_crash.md` §13.3). Block-0 registers (CRTC, cursor, DAC, CLOCK/BUS/MEM_CNTL, GP_IO, GEN_TEST) no
+longer wait for the engine; fills, blits and tiled blits go a VRAM word at a time with burst reads.
+
+**Board** (MiSTer1, `run922m.sh`, `FW=bs/jitrom_ring3d.bin`, `G3X="--cfg 0xa0=1"`, 9.2.2 from USB; Finder at
+640×480 15 bpp with the tiled desktop picture). Window drags scripted from Linux (`p922/rp2d/wdrag.sh`): seam ADB
+mouse writes (`0xFF200070`) steered by `crsrmem` (note: it prints `Mouse=(h,v)`), 6 cycles of press on the
+"untitled" title bar → drag 176 px down / 150 px right → drop → drag back = 12 drags. Ring 3 (slow MMIO > 5 ms)
+snapshots before and after:
+
+| Core | rbf | MMIO_TMO during drags | card accesses > 5 ms during drags | at start-up |
+|---|---|---|---|---|
+| mouse fix only (old engine) | `MacG3_mouse2.rbf` | flat (0x98) | 9, max **31.4 ms** (DST_Y_X, pc 0x899514) | — |
+| word path, plain blits (fit 1, 24,763 ALMs) | `MacG3_rp2d.rbf` `cfb3ac88…` | flat (0x98) | 13, max 18.6 ms | 83–134 ms (SRC_OFF_PITCH writes behind tiled desktop blits) |
+| + tiled sources (fit 2, 25,099 ALMs, clk_sys +1.042 ns, HDMI +0.556, hold ≥ +0.244) | `MacG3_rp2d2.rbf` `6a9efb01…` | flat (0x98) | **0** | max 19.1 ms |
+
+The 0x98 timeouts are all non-PCI (the guest's NULL-handle writes near `0xFFFFFExx`, 62.9 ms each, §7.1), none
+during the drags. Screens (VRAM dumps) after the drags: desktop picture, icons and window intact. Not tested:
+32 bpp (the scanout already saturates the VRAM port there) and text-heavy screens (host-data expansion is still
+pixel by pixel).
+
