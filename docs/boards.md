@@ -177,6 +177,25 @@ there, not copied to a board. To resume: copy it to MiSTer2 as `macg3/puma/MacG3
 hps_io requests > 0 and BootX at guest 0x01C00000. IDE0 is still open (OF's POST ATA probe gives up after 2 accesses;
 the ring doesn't cover IDE).
 
+**Board runs with the fixes** (2026-11-24/25, user OK via coordinator; MiSTer2, fw `jitrom_romwr.bin` + ring,
+`MacOSPuma2.img` restored from `.pristine` before the first run and unwritten since: 0 hps_io requests in every run).
+Cores built in box `~/Development/MacG3-mesh/fpga`, deployed under new names in `/media/fat/macg3/puma/` with their
+own MGLs (`_Computer/MacG3.rbf` untouched on both boards):
+
+| Core | Change | Fit | clk_sys / HDMI / worst hold | rbf | OF `boot scsi-int/sd@0:3 -v` |
+|---|---|---|---|---|---|
+| `MacG3_mesh.rbf` (`macg3_puma2_mesh.mgl`) | d2bca23 count 0 = 1 byte for Status/MessageIn | 24,001 ALMs | +0.944 / +0.237 / +0.252 ns | `a0df4565` | status byte read; then BusFree from MESSAGE IN → phase-mismatch exception → `RESETing SCSI bus`, retry loops |
+| `MacG3_mesh2.rbf` (`macg3_puma2_mesh2.mgl`) | + 8a24bcf BusFree in MESSAGE IN releases the target without MessageIn | 23,917 ALMs | +0.534 / +0.749 / +0.224 ns | `8febfe61` | START STOP UNIT completes cleanly (no bus reset); READ CAPACITY (`25`, 10-byte CDB) → target in DATA IN (bs0 `21`); OF never starts a data transfer (no DBDMA CommandPtr write, no DataIn), issues Status (count 0) → phase mismatch (intr 3), loops every ~0.5 ms; BootX not loaded |
+
+**DingusPPC is not a reference here**: upstream `dingusdev/dingusppc` (ba622015, built in the scratchpad with a MESH
+register trace) with the same ROM (`b8612cc3`), `pmg3dt`, the Puma2 image on MESH and our NVRAM (+ `boot-device
+scsi-int/sd@0:3`) polls the FIFO count 2.4 M times after Status (its FIFO stays empty), its BusFree from MESSAGE IN also
+raises an exception (`RESETing SCSI bus`), and its disk model aborts at READ CAPACITY (`ScsiHD2,0: unhandled phase 2 in
+xfer_data()`). We are past both of its failure points. Open question: why OF 2.0f1 skips the data phase of READ CAPACITY.
+Ideas: OF may expect DBDMA set up some other way (ring logs only ch 0 at `F3008000`); a real MESH may finish the
+Command sequence differently (e.g. stay in COMMAND or report via the exception/error registers, which the ring logs only
+on change); OF's FCode MESH driver (in the ROM) needs reading to see what it expects after Command.
+
 Next steps: (1) Verilator: ROM → OF `ok` with a SCSI disk on MESH and an ATA disk on IDE0, then type
 `" scsi-int/sd@0:0" open-dev .` and `" ide0/disk@0:0" open-dev .`; diff the MMIO trace against DingusPPC (whose g3beige OF
 opens disks) to find which MESH status/interrupt OF waits for and why the POST ATA probe gives up after 2 accesses.

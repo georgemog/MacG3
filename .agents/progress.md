@@ -1350,3 +1350,10 @@ issues BusFree straight from MESSAGE IN (no MessageIn) -> RTL phase-mismatch exc
 (RST ~1 s), retries with READ CAPACITY (0x25) and then loops issuing Status while the target is in DATA IN (intr 3).
 Still 0 hps_io requests. Fix 2 (8a24bcf): BusFree in MESSAGE IN releases the target with or without MessageIn
 (mesh.v + scsi_disk.v T_MSGIN), as DingusPPC; tb 300/300. Core 2 compiling (core 1 rbf kept as MacG3_mesh1.rbf on box).
+2026-11-25 puma mesh2: core 2 (8a24bcf, 23,917 ALMs, clk_sys +0.534 ns, HDMI +0.749, hold >= +0.224, rbf 8febfe61) on
+MiSTer2 as puma/MacG3_mesh2.rbf. OF now completes START STOP UNIT cleanly (no bus reset), then READ CAPACITY -> target
+DATA IN, but OF never programs DBDMA or issues DataIn; it issues Status (count 0) -> phase mismatch, loops; 0 hps_io
+requests, no BootX. Built upstream DingusPPC (ba622015) with a MESH trace as reference: it fails earlier (FIFO empty
+after Status, BusFree exception -> bus reset) and aborts at READ CAPACITY ("unhandled phase 2"), so no reference for
+this path. Stopped at the time box; open question + ideas in docs/boards.md 4a. Guest left running in that loop on
+MiSTer2 (core MacG3_mesh2, MacOSPuma2 on SCSI 0).
