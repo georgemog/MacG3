@@ -1378,3 +1378,9 @@ rbf 1601f07f) on MiSTer2 as puma/MacG3_ata3.rbf, MacOSPuma2 on IDE0, nvram_osx.b
 (feedface at 0x01C00000, 13,396 PIO requests in 10 s), Mac OS X 10.1 kernel runs verbose on HDMI (MiSTer screenshot):
 boot device HeathrowATA ide0 @0:3, BSD root disk0s3, fsck, root mounted, kexts configured, then repeated
 "Timeout: T/L = n:0 Cmd = 00ca4600" (ATA WRITE DMA CA timeouts; tb WRITE DMA passes, so board-specific). Watching.
+2026-11-25 puma aqua: same run got through SystemStarter ("Welcome to Macintosh", disks, Puma mounted on /) to the
+Aqua WindowServer (blue background + beachball, MiSTer screenshots), then core #1 firmware faulted: HOST FAULT data
+abort pc 24011994 dfsr 1 (alignment) dfar 292fd926 = ppc_read_physical_dword's ldrd on a 2-byte-aligned guest
+address (misaligned lfd). Fix jit/0157 (4144968): memcpy for dword RAM/ROM reads and RAM writes. Firmware rebuilding
+on the box in ~/Development/MacG3-pumafw (= romwr fw tree + 0157; PP tree copied from MacG3-mouse/b/src).
+Write DMA (CA) timeouts seen during boot are still open; PIC level-OR not done.
