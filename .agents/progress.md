@@ -1390,3 +1390,8 @@ still RUNNING, disk busy (20,217 requests), HDMI = Aqua desktop picture + arrow 
 2026-11-25 puma desktop: 0157 run, from 06:04-06:07 the screen goes black (MiSTer screenshots) and stays black; VRAM
 (6 MB at PA 0x3C000000) all zero, disk idle from ~06:10 (21,689 requests), CPU running. Cause open (display sleep /
 Rage Pro kext / loginwindow). Asked the user to move the mouse / press a key and report. docs/boards.md 4a summary.
+2026-11-25 puma FINDER: user asked for a scripted mouse move + screenshot: sw/g3cpu/tests/wake_shot.sh (seam ADB mouse
+writes to 0xFF200070, then Main_MiSTer screenshot; p922/g3core on MiSTer2 has no `adb` command). MMIO jumped and HDMI
+shows the Mac OS X 10.1 Finder (menu bar, Puma + Desktop (Mac OS 9) icons, Dock): the black screen was display sleep.
+Mac OS X 10.1 boots to the Finder on MiSTer2 (core MacG3_ata3, fw jitrom_0157, nvram_osx, IDE0, `0 bootr -v`).
+Screenshot docs/phase5a/board-osx101-finder.png. Open: ATA WRITE DMA timeouts, PIC level-OR, boot time (~12 min).

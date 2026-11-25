@@ -248,8 +248,10 @@ Run (MiSTer screenshots, `echo screenshot > /dev/MiSTer_cmd`): BootX loads (`fee
 requests in 10 s), verbose kernel boot on HDMI (`Got boot device … HeathrowATA … Untitled 3@3`, `BSD root: disk0s3`,
 fsck, root mounted, kexts), SystemStarter (`Welcome to Macintosh`, `Puma` mounted on `/`), Aqua desktop picture with
 the pointer at ~12 min. Then the screen goes black: all 6 MB of VRAM read zero, the disk idles at 21,689 requests, and
-the CPU keeps running (MMIO slow, heartbeat rising). Not yet known whether this is display sleep, the Rage Pro kext
-taking over (a mode or 2D-engine path the RTL lacks), or loginwindow trouble. Also seen: ATA `Timeout … Cmd = 00ca4600`
+the CPU keeps running (MMIO slow, heartbeat rising). It was **display sleep**: a seam-injected ADB mouse wiggle
+(`sw/g3cpu/tests/wake_shot.sh`: writes `0xFF200070`, then `echo screenshot > /dev/MiSTer_cmd`) woke it to the
+**Finder**: menu bar (Finder File Edit View Go Window Help, clock), `Puma` and `Desktop (Mac OS 9)` icons, full Dock
+(screenshot `docs/phase5a/board-osx101-finder.png`). VRAM reads zero while the display sleeps. Also seen: ATA `Timeout … Cmd = 00ca4600`
 (WRITE DMA) during boot, DMA error counter 0x15; the Heathrow PIC still lacks the native-mode level-OR that xnu is said
 to need.
 
