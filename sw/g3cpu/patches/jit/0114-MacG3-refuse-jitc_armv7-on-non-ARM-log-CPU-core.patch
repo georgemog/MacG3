@@ -66,7 +66,7 @@ diff --git a/src/cpu/cpu_generic/ppc_cpu.cc b/src/cpu/cpu_generic/ppc_cpu.cc
 index c2a9ec0..bd87faf 100644
 --- a/src/cpu/cpu_generic/ppc_cpu.cc
 +++ b/src/cpu/cpu_generic/ppc_cpu.cc
-@@ -393,6 +393,8 @@ bool ppc_cpu_init()
+@@ -394,6 +394,8 @@ bool ppc_cpu_init()
  {
      memset(&gCPU, 0, sizeof gCPU);
      if (!cpu_platform_load_config(gCpuConfig)) return false;

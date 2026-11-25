@@ -5,7 +5,7 @@ relative ADB mouse moves through the seam (g3core adb mouse) plus Main_MiSTer HD
 screenshots, with the pointer found in each screenshot (closed loop, so the Mac OS
 mouse acceleration does not matter).
 
-  macg3_mouse.py [--host root@mister] [--g3core ./g3core.power] CMD ...
+  macg3_mouse.py [--host root@mister] [--g3core ./g3core.power] [--kit DIR] CMD ...
     shot OUT.png            screenshot (640x480 PNG of the scaler output)
     calibrate               learn the pointer bitmap (pointer over plain desktop needed)
                             -> macg3_cursor.json next to this script
@@ -336,12 +336,15 @@ def click(b):
 
 
 def main():
+    global KIT
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="root@mister")
     ap.add_argument("--g3core", default="./g3core.power")
+    ap.add_argument("--kit", default=KIT, help="board kit dir (g3core and progress.txt), default %s" % KIT)
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
     o = ap.parse_args()
+    KIT = o.kit
     b = Board(o.host, o.g3core)
     if o.cmd == "shot":
         Image.fromarray(b.shot()).save(o.args[0])

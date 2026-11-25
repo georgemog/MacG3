@@ -1562,3 +1562,13 @@ writes to 0xFF200070, then Main_MiSTer screenshot; p922/g3core on MiSTer2 has no
 shows the Mac OS X 10.1 Finder (menu bar, Puma + Desktop (Mac OS 9) icons, Dock): the black screen was display sleep.
 Mac OS X 10.1 boots to the Finder on MiSTer2 (core MacG3_ata3, fw jitrom_0157, nvram_osx, IDE0, `0 bootr -v`).
 Screenshot docs/phase5a/board-osx101-finder.png. Open: ATA WRITE DMA timeouts, PIC level-OR, boot time (~12 min).
+
+2026-11-25 standard-install (claude/gallant-herschel-684299): one core + one firmware from main 5da8355 on both boards.
+Series on pristine 2e27a1f: 77 patches, zero offset/fuzz after refreshing hunk headers of jit/0114 (+1) and jit/0140 (+2);
+check_series last passes. fw BE8 jitrom a45f4354, g3core 398b6335 (= p922/g3core.power). Core: 26,056 ALMs, clk_sys
++1.038, HDMI +0.114, hold >= +0.247, rbf 83b86f07 -> _Computer/MacG3.rbf on both (a3ab2e9a in macg3/backup/) and
+macg3/main/MacG3_5da8355.rbf. Kit macg3/main + run_main.sh (OS=922|86|osx). MiSTer1 9.2.2: Finder, window drag,
+Restart/Shut Down pass (Shut Down finished by hand: pointer lost over menu bar). Found: guest hangs ~34 min idle at the
+Finder - Energy Saver sleep flushes L2 via L2CR L2HWF (CPU is a 7400 by default PVR) and PearPC never clears L2HWF;
+pre-existing, fix not applied (needs user OK). MiSTer2 blocked: orphan `cat /dev/ttyS1` holds board.lock (kill denied
+by auto-mode; user to decide). Box free since 08:30.
