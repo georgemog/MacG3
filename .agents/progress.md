@@ -1373,3 +1373,8 @@ load-base 600000, boot-device ide0/disk@0:3, boot-command 0 bootr). Fixed nvram_
 With it the ata-disk open runs IDENTIFY/SET FEATURES/INIT PARAMS (ok), deblocker opens, but disk-label's read-blocks
 returns 0: OF's disk capacity is 0 (CAP=0 printed from inside read-blocks). Fix 5760053: ata.v IDENTIFY words 53-58
 (current CHS + capacity), tb 301/301; core 3 compiling. Our PIC lacks the level-OR fix (later, once xnu runs).
+2026-11-25 puma ata3: core 3 (5760053 IDENTIFY words 53-58; 24,057 ALMs, clk_sys +1.244 ns, HDMI +0.809, hold >= +0.222,
+rbf 1601f07f) on MiSTer2 as puma/MacG3_ata3.rbf, MacOSPuma2 on IDE0, nvram_osx.bin, `0 bootr -v`: BootX loads
+(feedface at 0x01C00000, 13,396 PIO requests in 10 s), Mac OS X 10.1 kernel runs verbose on HDMI (MiSTer screenshot):
+boot device HeathrowATA ide0 @0:3, BSD root disk0s3, fsck, root mounted, kexts configured, then repeated
+"Timeout: T/L = n:0 Cmd = 00ca4600" (ATA WRITE DMA CA timeouts; tb WRITE DMA passes, so board-specific). Watching.
