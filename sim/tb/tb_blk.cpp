@@ -108,7 +108,7 @@ int main(int argc, char **argv)
 
     /* seam still there, version bumped, block ID */
     check(rd(0x00) == 0x4D473353, "seam ID", rd(0x00), 0x4D473353);
-    check(rd(0x04) == 0x00030005, "seam VERSION", rd(0x04), 0x00030005);
+    check(rd(0x04) == 0x00030006, "seam VERSION", rd(0x04), 0x00030006);
 
     /* POWER (0x78, v3.5): Cuda power request, mirrored in STATUS bits 3/4;
        read-only and not cleared by seam writes (the chipset reset clears it
@@ -122,6 +122,19 @@ int main(int argc, char **argv)
     check(rd(0x78) == 2 && (rd(0x0C) & 0x18) == 0x10, "POWER restart", rd(0x78), 2);
     t->p_restart = 0; tick();
     check(rd(0x78) == 0, "POWER follows cuda_via", rd(0x78), 0);
+
+    /* PRAM window (0x7C address, 0x80 data, v3.6): writes and reads auto-increment */
+    wr(0x7C, 0x0FE);
+    check(rd(0x7C) == 0x0FE, "PRAM_ADDR", rd(0x7C), 0x0FE);
+    for (uint32_t k = 0; k < 6; k++) wr(0x80, 0xA0 + k);          /* 0x0FE..0x103 */
+    check(rd(0x7C) == 0x104, "PRAM_ADDR after 6 writes", rd(0x7C), 0x104);
+    wr(0x7C, 0x0FE);
+    for (uint32_t k = 0; k < 6; k++) { uint32_t v = rd(0x80); check(v == 0xA0 + k, "PRAM_DATA read back", v, 0xA0 + k); }
+    wr(0x7C, 0x0FE);
+    { uint32_t v = 0; for (uint32_t k = 0; k < 6; k++) v = rd(0x80); check(v == 0xA5 && rd(0x7C) == 0x104, "PRAM_DATA auto-increment", v, 0xA5); }
+    wr(0x24, 0);
+    wr(0x7C, 0x100);
+    { uint32_t v = rd(0x80); check(v == 0xA2, "counter clear leaves the PRAM window", v, 0xA2); }
 
     /* ATA_CNT (0x74): H2F accesses to IDE0, PA 0xF3020000-0xF3020FFF, only */
     check(rd(0x74) == 0, "ATA_CNT reset", rd(0x74), 0);

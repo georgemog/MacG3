@@ -64,6 +64,7 @@ macg3_seam u_seam (
     .ram_base(), .ram_size(), .rom_base(), .rom_size(), .irq_addr(),
     .irq(1'b0), .escc_rx_ready(1'b0), .uart_tx_empty(1'b1),
     .pwr_off(1'b0), .pwr_restart(1'b0),
+    .bd_addr(), .bd_we(), .bd_wdata(), .bd_rdata(8'h0),
     .mmio_stb(1'b0), .mmio_tmo_stb(1'b0), .mmio_pa(32'h0),
     .dma_stb(1'b0), .dma_err_stb(1'b0), .audio_stb(1'b0), .irqwr_stb(1'b0),
     .dma_err_pa(32'h0), .dma_err_we(1'b0), .dma_err_be(4'h0), .dma_romwr_stb(1'b0),

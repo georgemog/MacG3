@@ -1221,6 +1221,11 @@ int main()
         wait_sr(); rd(VREG(vSR), 1);
         CHECK(cuda_send_recv({0x01, 0x03}, r) && r.size() == 7 && r[0] == 1 && r[2] == 0x03,
               "Cuda answers after the restart reset: %s", hex(r).c_str());
+        /* PRAM and RTC are battery-backed: the chipset reset (Restart) keeps them
+           (SET_REAL_TIME 0xB0000000 and PRAM 0x10 = 5A C3 were written above) */
+        CHECK(r.size() == 7 && r[3] == 0xB0, "RTC kept over the chipset reset: %s", hex(r).c_str());
+        CHECK(cuda_read_n({0x01, 0x07, 0x00, 0x10}, 2, r) && r.size() == 5 && r[3] == 0x5A && r[4] == 0xC3,
+              "PRAM kept over the chipset reset: %s", hex(r).c_str());
     }
 
     sim_top_done();

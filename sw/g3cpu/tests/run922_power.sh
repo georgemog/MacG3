@@ -8,10 +8,12 @@
 #   cd /media/fat/macg3/p922 && flock /media/fat/macg3/board.lock sh run922_power.sh
 # env: MGL (core to load, default macg3_power.mgl; NOLOAD=1 keeps the loaded core), FW (firmware,
 #      default bs/jitrom_romwr.bin), G3CORE (default ./g3core), SECS (total run time, default 3600), MAXBOOTS (default 5).
+# Battery-backed Cuda state (seam >= v3.6): PRAM + RTC loaded from PRAM (default pram.bin) before the first boot if it
+# exists, clock set from Linux local time, saved every 30 s and on Shut Down / Restart (PRAM= empty: off).
 # progress.txt: one line per 30 s and one per power event. After SECS the guest keeps running
 # (as run922m.sh) but nothing watches for Shut Down any more: run "g3core powerwatch" again.
 cd /media/fat/macg3/p922 || exit 1
-FW=${FW:-bs/jitrom_romwr.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
+FW=${FW:-bs/jitrom_romwr.bin}; G3CORE=${G3CORE:-./g3core}; PRAM=${PRAM-pram.bin}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
 [ -e /media/usb0/games/MacG3/macos922.img ] || { echo "image missing"; exit 1; }
 $G3CORE stop >/dev/null 2>&1
@@ -25,6 +27,13 @@ V=$(devmem 0xFF200004 32); echo "core $(cat /tmp/CORENAME) seam $V"
 [ $((V)) -ge $((0x00030005)) ] || { echo "need seam v3.5 core (POWER register)"; exit 1; }
 [ "$(cat /sys/devices/system/cpu/cpu1/online)" = 0 ] || echo 0 > /sys/devices/system/cpu/cpu1/online
 lsmod | grep -q g3mem || insmod ../p3b/g3mem.ko || exit 1
+PW=
+if [ -n "$PRAM" ] && [ $((V)) -ge $((0x00030006)) ]; then
+  $G3CORE stop >/dev/null 2>&1
+  [ -e "$PRAM" ] && $G3CORE pram load "$PRAM"
+  $G3CORE rtc set
+  PW="--pram $PRAM"
+fi
 stty -F /dev/ttyS1 115200 raw -echo -crtscts
 ./vblwatch 2400 1000 > vbl.log 2>&1 & VW=$!
 T0=$(date +%s); CAT=; boots=0
@@ -47,9 +56,10 @@ boot() {
 boot
 rc=0
 while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
-  $G3CORE powerwatch 30; rc=$?
+  $G3CORE powerwatch 30 $PW; rc=$?
   case $rc in
-    0)  log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)" ;;
+    0)  [ -n "$PW" ] && $G3CORE pram save "$PRAM" > /dev/null
+        log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)" ;;
     10) log "guest Shut Down: Cuda POWER_DOWN, board idle"; break ;;
     11) log "guest Restart: Cuda RESTART_SYSTEM"
         [ $boots -ge $MAXBOOTS ] && { log "MAXBOOTS $MAXBOOTS reached, stopping"; break; }

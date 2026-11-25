@@ -245,6 +245,19 @@ def progress(b):
     return b.sh("cat %s/progress.txt" % KIT)
 
 
+def pram_dump(b):
+    """260-byte Cuda PRAM + RTC image (seam >= 3.6), or None"""
+    try:
+        return b.sh("cd %s; %s pram save /tmp/macg3_pram_dump.bin >/dev/null && cat /tmp/macg3_pram_dump.bin"
+                    % (KIT, b.g3core), binary=True)
+    except RuntimeError:
+        return None
+
+
+def rtc_of(img):
+    return int.from_bytes(img[256:260], "big") if img and len(img) == 260 else None
+
+
 def powertest(b, tmpl):
     def save(name, img):
         Image.fromarray(img).save("powertest_%s.png" % name)
@@ -257,6 +270,10 @@ def powertest(b, tmpl):
     if not menubar_up(img):
         sys.exit("powertest: not at the Finder")
     save("0_finder", img)
+    pram_ok = True
+    pa = pram_dump(b)
+    if pa:
+        print("PRAM before Restart: %d non-zero bytes, RTC %08x" % (sum(1 for x in pa[:256] if x), rtc_of(pa)))
     print("Special > Restart")
     if not menu_pick(b, tmpl, SPECIAL_X, SPECIAL_Y["restart"], lambda i: save("1_restart_item", i)):
         sys.exit("powertest: Special menu would not open")
@@ -266,6 +283,14 @@ def powertest(b, tmpl):
             sys.exit("powertest: no reboot within 180 s (progress.txt:\n%s)" % progress(b)[-400:])
         time.sleep(5)
     print("rebooted after %.0f s (Cuda RESTART_SYSTEM seen by powerwatch)" % (time.time() - t0))
+    pb = pram_dump(b)
+    if pa and pb:
+        diff = sum(1 for x, y in zip(pa[:256], pb[:256]) if x != y)
+        dt = rtc_of(pb) - rtc_of(pa)
+        print("PRAM after the reboot: %d bytes differ, %d non-zero; RTC +%d s (wall %.0f s)"
+              % (diff, sum(1 for x in pb[:256] if x), dt, time.time() - t0 + 2))
+        pram_ok = sum(1 for x in pb[:256] if x) > 0 and diff < 16 and 0 <= dt < 600
+        print("PRAM/RTC kept over Restart: %s" % ("yes" if pram_ok else "NO"))
     save("2_rebooting", b.shot())
     img = wait_finder(b, tmpl, 1500)
     if img is None:
@@ -294,7 +319,7 @@ def powertest(b, tmpl):
         print("screen mean %.1f (%s)" % (img.mean(), "blank" if blank else "NOT blank"))
     st = b.sh("cd %s; %s status | head -1" % (KIT, b.g3core)).strip()
     print("core #1:", st)
-    return 0 if blank and "RUNNING" not in st else 1
+    return 0 if blank and "RUNNING" not in st and pram_ok else 1
 
 
 def click(b):
