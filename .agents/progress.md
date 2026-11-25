@@ -1576,3 +1576,7 @@ No evidence of any ATA write problem so far; write persistence to be checked on 
 HDMI +0.408, hold >= +0.201, rbf 4a24ac6a -> MiSTer2 puma/MacG3_osx1.rbf + macg3_puma2_osx1.mgl. Profiling firmware
 (pumafw tree = jitrom_0157 + make jitprof) md5 03deef4f -> puma/jitromprof_0157.bin; profdrain copied to MiSTer2
 p922/bs/. Board run fix1 (run_osx.sh, image restored from .pristine) queued behind the deploy session's lock via flock.
+2026-11-25 osx-fixes: MiSTer2 board.lock found stale: held by an orphaned `cat /dev/ttyS1` (pid 17293 = puma/cat.pid)
+that inherited the flock fd from an old run_puma.sh (it backgrounds cat inside the flock). Lesson: scripts run under
+flock must not leave background children (or should close fd 3 for them). fix1 and the deploy session's run_main.sh
+both wait behind it; killing it was blocked by auto mode, asked the user. docs/boards.md 4a updated (MESH/PIC).
