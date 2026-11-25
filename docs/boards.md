@@ -188,6 +188,27 @@ Fix (branch `claude/jovial-turing-646636`):
   caller re-runs the sim instead (exit code 3 = "boot again").
 - Tests: tb_blocks sends both commands (no reply, latched, sticky, cleared by the chipset reset, Cuda answers after
   it; fails with the latch removed); tb_blk checks POWER / STATUS and that seam writes do not clear it.
+- Fit (box `~/Development/MacG3-power`, main RTL + this change): 23,920 ALMs (57 %), timing met (worst setup
+  +0.403 ns hdmi, clk_sys +1.000 ns; hold +0.189 ns), rbf md5 c8b5bbef = MiSTer1 `p922/MacG3_power.rbf`
+  (`macg3_power.mgl`), CLI `p922/g3core.power`.
+- Board (MiSTer1, 2026-11-25, `run922_power.sh` with `G3CORE=./g3core.power`): Special > Restart at the Finder →
+  `guest Restart: Cuda RESTART_SYSTEM` → boot 2 → Finder again (~4–5 min); a second Restart → boot 3 → Finder.
+  Special > Shut Down → `guest Shut Down: Cuda POWER_DOWN, board idle`: core #1 STOPPED, CTRL = 1 (chipset in
+  reset), no bomb box; HDMI has no picture (Main_MiSTer cannot even take a screenshot: no video input).
+- Automated: `sw/g3cpu/tests/macg3_mouse.py` (runs on the Mac) moves the pointer with `g3core adb mouse` and finds it
+  in Main_MiSTer screenshots (`echo screenshot > /dev/MiSTer_cmd`, 640×480 PNG) by matching the learnt pointer
+  bitmap (`macg3_cursor.json`, from `calibrate`), so Mac OS mouse acceleration does not matter. Menus by
+  press-drag-release (a click-opened sticky menu closed again during the slow closed-loop move). `powertest` does
+  Restart → reboot → Finder → Shut Down → blank check; right after the Finder appears the menu bar ignores presses
+  for a minute or two (start-up items), so `menu_pick` retries for up to 3 min.
+  Run 2026-11-25 00:25–00:33 (pass, exit 0): Restart → reboot after 25 s → Finder back 242 s after Restart → Shut Down
+  → POWER_DOWN after 20 s, no screenshot possible (no video), core #1 STOPPED. Screenshots
+  `docs/phase5a/powertest_{1_restart_item,3_finder_again,4_shutdown_item}.png`, `board-power-finder.png`.
+  Usage: on the board `cd /media/fat/macg3/p922 && G3CORE=./g3core.power flock /media/fat/macg3/board.lock sh
+  run922_power.sh` (background), then on the Mac `macg3_mouse.py finder && macg3_mouse.py powertest`.
+- Known gap: the chipset reset also clears Cuda PRAM and the RTC (`cuda_via.v` reset branch; the board has no PRAM
+  backing), so a Restart starts like a cold board start (clock back to the power-on value, PRAM defaults). A real
+  Cuda keeps both. Follow-up: keep PRAM/RTC over the chipset reset or have the host save/restore them.
 
 ## 5. Board gotchas
 
