@@ -1562,3 +1562,13 @@ writes to 0xFF200070, then Main_MiSTer screenshot; p922/g3core on MiSTer2 has no
 shows the Mac OS X 10.1 Finder (menu bar, Puma + Desktop (Mac OS 9) icons, Dock): the black screen was display sleep.
 Mac OS X 10.1 boots to the Finder on MiSTer2 (core MacG3_ata3, fw jitrom_0157, nvram_osx, IDE0, `0 bootr -v`).
 Screenshot docs/phase5a/board-osx101-finder.png. Open: ATA WRITE DMA timeouts, PIC level-OR, boot time (~12 min).
+2026-11-25 osx-fixes (great-hermann): the OS X boot's "Timeout: T/L = n:0 Cmd = 00ca4600 Cmd Type = 1" lines are NOT ATA
+WRITE DMA: they come from xnu IOSCSIParallelDevice::timer (T/L = SCSI target:LUN, Cmd = command object pointer; xnu-201
+source, board screenshot shows targets 0..4). AppleMesh (10.1 kext disassembled from the Puma image) drives MESH with a
+DBDMA ch0 channel program: key-6 STORE_QUADs into MESH regs, NOP wait-while-S5 / branch-unless-S6&S7. Our DBDMA sent the
+stores to RAM (ACP drops them -> DMA_ERR 0x15) and nothing drove S5..S7 -> no select, no interrupt, 5 s per target.
+Fix 8a9ce29: heathrow_top routes DBDMA accesses in the Heathrow window to its register bus (CPU/DBDMA arbitration),
+dbdma dev_s/dev_s_en, mesh dma_s = {!ERR, !EXC, !CMD_DONE}; PIC native-mode level-OR for sources 20-28 (granny-smith
+PR 331 / Darwin OHare.cpp model). tb 330/330 (new checks fail on old RTL), tb_pcix 13/13, tb_ragepro PASS. Fit 1 failed
+clk_sys -0.591 ns (mesh dma_ready -> dbdma pick, st_eff in elig): wait decision registered (wait_off), refit running.
+No evidence of any ATA write problem so far; write persistence to be checked on the board.

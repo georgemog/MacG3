@@ -194,6 +194,17 @@ reg [2:0]  e_qsz;
 wire cpu_hit = cpu_ctl && (rch == e_c);
 wire ok      = !touched && !cpu_hit;
 
+/* PH_WAIT: the wait condition no longer holds (registered: one clock late,
+   keeps the condition logic out of the channel pick) */
+reg [NCH-1:0] wait_off;
+integer kw;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) wait_off <= {NCH{1'b0}};
+    else for (kw = 0; kw < NCH; kw = kw + 1)
+        wait_off[kw] <= !bits_cond(d_cmd[kw][1:0],
+                            cond_true(wsel[kw], st_eff(stat[kw], dev_s[kw*8 +: 8], dev_s_en[kw*8 +: 8])));
+end
+
 /* ---------------- channel pick (round robin) ---------------- */
 reg [NCH-1:0] elig;
 reg [3:0]     pick_c;
@@ -205,8 +216,7 @@ always @* begin
                   (flush_pend[k] ||
                    ph[k] == PH_FETCH || ph[k] == PH_FIN ||
                    (ph[k] == PH_XFER && dev_ready[k]) ||
-                   (ph[k] == PH_WAIT && !bits_cond(d_cmd[k][1:0],
-                        cond_true(wsel[k], st_eff(stat[k], dev_s[k*8 +: 8], dev_s_en[k*8 +: 8])))));
+                   (ph[k] == PH_WAIT && wait_off[k]));
     end
     pick_ok = 1'b0;
     pick_c  = 4'd0;
