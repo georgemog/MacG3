@@ -227,6 +227,9 @@ static void dma_serve(void)
 /* ------------------------------------------------------------------ */
 /* External PCI target: the Rage Pro model                              */
 /* ------------------------------------------------------------------ */
+static int pci_irq_force = -1;
+void sim_top_force_pci_irq(int level) { pci_irq_force = level; }
+
 static void pci_serve(void)
 {
     static const int nb[4] = { 1, 2, 4, 4 };
@@ -240,7 +243,7 @@ static void pci_serve(void)
         top->pci_rdata  = d;
         top->pci_devsel = sel ? 1 : 0;
     }
-    top->pci_irq = irq ? 1 : 0;
+    top->pci_irq = (pci_irq_force >= 0) ? pci_irq_force : (irq ? 1 : 0);
 }
 
 /* ------------------------------------------------------------------ */

@@ -261,6 +261,7 @@ wire        heathrow_irq;
 heathrow_top u_heathrow (
     .clk          (clk),
     .rst_n        (rst_n),
+    .bar          (grackle_heathrow_bar),
     .addr         (cpu_addr),
     .wdata        (cpu_wdata),
     .rdata        (heathrow_rdata),
