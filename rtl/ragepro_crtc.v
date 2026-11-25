@@ -14,7 +14,9 @@
  * Scanout: at the start of vertical blank the frame parameters are latched
  * (CRTC_OFF_PITCH, pixel width from CRTC_GEN_CNTL[10:8], h_disp) and a
  * fetcher reads each displayed line, ceil(h_disp*bytes/4) words from
- * offset*8 + line*pitch*bytes, in bursts of up to BURST words (8 in the sim default, 32 on the board) into a FIFO. An
+ * offset*8 + line*pitch*bytes, in bursts of up to BURST words (8 in the sim default, 32 on the board) into a FIFO,
+ * up to two reads in flight (the next one is issued when the card takes the
+ * command, m_ack; room counts the words still on the way). An
  * unpacker hands bytes_per_pixel bytes (little-endian) per pixel; bytes
  * beyond VRAM_SIZE read as black, as in the model's dump.
  *   8 bpp: palette[pix & DAC_MASK], 6-bit DAC (<<2) unless DAC_CNTL[8]
@@ -76,7 +78,8 @@ module ragepro_crtc #(
     output reg         m_req,
     output reg  [20:0] m_addr,
     output reg  [5:0]  m_len,
-    input  wire        m_done,             /* last word delivered */
+    input  wire        m_ack,              /* command taken: m_req may drop */
+    input  wire        m_done,             /* last word of the oldest read delivered */
     input  wire        m_rvalid,
     input  wire [31:0] m_rdata,
 
@@ -172,8 +175,9 @@ reg         active_frame;        /* parameters valid, lines to fetch */
 reg  [11:0] fl;                  /* line being fetched */
 reg  [11:0] fw;                  /* next word within the line */
 reg  [31:0] fline;               /* byte address of line fl */
-reg         busy;                /* VRAM transaction in flight */
-reg         busy_cur;            /* ... it is a cursor row */
+reg  [1:0]  n_out;               /* reads issued, last word not yet in (0-2) */
+reg         t0_cur, t1_cur;      /* oldest / second read is a cursor row */
+reg  [6:0]  infl;                /* line words requested, not yet in the FIFO */
 reg  [1:0]  cur_wcnt;
 
 /* FIFO entries: {valid, data} */
@@ -198,7 +202,8 @@ wire [11:0] f_left = f_wpl - fw;
 wire [31:0] v_left = VRAM_WORDS - fword;
 wire [5:0]  f_len  = (f_left < {6'b0, BURST6}) ? f_left[5:0] :
                      ((v_left < {26'b0, BURST6}) ? v_left[5:0] : BURST6);
-wire        room   = (q_count <= ((1 << FIFO_AW) - (BURST + 4)));
+wire [FIFO_AW+1:0] q_plus = {1'b0, q_count} + {{(FIFO_AW-5){1'b0}}, infl};   /* held + on the way */
+wire        room   = (q_plus <= ((1 << FIFO_AW) - (BURST + 4)));
 
 /* cursor geometry */
 wire [10:0] cur_x  = cur_posn[10:0];
@@ -219,7 +224,7 @@ always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         restart_pend <= 1'b0; active_frame <= 1'b0;
         fl <= 12'd0; fw <= 12'd0; fline <= 32'd0;
-        busy <= 1'b0; busy_cur <= 1'b0; cur_wcnt <= 2'd0;
+        n_out <= 2'd0; t0_cur <= 1'b0; t1_cur <= 1'b0; infl <= 7'd0; cur_wcnt <= 2'd0;
         m_req <= 1'b0; m_addr <= 21'd0; m_len <= 6'd0;
         q_wr <= 1'b0; q_din <= 33'd0; q_clr <= 1'b0;
         f_pw <= 3'd2; f_bpb <= 3'd1; f_hd <= 12'd8; f_vd <= 12'd1; f_wpl <= 12'd2;
@@ -245,60 +250,81 @@ always @(posedge clk or negedge rst_n) begin
             cur_row_v <= cur_next_v && cur_en;
         end
 
-        if (busy) begin
+        /* read data: the oldest read's words, in order */
+        begin : fetch
+            reg [1:0] no;
+            reg [6:0] fi;
+            no = n_out; fi = infl;
+            if (m_ack) m_req <= 1'b0;
             if (m_rvalid) begin
-                if (busy_cur) begin
+                if (t0_cur) begin
                     cur_next[cur_wcnt*32 +: 32] <= m_rdata;
                     cur_wcnt <= cur_wcnt + 2'd1;
                 end else begin
                     q_wr  <= 1'b1;
                     q_din <= {1'b1, m_rdata};
+                    fi = fi - 7'd1;
                 end
             end
             if (m_done) begin
-                busy  <= 1'b0;
-                m_req <= 1'b0;
-                if (busy_cur) cur_next_v <= 1'b1;
+                no = no - 2'd1;
+                t0_cur <= t1_cur;
+                if (t0_cur) cur_next_v <= 1'b1;
             end
-        end else if (restart_pend) begin
-            /* new frame: latch parameters, flush */
-            restart_pend <= 1'b0;
-            q_clr   <= 1'b1;
-            f_pw    <= gen_cntl[10:8];
-            f_bpb   <= n_bpb;
-            f_hd    <= hd;
-            f_vd    <= vd;
-            f_wpl   <= (n_bytes[14:0] + 15'd3) >> 2;
-            f_base  <= {9'b0, off_pitch[19:0], 3'b0};
-            f_pitch <= n_ppx * n_bpb;
-            fline   <= {9'b0, off_pitch[19:0], 3'b0};
-            fl <= 12'd0; fw <= 12'd0;
-            active_frame <= 1'b1;
-        end else if (cur_pend) begin
-            cur_pend <= 1'b0;
-            if (cur_wa + 32'd4 <= VRAM_WORDS) begin
-                busy <= 1'b1; busy_cur <= 1'b1; cur_wcnt <= 2'd0;
-                m_req <= 1'b1; m_addr <= cur_wa[20:0]; m_len <= 6'd4;
-            end else begin
-                cur_next   <= {64{2'b10}};          /* outside VRAM: transparent */
-                cur_next_v <= 1'b1;
+            /* next command: up to two in flight, one presented at a time */
+            if (!m_req && !m_ack) begin
+                if (restart_pend) begin
+                    if (n_out == 2'd0) begin
+                        /* new frame: latch parameters, flush */
+                        restart_pend <= 1'b0;
+                        q_clr   <= 1'b1;
+                        f_pw    <= gen_cntl[10:8];
+                        f_bpb   <= n_bpb;
+                        f_hd    <= hd;
+                        f_vd    <= vd;
+                        f_wpl   <= (n_bytes[14:0] + 15'd3) >> 2;
+                        f_base  <= {9'b0, off_pitch[19:0], 3'b0};
+                        f_pitch <= n_ppx * n_bpb;
+                        fline   <= {9'b0, off_pitch[19:0], 3'b0};
+                        fl <= 12'd0; fw <= 12'd0;
+                        fi = 7'd0;
+                        active_frame <= 1'b1;
+                    end
+                end else if (n_out != 2'd2) begin
+                    if (cur_pend) begin
+                        cur_pend <= 1'b0;
+                        if (cur_wa + 32'd4 <= VRAM_WORDS) begin
+                            cur_wcnt <= 2'd0;
+                            if (no == 2'd0) t0_cur <= 1'b1; else t1_cur <= 1'b1;
+                            no = no + 2'd1;
+                            m_req <= 1'b1; m_addr <= cur_wa[20:0]; m_len <= 6'd4;
+                        end else begin
+                            cur_next   <= {64{2'b10}};          /* outside VRAM: transparent */
+                            cur_next_v <= 1'b1;
+                        end
+                    end else if (active_frame && !q_clr && room) begin
+                        if (fl >= f_vd) begin
+                            active_frame <= 1'b0;
+                        end else if (fw >= f_wpl) begin
+                            fw    <= 12'd0;
+                            fl    <= fl + 12'd1;
+                            fline <= fline + f_pitch;
+                        end else if (!fvalid) begin
+                            q_wr  <= 1'b1;
+                            q_din <= {1'b0, 32'd0};
+                            fw    <= fw + 12'd1;
+                        end else begin
+                            if (no == 2'd0) t0_cur <= 1'b0; else t1_cur <= 1'b0;
+                            no = no + 2'd1;
+                            fi = fi + {1'b0, f_len};
+                            m_req <= 1'b1; m_addr <= fword[20:0]; m_len <= f_len;
+                            fw <= fw + {6'b0, f_len};
+                        end
+                    end
+                end
             end
-        end else if (active_frame && !q_clr && room) begin
-            if (fl >= f_vd) begin
-                active_frame <= 1'b0;
-            end else if (fw >= f_wpl) begin
-                fw    <= 12'd0;
-                fl    <= fl + 12'd1;
-                fline <= fline + f_pitch;
-            end else if (!fvalid) begin
-                q_wr  <= 1'b1;
-                q_din <= {1'b0, 32'd0};
-                fw    <= fw + 12'd1;
-            end else begin
-                busy <= 1'b1; busy_cur <= 1'b0;
-                m_req <= 1'b1; m_addr <= fword[20:0]; m_len <= f_len;
-                fw <= fw + {6'b0, f_len};
-            end
+            n_out <= no;
+            infl  <= fi;
         end
     end
 end

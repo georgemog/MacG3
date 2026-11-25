@@ -21,7 +21,8 @@ module ragepro_fit (
     output reg         vr_req, vr_we,
     output reg  [20:0] vr_addr,
     output reg  [31:0] vr_wdata,
-    output reg  [3:0]  vr_be, vr_len,
+    output reg  [3:0]  vr_be,
+    output reg  [5:0]  vr_len,
     input  wire        vr_ack, vr_rvalid,
     input  wire [31:0] vr_rdata,
     output reg         pix_stb, pix_de, pix_hs, pix_vs, pix_sof,
@@ -42,7 +43,8 @@ end
 wire [31:0] o_rdata, o_vwdata;
 wire        o_ack, o_devsel, o_irq, o_vreq, o_vwe, o_stb, o_de, o_hs, o_vs, o_sof;
 wire [20:0] o_vaddr;
-wire [3:0]  o_vbe, o_vlen;
+wire [3:0]  o_vbe;
+wire [5:0]  o_vlen;
 wire [7:0]  o_r, o_g, o_b;
 ragepro #(.VRAM_SIZE(6*1024*1024)) u_card (
     .clk(clk), .rst_n(i_rst),

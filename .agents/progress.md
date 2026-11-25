@@ -1374,3 +1374,91 @@ Down / Restart. Board left idle (core #1 stopped, chipset in reset, MacG3_pram c
 seam v3.6) as 2d8a1aa; tb 308/308, tb_pcix 13/13, tb_ragepro PASS. Puma session told to apply the Old World OF patch
 (source: the Puma disk's own stub System, into new nvram_osx.bin) and boot core 3 (IDE IDENTIFY capacity fix) on MiSTer2.
 Main 39 ahead of origin, unpushed.
+2026-11-24 ragepro-load (branch claude/frosty-shamir-4d1ce1, on top of the mouse branch): Rage Pro RTL under load.
+Decided: block-0 dwords 0x00-0x3F (CRTC/cursor/GP_IO/CLOCK/BUS/CONFIG/MEM/DAC/GEN_TEST) read AND written directly
+(bus takes the register RAM port between FIFO entries, dr_lock), no engine wait; writes bypass the FIFO too so reads
+stay consistent; CRTC_H_TOTAL / CRTC_GEN_CNTL writes still wait for quiet (engine reads them at op start). 2D word
+path: whole-word rows, 16-word chunks, burst reads of src (funnel) / dst, back-to-back writes; tiled blit sources as
+one segment per span; mid-row fallback to the pixel path on overlap-against-direction / out-of-VRAM. tb_ragepro perf
+lat 24: 8 bpp fill 11.5->1.1, blit 37.5->2.3, tiled blit ->2.4 clk/px; 16 bpp 5-8x; 32 bpp no gain (scanout saturates
+the port, engine gets one write per CRTC gap). tb_ragepro 48 seed/latency runs PASS, tb 292/292, tb_pcix 13/13.
+Sim 9.2.2 lock-step (RTL + model, RTL irq, lat 24 busy 20): reaches the Finder (17,894 reads), VRAM 354 compares 0
+diff, 187 GUI_STAT-poll mismatches only: the old RTL-only crash at 13,341 is gone. Fit 1 (no tiles): 24,763 ALMs,
+clk_sys +0.859, HDMI +0.512, hold >= +0.198. MiSTer1 (MacG3_rp2d.rbf): Finder at 15 bpp, MMIO_TMO flat (0x98, all
+from NULL-handle 0xFFFFFExx writes) over 12 scripted window drags (seam ADB 0xFF200070 + crsrmem; crsrmem prints
+Mouse=(h,v)); slow card writes during drags max 18.6 ms (start-up tiled desktop 83-134 ms -> tiles added). Lessons:
+R->quiet() in the tb includes VRAM-controller busy (scanout), use GUI_STAT for card state; never `git checkout` an
+uncommitted file to drop a debug edit (lost my 2D work once, restored from a backup copy). Fit 2 + sim rerun +
+baseline (mouse2 core) drag run in progress.
+
+2026-11-24 ragepro-load: fit 2 (tiled word path, 69f9f9d): 25,099 ALMs, clk_sys +1.042, HDMI +0.556, hold >= +0.244;
+rbf MacG3_rp2d2.rbf (md5 6a9efb01) on MiSTer1, run queued behind another session's board lock. Baseline drag run
+(mouse2 core, old engine, same script): TMO flat too (1 s PCI timeout), 9 slow card writes max 31.4 ms vs fit-1
+core 13 max 18.6 ms: drag-time stalls are tiled desktop repaints, which only fit 2 accelerates. Lesson: on
+MiSTer1 busybox, `kill` by `ps | grep <script>` also hits the ssh `bash -c` running it.
+
+2026-11-24 ragepro-load: done. Sim rerun with tiles: Finder, VRAM 346 compares 0 diff, longest access < 2 M clocks
+(was > 8 M). MiSTer1 run 3 (MacG3_rp2d2.rbf): MMIO_TMO flat over 12 window drags, 0 card accesses > 5 ms during
+drags (old engine: 9, max 31.4 ms), start-up max 19.1 ms (was 83-134). docs/phase3.md 7.2, phase5.md, debug 13.3.
+Board left: MiSTer1 running the rp2d2 core + g3cpu (run922m loop until ~17:43), rbfs/mgls + rp2d/ scripts in p922.
+Follow-ups: mono/colour 8x8 pattern + host-data (text) on the word path; 32 bpp needs two scanout bursts in flight.
+
+2026-11-24 ragepro-load follow-ups: decided one general fast pixel path (S_GETD -> next pixel in 2 clocks when the
+word is cached or the old value is not needed, background write-back wb_pend) instead of separate pattern/host word
+paths: covers 8x8 patterns, text, pixel-path blit rows with one mechanism and keeps timing (operands registered).
+32 bpp: VRAM controller takes a 2nd read while one streams + writes while reads are open; card arbiter split into
+command phase + 2-entry read queue (bus/engine one transaction each, never granted with their own read in flight);
+CRTC issues the next burst on m_ack, room counts words in flight. perf lat 24: 32 bpp underflows 3.6 M -> 0, fill
+64.8 -> 3.5, blit 79 -> 8.5; 8 bpp fill 0.87, patterns 2.0, text 2.9 clk/px. tb_ragepro 64 runs (lat 1-40,
+busy 0-49) + 6 MB build PASS, tb 292, tb_pcix 13. 24 bpp blits stay slow (straddling pixels; Mac OS uses 32 bpp).
+Fit 3 and sim boot run 3 in progress.
+
+2026-11-24 ragepro-load: fit 3 (fast pixel path + scanout pipelining, 4ee... rbf md5 718fb0e2): 25,032 ALMs,
+clk_sys +1.107, HDMI +0.505, hold >= +0.192; MacG3_rp2d3.rbf + macg3_rp2d3.mgl on MiSTer1, drag run 4 queued behind
+another session's lock (it is running MacG3_rp2d2 with jitrom_romwr).
+
+2026-11-24 ragepro-load: sim run 3 (final RTL) Finder, VRAM 343/0 diff. MiSTer1 run 4 (rp2d3) invalid: vbl.log
+showed app=Finder right after bye (guest RAM keeps the old app name across core reloads), so the scripted drags ran
+during the boot; the boot then stalled at "Starting Up" (disk DMA flat from ~120 s, Ticks frozen, CRTC_INT_CNTL
+VBL pending, LAST_PA = ESCC 0xF3012000 polled ~700 k/s, no serial output, MBState down). Cause not known yet (mouse
+injection during boot vs RTL); clean run 5 queued that waits 300 s + last vbl line = Finder. Lesson: never trust
+the first app=Finder in vbl.log after a core reload.
+
+2026-11-24 ragepro-load: run 5 (rp2d3, no mouse injection) stalls the same way -> fit-3 RTL regression on the board
+(fit 2 reached the Finder). Stop state: grey desktop + empty menu bar at 8 bpp, NK log clean, low memory trashed,
+LAST_PA ESCC (ROM debugger polling serial, like the old sim crash of debug_922 13). Bisecting: fit 4 on the box =
+fit 3 with read/write overlap disabled (box-only edit of rtl/, fit-3 tree kept in rtl.fit3), board control run of
+fit 2, and a 9.2.2 sim run with a 6 MB VRAM build (board size; sim boots used 2 MB).
+
+2026-11-24 ragepro-load bisect: fit-2 board control run reaches Control Strip / Finder (Ticks advancing); 9.2.2 sim
+with a 6 MB VRAM build (fit-3 RTL) reaches the Finder, VRAM 353 compares 0 diff -> the stall is board-only. Fit 4
+(fit 3 with read/write overlap off: 25,100 ALMs, clk_sys +1.418, HDMI +0.427) as MacG3_rp2d4.rbf, board run r7
+running.
+
+2026-11-24 ragepro-load bisect: fit 4 (overlap off) reaches the Finder on MiSTer1 -> the read/write overlap breaks
+the board. Suspect: HPS f2sdram splits a port's reads and writes into separate command queues, so a read can pass
+an earlier posted write; accepting writes while reads are open widens that window. Fit 5 = only CRTC reads overlap
+(2 in flight), writes and bus/engine commands wait for no open read (25,070 ALMs, clk_sys +1.371, HDMI +0.448),
+board run r8 running.
+
+2026-11-24 ragepro-load: fit 5 rules committed (only CRTC reads overlap; writes and bus/engine commands wait for
+no open read). Board: fit 5 reaches the Finder and passes the 12-drag test (TMO flat, 0 card accesses > 5 ms).
+Repo RTL = box fit-5 tree except comments/unused locals. tb_ragepro 64 runs PASS; perf: 32 bpp underflow 0, engine
+at 32 bpp only ~1.5x (scanout owns the port), 8/16 bpp as before. Lesson: sim lock-step cannot model HPS f2sdram
+read/write reordering; anything that changes DDR command overlap needs a board run.
+
+2026-11-24 ragepro-load follow-ups done: sim boot on the committed RTL (4878a19) reaches the Finder, VRAM 347/0
+diff, frames identical; tb 292/292, tb_ragepro PASS, tb_pcix 13/13. MiSTer1 left running MacG3_rp2d5 + g3cpu at the
+Finder (window back at its start position). Leftover box trees: ~/Development/MacG3-rp2d (rtl = fit 5, rtl.fit3).
+
+2026-11-25 rp-merge (branch claude/sharp-allen-24e52f): merged Rage Pro speed-up claude/frosty-shamir-4d1ce1 (bb23de8)
+into main fd24d84 with --no-ff. Only conflict: .agents/progress.md tail (both sides kept, main first). RTL/docs
+auto-merged; frosty-shamir does not touch the seam, so it stays v3.6. Checks on the merged tree: make -C sim tb
+308/308, tb_pcix 13/13, tb_ragepro PASS (2 default runs) + 64-run sweep (lat 1,2,5,8,12,16,24,40 x busy 0,10,25,49 x
+seeds 1,2) all PASS, 6 MB VRAM build (VOBJ_DIR=obj_dir6 RP_VRAM=6291456) 3/3 PASS, tb_ps2adb 98/98. Sim 9.2.2
+lock-step (x86 co-sim from this tree, IMPL=both, RTL irq, lat 24 busy 20, SCSI, bye, Return at 9092): Finder at
+17,894 reads / 108 writes, 1,429,706 accesses, VRAM 344 compares 0 differ, exit frames identical, 405 mismatches all
+the known GUI_STAT idle poll (pc 0086cef0), no "Blue task". Fit on box (~/Development/MacG3-rpmerge): 26,017 ALMs
+(62 %), timing met: setup clk_sys +1.264, HDMI +0.476, h2f +4.46; hold >= +0.252; rbf md5 b0cd60a3. Not deployed.
+Gotchas: `make -C sim -j6` races on obj_dir/rp ("Can't write file Vragepro__Syms__Slow.cpp"), build serially;
+tb_ragepro `-v 6` on the default 2 MB build aborts above 2 MB (needs the 6 MB build, not a bug).

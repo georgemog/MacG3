@@ -320,13 +320,89 @@ for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdum
 ## Left / next
 
 1. ~~VRAM controller and `fpga/` integration~~ — done 2026-11-22/23, DDR3, Toolbox screen on HDMI (§ Board).
-   Left there: Linux `mister` backend PCI window (`phase2/0025`); 32 bpp scanout bandwidth (two bursts in
-   flight); the VBLANK interrupt stays pending on the board after `bye` (`CRTC_INT_CNTL` 0x17, IRQ LED on: the
+   Left there: Linux `mister` backend PCI window (`phase2/0025`); ~~32 bpp scanout bandwidth (two bursts in
+   flight)~~ done 2026-11-24; the VBLANK interrupt stays pending on the board after `bye` (`CRTC_INT_CNTL` 0x17, IRQ LED on: the
    guest does not ack it; check the IRQ mirror → PIC source 22 path and the guest handler); the JIT ROM firmware
    with the card (only the interpreter firmware was run); 9.2.2 from a disk on the board once `hps-disks` lands.
-2. 2D throughput (word-wide fill/blit, read bursts).
+2. ~~2D throughput (word-wide fill/blit, read bursts)~~ — word path + fast pixel path 2026-11-24 (§ "2D word path
+   and direct registers" below); left: 24 bpp blits / dst-reading mixes.
 3. Trace the OS's accelerated paths once 8.x/9.x boot past the extensions; replay with `tb_ragepro trace`; check the
    model's engine semantics against real mach64 behaviour there (e.g. `DP_MONO_SRC` vs the model's
    frgd=host/bkgd≠host mono rule, `SC_LEFT_RIGHT`/`SC_TOP_BOTTOM` packed writes, `DST_X/Y` update after an op).
 4. Pixel clock from the PLL registers (now a fixed `clk*9/20`: VBLANK rate depends on the mode's totals).
 5. Cursor bit order to be confirmed on a screen with the arrow drawn by the OS.
+
+## 2D word path and direct registers (2026-11-24)
+
+Board finding behind it (`docs/phase3.md` §7.1): at the 9.2.2 Finder a long slow 2D operation filled the card's
+16-entry command FIFO, guest writes stalled past the H2F timeout, and (with the stale-ack bug since fixed in
+`macg3_top`) the VBL interrupt got turned off. Two changes make the card behave more like a mach64 under load:
+
+**Direct registers** (`rtl/ragepro.v`). Only draw-engine registers are queued now, as on the mach64. Block 0
+dwords 0x00–0x3F (CRTC, cursor, GP_IO, CLOCK_CNTL, BUS/CONFIG/MEM_CNTL, DAC, GEN_TEST_CNTL, CONFIG_CHIP_ID/STAT0;
+the range the I/O BAR shows) are read and written directly: the bus takes the register RAM port between two FIFO
+entries (`dr_lock`: the consumer pops nothing while the bus holds it; the bus waits until the consumer is not
+between a pop and its RAM write, at most a few clocks), reads or read-merge-writes the dword, and applies the side
+effects (PLL, DAC index/palette/mask, shadows) through the same code as the consumer (`ap_*`). No wait for the
+engine. Writes bypass the FIFO too, so a read after a write sees it, and no queued engine write can be overtaken
+in a way the model would notice: the engine only reads two block-0 registers, when an operation starts
+(CRTC_H_TOTAL_DISP for the default pitch, CRTC_GEN_CNTL for the default depth), and a write to those two waits
+until the FIFO is empty and the engine idle. `CRTC_INT_CNTL` keeps its own path (`B_INTW`). Engine-register reads
+and framebuffer accesses still wait for the engine (QuickDraw itself waits for idle before touching the
+framebuffer; the sequential model needs it).
+
+**Word path** (`rtl/ragepro_2d.v`, header comment). Fills and blits with 1/2/4-byte pixels, mono source 1, a
+constant colour or a blit source (plain or tiled; not linear), no host data / pattern colour: each row is drawn
+in whole VRAM words, in chunks of up to 16 words — one burst read of the 17 source words (funnel shift by the
+source-destination byte offset), one of the destination words if the mix or write mask uses them, then the
+writes back to back (`m_req` stays up, the next word goes out on the previous one's ack: 3 clocks a word).
+Scissor and span edges become byte enables. A tiled source (`SRC_CNTL` patt/rotation, the 9.2.2 desktop picture)
+splits the row into segments, one per source span, each with its own source offset. A segment whose clipped bytes
+leave VRAM, or whose source overlaps the destination row against the x direction, hands the rest of the row to
+the pixel path (from that segment's pixel, source x and span count); the pixel caches are written back and dropped
+before the first word segment. The card arbiter passes the engine's burst length (`m_len`) to the VRAM port.
+
+**Fast pixel path** (`rtl/ragepro_2d.v`). Everything the word path does not take (8×8 mono / colour patterns,
+host data = text and icons, 24 bpp, pixel-path blit rows) used to cost ~7 states a pixel. Now a pixel that lies in
+one word goes from `S_GETD` straight to the next pixel when its word is in the destination cache (with valid data
+if the mix or write mask reads it) or the old value is not needed; a dirty word it replaces is written back in the
+background (`wb_pend`; any state that starts another VRAM access waits for it). Two clocks a pixel.
+
+**Two scanout reads in flight** (`rtl/ragepro_vram.v`, `rtl/ragepro.v` arbiter, `rtl/ragepro_crtc.v`). The VRAM
+controller takes a second read while one is returning words (two descriptors, 64-qword FIFO). The card arbiter
+splits the command phase (`vr_req` until `vr_ack`) from the data phase (a queue of two reads); only the CRTC may
+put a second read behind its own first one, and every write and every bus or engine command waits until no read is
+in flight. The CRTC issues its next burst on the command ack (`m_ack`) and counts the words still on the way in its
+FIFO room check. So the DDR latency of the next scanout burst overlaps the current one.
+
+A first version also took writes (and bus/engine reads) while reads were open: in the sim the engine got 2–9× more
+of the port at 32 bpp, but on MiSTer1 9.2.2 then stalled near the Finder in 2 of 2 runs (grey desktop, empty menu
+bar, ROM debugger polling the serial port; never in any sim run, 2 MB or 6 MB). Board bisect: overlap off → Finder;
+scanout-only overlap → Finder (kept). The likely cause is the HPS f2sdram port queueing reads and writes
+separately, so a read can pass an earlier posted write; the original design already assumed a read issued after a
+write was taken sees it, and that window stays as small as it was.
+
+Throughput, `tb_ragepro perf -l 24 -b 25` (clocks per pixel, 640×480, 8 / 16 / 24 / 32 bpp):
+
+| Case | before (pixel FSM) | after |
+|---|---|---|
+| fill copy | 11.5 / 16.1 / — / 38.8 | **1.14 / 3.33** / 20.5 / 34.0 |
+| fill xor (reads dst) | 33.9 / 44.4 / — / 92.2 | **2.23 / 6.50** / 173 / 59.2 |
+| blit 600×400 | 37.5 / 51.7 / — / 92.3 | **2.33 / 6.59** / 109 / 60.1 |
+| tiled blit 640×384 (64×64 tile) | as blit | **2.40 / 6.76** / 109 / 63.8 |
+| 8×8 mono / colour pattern fill | ~11–12 / ~16 / — / ~40 | **2.56 / 3.9** / 20.5 / 39.9 |
+| mono expand 640×16 (text) | 12.2 / 16.3 / — / 40.2 | **3.08 / 4.45** / 22.4 / 39.4 |
+| scanout underflows while drawing (and idle) | 0 / 0 / — / **3.6 M** (600+ idle) | 0 / 0 / 0 / **0** |
+
+8 bpp is 5–16× faster, 16 bpp 4–8×: a 1024×768 8 bpp blit drops from ~440 ms to ~28 ms at the sim's 66 MHz. At
+32 bpp the scanout is now clean but takes most of the port at DDR latency, so the engine gains only ~1.5×. 24 bpp
+(packed; Mac OS's "millions" is 32 bpp) stays slow: two of its four pixels straddle a word and take the old states.
+
+Checks: `tb_ragepro` seeds 1–16 at `-l 1/7/24/40` and `-b 0–49` all PASS (2 MB build; a 6 MB build with 32-word
+bursts, the board's configuration, PASSes seeds 1/2/3/5/8 at `-l 7/24` and has no underflow at any depth) (VRAM compared after every operation;
+the random blits overlap their destination in both directions, instrumented runs showed every row class: word
+rows with and without source, overlapping in the safe direction, overlap fallbacks, cache flushes). New in the
+bench (`check_int_direct`, RTL only): during a run of fills, a CRTC register read, a cursor colour write + read
+back and a DAC mask byte write + read complete with the engine still busy; a CRTC_GEN_CNTL write returns only once
+the card is quiet. `make tb` 292/292, `tb_pcix` 13/13.
+
