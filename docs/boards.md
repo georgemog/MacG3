@@ -221,6 +221,13 @@ Fix (branch `claude/jovial-turing-646636`):
   30 s via the seam) and sets the clock from Linux at start. Limitation: NVRAM is saved only at Shut Down / Restart
   (reading it over H2F while core #1 runs is avoided), so changes since then are lost if the board is reset or the
   core reloaded instead.
+- Board (MiSTer1, 2026-11-25, `MacG3_pram.rbf` md5 8986ba53, fit 25,130 ALMs (60 %, +1,210: the backdoor read mux
+  was pruned before), timing met (setup +0.345 ns hdmi, clk_sys +1.042 ns; hold +0.246 ns)): `powertest` PASS — Cuda
+  PRAM + RTC unchanged over the Restart (RTC kept counting), NVRAM saved at the Restart and boot 2 came up from
+  `nvram.bin`, Shut Down → idle. Then a core reload (`macg3_power`→`macg3_pram.mgl` again): `pram.bin` loaded, clock
+  set, boot 1 from `nvram.bin` → Finder with the right local time (`docs/phase5a/pram_reload_finder.png`); NVRAM after
+  that session differs from the one saved before the reload by 12 bytes (from `nvram_ab_false.bin` by 138).
+  Boot from the saved NVRAM took ~7 min to the Finder vs ~4–5 min from `nvram_ab_false.bin` (not investigated).
 
 ## 5. Board gotchas
 

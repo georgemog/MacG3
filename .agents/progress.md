@@ -1335,3 +1335,13 @@ pointer found by template match, menus by press-drag-release) -> powertest PASS 
 close during slow closed-loop moves (use drag); Finder ignores menu presses ~1-2 min after it appears; Main_MiSTer
 writes no screenshot when the core outputs no video. Open: chipset reset also clears Cuda PRAM + RTC, so Restart =
 cold start (real Cuda keeps both). Took over MiSTer1 with the board lock free (a Rage Pro guest was left running).
+
+2026-11-25 power/PRAM (user: fix the PRAM problem): Cuda PRAM + RTC now battery-backed (cuda_via.v: out of the rst_n
+branch, power-up by FPGA config only); seam v3.6 PRAM window 0x7C/0x80 on the Cuda backdoor; g3core pram save|load,
+rtc set (Linux local time). tb 308/308 (new check fails with the old reset), tb_blk 6874, tb_ps2adb 98, tb_pcix 13,
+tb_ragepro PASS. Fit 25,130 ALMs, timing met, rbf 8986ba53 = MiSTer1 p922/MacG3_pram.rbf. Finding: Mac OS on the
+Beige G3 does not use Cuda PRAM at all (all zero after a 9.2.2 boot); xPRAM lives in the Heathrow NVRAM, which
+g3core run --nvram nvram_ab_false.bin overwrote on every boot. Added g3core nvram save (H2F, core #1 stopped);
+run922_power.sh boots from nvram.bin and saves it on Shut Down / Restart. Board: powertest PASS (PRAM/RTC kept, reboot
+from saved NVRAM), core reload -> boot from nvram.bin, Finder shows real time. Limitation: NVRAM saved only at Shut
+Down / Restart. Board left idle (core #1 stopped, chipset in reset, MacG3_pram core loaded, lock free).
