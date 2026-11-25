@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000157 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 25 Nov 2026 05:17:25 +0000
+Subject: [PATCH 0157] MacG3: jitc_armv7: misaligned guest doublewords without
+ ldrd/strd
+
+ppc_read_physical_dword / ppc_write_physical_dword accessed guest RAM
+(and the ROM copy) through a uint64 pointer, which gcc compiles to
+ldrd/strd. Those need word alignment on ARMv7 even with unaligned
+access enabled, so a misaligned lfd/stfd took an alignment data abort
+on core #1 (Mac OS X 10.1 WindowServer: lfd at a 2-byte-aligned address,
+firmware state FAULT, dfsr 1). Copy through memcpy instead.
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index af12286..1cde505 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -612,14 +612,24 @@ int FASTCALL ppc_direct_effective_memory_handle_code(PPC_CPU_State &aCPU, uint32
+     return r;
+ }
+ 
++/*
++ * jit/0157: guest doublewords (lfd/stfd, misaligned ones included) are copied
++ * with memcpy, not through a uint64 pointer: gcc turns the pointer access into
++ * ldrd/strd, which needs word alignment on ARMv7 even with unaligned access
++ * enabled, and faulted (alignment data abort on core #1) when Mac OS X 10.1's
++ * WindowServer did an lfd at a 2-byte-aligned address.
++ */
++static inline uint64 dw_load(const byte *p)  { uint64 v; memcpy(&v, p, 8); return v; }
++static inline void dw_store(byte *p, uint64 v) { memcpy(p, &v, 8); }
++
+ int FASTCALL ppc_read_physical_dword(uint32 addr, uint64 &result)
+ {
+     if (addr < gMemorySize - 7) {
+-        result = ppc_dword_from_BE(*((uint64 *)&gMemory[addr]));
++        result = ppc_dword_from_BE(dw_load(&gMemory[addr]));
+         return PPC_MMU_OK;
+     }
+     if (addr - gBusRomPA < gBusRomSize) {       /* jit/0128: ROM, as in the generic core */
+-        result = ppc_dword_from_BE(*((uint64 *)(gBusRom + addr - gBusRomPA)));
++        result = ppc_dword_from_BE(dw_load(gBusRom + addr - gBusRomPA));
+         return PPC_MMU_OK;
+     }
+     JITC_LS_SIDE_EFFECT();
+@@ -792,7 +802,7 @@ int FASTCALL ppc_write_physical_dword(uint32 addr, uint64 data)
+     if (addr < gMemorySize - 7) {
+         JITC_LS_WRITE(addr, 8);
+         JITC_SMC_CHECK(addr, 8);
+-        *((uint64 *)&gMemory[addr]) = ppc_dword_to_BE(data);
++        dw_store(&gMemory[addr], ppc_dword_to_BE(data));
+         return PPC_MMU_OK;
+     }
+     JITC_LS_SIDE_EFFECT();
+-- 
+2.54.0 (Apple Git-157)
+

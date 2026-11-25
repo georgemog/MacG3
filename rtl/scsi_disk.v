@@ -444,6 +444,10 @@ always @(posedge clk or negedge rst_n) begin
 
         T_STAT:  if (out_rd) st <= T_MSGIN;
         T_MSGIN: if (out_rd) st <= T_WAITFREE;
+                 else if (release_bus) begin    /* BusFree without MessageIn (OF 2.0f1), as DingusPPC */
+                     connected <= 1'b0;
+                     st <= T_FREE;
+                 end
         T_WAITFREE: if (release_bus) begin
             connected <= 1'b0;
             st <= T_FREE;

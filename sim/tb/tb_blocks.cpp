@@ -665,6 +665,10 @@ int main()
               "IDENTIFY words 0/3/6/60 %04x %u %u %u", id[0], id[3], id[6], id[60]);
         CHECK(id[49] == 0x0300 && id[47] == 0x8010 && id[63] == 0x0407, "IDENTIFY LBA+DMA, multiple 16, MW DMA 2");
         CHECK((id[27] >> 8) == 'M' && (id[27] & 0xFF) == 'a', "IDENTIFY model string %04x", id[27]);
+        CHECK((id[53] & 1) && id[54] == id[1] && id[55] == 16 && id[56] == 63 &&
+              (id[57] | (uint32_t)id[58] << 16) == (uint32_t)id[1] * 1008u,
+              "IDENTIFY current CHS + capacity (words 53-58, OF 2.0f1 ata-disk) %04x %u %u %u %04x%04x",
+              id[53], id[54], id[55], id[56], id[58], id[57]);
         CHECK(rd(areg(0x16), 1) == 0x50, "DRQ off after 256 words");
         CHECK(bswap(rd(0xF300002C, 4)) & (1u << 13), "INTRQ held until status read (PIC level 13)");
         rd(areg(7), 1);
@@ -832,13 +836,13 @@ int main()
             }
             return wait_int();
         };
-        auto finish = [&](uint8_t &status) {
+        auto finish = [&](uint8_t &status, uint32_t n = 1) {
             std::vector<uint8_t> b;
-            wr(mr(0), 1, 1); wr(mr(3), 0x04, 1);
+            wr(mr(1), 0, 1); wr(mr(0), n, 1); wr(mr(3), 0x04, 1);
             uint32_t i1 = wait_int();
             status = (uint8_t)rd(mr(2), 1);
             bool msg_ph = rd(mr(4), 1) == 0x07;
-            wr(mr(0), 1, 1); wr(mr(3), 0x08, 1);
+            wr(mr(0), n, 1); wr(mr(3), 0x08, 1);
             uint32_t i2 = wait_int();
             uint8_t msg = (uint8_t)rd(mr(2), 1);
             bool ackh = rd(mr(4), 1) == 0x17;
@@ -863,6 +867,16 @@ int main()
         CHECK(pio_in(36, b) == 1 && b.size() == 36 && b[0] == 0 && b[2] == 2 && b[4] == 31 &&
               std::string(b.begin() + 8, b.begin() + 13) == "MACG3", "INQUIRY data via the FIFO");
         CHECK(finish(st) && st == 0, "STATUS 00, MESSAGE IN 00 (ACK held), BusFree");
+        /* Open Firmware's MESH driver issues Status and MessageIn with count 0 (DingusPPC: one byte either way) */
+        CHECK(select(false) == 1 && cmd({0x1B, 1, 0, 0, 1, 0}) == 1 && rd(mr(4), 1) == 0x23,
+              "START STOP UNIT -> STATUS phase");
+        CHECK(finish(st, 0) && st == 0, "count 0: STATUS 00, MESSAGE IN 00, BusFree (one byte each)");
+        /* OF 2.0f1: Status (count 0), then BusFree straight from MESSAGE IN without a MessageIn */
+        CHECK(select(false) == 1 && cmd({0x00, 0, 0, 0, 0, 0}) == 1 && rd(mr(4), 1) == 0x23, "TEST UNIT READY -> STATUS");
+        wr(mr(0), 0, 1); wr(mr(3), 0x04, 1);
+        CHECK(wait_int() == 1 && rd(mr(6), 1) == 1 && rd(mr(2), 1) == 0 && (rd(mr(4), 1) & 7) == 7, "Status count 0 -> 00, MESSAGE IN");
+        wr(mr(3), 0x09, 1);
+        CHECK(wait_int() == 1 && rd(mr(4), 1) == 0 && rd(mr(5), 1) == 0, "BusFree from MESSAGE IN -> CMD_DONE, bus free");
         /* READ(10) LBA 5 x2 by DMA into RAM 0x8000 (one INPUT_LAST, interrupt), ATN + IDENTIFY first */
         memset(tb_ram + 0x8000, 0, 0x500);
         desc(0x1600, 0x3030, 0x400, 0x8000, 0);

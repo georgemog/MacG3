@@ -26,9 +26,9 @@
  *                     16-byte FIFO (PIO; CMD_DONE when the count is done and
  *                     the FIFO drained) or to DBDMA channel 0 (DMA; CMD_DONE
  *                     when the DBDMA has taken them all)
- *   Status (4), MessageIn (8): count bytes into the FIFO, CMD_DONE at once;
+ *   Status (4), MessageIn (8): count bytes (0 = 1, as DingusPPC) into the FIFO, CMD_DONE;
  *                     after MessageIn the initiator holds ACK
- *   BusFree (0x9)     target in MESSAGE IN with ACK held: it disconnects,
+ *   BusFree (0x9)     target in MESSAGE IN (ACK held or not): it disconnects,
  *                     CMD_DONE; target still connected otherwise: PHASE_MM
  *                     exception (INT_EXCEPTION only); bus free: CMD_DONE
  *   Ena/DisReselect (0xC/0xD) CMD_DONE; Ena/DisParity, NoOp: nothing;
@@ -415,8 +415,13 @@ always @(posedge clk or negedge rst_n) begin
                                     act  <= 1'b1;
                                     kind <= wb[3:0];
                                     kdma <= wb[7];
+                                    /* count 0: 65536 for DataOut/DataIn; one byte for Status/MessageIn
+                                       (DingusPPC moves one byte whatever the count; OF 2.0f1's MESH
+                                       driver writes count 0 before both, docs/boards.md 4a) */
                                     cnt  <= (cnt[15:0] == 16'h0 && (wb[3:0] == 4'h5 || wb[3:0] == 4'h6))
-                                            ? 17'h10000 : {1'b0, cnt[15:0]};
+                                            ? 17'h10000
+                                          : (cnt[15:0] == 16'h0 && (wb[3:0] == 4'h4 || wb[3:0] == 4'h8))
+                                            ? 17'h1 : {1'b0, cnt[15:0]};
                                     dacc <= (cnt[15:0] == 16'h0) ? 18'h10000 : {2'b00, cnt[15:0]};
                                     if (wb[7] && wb[3:0] == 4'h6) begin dq <= 64'h0; dqn <= 4'h0; end
                                 end
@@ -424,7 +429,7 @@ always @(posedge clk or negedge rst_n) begin
                             4'h9: begin                     /* BusFree */
                                 if (!t_conn)
                                     int_stat <= int_stat | INT_CMD_DONE;
-                                else if (t_phase == PH_MSGIN && ack_held) begin
+                                else if (t_phase == PH_MSGIN) begin   /* ACK held or not (OF skips MessageIn) */
                                     t_release <= 1'b1;
                                     ack_held  <= 1'b0;
                                     int_stat  <= int_stat | INT_CMD_DONE;

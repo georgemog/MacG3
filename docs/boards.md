@@ -150,6 +150,111 @@ raw Mach-O BootX (`feedface`, `mflr r0` at +0x510). Copying 10 GiB over ssh ran 
 - The device ring (`--cfg 0xa0=1`) stayed empty with this g3core/firmware pair (not even POST PIC/VIA traffic), so it
   gave no MESH trace; not chased further.
 
+**Second image** (2026-11-24 evening, user's fresh QEMU **g3beige**/OpenBIOS install,
+`/Volumes/Home/nigelshearman/Development/qemu/puma.img`): raw 4 GiB (md5 `2730464bbff1d86b0730e9bb77e57456`), on MiSTer2 as
+`/media/usb0/games/MacG3/MacOSPuma2.img` + `.pristine` (md5 checked at both ends), MGLs `macg3_puma2.mgl` (SCSI ID 0) /
+`macg3_puma2_ata.mgl` (IDE0), `run_puma.sh` with `IMG=…`. Differences from MacOSPuma.img: raw, not QCOW2; 4 GiB, not 10 GiB;
+APM has a 128 MB `Apple_Free` first, so the volume is **partition 3** (block 262208); **plain HFS+**, no HFS wrapper. Same
+10.1 build 5G64 and the same Old World boot-code fields (lgBootStart 0x1900, bootSize 0xB4000, bootAddr 0x01C00000,
+bootEntry 0x01C00510, raw Mach-O BootX), so QEMU's OpenBIOS boots it through the APM boot code. macOS mounted the
+volume read-write after the install (`.DS_Store`, `.fseventsd` dated 19:06). Result: **the same wall**, nothing differs:
+- SCSI ID 0, `boot scsi-int/sd@0:3 -v`: OF never returns; after 180 s, 0 hps_io requests, disk DMA flat (0x195C8),
+  MMIO_TMO 0 (so not 63 ms bridge timeouts), guest 0x01C00000 still zero.
+- IDE0: OF's `disk` node has only `name`; `open-dev ide0/disk@0[,0]:3` returns 0; `boot ide0/disk@0:3 -v` prints
+  `can't OPEN: ide0/disk@0:3` and returns to `ok`; ATA_CNT stays 2, hps_io requests 0.
+Neither layout gives OF another way to load BootX: both rely on OF reading the APM boot-code blocks through its
+own disk driver.
+
+**MESH cause found** (board ring trace, MiSTer2, firmware `p922/bs/jitrom_romwr.bin` `fac6cf79` + `--cfg 0xa0=1`; the
+J5 kit firmware does not log): OF's `open` arbitrates, selects ID 0, sends START STOP UNIT (`1B 01 00 00 01 00`); the
+target goes to STATUS; OF then writes **count 0** and Status (seq 4). `rtl/mesh.v` moved `count` bytes, so it raised
+CMD_DONE with nothing moved, the phase stayed STATUS and OF retried every ~0.5 ms forever. DingusPPC's
+`RCV_STATUS`/`RCV_MESSAGE` move one byte whatever the count. Fix d2bca23: count 0 = 1 byte for Status/MessageIn;
+tb 297/297, the new count-0 check fails on the old RTL. **Paused here (user, 2026-11-24): not yet run on a board.**
+Core with the fix compiled on the box in `~/Development/MacG3-mesh/fpga` (this branch = main + fix); its rbf is kept
+there, not copied to a board. To resume: copy it to MiSTer2 as `macg3/puma/MacG3_mesh.rbf`, point `macg3_puma2.mgl`'s
+`<rbf>` at it, run `run_puma.sh` with `IMG=…MacOSPuma2.img MGL=macg3_puma2.mgl BOOTDEV=scsi-int/sd@0:3`, expect
+hps_io requests > 0 and BootX at guest 0x01C00000. IDE0 is still open (OF's POST ATA probe gives up after 2 accesses;
+the ring doesn't cover IDE).
+
+**Board runs with the fixes** (2026-11-24/25, user OK via coordinator; MiSTer2, fw `jitrom_romwr.bin` + ring,
+`MacOSPuma2.img` restored from `.pristine` before the first run and unwritten since: 0 hps_io requests in every run).
+Cores built in box `~/Development/MacG3-mesh/fpga`, deployed under new names in `/media/fat/macg3/puma/` with their
+own MGLs (`_Computer/MacG3.rbf` untouched on both boards):
+
+| Core | Change | Fit | clk_sys / HDMI / worst hold | rbf | OF `boot scsi-int/sd@0:3 -v` |
+|---|---|---|---|---|---|
+| `MacG3_mesh.rbf` (`macg3_puma2_mesh.mgl`) | d2bca23 count 0 = 1 byte for Status/MessageIn | 24,001 ALMs | +0.944 / +0.237 / +0.252 ns | `a0df4565` | status byte read; then BusFree from MESSAGE IN → phase-mismatch exception → `RESETing SCSI bus`, retry loops |
+| `MacG3_mesh2.rbf` (`macg3_puma2_mesh2.mgl`) | + 8a24bcf BusFree in MESSAGE IN releases the target without MessageIn | 23,917 ALMs | +0.534 / +0.749 / +0.224 ns | `8febfe61` | START STOP UNIT completes cleanly (no bus reset); READ CAPACITY (`25`, 10-byte CDB) → target in DATA IN (bs0 `21`); OF never starts a data transfer (no DBDMA CommandPtr write, no DataIn), issues Status (count 0) → phase mismatch (intr 3), loops every ~0.5 ms; BootX not loaded |
+
+**DingusPPC is not a reference here**: upstream `dingusdev/dingusppc` (ba622015, built in the scratchpad with a MESH
+register trace) with the same ROM (`b8612cc3`), `pmg3dt`, the Puma2 image on MESH and our NVRAM (+ `boot-device
+scsi-int/sd@0:3`) polls the FIFO count 2.4 M times after Status (its FIFO stays empty), its BusFree from MESSAGE IN also
+raises an exception (`RESETing SCSI bus`), and its disk model aborts at READ CAPACITY (`ScsiHD2,0: unhandled phase 2 in
+xfer_data()`). We are past both of its failure points. Open question: why OF 2.0f1 skips the data phase of READ CAPACITY.
+Ideas: OF may expect DBDMA set up some other way (ring logs only ch 0 at `F3008000`); a real MESH may finish the
+Command sequence differently (e.g. stay in COMMAND or report via the exception/error registers, which the ring logs only
+on change); OF's FCode MESH driver (in the ROM) needs reading to see what it expects after Command.
+
+**OF's own drivers read at the `ok` prompt** (2026-11-25, `see` / `(see)` over ttyS1 with `ofq.sh`; headerless words
+show as `^-xxxxxx` = their xt, so `-7CA798 (see)` decompiles one and `<xt> execute` runs it):
+
+- **MESH (`scsi-int`)**: `do-cmd` sends the CDB, then loops while bus status 0 has REQ|ACK (`30 and`) and dispatches on
+  `bs0 & 7` (`^-7CA798` = `bs1<<8 | bs0`, mask word = 7): **`2 of`** → DMA DataIn `86`/DataOut `85` (or Status if no data),
+  `3 of` → Status, `7 of` → MessageIn, `0 of`/`1 of` → Status. On the standard encoding (Linux `mesh.h`, DingusPPC, our
+  RTL: IO=1, CD=2, MSG=4) 2 is COMMAND and DATA IN is 1, so OF's MESH driver cannot do a data-in command such as READ
+  CAPACITY. Unless a real MESH reports phases differently, OF 2.0f1 cannot boot from SCSI at all. That fits Apple's own
+  requirement for Mac OS X on a Beige G3, as remembered here and not checked against a source: internal **ATA** master,
+  first 8 GB. The two MESH fixes (d2bca23, 8a24bcf) still match DingusPPC and pass tb; keep them.
+- **IDE (`ide0`, heathrow-ata)**, image `MacOSPuma2.img` on IDE0 (`macg3_puma2_ata.mgl`):
+  1. `probe-bus` only runs `identify-bus` (and loads the `ata-disk` FCode into the `disk` node) when the first 3
+     characters of **`boot-device` are `ide`**; with `/AAPL,ROM` it creates a bare `disk` node (name only), hence the
+     2-access probe and `can't OPEN` before. Fix: NVRAM with `boot-device ide0/disk@0:3`:
+     `nvram_gen.py -i sw/g3cpu/tools/nvram_ab_false.bin --var boot-device=ide0/disk@0:3 -o nvram_ide.bin` (on MiSTer2 as
+     `macg3/puma/nvram_ide.bin`; `run_puma.sh NVRAM=nvram_ide.bin`). Then POST probes for ~30 s (OF `ok` after 35 s),
+     ATA_CNT 2 → 10, and the node is `disk@0,0 [ata-disk]`, `device_type block`, with open/read-blocks/load/... methods;
+     task file after probe: status 0x50 (DRDY|DSC), error 01.
+  2. The `ata-disk` `open` starts with `my-unit swap " set-device-id" $call-parent`, but heathrow-ata has **no
+     `set-device-id`** (it has `set-drive-select ( drive -- )`). A shim `dev ide0 : set-device-id set-drive-select drop 0 ;`
+     works when called by hand (`$call-method`), as does `reset-ata-bus` (2 ATA accesses).
+  3. Still `can't OPEN`: with marker wrappers, `ide0`'s `open` runs and returns true, but the disk's `open` is never
+     called (no ATA access at all), with or without a `reg` (0,0) property added to the disk node. Not understood yet
+     (path resolution / instance creation for this probe-made node). Apple's OS X installer writes `nvramrc` patches for
+     OF 2.0f1 on the Beige G3 (a QEMU-installed image has none); these most likely cover 2 and 3, so the next step is to
+     get that patch text (from a Beige G3 OS X install, XPostFacto's patch set, or BootX/Startup Disk sources) and put
+     it in `nvramrc` with `use-nvramrc? true`.
+
+**Mac OS X 10.1 boots from IDE on MiSTer2** (2026-11-25). What it took, in order:
+
+1. **Disk on IDE0**, not SCSI (`macg3_puma2_ata3.mgl`, `index="1"`).
+2. **Apple's Old World OF patch in NVRAM**, taken from the disk itself: both Puma images carry the `bless` stub
+   (`System/Library/CoreServices/System`, resource fork = Apple's `hdbootdata`, identical to `bless-24`). The Mac OS ROM
+   can't run that stub here (no driver partition, flashing `?`), so the script was installed by hand. Of the nine
+   scripts in `hdbootdata`, number 2 (v1.2.0, 8-17-2000) is the one for OF 2.0f1: its hard-coded xts `-7E89E0`,
+   `-7D9D40` (`xl@ lbflip` = its `rl@`) and `-7D6C20` match this ROM. It patches `kbd`, `enet`, `obp-tftp`, `mac-parts`,
+   `ide0`/`ide1` (`open use-ata-interface 0 &c -1`, `set-device-ID set-drive-select`, `reset-atapi-bus`) and `scsi`,
+   and defines `bootr`. NVRAM image `macg3/puma/nvram_osx.bin` (`dba56f03`): `nvram_ab_false.bin` + `use-nvramrc? true`,
+   `load-base 600000`, `diag-device` empty, that `nvramrc` (1,729 characters), `boot-device ide0/disk@0:3`,
+   `boot-command 0 bootr`; built with `nvram_gen.py` (whose flags-offset bug is fixed in 5760053). At `ok`:
+   `0 bootr -v`.
+3. **IDENTIFY words 53–58** (5760053): OF's `ata-disk` sizes the disk from the current capacity; without it
+   `read-blocks` clamps every read to 0 blocks. Core `MacG3_ata3.rbf` (24,057 ALMs, clk_sys +1.244 ns, HDMI +0.809 ns,
+   hold ≥ +0.222 ns, `1601f07f`).
+4. **jit/0157** (4144968): misaligned `lfd`/`stfd` went through `ldrd`/`strd` in `ppc_read/write_physical_dword` and
+   faulted core #1 (alignment abort, `g3core` state FAULT) when the Aqua WindowServer started. Firmware
+   `macg3/puma/jitrom_0157.bin` (`0af5d3a8`) = the `jitrom_romwr` tree + 0157 (box `~/Development/MacG3-pumafw`).
+
+Run (MiSTer screenshots, `echo screenshot > /dev/MiSTer_cmd`): BootX loads (`feedface` at `0x01C00000`, ~13,400 PIO
+requests in 10 s), verbose kernel boot on HDMI (`Got boot device … HeathrowATA … Untitled 3@3`, `BSD root: disk0s3`,
+fsck, root mounted, kexts), SystemStarter (`Welcome to Macintosh`, `Puma` mounted on `/`), Aqua desktop picture with
+the pointer at ~12 min. Then the screen goes black: all 6 MB of VRAM read zero, the disk idles at 21,689 requests, and
+the CPU keeps running (MMIO slow, heartbeat rising). It was **display sleep**: a seam-injected ADB mouse wiggle
+(`sw/g3cpu/tests/wake_shot.sh`: writes `0xFF200070`, then `echo screenshot > /dev/MiSTer_cmd`) woke it to the
+**Finder**: menu bar (Finder File Edit View Go Window Help, clock), `Puma` and `Desktop (Mac OS 9)` icons, full Dock
+(screenshot `docs/phase5a/board-osx101-finder.png`). VRAM reads zero while the display sleeps. Also seen: ATA `Timeout … Cmd = 00ca4600`
+(WRITE DMA) during boot, DMA error counter 0x15; the Heathrow PIC still lacks the native-mode level-OR that xnu is said
+to need.
+
 Next steps: (1) Verilator: ROM → OF `ok` with a SCSI disk on MESH and an ATA disk on IDE0, then type
 `" scsi-int/sd@0:0" open-dev .` and `" ide0/disk@0:0" open-dev .`; diff the MMIO trace against DingusPPC (whose g3beige OF
 opens disks) to find which MESH status/interrupt OF waits for and why the POST ATA probe gives up after 2 accesses.

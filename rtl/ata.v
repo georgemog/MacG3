@@ -189,7 +189,8 @@ end
 localparam [319:0] MODEL  = "MacG3 sim ATA disk                      ";
 localparam [159:0] SERIAL = "MACG3000000000000001";
 localparam [63:0]  FWREV  = "P2      ";
-function [15:0] ident(input [7:0] i, input [15:0] cyl, input [31:0] size, input [4:0] mul);
+function [15:0] ident(input [7:0] i, input [15:0] cyl, input [31:0] size, input [4:0] mul,
+                      input [4:0] hd, input [7:0] spt, input [31:0] ccap);
     begin
         ident = 16'h0;
         if (i >= 8'd27 && i <= 8'd46)
@@ -206,7 +207,12 @@ function [15:0] ident(input [7:0] i, input [15:0] cyl, input [31:0] size, input 
             8'd47: ident = 16'h8000 | BUF_SECTORS; /* max multiple */
             8'd49: ident = 16'h0300;            /* LBA, DMA */
             8'd51: ident = 16'h0200;            /* PIO mode 2 timing */
-            8'd53: ident = 16'h0002;            /* words 64-70 valid */
+            8'd53: ident = 16'h0003;            /* words 54-58 and 64-70 valid */
+            8'd54: ident = cyl;                 /* current translation (OF 2.0f1's */
+            8'd55: ident = {11'h0, hd};         /* ata-disk sizes the disk from */
+            8'd56: ident = {8'h0, spt};         /* the current capacity, 57-58) */
+            8'd57: ident = ccap[15:0];
+            8'd58: ident = ccap[31:16];
             8'd59: ident = (mul != 5'd0) ? {8'h01, 3'b000, mul} : 16'h0000;
             8'd60: ident = size[15:0];
             8'd61: ident = size[31:16];
@@ -289,6 +295,10 @@ task signature;
         r_stat   <= S_DRDY | S_DSC;
     end
 endtask
+
+/* current capacity (IDENTIFY words 57-58) = cylinders x current heads x sectors, registered */
+reg [31:0] cur_cap;
+always @(posedge clk) cur_cap <= g_cyls * l_heads * l_spt;
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -544,7 +554,7 @@ always @(posedge clk or negedge rst_n) begin
             if (g_done) begin
                 a_we    <= 1'b1;
                 a_waddr <= {4'h0, ik};
-                a_wdata <= bswap16(ident(ik, g_cyls, disk_size, mult));   /* LE words */
+                a_wdata <= bswap16(ident(ik, g_cyls, disk_size, mult, l_heads, l_spt, cur_cap));   /* LE words */
                 ik      <= ik + 8'h1;
                 if (ik == 8'hFF) begin
                     nblk   <= 5'd1;

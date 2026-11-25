@@ -1487,3 +1487,78 @@ between runs (same rbf name, so Main_MiSTer kept it loaded). Board left idle (co
 MacG3_rpmerge loaded, lock free). Ring-3 parser: ring3.py in the side-session-notes folder (header magic/n/size, 4-word entries,
 kinds 8/9 = slow access, [23:0] x 1.28 us). Lesson: macg3_mouse.py finder fails at once while the core reloads (no
 video -> no screenshot); retry it.
+2026-11-24 puma2: user's fresh qemu image /Volumes/Home/nigelshearman/Development/qemu/puma.img (QEMU g3beige +
+OpenBIOS, IDE, installed 18:57-19:06 today): raw 4 GiB (md5 2730464b), APM with 128 MB Apple_Free then Apple_HFS as
+partition 3 (block 262208), plain HFS+ (no HFS wrapper, unlike MacOSPuma.img), 10.1 build 5G64, same Old World
+boot-code fields (lgBootStart 0x1900, bootSize 0xB4000, bootAddr 0x01C00000, bootEntry 0x01C00510, raw Mach-O
+BootX). macOS mounted it rw after install (.DS_Store/.fseventsd 19:06). Copying to MiSTer2 USB as MacOSPuma2.img
+(+ .pristine); run_puma.sh takes IMG=, MGLs macg3_puma2{,_ata}.mgl. Boot: `boot scsi-int/sd@0:3`.
+2026-11-24 puma2: MacOSPuma2.img on MiSTer2 USB (+ .pristine, md5 2730464b at both ends). Same wall as MacOSPuma.img:
+SCSI `boot scsi-int/sd@0:3 -v` never returns (180 s, 0 hps_io requests, DMA flat, MMIO_TMO 0, no BootX at 0x01C00000);
+IDE0 `boot ide0/disk@0:3 -v` -> "can't OPEN: ide0/disk@0:3", ATA_CNT 2, 0 requests. The layout (partition 3, plain
+HFS+) doesn't change anything: both still need OF's own disk driver for the APM boot code. Guest left at OF `ok`
+(IDE0 mount, HDMI black). docs/boards.md 4a.
+2026-11-24 puma trace: ring firmware p922/bs/jitrom_romwr.bin (fac6cf79, copied MiSTer1 -> MiSTer2) + --cfg 0xa0=1
+logs (the J5 kit fw doesn't). OF 2.0f1 `" scsi-int/sd@0:0" open-dev .`: srcid 7, seltmo 0x19, sync 2, seq B/D/F/E/9,
+arbitrate, select ID 0, Command 6 bytes 1B 01 00 00 01 00 (START STOP UNIT immed), target -> STATUS (bs0 0x23 bs1
+0x40), then OF writes count 0 + seq 4 (Status): RTL raised CMD_DONE with 0 bytes moved, phase stayed STATUS, OF
+retried every ~0.5 ms forever. DingusPPC (dingusdev/dingusppc scsibusctrl.cpp RCV_STATUS/RCV_MESSAGE) moves one byte
+whatever the count. Fix rtl/mesh.v: count 0 -> 1 for Status/MessageIn (d2bca23), tb 297/297, new check fails on the
+old RTL. Core compiling on the box (~/Development/MacG3-mesh, this branch = main + fix). IDE0 open still fails with no
+ATA access (POST probe gives up after 2 accesses); the ring doesn't cover IDE, not traced yet.
+2026-11-24 puma: paused at the user's request ("Not now", via coordinator) after the MESH fix: compile in
+~/Development/MacG3-mesh left to finish, rbf kept on the box, no board run of it, MiSTer2 left as is (guest at OF ok,
+MacOSPuma2 on IDE0, ring fw). Resume steps in docs/boards.md 4a.
+2026-11-24 puma mesh1: user OK'd deploy+test (via coordinator). Core 1 (d2bca23, box ~/Development/MacG3-mesh,
+24,001 ALMs, clk_sys +0.944 ns, HDMI +0.237, hold >= +0.252, rbf a0df4565) on MiSTer2 as macg3/puma/MacG3_mesh.rbf
+(MGLs macg3_puma2_mesh.mgl / macg3_puma_mesh.mgl; _Computer/MacG3.rbf untouched), MacOSPuma2 restored from .pristine,
+fw jitrom_romwr + ring. `boot scsi-int/sd@0:3 -v`: OF now gets the status byte (START STOP UNIT -> status 00), then
+issues BusFree straight from MESSAGE IN (no MessageIn) -> RTL phase-mismatch exception -> OF prints "RESETing SCSI bus"
+(RST ~1 s), retries with READ CAPACITY (0x25) and then loops issuing Status while the target is in DATA IN (intr 3).
+Still 0 hps_io requests. Fix 2 (8a24bcf): BusFree in MESSAGE IN releases the target with or without MessageIn
+(mesh.v + scsi_disk.v T_MSGIN), as DingusPPC; tb 300/300. Core 2 compiling (core 1 rbf kept as MacG3_mesh1.rbf on box).
+2026-11-25 puma mesh2: core 2 (8a24bcf, 23,917 ALMs, clk_sys +0.534 ns, HDMI +0.749, hold >= +0.224, rbf 8febfe61) on
+MiSTer2 as puma/MacG3_mesh2.rbf. OF now completes START STOP UNIT cleanly (no bus reset), then READ CAPACITY -> target
+DATA IN, but OF never programs DBDMA or issues DataIn; it issues Status (count 0) -> phase mismatch, loops; 0 hps_io
+requests, no BootX. Built upstream DingusPPC (ba622015) with a MESH trace as reference: it fails earlier (FIFO empty
+after Status, BusFree exception -> bus reset) and aborts at READ CAPACITY ("unhandled phase 2"), so no reference for
+this path. Stopped at the time box; open question + ideas in docs/boards.md 4a. Guest left running in that loop on
+MiSTer2 (core MacG3_mesh2, MacOSPuma2 on SCSI 0).
+2026-11-25 puma OF drivers (user OK): read OF 2.0f1's drivers with `see`/(see) at the ok prompt. MESH do-cmd does data
+transfers only for bs0&7 == 2 (COMMAND on the standard encoding; DATA IN = 1 -> Status), so OF's MESH path can't do
+READ CAPACITY; consistent with Apple's OS X-on-Beige rule (ATA master). IDE: (1) probe-bus identifies drives only if
+boot-device starts with "ide" -> nvram_ide.bin (boot-device ide0/disk@0:3, via nvram_gen.py; run_puma.sh NVRAM=) gives a
+real ata-disk node; (2) ata-disk open calls parent set-device-id, missing in heathrow-ata (shim works by hand);
+(3) open-dev still fails: ide0 open runs (true), disk open never called, cause unknown. Next: Apple's OF 2.0f1 nvramrc
+patches for OS X on Beige. Guest left at OF ok on MiSTer2 (MacG3_cudafix core, IDE0, nvram_ide). docs/boards.md 4a.
+2026-11-25 puma nvramrc: found pappadf/granny-smith PR 331 (same archive.org MacOSPuma.img to Finder on an emulated
+Beige G3, Rev C/OF 2.4): disk on ATA, Apple's OS X nvramrc patch, Heathrow native-mode PIC ORs level sources (xnu).
+Patch source = Apple bless files/hdbootdata (= the stub CoreServices/System rsrc on both our images; stub can't run here:
+Mac OS ROM shows "?" since the images have no driver partition). Script 2 (v1.2.0, ide0/ide1 open + set-device-ID,
+mac-parts, enet, scsi patches; xts -7E89E0/-7D9D40/-7D6C20 match our 2.0f1 ROM) -> nvram_osx.bin (use-nvramrc? true,
+load-base 600000, boot-device ide0/disk@0:3, boot-command 0 bootr). Fixed nvram_gen.py flags offset bug on the way.
+With it the ata-disk open runs IDENTIFY/SET FEATURES/INIT PARAMS (ok), deblocker opens, but disk-label's read-blocks
+returns 0: OF's disk capacity is 0 (CAP=0 printed from inside read-blocks). Fix 5760053: ata.v IDENTIFY words 53-58
+(current CHS + capacity), tb 301/301; core 3 compiling. Our PIC lacks the level-OR fix (later, once xnu runs).
+2026-11-25 puma ata3: core 3 (5760053 IDENTIFY words 53-58; 24,057 ALMs, clk_sys +1.244 ns, HDMI +0.809, hold >= +0.222,
+rbf 1601f07f) on MiSTer2 as puma/MacG3_ata3.rbf, MacOSPuma2 on IDE0, nvram_osx.bin, `0 bootr -v`: BootX loads
+(feedface at 0x01C00000, 13,396 PIO requests in 10 s), Mac OS X 10.1 kernel runs verbose on HDMI (MiSTer screenshot):
+boot device HeathrowATA ide0 @0:3, BSD root disk0s3, fsck, root mounted, kexts configured, then repeated
+"Timeout: T/L = n:0 Cmd = 00ca4600" (ATA WRITE DMA CA timeouts; tb WRITE DMA passes, so board-specific). Watching.
+2026-11-25 puma aqua: same run got through SystemStarter ("Welcome to Macintosh", disks, Puma mounted on /) to the
+Aqua WindowServer (blue background + beachball, MiSTer screenshots), then core #1 firmware faulted: HOST FAULT data
+abort pc 24011994 dfsr 1 (alignment) dfar 292fd926 = ppc_read_physical_dword's ldrd on a 2-byte-aligned guest
+address (misaligned lfd). Fix jit/0157 (4144968): memcpy for dword RAM/ROM reads and RAM writes. Firmware rebuilding
+on the box in ~/Development/MacG3-pumafw (= romwr fw tree + 0157; PP tree copied from MacG3-mouse/b/src).
+Write DMA (CA) timeouts seen during boot are still open; PIC level-OR not done.
+2026-11-25 puma 0157: fw jitrom_0157.bin (0af5d3a8, box ~/Development/MacG3-pumafw; only stack-slot ldrd/strd left in
+the dword accessors) on MiSTer2, MacOSPuma2 restored from .pristine, core MacG3_ata3, nvram_osx: no fault; after 12 min
+still RUNNING, disk busy (20,217 requests), HDMI = Aqua desktop picture + arrow pointer, no menu bar/Dock yet. Watching.
+2026-11-25 puma desktop: 0157 run, from 06:04-06:07 the screen goes black (MiSTer screenshots) and stays black; VRAM
+(6 MB at PA 0x3C000000) all zero, disk idle from ~06:10 (21,689 requests), CPU running. Cause open (display sleep /
+Rage Pro kext / loginwindow). Asked the user to move the mouse / press a key and report. docs/boards.md 4a summary.
+2026-11-25 puma FINDER: user asked for a scripted mouse move + screenshot: sw/g3cpu/tests/wake_shot.sh (seam ADB mouse
+writes to 0xFF200070, then Main_MiSTer screenshot; p922/g3core on MiSTer2 has no `adb` command). MMIO jumped and HDMI
+shows the Mac OS X 10.1 Finder (menu bar, Puma + Desktop (Mac OS 9) icons, Dock): the black screen was display sleep.
+Mac OS X 10.1 boots to the Finder on MiSTer2 (core MacG3_ata3, fw jitrom_0157, nvram_osx, IDE0, `0 bootr -v`).
+Screenshot docs/phase5a/board-osx101-finder.png. Open: ATA WRITE DMA timeouts, PIC level-OR, boot time (~12 min).
