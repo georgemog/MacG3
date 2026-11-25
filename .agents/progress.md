@@ -1384,3 +1384,6 @@ abort pc 24011994 dfsr 1 (alignment) dfar 292fd926 = ppc_read_physical_dword's l
 address (misaligned lfd). Fix jit/0157 (4144968): memcpy for dword RAM/ROM reads and RAM writes. Firmware rebuilding
 on the box in ~/Development/MacG3-pumafw (= romwr fw tree + 0157; PP tree copied from MacG3-mouse/b/src).
 Write DMA (CA) timeouts seen during boot are still open; PIC level-OR not done.
+2026-11-25 puma 0157: fw jitrom_0157.bin (0af5d3a8, box ~/Development/MacG3-pumafw; only stack-slot ldrd/strd left in
+the dword accessors) on MiSTer2, MacOSPuma2 restored from .pristine, core MacG3_ata3, nvram_osx: no fault; after 12 min
+still RUNNING, disk busy (20,217 requests), HDMI = Aqua desktop picture + arrow pointer, no menu bar/Dock yet. Watching.
