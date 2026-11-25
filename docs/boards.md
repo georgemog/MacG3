@@ -206,14 +206,21 @@ Fix (branch `claude/jovial-turing-646636`):
   `docs/phase5a/powertest_{1_restart_item,3_finder_again,4_shutdown_item}.png`, `board-power-finder.png`.
   Usage: on the board `cd /media/fat/macg3/p922 && G3CORE=./g3core.power flock /media/fat/macg3/board.lock sh
   run922_power.sh` (background), then on the Mac `macg3_mouse.py finder && macg3_mouse.py powertest`.
-- PRAM / RTC (2026-11-25, seam v3.6): before, the chipset reset also cleared Cuda PRAM and the RTC, so a Restart
-  started like a cold board start (clock back to 2002-12-05 + uptime, PRAM defaults). Now `cuda_via.v` leaves both
-  out of its reset (battery-backed, as a real Cuda): only FPGA configuration (core load) clears them. The seam PRAM
-  window (0x7C / 0x80) wires the existing Cuda backdoor to the HPS: `g3core pram save|load FILE` (260 bytes, sim
-  format) and `g3core rtc set` (Linux local time; Mac OS keeps local time in the RTC). `run922_power.sh` loads
-  `pram.bin` (if present) and sets the clock before the first boot, saves every 30 s and on Shut Down / Restart
-  (`powerwatch --pram`), so settings also survive a core reload or power cycle. tb_blocks: PRAM + RTC kept over the
-  chipset reset (fails with the old reset); tb_blk: window read/write/auto-increment.
+- PRAM / RTC (2026-11-25, seam v3.6): before, the chipset reset also cleared Cuda PRAM and the RTC, so after a
+  Restart the clock went back to 2002-12-05 + uptime. Now `cuda_via.v` leaves both out of its reset (battery-backed, as
+  a real Cuda): only FPGA configuration (core load) clears them. The seam PRAM window (0x7C / 0x80) wires the Cuda
+  backdoor to the HPS: `g3core pram save|load FILE` (260 bytes, sim format), `g3core rtc set` (Linux local time; Mac OS
+  keeps local time in the RTC). tb_blocks: PRAM + RTC kept over the chipset reset (fails with the old reset); tb_blk:
+  window read/write/auto-increment.
+- Mac OS settings are NOT in Cuda PRAM on this machine: Cuda PRAM stayed all zero through OF and a 9.2.2 boot to the
+  Finder (board dump and sim `pram.bin`). The Beige G3 keeps xPRAM in the 8 KB Heathrow NVRAM (`rtl/nvram.v`, block
+  RAM, never reset); after one boot 126 bytes differed from `nvram_ab_false.bin` (around offset 0x1300). It was lost
+  on every boot because `g3core run --nvram nvram_ab_false.bin` rewrites it. `g3core nvram save FILE` (new) reads the
+  8 KB through the H2F window (core #1 stopped; takes the chipset out of reset). `run922_power.sh` boots from
+  `nvram.bin` when it exists and saves it on every Shut Down / Restart, plus `pram.bin` (Cuda PRAM + RTC, also every
+  30 s via the seam) and sets the clock from Linux at start. Limitation: NVRAM is saved only at Shut Down / Restart
+  (reading it over H2F while core #1 runs is avoided), so changes since then are lost if the board is reset or the
+  core reloaded instead.
 
 ## 5. Board gotchas
 

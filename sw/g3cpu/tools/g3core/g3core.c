@@ -44,6 +44,10 @@
  *                                    >= 3.6; same format as the sim's
  *                                    --bus-pram-file). load takes the chipset
  *                                    out of reset if it is held
+ *   g3core nvram save FILE           8 KB Heathrow NVRAM (Mac OS xPRAM + OF
+ *                                    variables) through the H2F window, for
+ *                                    "run --nvram FILE"; only with core #1
+ *                                    stopped (takes the chipset out of reset)
  *   g3core rtc get|set [UNIX]        guest clock (local time, secs since 1904);
  *                                    set: from Linux local time or UNIX secs
  *
@@ -409,6 +413,32 @@ static int cmd_pram(int argc, char **argv)
 		return 0;
 	}
 	die("usage: g3core pram save|load FILE");
+}
+
+/* Heathrow NVRAM: guest PA 0xF3060000 + byte * 16, read through the H2F bridge */
+static int cmd_nvram(int argc, char **argv)
+{
+	if (argc != 2 || strcmp(argv[0], "save")) die("usage: g3core nvram save FILE");
+	seam_open();
+	open_dev();
+	if (R(G3MB_STATE) == G3ST_RUNNING || R(G3MB_STATE) == G3ST_BOOTING)
+		die("core #1 is running: stop it first (g3core stop)");
+	chip_out_of_reset();
+	int m = open("/dev/mem", O_RDWR | O_SYNC);
+	if (m < 0) die("/dev/mem: %s", strerror(errno));
+	uint32_t host = 0xF3060000u - G3H2F_SHIFT;
+	volatile uint8_t *nv = mmap(NULL, G3_NVRAM_SIZE * 16, PROT_READ, MAP_SHARED, m, host);
+	if (nv == MAP_FAILED) die("mmap NVRAM at %#x: %s", host, strerror(errno));
+	uint8_t buf[G3_NVRAM_SIZE];
+	for (int i = 0; i < G3_NVRAM_SIZE; i++) buf[i] = nv[i * 16];
+	uint32_t tmo = seam[G3SEAM_MMIO_TMO / 4];
+	char tmp[512];
+	snprintf(tmp, sizeof tmp, "%s.tmp", argv[1]);
+	FILE *f = fopen(tmp, "wb");
+	if (!f || fwrite(buf, 1, sizeof buf, f) != sizeof buf || fclose(f) || rename(tmp, argv[1]))
+		die("%s: %s", argv[1], strerror(errno));
+	printf("NVRAM saved to %s (MMIO_TMO %u)\n", argv[1], tmo);
+	return 0;
 }
 
 static int cmd_rtc(int argc, char **argv)
@@ -804,7 +834,7 @@ static int parse_run(int argc, char **argv, struct runopts *o)
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
-		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW|seam|console|adb|power|powerwatch [SEC] [--pram F]|pram save|load F|rtc get|set\n");
+		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW|seam|console|adb|power|powerwatch [SEC] [--pram F]|pram save|load F|nvram save F|rtc get|set\n");
 		return 2;
 	}
 	const char *c = argv[1];
@@ -823,6 +853,7 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(c, "pram")) return cmd_pram(argc - 2, argv + 2);
 	if (!strcmp(c, "rtc")) return cmd_rtc(argc - 2, argv + 2);
+	if (!strcmp(c, "nvram")) return cmd_nvram(argc - 2, argv + 2);
 	open_dev();
 	if (!strcmp(c, "info")) cmd_info();
 	else if (!strcmp(c, "status")) cmd_status();

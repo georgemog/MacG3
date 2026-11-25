@@ -272,6 +272,7 @@ def powertest(b, tmpl):
     save("0_finder", img)
     pram_ok = True
     pa = pram_dump(b)
+    tpa = time.time()
     if pa:
         print("PRAM before Restart: %d non-zero bytes, RTC %08x" % (sum(1 for x in pa[:256] if x), rtc_of(pa)))
     print("Special > Restart")
@@ -287,10 +288,16 @@ def powertest(b, tmpl):
     if pa and pb:
         diff = sum(1 for x, y in zip(pa[:256], pb[:256]) if x != y)
         dt = rtc_of(pb) - rtc_of(pa)
-        print("PRAM after the reboot: %d bytes differ, %d non-zero; RTC +%d s (wall %.0f s)"
-              % (diff, sum(1 for x in pb[:256] if x), dt, time.time() - t0 + 2))
-        pram_ok = sum(1 for x in pb[:256] if x) > 0 and diff < 16 and 0 <= dt < 600
-        print("PRAM/RTC kept over Restart: %s" % ("yes" if pram_ok else "NO"))
+        # (Mac OS on the Beige G3 keeps its xPRAM in the Heathrow NVRAM, not in Cuda PRAM)
+        print("Cuda PRAM after the reboot: %d bytes differ; RTC +%d s (wall ~%.0f s since the dump)"
+              % (diff, dt, time.time() - tpa))
+        pram_ok = diff == 0 and 0 <= dt < time.time() - tpa + 30
+        print("Cuda PRAM + RTC kept over Restart: %s" % ("yes" if pram_ok else "NO"))
+    pr = progress(b)
+    nv_ok = "NVRAM saved" in pr and "boot %d: OF ok" % (boots + 1) in pr and \
+        pr.split("boot %d: OF ok" % (boots + 1))[1].split("\n")[0].find("NVRAM nvram.bin") >= 0
+    print("guest NVRAM (xPRAM) saved and rebooted from it: %s" % ("yes" if nv_ok else "NO"))
+    pram_ok = pram_ok and nv_ok
     save("2_rebooting", b.shot())
     img = wait_finder(b, tmpl, 1500)
     if img is None:
