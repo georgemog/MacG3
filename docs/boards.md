@@ -224,6 +224,35 @@ show as `^-xxxxxx` = their xt, so `-7CA798 (see)` decompiles one and `<xt> execu
      get that patch text (from a Beige G3 OS X install, XPostFacto's patch set, or BootX/Startup Disk sources) and put
      it in `nvramrc` with `use-nvramrc? true`.
 
+**Mac OS X 10.1 boots from IDE on MiSTer2** (2026-11-25). What it took, in order:
+
+1. **Disk on IDE0**, not SCSI (`macg3_puma2_ata3.mgl`, `index="1"`).
+2. **Apple's Old World OF patch in NVRAM**, taken from the disk itself: both Puma images carry the `bless` stub
+   (`System/Library/CoreServices/System`, resource fork = Apple's `hdbootdata`, identical to `bless-24`). The Mac OS ROM
+   can't run that stub here (no driver partition, flashing `?`), so the script was installed by hand. Of the nine
+   scripts in `hdbootdata`, number 2 (v1.2.0, 8-17-2000) is the one for OF 2.0f1: its hard-coded xts `-7E89E0`,
+   `-7D9D40` (`xl@ lbflip` = its `rl@`) and `-7D6C20` match this ROM. It patches `kbd`, `enet`, `obp-tftp`, `mac-parts`,
+   `ide0`/`ide1` (`open use-ata-interface 0 &c -1`, `set-device-ID set-drive-select`, `reset-atapi-bus`) and `scsi`,
+   and defines `bootr`. NVRAM image `macg3/puma/nvram_osx.bin` (`dba56f03`): `nvram_ab_false.bin` + `use-nvramrc? true`,
+   `load-base 600000`, `diag-device` empty, that `nvramrc` (1,729 characters), `boot-device ide0/disk@0:3`,
+   `boot-command 0 bootr`; built with `nvram_gen.py` (whose flags-offset bug is fixed in 5760053). At `ok`:
+   `0 bootr -v`.
+3. **IDENTIFY words 53–58** (5760053): OF's `ata-disk` sizes the disk from the current capacity; without it
+   `read-blocks` clamps every read to 0 blocks. Core `MacG3_ata3.rbf` (24,057 ALMs, clk_sys +1.244 ns, HDMI +0.809 ns,
+   hold ≥ +0.222 ns, `1601f07f`).
+4. **jit/0157** (4144968): misaligned `lfd`/`stfd` went through `ldrd`/`strd` in `ppc_read/write_physical_dword` and
+   faulted core #1 (alignment abort, `g3core` state FAULT) when the Aqua WindowServer started. Firmware
+   `macg3/puma/jitrom_0157.bin` (`0af5d3a8`) = the `jitrom_romwr` tree + 0157 (box `~/Development/MacG3-pumafw`).
+
+Run (MiSTer screenshots, `echo screenshot > /dev/MiSTer_cmd`): BootX loads (`feedface` at `0x01C00000`, ~13,400 PIO
+requests in 10 s), verbose kernel boot on HDMI (`Got boot device … HeathrowATA … Untitled 3@3`, `BSD root: disk0s3`,
+fsck, root mounted, kexts), SystemStarter (`Welcome to Macintosh`, `Puma` mounted on `/`), Aqua desktop picture with
+the pointer at ~12 min. Then the screen goes black: all 6 MB of VRAM read zero, the disk idles at 21,689 requests, and
+the CPU keeps running (MMIO slow, heartbeat rising). Not yet known whether this is display sleep, the Rage Pro kext
+taking over (a mode or 2D-engine path the RTL lacks), or loginwindow trouble. Also seen: ATA `Timeout … Cmd = 00ca4600`
+(WRITE DMA) during boot, DMA error counter 0x15; the Heathrow PIC still lacks the native-mode level-OR that xnu is said
+to need.
+
 Next steps: (1) Verilator: ROM → OF `ok` with a SCSI disk on MESH and an ATA disk on IDE0, then type
 `" scsi-int/sd@0:0" open-dev .` and `" ide0/disk@0:0" open-dev .`; diff the MMIO trace against DingusPPC (whose g3beige OF
 opens disks) to find which MESH status/interrupt OF waits for and why the POST ATA probe gives up after 2 accesses.

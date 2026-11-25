@@ -1387,3 +1387,6 @@ Write DMA (CA) timeouts seen during boot are still open; PIC level-OR not done.
 2026-11-25 puma 0157: fw jitrom_0157.bin (0af5d3a8, box ~/Development/MacG3-pumafw; only stack-slot ldrd/strd left in
 the dword accessors) on MiSTer2, MacOSPuma2 restored from .pristine, core MacG3_ata3, nvram_osx: no fault; after 12 min
 still RUNNING, disk busy (20,217 requests), HDMI = Aqua desktop picture + arrow pointer, no menu bar/Dock yet. Watching.
+2026-11-25 puma desktop: 0157 run, from 06:04-06:07 the screen goes black (MiSTer screenshots) and stays black; VRAM
+(6 MB at PA 0x3C000000) all zero, disk idle from ~06:10 (21,689 requests), CPU running. Cause open (display sleep /
+Rage Pro kext / loginwindow). Asked the user to move the mouse / press a key and report. docs/boards.md 4a summary.
