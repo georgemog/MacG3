@@ -1369,3 +1369,8 @@ g3core run --nvram nvram_ab_false.bin overwrote on every boot. Added g3core nvra
 run922_power.sh boots from nvram.bin and saves it on Shut Down / Restart. Board: powertest PASS (PRAM/RTC kept, reboot
 from saved NVRAM), core reload -> boot from nvram.bin, Finder shows real time. Limitation: NVRAM saved only at Shut
 Down / Restart. Board left idle (core #1 stopped, chipset in reset, MacG3_pram core loaded, lock free).
+
+2026-11-25 coordinator: user OK'd both: merged claude/jovial-turing-646636 (Shut Down/Restart, battery-backed PRAM/RTC,
+seam v3.6) as 2d8a1aa; tb 308/308, tb_pcix 13/13, tb_ragepro PASS. Puma session told to apply the Old World OF patch
+(source: the Puma disk's own stub System, into new nvram_osx.bin) and boot core 3 (IDE IDENTIFY capacity fix) on MiSTer2.
+Main 39 ahead of origin, unpushed.
