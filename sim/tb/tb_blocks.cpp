@@ -644,6 +644,10 @@ int main()
               "IDENTIFY words 0/3/6/60 %04x %u %u %u", id[0], id[3], id[6], id[60]);
         CHECK(id[49] == 0x0300 && id[47] == 0x8010 && id[63] == 0x0407, "IDENTIFY LBA+DMA, multiple 16, MW DMA 2");
         CHECK((id[27] >> 8) == 'M' && (id[27] & 0xFF) == 'a', "IDENTIFY model string %04x", id[27]);
+        CHECK((id[53] & 1) && id[54] == id[1] && id[55] == 16 && id[56] == 63 &&
+              (id[57] | (uint32_t)id[58] << 16) == (uint32_t)id[1] * 1008u,
+              "IDENTIFY current CHS + capacity (words 53-58, OF 2.0f1 ata-disk) %04x %u %u %u %04x%04x",
+              id[53], id[54], id[55], id[56], id[58], id[57]);
         CHECK(rd(areg(0x16), 1) == 0x50, "DRQ off after 256 words");
         CHECK(bswap(rd(0xF300002C, 4)) & (1u << 13), "INTRQ held until status read (PIC level 13)");
         rd(areg(7), 1);

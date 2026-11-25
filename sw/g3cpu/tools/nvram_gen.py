@@ -107,7 +107,7 @@ def build(image, values):
     for i, n in enumerate(FLAGS):
         if values[n] == "true":
             flags |= 0x80000000 >> i
-    struct.pack_into(">HBBHHHI", blk, 0, 0x1275, 5, OF_SIZE // 256, 0, 0, 0, flags)
+    struct.pack_into(">HBBHHHHI", blk, 0, 0x1275, 5, OF_SIZE // 256, 0, 0, 0, 0, flags)   # flags at +0x0C
     for i, n in enumerate(INTS):
         x = int(values[n], 0) & 0xFFFFFFFF
         struct.pack_into(">I", blk, INT_OFF + 4 * i, x)
