@@ -1572,3 +1572,7 @@ dbdma dev_s/dev_s_en, mesh dma_s = {!ERR, !EXC, !CMD_DONE}; PIC native-mode leve
 PR 331 / Darwin OHare.cpp model). tb 330/330 (new checks fail on old RTL), tb_pcix 13/13, tb_ragepro PASS. Fit 1 failed
 clk_sys -0.591 ns (mesh dma_ready -> dbdma pick, st_eff in elig): wait decision registered (wait_off), refit running.
 No evidence of any ATA write problem so far; write persistence to be checked on the board.
+2026-11-25 osx-fixes: fit 2 (wait_off registered, 7e... commit after 8a9ce29) meets timing: 26,030 ALMs, clk_sys +0.620,
+HDMI +0.408, hold >= +0.201, rbf 4a24ac6a -> MiSTer2 puma/MacG3_osx1.rbf + macg3_puma2_osx1.mgl. Profiling firmware
+(pumafw tree = jitrom_0157 + make jitprof) md5 03deef4f -> puma/jitromprof_0157.bin; profdrain copied to MiSTer2
+p922/bs/. Board run fix1 (run_osx.sh, image restored from .pristine) queued behind the deploy session's lock via flock.
