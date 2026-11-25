@@ -1462,3 +1462,28 @@ the known GUI_STAT idle poll (pc 0086cef0), no "Blue task". Fit on box (~/Develo
 (62 %), timing met: setup clk_sys +1.264, HDMI +0.476, h2f +4.46; hold >= +0.252; rbf md5 b0cd60a3. Not deployed.
 Gotchas: `make -C sim -j6` races on obj_dir/rp ("Can't write file Vragepro__Syms__Slow.cpp"), build serially;
 tb_ragepro `-v 6` on the default 2 MB build aborts above 2 MB (needs the 6 MB build, not a bug).
+
+2026-11-25 coordinator: user said push: main pushed to origin 344be22..fd24d84 (67 files, no sw/ROM or sw/disks). Ragepro
+and the newer Puma MESH/IDE commits stay on their branches.
+
+2026-11-25 coordinator: Puma milestone (session log, branch claude/elastic-volhard-e769f7): core 3 (ATA IDENTIFY capacity)
++ nvram_osx.bin (Apple Old World OF patch from the disk stub) -> BootX loads, Mac OS X 10.1 kernel runs on MiSTer2, root
+mounted, SystemStarter running; ATA WRITE DMA (CA) timeouts on the board. User asked step 1 -> started merge-ragepro
+(local_b70d5c1e, branch claude/sharp-allen-24e52f) to merge claude/frosty-shamir-4d1ce1 with main and test; I fast-forward main after.
+
+2026-11-25 merge-ragepro: user said do step 1: main fast-forwarded fd24d84 -> e1054e8 (Rage Pro merge) and pushed to
+origin (fd24d84..e1054e8, no sw/ROM or sw/disks). The coordinator's uncommitted progress append in the main checkout
+blocked --ff-only, so it was saved, the file reset, main fast-forwarded, and the append put back uncommitted (with this one).
+
+2026-11-25 merge-ragepro board (user: do step 2): combined core (main e1054e8, fit 26,017 ALMs, rbf md5 b0cd60a3) on
+MiSTer1 as p922/MacG3_rpmerge.rbf + macg3_rpmerge.mgl, seam 0x00030006. Run A (run922m.sh, FW bs/jitrom_ring3d.bin,
+--cfg 0xa0=1, script p922/rpm/ra.sh): Finder, 12 scripted window drags (rp2d/wdrag.sh): MMIO_TMO flat (0x98), 0 card
+accesses > 5 ms during drags, start-up max 18.6 ms (rp2d5: 0 / 19.1), screen intact. Run B (run922_power.sh,
+G3CORE=./g3core.power): boot from nvram.bin, real local time on the menu bar; macg3_mouse.py powertest: Restart ->
+reboot after 46 s, Cuda PRAM 0 bytes differ, RTC kept, NVRAM saved + rebooted from it, Finder again 410 s later.
+Shut Down: powertest lost the pointer over the menu bar and the Special menu stayed open (sticky); finished by hand
+with `macg3_mouse.py click 270 135` -> Cuda POWER_DOWN, NVRAM saved, screen blank. Not tested: a fresh FPGA reprogram
+between runs (same rbf name, so Main_MiSTer kept it loaded). Board left idle (core #1 stopped, chipset in reset,
+MacG3_rpmerge loaded, lock free). Ring-3 parser: ring3.py in the side-session-notes folder (header magic/n/size, 4-word entries,
+kinds 8/9 = slow access, [23:0] x 1.28 us). Lesson: macg3_mouse.py finder fails at once while the core reloads (no
+video -> no screenshot); retry it.
