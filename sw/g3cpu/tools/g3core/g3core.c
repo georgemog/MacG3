@@ -30,6 +30,26 @@
  *   g3core adb tap|down|up CODE...   Phase 3: ADB key to Cuda (seam >= 3.3);
  *                                    tap = down, 100 ms, up (codes hex/dec)
  *   g3core adb mouse DX DY [BTN]     relative mouse move / button
+ *   g3core power                     Cuda power request (seam >= 3.5): prints
+ *                                    none|power-down|restart; exit 0/10/11
+ *   g3core powerwatch [SEC] [--pram FILE]  poll the request every 100 ms for SEC s
+ *                                    (0 = for ever). power-down: stop core #1,
+ *                                    hold the chipset in reset (HDMI blank),
+ *                                    exit 10. restart: stop core #1, exit 11
+ *                                    (re-run "g3core run": the firmware pulses
+ *                                    the chipset reset). Timeout: exit 0.
+ *                                    --pram FILE: save PRAM + RTC to FILE
+ *                                    first (before the chipset reset)
+ *   g3core pram save|load FILE       Cuda PRAM + RTC image, 260 bytes (seam
+ *                                    >= 3.6; same format as the sim's
+ *                                    --bus-pram-file). load takes the chipset
+ *                                    out of reset if it is held
+ *   g3core nvram save FILE           8 KB Heathrow NVRAM (Mac OS xPRAM + OF
+ *                                    variables) through the H2F window, for
+ *                                    "run --nvram FILE"; only with core #1
+ *                                    stopped (takes the chipset out of reset)
+ *   g3core rtc get|set [UNIX]        guest clock (local time, secs since 1904);
+ *                                    set: from Linux local time or UNIX secs
  *
  * Build: arm-linux-gnueabihf-gcc -O2 -static -o g3core g3core.c
  *        -I../../platform/baremetal -I../../../kernel/g3mem
@@ -234,6 +254,8 @@ static void cmd_seam(void)
 		       "UART_OVR", seam[G3SEAM_UART_OVR / 4], "ESCC_RX", seam[G3SEAM_ESCC_RX / 4]);
 	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_ATA)
 		printf("%-10s %08x\n", "ATA_CNT", seam[G3SEAM_ATA_CNT / 4]);
+	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_POWER)
+		printf("%-10s %08x\n", "POWER", seam[G3SEAM_POWER / 4]);
 }
 
 static void cmd_console(void)
@@ -292,6 +314,183 @@ static void cmd_adb(int argc, char **argv)
 }
 
 struct cfgword { uint32_t off, val; };
+
+/* ---- Cuda power control (seam >= 3.5) ---- */
+static uint32_t power_req(void)
+{
+	if (seam[G3SEAM_VERSION / 4] < G3SEAM_VERSION_POWER)
+		die("seam version %08x has no POWER register (need %08x)", seam[G3SEAM_VERSION / 4],
+		    G3SEAM_VERSION_POWER);
+	return seam[G3SEAM_POWER / 4] & (G3SEAM_POWER_OFF | G3SEAM_POWER_RESTART);
+}
+
+static int power_code(uint32_t p)
+{
+	return (p & G3SEAM_POWER_OFF) ? 10 : (p & G3SEAM_POWER_RESTART) ? 11 : 0;
+}
+
+static int cmd_power(void)
+{
+	seam_open();
+	uint32_t p = power_req();
+	printf("%s\n", (p & G3SEAM_POWER_OFF) ? "power-down" : (p & G3SEAM_POWER_RESTART) ? "restart" : "none");
+	return power_code(p);
+}
+
+/* ---- Cuda PRAM / RTC (seam >= 3.6) ---- */
+static void pram_need(void)
+{
+	if (seam[G3SEAM_VERSION / 4] < G3SEAM_VERSION_PRAM)
+		die("seam version %08x has no PRAM window (need %08x)", seam[G3SEAM_VERSION / 4],
+		    G3SEAM_VERSION_PRAM);
+}
+
+static void pram_read(uint8_t *buf)
+{
+	seam[G3SEAM_PRAM_ADDR / 4] = 0;
+	for (int i = 0; i < G3SEAM_PRAM_BYTES; i++) buf[i] = (uint8_t)seam[G3SEAM_PRAM_DATA / 4];
+}
+
+static void chip_out_of_reset(void)
+{
+	if (seam[G3SEAM_CTRL / 4] & G3SEAM_CTRL_RESET) {
+		/* held by powerwatch after a Shut Down; core #1 must not be running */
+		seam[G3SEAM_CTRL / 4] = seam[G3SEAM_CTRL / 4] & ~G3SEAM_CTRL_RESET;
+		usleep(1000);
+	}
+}
+
+static void pram_write(const uint8_t *buf, int first, int n)
+{
+	chip_out_of_reset();
+	seam[G3SEAM_PRAM_ADDR / 4] = first;
+	for (int i = 0; i < n; i++) seam[G3SEAM_PRAM_DATA / 4] = buf[i];
+}
+
+static int pram_save(const char *path)
+{
+	uint8_t buf[G3SEAM_PRAM_BYTES];
+	pram_read(buf);
+	char tmp[512];
+	snprintf(tmp, sizeof tmp, "%s.tmp", path);
+	FILE *f = fopen(tmp, "wb");
+	if (!f || fwrite(buf, 1, sizeof buf, f) != sizeof buf || fclose(f)) {
+		fprintf(stderr, "g3core: %s: %s\n", tmp, strerror(errno));
+		return -1;
+	}
+	if (rename(tmp, path)) { fprintf(stderr, "g3core: rename %s: %s\n", path, strerror(errno)); return -1; }
+	return 0;
+}
+
+/* Mac OS keeps local time in the RTC: secs since 1904-01-01 local */
+static uint32_t mac_time(time_t t)
+{
+	struct tm lt;
+	localtime_r(&t, &lt);
+	return (uint32_t)(t + lt.tm_gmtoff + 2082844800u);
+}
+
+static int cmd_pram(int argc, char **argv)
+{
+	seam_open();
+	pram_need();
+	if (argc == 2 && !strcmp(argv[0], "save")) {
+		if (pram_save(argv[1])) return 1;
+		printf("PRAM + RTC saved to %s\n", argv[1]);
+		return 0;
+	}
+	if (argc == 2 && !strcmp(argv[0], "load")) {
+		size_t len;
+		uint8_t *buf = read_file(argv[1], &len);
+		if (len != G3SEAM_PRAM_BYTES) die("%s: %zu bytes, want %d", argv[1], len, G3SEAM_PRAM_BYTES);
+		pram_write(buf, 0, len);
+		uint8_t chk[G3SEAM_PRAM_BYTES];
+		pram_read(chk);
+		/* the RTC may have ticked meanwhile: compare PRAM only */
+		if (memcmp(buf, chk, 256)) die("PRAM read-back differs (chipset in reset?)");
+		printf("PRAM + RTC loaded from %s\n", argv[1]);
+		free(buf);
+		return 0;
+	}
+	die("usage: g3core pram save|load FILE");
+}
+
+/* Heathrow NVRAM: guest PA 0xF3060000 + byte * 16, read through the H2F bridge */
+static int cmd_nvram(int argc, char **argv)
+{
+	if (argc != 2 || strcmp(argv[0], "save")) die("usage: g3core nvram save FILE");
+	seam_open();
+	open_dev();
+	if (R(G3MB_STATE) == G3ST_RUNNING || R(G3MB_STATE) == G3ST_BOOTING)
+		die("core #1 is running: stop it first (g3core stop)");
+	chip_out_of_reset();
+	int m = open("/dev/mem", O_RDWR | O_SYNC);
+	if (m < 0) die("/dev/mem: %s", strerror(errno));
+	uint32_t host = 0xF3060000u - G3H2F_SHIFT;
+	volatile uint8_t *nv = mmap(NULL, G3_NVRAM_SIZE * 16, PROT_READ, MAP_SHARED, m, host);
+	if (nv == MAP_FAILED) die("mmap NVRAM at %#x: %s", host, strerror(errno));
+	uint8_t buf[G3_NVRAM_SIZE];
+	for (int i = 0; i < G3_NVRAM_SIZE; i++) buf[i] = nv[i * 16];
+	uint32_t tmo = seam[G3SEAM_MMIO_TMO / 4];
+	char tmp[512];
+	snprintf(tmp, sizeof tmp, "%s.tmp", argv[1]);
+	FILE *f = fopen(tmp, "wb");
+	if (!f || fwrite(buf, 1, sizeof buf, f) != sizeof buf || fclose(f) || rename(tmp, argv[1]))
+		die("%s: %s", argv[1], strerror(errno));
+	printf("NVRAM saved to %s (MMIO_TMO %u)\n", argv[1], tmo);
+	return 0;
+}
+
+static int cmd_rtc(int argc, char **argv)
+{
+	seam_open();
+	pram_need();
+	if (argc >= 1 && !strcmp(argv[0], "set")) {
+		time_t t = argc > 1 ? (time_t)strtoll(argv[1], NULL, 0) : time(NULL);
+		uint32_t m = mac_time(t);
+		uint8_t b[4] = { m >> 24, m >> 16, m >> 8, m };
+		pram_write(b, 0x100, 4);
+	} else if (!(argc == 0 || !strcmp(argv[0], "get")))
+		die("usage: g3core rtc get|set [UNIX]");
+	uint8_t buf[G3SEAM_PRAM_BYTES];
+	pram_read(buf);
+	uint32_t m = (uint32_t)buf[256] << 24 | buf[257] << 16 | buf[258] << 8 | buf[259];
+	time_t t = (time_t)m - 2082844800u;		/* local wall time shown as if UTC */
+	struct tm g;
+	gmtime_r(&t, &g);
+	char s[64];
+	strftime(s, sizeof s, "%Y-%m-%d %H:%M:%S", &g);
+	printf("guest RTC %08x = %s (local)\n", m, s);
+	return 0;
+}
+
+static int cmd_powerwatch(double secs, const char *pram_file)
+{
+	seam_open();
+	open_dev();
+	double t0 = now_s();
+	uint32_t p;
+	for (;;) {
+		/* a core change unmaps the seam: a LW access with no slave hangs the HPS */
+		if (!macg3_core_loaded()) die("the MacG3 core is no longer loaded");
+		p = power_req();
+		if (p) break;
+		if (secs > 0 && now_s() - t0 >= secs) return 0;
+		usleep(100000);
+	}
+	stop(1);		/* core #1 first: no guest bridge access into a reset chipset */
+	if (pram_file && seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_PRAM) {
+		if (pram_save(pram_file) == 0) printf("PRAM + RTC saved to %s\n", pram_file);
+	}
+	if (p & G3SEAM_POWER_OFF) {
+		/* chipset held in reset: Rage Pro CRTC off (no video), audio, disks idle */
+		seam[G3SEAM_CTRL / 4] = G3SEAM_CTRL_RESET;
+		printf("power-down: core #1 stopped, chipset held in reset\n");
+	} else
+		printf("restart: core #1 stopped\n");
+	fflush(stdout);
+	return power_code(p);
+}
 
 struct runopts {
 	const char *fw;
@@ -635,13 +834,26 @@ static int parse_run(int argc, char **argv, struct runopts *o)
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
-		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW|seam|console|adb\n");
+		fprintf(stderr, "usage: g3core info|run|stop|hold|status|log [-f]|doorbell N|stress N FW|seam|console|adb|power|powerwatch [SEC] [--pram F]|pram save|load F|nvram save F|rtc get|set\n");
 		return 2;
 	}
 	const char *c = argv[1];
 	if (!strcmp(c, "seam")) { cmd_seam(); return 0; }
 	if (!strcmp(c, "console")) { cmd_console(); return 0; }
 	if (!strcmp(c, "adb")) { cmd_adb(argc - 2, argv + 2); return 0; }
+	if (!strcmp(c, "power")) return cmd_power();
+	if (!strcmp(c, "powerwatch")) {
+		double secs = 0;
+		const char *pf = NULL;
+		for (int i = 2; i < argc; i++) {
+			if (!strcmp(argv[i], "--pram") && i + 1 < argc) pf = argv[++i];
+			else secs = atof(argv[i]);
+		}
+		return cmd_powerwatch(secs, pf);
+	}
+	if (!strcmp(c, "pram")) return cmd_pram(argc - 2, argv + 2);
+	if (!strcmp(c, "rtc")) return cmd_rtc(argc - 2, argv + 2);
+	if (!strcmp(c, "nvram")) return cmd_nvram(argc - 2, argv + 2);
 	open_dev();
 	if (!strcmp(c, "info")) cmd_info();
 	else if (!strcmp(c, "status")) cmd_status();

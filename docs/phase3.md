@@ -65,9 +65,9 @@ Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage
 | Off | Name | |
 |---|---|---|
 | 0x00 | ID | `0x4D473353` (`'S3GM'` LE bytes "S3GM") |
-| 0x04 | VERSION | `0x00030004` (2026-11-23: ATA_CNT 0x74; `0x00030003` 2026-11-22: ADB + block server; `0x00030002` 2026-11-21; `0x00030001` before: no 0x50–0x5C) |
+| 0x04 | VERSION | `0x00030006` (2026-11-25: PRAM window 0x7C/0x80; `0x00030005` 2026-11-24: POWER 0x78, STATUS bits 3/4; `0x00030004` 2026-11-23: ATA_CNT 0x74; `0x00030003` 2026-11-22: ADB + block server; `0x00030002` 2026-11-21; `0x00030001` before: no 0x50–0x5C) |
 | 0x08 | CTRL | bit0 chipset reset, bit1 DMA enable, bit2 IRQ mirror enable |
-| 0x0C | STATUS | bit0 `irq_out`, bit1 ESCC RX ready, bit2 UART TX FIFO empty |
+| 0x0C | STATUS | bit0 `irq_out`, bit1 ESCC RX ready, bit2 UART TX FIFO empty, bit3 power-down, bit4 restart (v3.5, = POWER) |
 | 0x10/0x14 | RAM_BASE / RAM_SIZE | host PA / bytes of guest RAM (defaults `0x28000000` / 64 MB) |
 | 0x18/0x1C | ROM_BASE / ROM_SIZE | host PA / bytes of the ROM copy (`0x27000000` / 4 MB) |
 | 0x20 | IRQ_ADDR | host PA of the IRQ word (`0x27800000`) |
@@ -91,6 +91,9 @@ Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage
 | 0x68 | ESCC_RX | bytes taken by the ESCC ch A receiver (UART + CON_RX) |
 | 0x6C/0x70 | ADB_KEY / ADB_MOUSE | v3.3, see the block-device register map below |
 | 0x74 | ATA_CNT | v3.4: H2F accesses (reads + writes, counted as issued, like MMIO_CNT) with guest PA in IDE0 `0xF3020000`–`0xF3020FFF` (Heathrow +0x20000, fixed decode on the default BAR; IDE1 +0x21000 not counted) |
+| 0x78 | POWER | v3.5, read-only: bit0 Cuda `POWER_DOWN` (pseudo 0x0A) received, bit1 Cuda `RESTART_SYSTEM` (0x11) received. Sticky in `cuda_via` until the chipset reset (CTRL bit0; the firmware pulses it at start-up); seam writes do not clear it. Host: `g3core power` / `g3core powerwatch` (docs/boards.md §5a) |
+| 0x7C | PRAM_ADDR | v3.6: [8:0] Cuda backdoor address: 0x000–0x0FF PRAM, 0x100–0x103 RTC (big-endian seconds since 1904, local time) |
+| 0x80 | PRAM_DATA | v3.6: read [7:0] at PRAM_ADDR / write [7:0] to it, then PRAM_ADDR += 1. Writes are dropped while the chipset is in reset. Cuda PRAM + RTC are battery-backed (not cleared by the chipset reset, only by FPGA configuration); host: `g3core pram save\|load FILE` (260-byte image, same as the sim's `--bus-pram-file`), `g3core rtc get\|set`. (Mac OS xPRAM is in the Heathrow NVRAM on this machine: `g3core nvram save`) |
 
 Any write to a counter (0x24–0x38, 0x5C–0x68, 0x74) clears all counters and re-arms the DMA_ERR latch.
 

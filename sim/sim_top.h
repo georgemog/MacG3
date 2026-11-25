@@ -102,6 +102,17 @@ int sim_top_adb_pending(void);
    then saves NVRAM/PRAM and exits. */
 int sim_top_stop_requested(void);
 
+/* Cuda power control: bit0 POWER_DOWN, bit1 RESTART_SYSTEM received
+   (sticky until a chipset reset). sim_top_poll_irq stops the run on
+   either; sim_top_done then exits the process with SIM_EXIT_POWER_OFF
+   (0, guest shut down) or SIM_EXIT_RESTART (3: the PearPC CPU cannot be
+   reset in place, so the caller re-runs the sim to reboot). */
+#define SIM_EXIT_POWER_OFF 0
+#define SIM_EXIT_RESTART   3
+int sim_top_power_state(void);
+/* pulse the chipset reset (rst_n) and forget a power event */
+void sim_top_chip_reset(void);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

@@ -1345,3 +1345,27 @@ Neither merged; asked user whether to merge shutdown-restart now or after the PR
 reset; real local time), powertest passes on MiSTer1, branch @a91ddf5 unmerged. Puma: likely fix = Apple's Old World
 OF patch (nvramrc + NVRAM settings normally written by the stub System on the OS X disk); another G3 emulator boots
 the same image with it. Not applied. Asked user: merge shutdown-restart? apply the Puma NVRAM patch?
+2026-11-25 power (claude/jovial-turing-646636): Cuda POWER_DOWN / RESTART_SYSTEM work on MiSTer1. A real Cuda sends no
+reply to 0x0A / 0x11 and cuts power / resets at once (DingusPPC read for comparison only). cuda_via.v now latches
+pwr_off / pwr_restart (sticky until chipset reset); seam v3.5 POWER 0x78 + STATUS bits 3/4; g3core power / powerwatch
+(power-down: stop core #1 + hold chipset reset = no video, exit 10; restart: stop core #1, exit 11, re-run g3core run,
+firmware pulses chip reset); sw/g3cpu/tests/run922_power.sh loops on powerwatch and reboots on Restart. Sim: stops and
+exits 0 (power-down) / 3 (restart; no in-place PearPC CPU reset, caller re-runs). OF shut-down / reset-all in the sim
+-> exit 0 / 3. Benches: tb 306/306 (new checks fail with the latch removed), tb_blk 6835/6835, tb_ps2adb 98/98,
+tb_pcix, tb_ragepro PASS. Fit 23,920 ALMs, timing met (setup +0.403 hdmi, clk_sys +1.000, hold +0.189), rbf c8b5bbef
+= MiSTer1 p922/MacG3_power.rbf. Board: Restart -> Finder again (3 restarts total), Shut Down -> board idle, no bomb.
+User asked for automation: sw/g3cpu/tests/macg3_mouse.py (Mac side; g3core adb mouse + Main_MiSTer screenshots,
+pointer found by template match, menus by press-drag-release) -> powertest PASS unattended. Lessons: sticky menus
+close during slow closed-loop moves (use drag); Finder ignores menu presses ~1-2 min after it appears; Main_MiSTer
+writes no screenshot when the core outputs no video. Open: chipset reset also clears Cuda PRAM + RTC, so Restart =
+cold start (real Cuda keeps both). Took over MiSTer1 with the board lock free (a Rage Pro guest was left running).
+
+2026-11-25 power/PRAM (user: fix the PRAM problem): Cuda PRAM + RTC now battery-backed (cuda_via.v: out of the rst_n
+branch, power-up by FPGA config only); seam v3.6 PRAM window 0x7C/0x80 on the Cuda backdoor; g3core pram save|load,
+rtc set (Linux local time). tb 308/308 (new check fails with the old reset), tb_blk 6874, tb_ps2adb 98, tb_pcix 13,
+tb_ragepro PASS. Fit 25,130 ALMs, timing met, rbf 8986ba53 = MiSTer1 p922/MacG3_pram.rbf. Finding: Mac OS on the
+Beige G3 does not use Cuda PRAM at all (all zero after a 9.2.2 boot); xPRAM lives in the Heathrow NVRAM, which
+g3core run --nvram nvram_ab_false.bin overwrote on every boot. Added g3core nvram save (H2F, core #1 stopped);
+run922_power.sh boots from nvram.bin and saves it on Shut Down / Restart. Board: powertest PASS (PRAM/RTC kept, reboot
+from saved NVRAM), core reload -> boot from nvram.bin, Finder shows real time. Limitation: NVRAM saved only at Shut
+Down / Restart. Board left idle (core #1 stopped, chipset in reset, MacG3_pram core loaded, lock free).

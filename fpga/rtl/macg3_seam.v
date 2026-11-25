@@ -4,7 +4,8 @@
  * Register map (byte offsets, 32-bit little-endian words; docs/phase3.md):
  *   0x00 ID        0x4D473353            0x04 VERSION
  *   0x08 CTRL      bit0 chipset reset, bit1 DMA enable, bit2 IRQ mirror
- *   0x0C STATUS    bit0 irq, bit1 ESCC RX ready, bit2 UART TX FIFO empty
+ *   0x0C STATUS    bit0 irq, bit1 ESCC RX ready, bit2 UART TX FIFO empty,
+ *                  bit3 power-down, bit4 restart (= POWER, v3.5)
  *   0x10 RAM_BASE  0x14 RAM_SIZE  0x18 ROM_BASE  0x1C ROM_SIZE
  *   0x20 IRQ_ADDR
  *   0x24 MMIO_CNT  0x28 MMIO_TMO  0x2C DMA_CNT  0x30 DMA_ERR
@@ -26,13 +27,20 @@
  *   0x70 ADB_MOUSE write: [7:0] dx, [15:8] dy (signed), bit16 button
  *   0x74 ATA_CNT   guest CPU (H2F) accesses to IDE0, PA 0xF3020000-0xF3020FFF
  *                  (reads + writes, counted as issued like MMIO_CNT)  (v3.4)
+ *   0x78 POWER     read-only: bit0 Cuda POWER_DOWN received, bit1 Cuda
+ *                  RESTART_SYSTEM received (sticky in cuda_via, cleared by
+ *                  the chipset reset, CTRL bit0); not cleared by writes  (v3.5)
+ *   0x7C PRAM_ADDR [8:0] Cuda backdoor address: 0x000-0x0FF PRAM, 0x100-0x103
+ *                  RTC (big-endian seconds since 1904)                   (v3.6)
+ *   0x80 PRAM_DATA read: [7:0] byte at PRAM_ADDR; write: [7:0] to it (ignored
+ *                  while the chipset is in reset); both PRAM_ADDR += 1
  *   0x10000-0x1FFFF block-device server (macg3_blk.v, bk_* port)  (v3.3)
  * Counters clear on any write. Seam registers: single beats, bursts
  * answered beat for beat; block window: INCR bursts, one word per beat.
  * The seam registers alias in LW 0x00000-0x0FFFF (address bits 7:2).
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h00030004
+    parameter [31:0] VERSION = 32'h00030006
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -75,6 +83,8 @@ module macg3_seam #(
     input  wire        irq,
     input  wire        escc_rx_ready,
     input  wire        uart_tx_empty,
+    input  wire        pwr_off,
+    input  wire        pwr_restart,
 
     input  wire        mmio_stb,
     input  wire        mmio_tmo_stb,
@@ -105,6 +115,12 @@ module macg3_seam #(
     output reg  [7:0]  adb_mouse_dy,
     output reg         adb_mouse_btn,
     output reg         adb_mouse_stb,
+
+    /* Cuda PRAM / RTC backdoor (cuda_via bd_*) */
+    output reg  [8:0]  bd_addr,
+    output reg         bd_we,
+    output reg  [7:0]  bd_wdata,
+    input  wire [7:0]  bd_rdata,
 
     /* block-device server window (LW 0x10000-0x1FFFF) */
     output reg         bk_req,
@@ -154,7 +170,7 @@ function [31:0] rd(input [5:0] a);
         6'h00: rd = 32'h4D473353;
         6'h01: rd = VERSION;
         6'h02: rd = {29'h0, irq_en, dma_en, chip_reset};
-        6'h03: rd = {29'h0, uart_tx_empty, escc_rx_ready, irq};
+        6'h03: rd = {27'h0, pwr_restart, pwr_off, uart_tx_empty, escc_rx_ready, irq};
         6'h04: rd = ram_base;
         6'h05: rd = ram_size;
         6'h06: rd = rom_base;
@@ -178,6 +194,9 @@ function [31:0] rd(input [5:0] a);
         6'h19: rd = c_uovr;
         6'h1A: rd = c_erx;
         6'h1D: rd = c_ata;
+        6'h1E: rd = {30'h0, pwr_restart, pwr_off};
+        6'h1F: rd = {23'h0, bd_addr};
+        6'h20: rd = {24'h0, bd_rdata};
         default: rd = 32'h0;
     endcase
 endfunction
@@ -218,6 +237,9 @@ always @(posedge clk or negedge rst_n) begin
         bk_wdata   <= 32'h0;
         bk_a       <= 14'h0;
         blk        <= 1'b0;
+        bd_addr    <= 9'h0;
+        bd_we      <= 1'b0;
+        bd_wdata   <= 8'h0;
     end else begin
         awready <= 1'b0;
         arready <= 1'b0;
@@ -226,6 +248,9 @@ always @(posedge clk or negedge rst_n) begin
         adb_mouse_stb <= 1'b0;
         con_pop <= 1'b0;
         clr     <= 1'b0;
+        /* PRAM window: the address moves on the clock after the write strobe */
+        bd_we   <= 1'b0;
+        if (bd_we) bd_addr <= bd_addr + 9'd1;
         if (rx_stb && escc_rx_ready) rx_stb <= 1'b0;   /* held until taken */
         if (con_stb && !con_full) con_wp <= con_wp + 10'd1;
 
@@ -277,6 +302,8 @@ always @(posedge clk or negedge rst_n) begin
                     6'h09, 6'h0A, 6'h0B, 6'h0C, 6'h0D, 6'h0E, 6'h17, 6'h18, 6'h19, 6'h1A, 6'h1D: clr <= 1'b1;
                     6'h11: if (!rx_stb) begin rx_char <= wdata[7:0]; rx_stb <= 1'b1; end
                     6'h13: scratch <= wdata;
+                    6'h1F: bd_addr <= wdata[8:0];
+                    6'h20: begin bd_wdata <= wdata[7:0]; bd_we <= 1'b1; end
                     6'h1B: begin adb_kbd_code <= wdata[7:0]; adb_kbd_stb <= 1'b1; end
                     6'h1C: begin
                         adb_mouse_dx  <= wdata[7:0];
@@ -324,6 +351,7 @@ always @(posedge clk or negedge rst_n) begin
         S_RWAIT: begin
             rdata  <= (reg_a == 6'h10) ? {23'h0, !con_empty, con_q} : rd(reg_a);
             if (reg_a == 6'h10 && !con_empty) con_rp <= con_rp + 10'd1;
+            if (reg_a == 6'h20) bd_addr <= bd_addr + 9'd1;
             rvalid <= 1'b1;
             rlast  <= (beats == 4'h0);
             st     <= S_R;

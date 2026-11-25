@@ -118,6 +118,27 @@ static bool cuda_send_recv(const std::vector<uint8_t> &pkt, std::vector<uint8_t>
     return true;
 }
 
+/* send a command that gets no reply; true if every byte was taken */
+static bool cuda_send_only(const std::vector<uint8_t> &pkt)
+{
+    wr(VREG(vACR), rd(VREG(vACR), 1) | 0x10, 1);
+    wr(VREG(vSR), pkt[0], 1);
+    wr(VREG(vB), rd(VREG(vB), 1) & ~TIP, 1);
+    if (!wait_sr()) return false;
+    rd(VREG(vSR), 1);
+    for (size_t i = 1; i < pkt.size(); ++i) {
+        wr(VREG(vSR), pkt[i], 1);
+        wr(VREG(vB), rd(VREG(vB), 1) ^ BACK, 1);
+        if (!wait_sr()) return false;
+        rd(VREG(vSR), 1);
+    }
+    wr(VREG(vACR), rd(VREG(vACR), 1) & ~0x10, 1);
+    wr(VREG(vB), rd(VREG(vB), 1) | TIP | BACK, 1);
+    if (!wait_sr()) return false;
+    rd(VREG(vSR), 1);
+    return true;
+}
+
 /* read an unsolicited Cuda packet (TREQ asserted by Cuda) */
 static bool cuda_read_async(std::vector<uint8_t> &resp)
 {
@@ -1164,6 +1185,47 @@ int main()
         if (f) { fread(img, 1, sizeof img, f); fclose(f); }
         CHECK(img[0x10] == 0x5A && img[0x11] == 0xC3, "PRAM image bytes");
         CHECK(img[256] == 0xB0, "RTC in image");
+    }
+
+    /* ---- Cuda power control (POWER_DOWN 0x0A / RESTART_SYSTEM 0x11) ----
+       No reply (a real Cuda drops the power / resets at once); the request
+       is latched for the host (seam POWER) until the chipset reset. */
+    {
+        CHECK(sim_top_power_state() == 0, "power state 0 before");
+        CHECK(cuda_send_only({0x01, 0x0A}), "POWER_DOWN sent");
+        clocks(85 * 200);
+        CHECK(rd(VREG(vB), 1) & TREQ, "POWER_DOWN: no reply (TREQ negated)");
+        CHECK(sim_top_power_state() == 1, "POWER_DOWN latched: state %d", sim_top_power_state());
+        clocks(100000);
+        CHECK(sim_top_power_state() == 1, "POWER_DOWN sticky");
+        sim_top_chip_reset();
+        CHECK(sim_top_power_state() == 0, "chip reset clears POWER_DOWN");
+        /* VIA back to reset state: drive TIP/BYTEACK again, resync like the ROM */
+        wr(VREG(vDIRB), 0x30, 1);
+        wr(VREG(vB), (rd(VREG(vB), 1) | TIP) & ~BACK, 1);
+        clocks(85 * 10);
+        wr(VREG(vB), rd(VREG(vB), 1) | BACK, 1);
+        clocks(85 * 10);
+        wait_sr(); rd(VREG(vSR), 1);
+        CHECK(cuda_send_only({0x01, 0x11}), "RESTART_SYSTEM sent");
+        clocks(85 * 200);
+        CHECK(rd(VREG(vB), 1) & TREQ, "RESTART_SYSTEM: no reply (TREQ negated)");
+        CHECK(sim_top_power_state() == 2, "RESTART_SYSTEM latched: state %d", sim_top_power_state());
+        sim_top_chip_reset();
+        CHECK(sim_top_power_state() == 0, "chip reset clears RESTART_SYSTEM");
+        wr(VREG(vDIRB), 0x30, 1);
+        wr(VREG(vB), (rd(VREG(vB), 1) | TIP) & ~BACK, 1);
+        clocks(85 * 10);
+        wr(VREG(vB), rd(VREG(vB), 1) | BACK, 1);
+        clocks(85 * 10);
+        wait_sr(); rd(VREG(vSR), 1);
+        CHECK(cuda_send_recv({0x01, 0x03}, r) && r.size() == 7 && r[0] == 1 && r[2] == 0x03,
+              "Cuda answers after the restart reset: %s", hex(r).c_str());
+        /* PRAM and RTC are battery-backed: the chipset reset (Restart) keeps them
+           (SET_REAL_TIME 0xB0000000 and PRAM 0x10 = 5A C3 were written above) */
+        CHECK(r.size() == 7 && r[3] == 0xB0, "RTC kept over the chipset reset: %s", hex(r).c_str());
+        CHECK(cuda_read_n({0x01, 0x07, 0x00, 0x10}, 2, r) && r.size() == 5 && r[3] == 0x5A && r[4] == 0xC3,
+              "PRAM kept over the chipset reset: %s", hex(r).c_str());
     }
 
     sim_top_done();

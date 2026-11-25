@@ -69,6 +69,10 @@ module heathrow_top (
     input  wire        adb_mouse_btn,
     input  wire        adb_mouse_stb,
 
+    /* Cuda power control (sticky until rst_n) */
+    output wire        pwr_off,
+    output wire        pwr_restart,
+
     /* ATA disk on IDE0: block device served by the host (see ata.v) */
     input  wire        disk_present,
     input  wire [31:0] disk_size,
@@ -318,7 +322,9 @@ cuda_via u_via (
     .adb_mouse_dx (adb_mouse_dx),
     .adb_mouse_dy (adb_mouse_dy),
     .adb_mouse_btn(adb_mouse_btn),
-    .adb_mouse_stb(adb_mouse_stb)
+    .adb_mouse_stb(adb_mouse_stb),
+    .pwr_off      (pwr_off),
+    .pwr_restart  (pwr_restart)
 );
 
 /* MESH SCSI, one disk target */

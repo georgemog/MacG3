@@ -168,6 +168,10 @@ always @(posedge clk or posedge reset)
 wire bridge_rst_n = rst_sync[1];          /* bridges, seam: MiSTer reset only */
 
 wire chip_reset;
+wire pwr_off, pwr_restart;            /* Cuda power control, sticky until chip reset */
+wire [8:0] pr_addr;                   /* Cuda PRAM/RTC backdoor from the seam (v3.6) */
+wire       pr_we;
+wire [7:0] pr_wdata, pr_rdata;
 reg  [1:0] chip_sync;
 always @(posedge clk or negedge bridge_rst_n)
     if (!bridge_rst_n)   chip_sync <= 2'b00;
@@ -243,10 +247,11 @@ macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
     .irq_out(irq),
     .escc_tx_char(tx_char), .escc_tx_valid(tx_valid), .escc_tx_ready(tx_ready),
     .escc_rx_char(esc_rx_char), .escc_rx_valid(esc_rx_valid), .escc_rx_ready(esc_rx_ready),
-    .bd_addr(9'h0), .bd_we(1'b0), .bd_wdata(8'h0), .bd_rdata(),
+    .bd_addr(pr_addr), .bd_we(pr_we), .bd_wdata(pr_wdata), .bd_rdata(pr_rdata),
     .adb_kbd_code(adb_kbd_code), .adb_kbd_stb(adb_kbd_stb),
     .adb_mouse_dx(adb_mouse_dx), .adb_mouse_dy(adb_mouse_dy), .adb_mouse_btn(adb_mouse_btn),
     .adb_mouse_stb(adb_mouse_stb),
+    .pwr_off(pwr_off), .pwr_restart(pwr_restart),
     .dma_addr(dma_addr), .dma_req(dma_req), .dma_we(dma_we), .dma_wdata(dma_wdata),
     .dma_be(dma_be), .dma_rdata(dma_rdata), .dma_ack(dma_ack),
     .disk_present(dv_present[0]), .disk_size(dv_size[31:0]), .disk_req(dv_req[0]), .disk_write(dv_wr[0]),
@@ -316,6 +321,8 @@ macg3_seam u_seam (
     .ram_base(ram_base), .ram_size(ram_size), .rom_base(rom_base), .rom_size(rom_size),
     .irq_addr(irq_addr),
     .irq(irq), .escc_rx_ready(esc_rx_ready), .uart_tx_empty(uart_tx_empty),
+    .pwr_off(pwr_off), .pwr_restart(pwr_restart),
+    .bd_addr(pr_addr), .bd_we(pr_we), .bd_wdata(pr_wdata), .bd_rdata(pr_rdata),
     .mmio_stb(mmio_stb), .mmio_tmo_stb(mmio_tmo), .mmio_pa(cpu_addr),
     .dma_stb(dma_stb), .dma_err_stb(dma_err), .audio_stb(audio_stb), .irqwr_stb(irqwr_stb),
     .dma_err_pa(dma_addr), .dma_err_we(dma_we), .dma_err_be(dma_be), .dma_romwr_stb(dma_romwr),

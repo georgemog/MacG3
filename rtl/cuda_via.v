@@ -47,7 +47,9 @@
  *     READ_WRITE_I2C, TOGGLE_WAKEUP, TIMER_TICKLE, COMB_FMT_I2C,
  *     OUT_PB0, SET_POWER_UPTIME, MONO_STABLE_RESET -> ack; others ->
  *     error packet [2, 2, type, cmd]. RESTART_SYSTEM / POWER_DOWN:
- *     no response (sim keeps running).
+ *     no response (a real Cuda cuts the power / resets the board right
+ *     away); sticky pwr_restart / pwr_off outputs (cleared by rst_n) tell
+ *     the host, which stops or restarts the guest (seam POWER register).
  *   - ADB: keyboard (address 2, handler 2 = extended keyboard) and
  *     one-button mouse (address 3, handler 1, 100 cpi standard
  *     protocol). Response [0, 0x80, cmd, data...], no answer to a Talk
@@ -72,6 +74,10 @@
  *     adb_mouse_stb; fed by the HPS on the board, by sim_top in the sim.
  *   - PRAM: 256 bytes, Cuda memory 0x100-0x1FF. RTC: seconds since
  *     1904, advanced by the VIA clock (783360 ticks per second).
+ *     Battery-backed as on a real Cuda: rst_n (chipset reset, i.e. a guest
+ *     Restart or start-up) leaves both alone; they power up at FPGA
+ *     configuration (2002-12-05, PRAM zero) and the host saves/restores
+ *     them through the backdoor (seam v3.6 PRAM window).
  *   - I2C (Cuda-attached on Gossamer): SPD EEPROMs of the RAM DIMMs at
  *     0x57/0x56/0x55 (DIMM1 = DIMM1_MB, others empty), Athens clock
  *     generator at 0x28 (register file), personality-card ID EEPROM at
@@ -113,7 +119,13 @@ module cuda_via #(
     input  wire [7:0]  adb_mouse_dx,     /* signed counts, + = right */
     input  wire [7:0]  adb_mouse_dy,     /* signed counts, + = down */
     input  wire        adb_mouse_btn,    /* 1 = pressed */
-    input  wire        adb_mouse_stb
+    input  wire        adb_mouse_stb,
+
+    /* Power control (sticky until rst_n): Cuda POWER_DOWN / RESTART_SYSTEM
+       were received. A real Cuda cuts the power supply / pulses the system
+       reset; here the host (seam POWER register) acts on them. */
+    output wire        pwr_off,
+    output wire        pwr_restart
 );
 
 /* ------------------------------------------------------------------ */
@@ -167,11 +179,19 @@ reg        process_pending;           /* packet complete, process next clock */
 reg [7:0]  sr_timer;                  /* VIA clocks until SR int, 0 = off */
 reg [7:0]  treq_timer;                /* VIA clocks until TREQ assert, 0 = off */
 
-reg [7:0]  pram [0:255];
+reg [7:0]  pram [0:255];              /* battery-backed: no reset (see main block) */
 reg [31:0] rtc;
+integer ip;
+initial begin                          /* power-up = FPGA configuration (core load) */
+    rtc = 32'hBA000000;                /* 2002-12-05; the host sets the real time */
+    for (ip = 0; ip < 256; ip = ip + 1) pram[ip] = 8'h00;
+end
 reg [19:0] rtc_div;
 
 reg        autopoll, file_server, power_msgs;
+reg        pwr_off_r, pwr_restart_r;
+assign pwr_off = pwr_off_r;
+assign pwr_restart = pwr_restart_r;
 reg [7:0]  poll_rate, one_sec_mode;
 reg        sec_tick;                  /* RTC second elapsed, one-second packet due */
 reg        sec_full;                  /* next one-second packet carries the time */
@@ -593,7 +613,11 @@ task process_packet;
                             i2c_write_bytes(6'd5);
                     end
                 end
-                8'h0A, 8'h11: begin /* POWER_DOWN / RESTART: no reply */
+                8'h0A, 8'h11: begin /* POWER_DOWN / RESTART: no reply (a real
+                    Cuda drops the power / resets the board at once); latch the
+                    request for the host */
+                    if (in_buf[1] == 8'h0A) pwr_off_r = 1'b1;
+                    else                    pwr_restart_r = 1'b1;
                     out_count  = 5'd0;
                     out_pos    = 5'd0;
                     open_ended = 1'b0;
@@ -660,9 +684,12 @@ always @(posedge clk or negedge rst_n) begin
         process_pending = 1'b0;
         wq_on = 1'b0; wq_i2c = 1'b0; wq_k = 6'd0; wq_end = 6'd0; wq_first = 6'd0; wq_base = 8'd0;
         sr_timer <= 8'd0; treq_timer <= 8'd0;
-        rtc = 32'hBA000000;          /* 2002-12-05, overwritten by restore */
+        /* rtc and pram are battery-backed on a real Cuda: not reset here (chipset
+           reset = guest Restart / start-up), only set at FPGA configuration (initial
+           below) and by the backdoor (host save/restore, seam v3.6) */
         rtc_div = 20'd0;
         autopoll = 1'b0; file_server = 1'b0; power_msgs = 1'b0;
+        pwr_off_r = 1'b0; pwr_restart_r = 1'b0;
         poll_rate = 8'd11; one_sec_mode = 8'd0; dev_bitmap = 16'h0000;
         sec_tick = 1'b0; sec_full = 1'b1;
         kbd_reset;
@@ -674,7 +701,6 @@ always @(posedge clk or negedge rst_n) begin
         athens[1] = 8'd2; athens[2] = 8'd2; athens[6] = 8'h62;
         for (i = 0; i < 16; i = i + 1) out_buf[i] = 8'h00;
         for (i = 0; i < 32; i = i + 1) in_buf[i] = 8'h00;
-        for (i = 0; i < 256; i = i + 1) pram[i] = 8'h00;
     end else begin
         ack <= 1'b0;
 

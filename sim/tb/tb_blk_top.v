@@ -41,6 +41,10 @@ module tb_blk_top (
     input  wire        m_stb,
     input  wire [31:0] m_pa,
 
+    /* Cuda power request into the seam (POWER, STATUS bits 3/4) */
+    input  wire        p_off,
+    input  wire        p_restart,
+
     /* stand-in units: start a request */
     input  wire [2:0]  t_go,
     input  wire        t_wr,
@@ -89,6 +93,14 @@ wire        bk_req, bk_we, bk_ack;
 wire [15:0] bk_addr;
 wire [31:0] bk_wdata, bk_rdata;
 
+/* stand-in for the cuda_via backdoor: 260 bytes, write on the clock, read combinational */
+wire [8:0] bd_addr;
+wire       bd_we;
+wire [7:0] bd_wdata;
+reg  [7:0] bd_mem [0:511];
+wire [7:0] bd_rdata = bd_mem[bd_addr];
+always @(posedge clk) if (bd_we) bd_mem[bd_addr] <= bd_wdata;
+
 macg3_seam u_seam (
     .clk(clk), .rst_n(rst_n),
     .awid(awid), .awaddr(awaddr), .awlen(awlen), .awvalid(awvalid), .awready(awready),
@@ -99,6 +111,8 @@ macg3_seam u_seam (
     .chip_reset(), .dma_en(), .irq_en(),
     .ram_base(), .ram_size(), .rom_base(), .rom_size(), .irq_addr(),
     .irq(1'b0), .escc_rx_ready(1'b0), .uart_tx_empty(1'b1),
+    .pwr_off(p_off), .pwr_restart(p_restart),
+    .bd_addr(bd_addr), .bd_we(bd_we), .bd_wdata(bd_wdata), .bd_rdata(bd_rdata),
     .mmio_stb(m_stb), .mmio_tmo_stb(1'b0), .mmio_pa(m_pa),
     .dma_stb(1'b0), .dma_err_stb(1'b0), .audio_stb(1'b0), .irqwr_stb(1'b0),
     .dma_err_pa(32'h0), .dma_err_we(1'b0), .dma_err_be(4'h0), .dma_romwr_stb(1'b0),
