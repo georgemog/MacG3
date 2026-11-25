@@ -1364,3 +1364,12 @@ boot-device starts with "ide" -> nvram_ide.bin (boot-device ide0/disk@0:3, via n
 real ata-disk node; (2) ata-disk open calls parent set-device-id, missing in heathrow-ata (shim works by hand);
 (3) open-dev still fails: ide0 open runs (true), disk open never called, cause unknown. Next: Apple's OF 2.0f1 nvramrc
 patches for OS X on Beige. Guest left at OF ok on MiSTer2 (MacG3_cudafix core, IDE0, nvram_ide). docs/boards.md 4a.
+2026-11-25 puma nvramrc: found pappadf/granny-smith PR 331 (same archive.org MacOSPuma.img to Finder on an emulated
+Beige G3, Rev C/OF 2.4): disk on ATA, Apple's OS X nvramrc patch, Heathrow native-mode PIC ORs level sources (xnu).
+Patch source = Apple bless files/hdbootdata (= the stub CoreServices/System rsrc on both our images; stub can't run here:
+Mac OS ROM shows "?" since the images have no driver partition). Script 2 (v1.2.0, ide0/ide1 open + set-device-ID,
+mac-parts, enet, scsi patches; xts -7E89E0/-7D9D40/-7D6C20 match our 2.0f1 ROM) -> nvram_osx.bin (use-nvramrc? true,
+load-base 600000, boot-device ide0/disk@0:3, boot-command 0 bootr). Fixed nvram_gen.py flags offset bug on the way.
+With it the ata-disk open runs IDENTIFY/SET FEATURES/INIT PARAMS (ok), deblocker opens, but disk-label's read-blocks
+returns 0: OF's disk capacity is 0 (CAP=0 printed from inside read-blocks). Fix 5760053: ata.v IDENTIFY words 53-58
+(current CHS + capacity), tb 301/301; core 3 compiling. Our PIC lacks the level-OR fix (later, once xnu runs).
