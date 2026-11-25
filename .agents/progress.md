@@ -1320,3 +1320,28 @@ screen, then "system error, error type 10" bomb (DSErrCode 10, core #1 still RUN
 Cuda POWER_DOWN (0x0A) / RESTART_SYSTEM (0x11), so the CPU runs past the point where a real G3 loses power. Noted as
 docs/boards.md 5a with the photo docs/phase5a/board-shutdown-error10.webp; fix (seam flag -> g3core stop / reset) not
 started.
+
+2026-11-24 coordinator: user deferred the Shut Down/Restart (Cuda POWER_DOWN) fix ("later"). My MiSTer1 run ended
+19:05 and released board.lock; the ragepro session's run 4 (MacG3_rp2d3.rbf, fit 3) now holds MiSTer1. Main 31
+ahead of origin, unpushed. Next: merge ragepro when done, build one combined core + firmware from main, deploy.
+
+2026-11-24 coordinator: user offered a fresh qemu-built Puma image (/Volumes/Home/nigelshearman/Development/qemu/puma.img)
+for MiSTer2; relayed to the mister2-puma session (inspect, raw-convert, copy to MiSTer2 USB, boot). It hit the 5-hour
+usage limit mid-copy; resumed on the user's "Try again". Expect the same OF disk-read wall unless the layout differs.
+
+2026-11-24 coordinator: puma session found the OF disk wall = rtl/mesh.v Status/MessageIn with count 0 moved nothing
+(OF 2.0f1 MESH driver retries forever); fix d2bca23 (move one byte, as real MESH), tb 297/297. User paused, then said
+deploy + test on MiSTer2 when the build finishes: relayed (new rbf name, don't touch _Computer/MacG3.rbf). User asked
+for item 4 -> started session shutdown-restart (local_86632d61): Cuda POWER_DOWN/RESTART -> seam flag -> g3core stop /
+reset; boards busy, sim first.
+
+2026-11-25 coordinator: shutdown-restart (claude/jovial-turing-646636 @7230a72) passes a scripted board test on
+MiSTer1 (Restart -> Finder, Shut Down -> core #1 stopped, no video); gap: Restart wipes Cuda PRAM + clock. Puma
+(claude/elastic-volhard-e769f7 @f1c9c6a): two MESH fixes on MiSTer2, then reading OF 2.0f1's drivers showed SCSI boot
+can't work there, IDE is the path; NVRAM fix gets the drive recognised, open still fails before any disk access.
+Neither merged; asked user whether to merge shutdown-restart now or after the PRAM fix.
+
+2026-11-25 coordinator: shutdown-restart fixed the PRAM/clock wipe (battery-backed Cuda state kept across the chipset
+reset; real local time), powertest passes on MiSTer1, branch @a91ddf5 unmerged. Puma: likely fix = Apple's Old World
+OF patch (nvramrc + NVRAM settings normally written by the stub System on the OS X disk); another G3 emulator boots
+the same image with it. Not applied. Asked user: merge shutdown-restart? apply the Puma NVRAM patch?
