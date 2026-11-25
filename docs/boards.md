@@ -196,6 +196,34 @@ Ideas: OF may expect DBDMA set up some other way (ring logs only ch 0 at `F30080
 Command sequence differently (e.g. stay in COMMAND or report via the exception/error registers, which the ring logs only
 on change); OF's FCode MESH driver (in the ROM) needs reading to see what it expects after Command.
 
+**OF's own drivers read at the `ok` prompt** (2026-11-25, `see` / `(see)` over ttyS1 with `ofq.sh`; headerless words
+show as `^-xxxxxx` = their xt, so `-7CA798 (see)` decompiles one and `<xt> execute` runs it):
+
+- **MESH (`scsi-int`)**: `do-cmd` sends the CDB, then loops while bus status 0 has REQ|ACK (`30 and`) and dispatches on
+  `bs0 & 7` (`^-7CA798` = `bs1<<8 | bs0`, mask word = 7): **`2 of`** → DMA DataIn `86`/DataOut `85` (or Status if no data),
+  `3 of` → Status, `7 of` → MessageIn, `0 of`/`1 of` → Status. On the standard encoding (Linux `mesh.h`, DingusPPC, our
+  RTL: IO=1, CD=2, MSG=4) 2 is COMMAND and DATA IN is 1, so OF's MESH driver cannot do a data-in command such as READ
+  CAPACITY. Unless a real MESH reports phases differently, OF 2.0f1 cannot boot from SCSI at all. That fits Apple's own
+  requirement for Mac OS X on a Beige G3, as remembered here and not checked against a source: internal **ATA** master,
+  first 8 GB. The two MESH fixes (d2bca23, 8a24bcf) still match DingusPPC and pass tb; keep them.
+- **IDE (`ide0`, heathrow-ata)**, image `MacOSPuma2.img` on IDE0 (`macg3_puma2_ata.mgl`):
+  1. `probe-bus` only runs `identify-bus` (and loads the `ata-disk` FCode into the `disk` node) when the first 3
+     characters of **`boot-device` are `ide`**; with `/AAPL,ROM` it creates a bare `disk` node (name only), hence the
+     2-access probe and `can't OPEN` before. Fix: NVRAM with `boot-device ide0/disk@0:3`:
+     `nvram_gen.py -i sw/g3cpu/tools/nvram_ab_false.bin --var boot-device=ide0/disk@0:3 -o nvram_ide.bin` (on MiSTer2 as
+     `macg3/puma/nvram_ide.bin`; `run_puma.sh NVRAM=nvram_ide.bin`). Then POST probes for ~30 s (OF `ok` after 35 s),
+     ATA_CNT 2 → 10, and the node is `disk@0,0 [ata-disk]`, `device_type block`, with open/read-blocks/load/... methods;
+     task file after probe: status 0x50 (DRDY|DSC), error 01.
+  2. The `ata-disk` `open` starts with `my-unit swap " set-device-id" $call-parent`, but heathrow-ata has **no
+     `set-device-id`** (it has `set-drive-select ( drive -- )`). A shim `dev ide0 : set-device-id set-drive-select drop 0 ;`
+     works when called by hand (`$call-method`), as does `reset-ata-bus` (2 ATA accesses).
+  3. Still `can't OPEN`: with marker wrappers, `ide0`'s `open` runs and returns true, but the disk's `open` is never
+     called (no ATA access at all), with or without a `reg` (0,0) property added to the disk node. Not understood yet
+     (path resolution / instance creation for this probe-made node). Apple's OS X installer writes `nvramrc` patches for
+     OF 2.0f1 on the Beige G3 (a QEMU-installed image has none); these most likely cover 2 and 3, so the next step is to
+     get that patch text (from a Beige G3 OS X install, XPostFacto's patch set, or BootX/Startup Disk sources) and put
+     it in `nvramrc` with `use-nvramrc? true`.
+
 Next steps: (1) Verilator: ROM → OF `ok` with a SCSI disk on MESH and an ATA disk on IDE0, then type
 `" scsi-int/sd@0:0" open-dev .` and `" ide0/disk@0:0" open-dev .`; diff the MMIO trace against DingusPPC (whose g3beige OF
 opens disks) to find which MESH status/interrupt OF waits for and why the POST ATA probe gives up after 2 accesses.

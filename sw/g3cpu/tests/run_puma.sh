@@ -10,7 +10,8 @@
 # env: FW (default ../p922/bs/jitrom_kit.bin), SECS (progress log length, default 1200), BOOTDEV (default
 #      scsi-int/sd@0:2), BARGS (default "-v"), RAM (default 0x8000000), NOBOOT=1 (stop at ok, type nothing),
 #      KEEPIMG=1 (don't restore from .pristine). Leaves g3cpu running.
-#      MGL (default macg3_puma.mgl = SCSI ID 0; macg3_puma_ata.mgl = IDE0), EXTRA (more g3core run args), IMG.
+#      MGL (default macg3_puma.mgl = SCSI ID 0; macg3_puma_ata.mgl = IDE0), EXTRA (more g3core run args), IMG,
+#      NVRAM (default ../p922/nvram_ab_false.bin; OF 2.0f1 only probes IDE drives when boot-device starts with "ide").
 cd /media/fat/macg3/puma || exit 1
 FW=${FW:-../p922/bs/jitrom_kit.bin}; SECS=${SECS:-1200}; BOOTDEV=${BOOTDEV:-scsi-int/sd@0:2}
 BARGS=${BARGS:--v}; RAM=${RAM:-0x8000000}
@@ -32,7 +33,7 @@ cat /dev/ttyS1 > tty.log & CAT=$!
 echo $CAT > cat.pid
 T0=$(date +%s)
 $G run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM \
-    --nvram ../p922/nvram_ab_false.bin --timebase host $EXTRA > run.log 2>&1
+    --nvram ${NVRAM:-../p922/nvram_ab_false.bin} --timebase host $EXTRA > run.log 2>&1
 i=0; while ! grep -q " ok" tty.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
 echo "ok after ${i}s"; sleep 1
 [ -n "$NOBOOT" ] && { echo "NOBOOT: at ok, type with ./of.sh"; exit 0; }

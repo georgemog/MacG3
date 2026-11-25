@@ -1357,3 +1357,10 @@ requests, no BootX. Built upstream DingusPPC (ba622015) with a MESH trace as ref
 after Status, BusFree exception -> bus reset) and aborts at READ CAPACITY ("unhandled phase 2"), so no reference for
 this path. Stopped at the time box; open question + ideas in docs/boards.md 4a. Guest left running in that loop on
 MiSTer2 (core MacG3_mesh2, MacOSPuma2 on SCSI 0).
+2026-11-25 puma OF drivers (user OK): read OF 2.0f1's drivers with `see`/(see) at the ok prompt. MESH do-cmd does data
+transfers only for bs0&7 == 2 (COMMAND on the standard encoding; DATA IN = 1 -> Status), so OF's MESH path can't do
+READ CAPACITY; consistent with Apple's OS X-on-Beige rule (ATA master). IDE: (1) probe-bus identifies drives only if
+boot-device starts with "ide" -> nvram_ide.bin (boot-device ide0/disk@0:3, via nvram_gen.py; run_puma.sh NVRAM=) gives a
+real ata-disk node; (2) ata-disk open calls parent set-device-id, missing in heathrow-ata (shim works by hand);
+(3) open-dev still fails: ide0 open runs (true), disk open never called, cause unknown. Next: Apple's OF 2.0f1 nvramrc
+patches for OS X on Beige. Guest left at OF ok on MiSTer2 (MacG3_cudafix core, IDE0, nvram_ide). docs/boards.md 4a.
