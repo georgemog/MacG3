@@ -24,7 +24,9 @@ echo "core $(cat /tmp/CORENAME) seam $(devmem 0xFF200004 32) mgl $MGL fw $FW g3x
 lsmod | grep -q g3mem || insmod ../core1/g3mem.ko || exit 1
 stty -F /dev/ttyS1 115200 raw -echo -crtscts
 cat /dev/ttyS1 > $D/tty.log & CAT=$!
-cp $D/tty.log tty.log 2>/dev/null; ln -sf $D/tty.log tty.log
+trap 'kill $CAT $PD 2>/dev/null' EXIT INT TERM   # background children inherit the flock fd: never leave them
+[ -f tty.log ] && [ ! -L tty.log ] && mv tty.log tty.log.$(date +%s)   # keep an old run_puma.sh log
+ln -sf $D/tty.log tty.log                                              # ofq.sh reads tty.log
 T0=$(date +%s)
 $G run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size 0x8000000 \
     --nvram $NVRAM --timebase host $G3X > $D/run.log 2>&1
