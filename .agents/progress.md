@@ -1576,3 +1576,6 @@ by auto-mode; user to decide). Box free since 08:30.
 2026-11-26 standard-install: MiSTer2 8.6 on the main kit (core 83b86f07, fw a45f4354): Finder 73 s after g3core run
 (OF ok 6 s, bye 17 s). The orphan cat holding MiSTer2's board.lock was already gone. Killing my own run_main watcher
 (to free the lock early for the Mac OS X session) is denied by auto mode; it ends by itself at SECS=1200.
+
+2026-11-26 standard-install: user chose to wait out the lock (no kills). My 8.6 runs ended; the Mac OS X fixes
+session's run_osx.sh fix1 took MiSTer2 at ~08:46; my OS=osx run_main (SECS=1500, no RESTORE) is queued behind it.
