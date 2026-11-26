@@ -1572,3 +1572,7 @@ Restart/Shut Down pass (Shut Down finished by hand: pointer lost over menu bar).
 Finder - Energy Saver sleep flushes L2 via L2CR L2HWF (CPU is a 7400 by default PVR) and PearPC never clears L2HWF;
 pre-existing, fix not applied (needs user OK). MiSTer2 blocked: orphan `cat /dev/ttyS1` holds board.lock (kill denied
 by auto-mode; user to decide). Box free since 08:30.
+
+2026-11-26 standard-install: MiSTer2 8.6 on the main kit (core 83b86f07, fw a45f4354): Finder 73 s after g3core run
+(OF ok 6 s, bye 17 s). The orphan cat holding MiSTer2's board.lock was already gone. Killing my own run_main watcher
+(to free the lock early for the Mac OS X session) is denied by auto mode; it ends by itself at SECS=1200.

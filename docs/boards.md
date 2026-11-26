@@ -56,8 +56,11 @@ One core and one firmware, both from main `5da8355`, on both boards.
   until it clears. PearPC's L2CR write clears only L2IP (`cpu_jitc_armv7/ppc_alu.cc` case 25, `cpu_generic/ppc_opc.cc`
   `ppc_750_l2cr_write`), so L2HWF never clears. Pre-existing (not new in this build). Fix candidate: clear L2HWF on the
   write as well (no L2 modelled, the flush completes at once). Saved: MiSTer1 `macg3/main/hang1/` (16 MB RAM dump, logs).
-- **MiSTer2**: not tested yet. Its `board.lock` is held by an orphan `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier
-  run that inherited the lock fd), so queued runs (another session's `run_osx.sh`, this kit's 8.6 run) wait for ever.
+- **MiSTer2 8.6** (2026-11-26, `OS=86 RESTORE=1`): OF `ok` 6 s, `bye` 17 s, **Finder 73 s** after `g3core run`
+  (screenshot: Mac OS 8.6 desktop, clock right). Earlier (2026-11-25) MiSTer2's `board.lock` was held by an orphan
+  `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier run that inherited the lock fd), so queued runs waited until it went.
+  Lesson for run scripts: start background readers with the lock fd closed, or kill them at the end.
+- **MiSTer2 Mac OS X**: not tested yet.
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
