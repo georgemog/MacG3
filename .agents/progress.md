@@ -1580,3 +1580,6 @@ p922/bs/. Board run fix1 (run_osx.sh, image restored from .pristine) queued behi
 that inherited the flock fd from an old run_puma.sh (it backgrounds cat inside the flock). Lesson: scripts run under
 flock must not leave background children (or should close fd 3 for them). fix1 and the deploy session's run_main.sh
 both wait behind it; killing it was blocked by auto mode, asked the user. docs/boards.md 4a updated (MESH/PIC).
+2026-11-26 osx-fixes: user OK -> killed the orphaned cat (pid 17293) on MiSTer2; dropped my own waiter first so the deploy
+session's run_main.sh (queued second) ran next, then requeued fix1 behind it. run_osx.sh now traps EXIT to kill its
+background children (they inherit the flock fd) and moves an old tty.log aside instead of overwriting it.
