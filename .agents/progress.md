@@ -1616,3 +1616,10 @@ instructions in 1,086 s (boot2 with 0157: 10.3 G in 1,080 s). Baseline fix1 (015
 bar ~13 min, Dock ~16 min -> about 2x. Screenshot classifier (menu-bar / Dock strips) in the tlb-flush scratchpad.
 Queued under board.lock: MiSTer2 chain (8.6 timed, 8.6 lock-step 900 s, OS X profile jitromprof_0159, same-day A/B
 baseline jitrom_0157); MiSTer1 chain (9.2.2 timed, 9.2.2 lock-step 900 s) behind another session's run_main.sh.
+
+2026-11-27 tlbflush (jit/0159) results: same-day A/B on MiSTer2 OS X (osx1 core, pristine image): fw 0157 menu bar
+791 s / Dock 940 s; fw 0159 menu bar 391 s / Dock 457 s (~2x). Profile 0159: jitcTlbFlush off the top (was 38 %),
+table clears 41/s (was ~3,000/s), sr_change 2,762/s, as_hit 648/s, 12.5 MIPS; top now ppc_new_pc_common 16 %,
+jitcNewPC 8 %, jitcMmuContext 5.6 %. Regression 0159: MiSTer2 8.6 Finder 72 s; MiSTer1 9.2.2 Finder 481 s (DMA_ERR 9
+as in 0157 hang2); lock-step clean on 8.6 and 9.2.2 (100 M instr, 900 s; covers early boot only). docs/boards.md 4a.
+Not pushed/merged.
