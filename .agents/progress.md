@@ -1600,3 +1600,13 @@ lock-step (x86 co-sim built from this tree, IMPL=both lat 24 busy 20, SCSI, bye,
 (pc 0086cef0). docs/boards.md 4a: board result, profile, standard OS X kit. Profile report in the side-session notes
 folder (osx-fixes-finish_boot2_profile.txt). MiSTer1 left with lock free (guest at Finder, run_main.sh finished).
 Not deployed as _Computer/MacG3.rbf, not merged/pushed: waiting for the user.
+
+2026-11-27 tlb-flush (claude/awesome-bouman-62598e, from osx-fixes-finish 3aaaec9): the OS X boot's 38 % jitcTlbFlush is
+every changed mtsr (~3,000/s) clearing the IR=1 IB hash (128 KB) + 2 soft-TLBs (32 KB) + ITLB in place (mtsr is an
+in-block interpreter call, so r10 kept pointing at the same table). jit/0159 (0158 is l2hwf-fix's): 8 address-space
+contexts keyed by all 16 SRs (LRU), each with its own translated soft-TLBs / IB hash / ITLB; mtsr only leaves the
+context (null tables, r10 reloaded after mtsr), the next dispatch with IR|DR=1 or soft-TLB fill switches; tlbie hits
+every live context, tlbia/SDR1/BAT free all (lazy clear), page destroy clears other contexts' IB lazily (generation).
+Box ~/Development/MacG3-asctx: check_series last native 11/11, bcl/div/smc, J1-U 364/364, fpu 60000/0, JIT link; fw
+be8 jitrom 794b4479, jitromls 4a0c5539, jitromprof 6019e573 -> MiSTer2 puma/*_0159.bin. Board run as1 (OS X, osx1
+core, image from .pristine) started 20:46 UTC.
