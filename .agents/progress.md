@@ -1610,3 +1610,9 @@ every live context, tlbia/SDR1/BAT free all (lazy clear), page destroy clears ot
 Box ~/Development/MacG3-asctx: check_series last native 11/11, bcl/div/smc, J1-U 364/364, fpu 60000/0, JIT link; fw
 be8 jitrom 794b4479, jitromls 4a0c5539, jitromprof 6019e573 -> MiSTer2 puma/*_0159.bin. Board run as1 (OS X, osx1
 core, image from .pristine) started 20:46 UTC.
+2026-11-27 tlb-flush as1 (MiSTer2, core MacG3_osx1, fw jitrom_0159 794b4479, MacOSPuma2 from .pristine, `0 bootr -v`):
+Finder menu bar 391 s after `g3core run` (20:57:32 -> 21:04:03), Dock 457 s; disk idle from ~540 s; 14.78 G guest
+instructions in 1,086 s (boot2 with 0157: 10.3 G in 1,080 s). Baseline fix1 (0157, same core, pristine image): menu
+bar ~13 min, Dock ~16 min -> about 2x. Screenshot classifier (menu-bar / Dock strips) in the tlb-flush scratchpad.
+Queued under board.lock: MiSTer2 chain (8.6 timed, 8.6 lock-step 900 s, OS X profile jitromprof_0159, same-day A/B
+baseline jitrom_0157); MiSTer1 chain (9.2.2 timed, 9.2.2 lock-step 900 s) behind another session's run_main.sh.
