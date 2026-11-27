@@ -1579,3 +1579,12 @@ by auto-mode; user to decide). Box free since 08:30.
 
 2026-11-26 standard-install: user chose to wait out the lock (no kills). My 8.6 runs ended; the Mac OS X fixes
 session's run_osx.sh fix1 took MiSTer2 at ~08:46; my OS=osx run_main (SECS=1500, no RESTORE) is queued behind it.
+
+2026-11-27 l2hwf-fix (claude/l2hwf-fix-3d6dbd, fast-forwarded onto claude/gallant-herschel-684299 for the hang note +
+run_main.sh): 9.2.2 idle hang fixed in both cores. phase2/0029 (generic ppc_750_l2cr_write) + jit/0158 (mtspr 31:25)
+clear new L2CR_L2HWF (1<<11) on every L2CR write, like L2IP. MSSCR0 (spr 1014) checked: both cores read it 0, DL1HWF poll
+ends; no other polled 7400 self-clearing bit. Regression: mk_synth_rom.py +30 sets L2HWF and polls; old build FAIL
+(hangs at poll), new PASS, generic native (box) and armhf JIT rom (Linux process on MiSTer1, queued behind another
+session's run). Series 79 patches zero offset/fuzz; check_series last 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0.
+Firmware BE8 jitrom 91f6db19 (LE d3564914), box ~/Development/MacG3-l2hwf, copy ~/macg3-fits/l2hwf/jitrom_l2hwf.bin.
+Not deployed: board idle test (> 40 min at 9.2.2 Finder, MiSTer1 macg3/main) waits for the user's OK.

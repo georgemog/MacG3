@@ -61,7 +61,8 @@ One core and one firmware, both from main `5da8355`, on both boards.
   the bit is reserved on the 750. MSSCR0 (spr 1014) is not affected: both cores read it as 0, so the DL1HWF poll
   already ends (a write only logs "unknown mtspr"); HID0 ICFI/DCFI/BHTCLR already self-clear; no other 7400
   self-clearing bit is polled. Regression check: `mk_synth_rom.py` sets L2HWF and polls it (`+30`): old generic build
-  times out at the poll (`+14` onwards MISSING, FAIL), new PASS. Series 79 patches, zero offset/fuzz; `check_series.sh last`
+  times out at the poll (`+14` onwards MISSING, FAIL), new PASS; the same with the armhf `jitc_armv7` rom build
+  run as a Linux process on MiSTer1 (null backend, under `board.lock`): old FAIL, new PASS. Series 79 patches, zero offset/fuzz; `check_series.sh last`
   11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, armhf generic + JIT link (79 JIT warnings). Firmware (same recipe as
   `a45f4354`): BE8 `g3cpu_fw_jitrom.bin` **`91f6db19`** (LE `d3564914`), box `~/Development/MacG3-l2hwf`. Not yet run
   on a board (idle test > 40 min at the 9.2.2 Finder on MiSTer1 is the proof).
