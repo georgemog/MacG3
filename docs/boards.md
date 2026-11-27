@@ -64,8 +64,15 @@ One core and one firmware, both from main `5da8355`, on both boards.
   times out at the poll (`+14` onwards MISSING, FAIL), new PASS; the same with the armhf `jitc_armv7` rom build
   run as a Linux process on MiSTer1 (null backend, under `board.lock`): old FAIL, new PASS. Series 79 patches, zero offset/fuzz; `check_series.sh last`
   11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, armhf generic + JIT link (79 JIT warnings). Firmware (same recipe as
-  `a45f4354`): BE8 `g3cpu_fw_jitrom.bin` **`91f6db19`** (LE `d3564914`), box `~/Development/MacG3-l2hwf`. Not yet run
-  on a board (idle test > 40 min at the 9.2.2 Finder on MiSTer1 is the proof).
+  `a45f4354`): BE8 `g3cpu_fw_jitrom.bin` **`91f6db19`** (LE `d3564914`), box `~/Development/MacG3-l2hwf`, on MiSTer1
+  as `macg3/main/jitrom_l2hwf.bin` (kit `jitrom.bin` unchanged).
+  **Board proof (MiSTer1, 2026-11-27):** `OS=922 FW=jitrom_l2hwf.bin SECS=3600 run_main.sh`, standard core: Finder
+  at 486 s, then left idle **51 min** with no hang: MMIO counter kept rising, guest Ticks advancing at 60/s
+  (`crsrmem`). From ~38 min idle the screen is black and the firmware heartbeat rises ~3x faster (Energy Saver sleep,
+  which before the fix never got past the L2HWF poll). `wake_shot.sh` (raw seam mouse writes) did not wake it (cursor
+  stayed put); `g3core adb tap 0x38` + `g3core adb mouse 30 30` did: Finder back with the right clock
+  (`docs/phase5a/board-922-idle-wake.png`). `DMA_ERR` 9 by then (`DMA_ERR_PA f3014050`, seen from ~4 min into the boot);
+  not looked into.
 - **MiSTer2 8.6** (2026-11-26, `OS=86 RESTORE=1`): OF `ok` 6 s, `bye` 17 s, **Finder 73 s** after `g3core run`
   (screenshot: Mac OS 8.6 desktop, clock right). Earlier (2026-11-25) MiSTer2's `board.lock` was held by an orphan
   `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier run that inherited the lock fd), so queued runs waited until it went.

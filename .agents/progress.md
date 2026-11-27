@@ -1588,3 +1588,9 @@ ends; no other polled 7400 self-clearing bit. Regression: mk_synth_rom.py +30 se
 session's run). Series 79 patches zero offset/fuzz; check_series last 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0.
 Firmware BE8 jitrom 91f6db19 (LE d3564914), box ~/Development/MacG3-l2hwf, copy ~/macg3-fits/l2hwf/jitrom_l2hwf.bin.
 Not deployed: board idle test (> 40 min at 9.2.2 Finder, MiSTer1 macg3/main) waits for the user's OK.
+
+2026-11-27 l2hwf-fix board proof (user OK'd): MiSTer1, standard core + fw jitrom_l2hwf.bin (91f6db19, kit jitrom.bin
+untouched), OS=922 SECS=3600: Finder 486 s, idle 51 min without hang (MMIO rising, Ticks 60/s). Black screen from ~38
+min idle = Energy Saver sleep; wake_shot.sh's seam mouse writes did not wake it, g3core adb tap 0x38 + adb mouse did
+(Finder, right clock; docs/phase5a/board-922-idle-wake.png). Lesson: busybox has no pgrep. Open: DMA_ERR 9
+(DMA_ERR_PA f3014050) on this run; wake via raw seam mouse writes only.
