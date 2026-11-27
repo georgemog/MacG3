@@ -1562,3 +1562,41 @@ writes to 0xFF200070, then Main_MiSTer screenshot; p922/g3core on MiSTer2 has no
 shows the Mac OS X 10.1 Finder (menu bar, Puma + Desktop (Mac OS 9) icons, Dock): the black screen was display sleep.
 Mac OS X 10.1 boots to the Finder on MiSTer2 (core MacG3_ata3, fw jitrom_0157, nvram_osx, IDE0, `0 bootr -v`).
 Screenshot docs/phase5a/board-osx101-finder.png. Open: ATA WRITE DMA timeouts, PIC level-OR, boot time (~12 min).
+2026-11-25 osx-fixes (great-hermann): the OS X boot's "Timeout: T/L = n:0 Cmd = 00ca4600 Cmd Type = 1" lines are NOT ATA
+WRITE DMA: they come from xnu IOSCSIParallelDevice::timer (T/L = SCSI target:LUN, Cmd = command object pointer; xnu-201
+source, board screenshot shows targets 0..4). AppleMesh (10.1 kext disassembled from the Puma image) drives MESH with a
+DBDMA ch0 channel program: key-6 STORE_QUADs into MESH regs, NOP wait-while-S5 / branch-unless-S6&S7. Our DBDMA sent the
+stores to RAM (ACP drops them -> DMA_ERR 0x15) and nothing drove S5..S7 -> no select, no interrupt, 5 s per target.
+Fix 8a9ce29: heathrow_top routes DBDMA accesses in the Heathrow window to its register bus (CPU/DBDMA arbitration),
+dbdma dev_s/dev_s_en, mesh dma_s = {!ERR, !EXC, !CMD_DONE}; PIC native-mode level-OR for sources 20-28 (granny-smith
+PR 331 / Darwin OHare.cpp model). tb 330/330 (new checks fail on old RTL), tb_pcix 13/13, tb_ragepro PASS. Fit 1 failed
+clk_sys -0.591 ns (mesh dma_ready -> dbdma pick, st_eff in elig): wait decision registered (wait_off), refit running.
+No evidence of any ATA write problem so far; write persistence to be checked on the board.
+2026-11-25 osx-fixes: fit 2 (wait_off registered, 7e... commit after 8a9ce29) meets timing: 26,030 ALMs, clk_sys +0.620,
+HDMI +0.408, hold >= +0.201, rbf 4a24ac6a -> MiSTer2 puma/MacG3_osx1.rbf + macg3_puma2_osx1.mgl. Profiling firmware
+(pumafw tree = jitrom_0157 + make jitprof) md5 03deef4f -> puma/jitromprof_0157.bin; profdrain copied to MiSTer2
+p922/bs/. Board run fix1 (run_osx.sh, image restored from .pristine) queued behind the deploy session's lock via flock.
+2026-11-25 osx-fixes: MiSTer2 board.lock found stale: held by an orphaned `cat /dev/ttyS1` (pid 17293 = puma/cat.pid)
+that inherited the flock fd from an old run_puma.sh (it backgrounds cat inside the flock). Lesson: scripts run under
+flock must not leave background children (or should close fd 3 for them). fix1 and the deploy session's run_main.sh
+both wait behind it; killing it was blocked by auto mode, asked the user. docs/boards.md 4a updated (MESH/PIC).
+2026-11-26 osx-fixes: user OK -> killed the orphaned cat (pid 17293) on MiSTer2; dropped my own waiter first so the deploy
+session's run_main.sh (queued second) ran next, then requeued fix1 behind it. run_osx.sh now traps EXIT to kill its
+background children (they inherit the flock fd) and moves an old tty.log aside instead of overwriting it.
+2026-11-27 osx-fixes-finish (claude/osx-fixes-finish-35f9aa, cut from great-hermann = main 5da8355 + fix, no merge
+needed): fix1 (Nov 26, MacG3_osx1 + jitrom_0157, image from .pristine) reached the Finder, no "Timeout: T/L" lines,
+DMA_ERR 0 (was 0x15); menu bar ~13 min, Dock ~16 min = NOT faster than before (the 5 MESH probes cost only ~25 s).
+OS X stayed up 34 h; Apple menu > Restart via seam mouse (macg3_mouse.py, OS X pointer calibrated in scratchpad) ->
+Cuda RESTART_SYSTEM; boot2 (KEEPIMG=1, jitromprof_0157) fsck clean, Finder again (menu bar ~14 min). Profile boot2:
+38 % jitcTlbFlush (~3,000 flushes/s, tlbf_msr 5,000/s, mtsr 5,200/s), ~4-6 MIPS: boot time is JIT TLB flushing on
+xnu MSR/SR changes, not I/O (follow-up). run_osx.sh fix: profdrain needs <secs>. Box fit-2 tree = branch RTL, so
+MacG3_osx1 is the combined core (no refit). tb 330/330, tb_pcix 13/13, tb_ragepro PASS, tb_ps2adb 98/98. MiSTer1:
+hang2/status.txt = same idle hang (pc 001aec48 msr 1040); osx1 core 9.2.2 Finder 481 s, 4 drags TMO 0, Restart ->
+boot 2. Running: MiSTer1 boot 2, MiSTer2 8.6, sim 9.2.2 lock-step.
+2026-11-27 osx-fixes-finish: regression done, all pass on the branch (= main 5da8355 + osx fixes). MiSTer1 (osx1 core):
+9.2.2 Finder 481 s, drags TMO 0, Restart -> boot 2 Finder 323 s, DMA_ERR 0; MiSTer2 8.6 Finder 73 s. Sim 9.2.2
+lock-step (x86 co-sim built from this tree, IMPL=both lat 24 busy 20, SCSI, bye, Return at 9092): Finder, 17,895 reads /
+108 writes, 1,434,508 accesses, VRAM 345 compares 0 differ, exit frames identical, 453 mismatches = known MR4 idle poll
+(pc 0086cef0). docs/boards.md 4a: board result, profile, standard OS X kit. Profile report in the side-session notes
+folder (osx-fixes-finish_boot2_profile.txt). MiSTer1 left with lock free (guest at Finder, run_main.sh finished).
+Not deployed as _Computer/MacG3.rbf, not merged/pushed: waiting for the user.

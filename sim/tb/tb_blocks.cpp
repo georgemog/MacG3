@@ -62,6 +62,41 @@ static void     clocks(uint32_t n) { while (n) { uint32_t k = n > 100000 ? 10000
 
 static uint32_t bswap(uint32_t v) { return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24); }
 
+/* Mac OS X AppleMesh-style DBDMA channel program on MESH (channel 0): the
+ * descriptors write MESH registers with key-6 STORE_QUADs, "wait while S5"
+ * (MESH command in progress) and "branch to the error exit unless S6 & S7"
+ * (no exception, no error); a stage word in RAM records how far it got.
+ * Program at CP: +0x00 error exit (int mask 7, stage EE, STOP); +0x40
+ * entry: stage 4, int = CMD_DONE, sequence = Select (+ATN), NOP w1 b2 -> +0,
+ * stage 5, STOP. Returns the stage word. */
+static uint32_t mesh_cp_select(int id)
+{
+    const uint32_t M = 0xF3010000, D0 = 0xF3008000, CP = 0xA000, STG = 0xA100;
+    const uint16_t SQ = 0x4600, NOPW1B2 = 0x6000 | (2 << 2) | 1, STOP = 0x7000;
+    desc(CP + 0x00, SQ, 1, M + 0x90, 0x07);
+    desc(CP + 0x10, SQ, 4, STG, 0xEE);
+    desc(CP + 0x20, STOP, 0, 0, 0);
+    desc(CP + 0x40, SQ, 4, STG, 4);
+    desc(CP + 0x50, SQ, 1, M + 0xA0, 0x01);
+    desc(CP + 0x60, SQ, 1, M + 0x30, 0x22);
+    desc(CP + 0x70, NOPW1B2, 0, 0, CP + 0x00);
+    desc(CP + 0x80, SQ, 4, STG, 5);
+    desc(CP + 0x90, STOP, 0, 0, 0);
+    le32(STG, 0);
+    wr(M + 0x90, 0x00, 1);
+    wr(M + 0xC0, (uint32_t)id, 1);
+    wr(M + 0x30, 0x01, 1);                           /* Arbitrate by PIO, as runDBDMA */
+    wr(M + 0xA0, 0x07, 1);
+    wr(D0, bswap(0xF0000000u), 4);                   /* reset: RUN/PAUSE/FLUSH/WAKE off */
+    wr(D0 + 0x10, 0, 4);
+    wr(D0 + 0x18, bswap(0x00200020u), 4);            /* wait: S5 */
+    wr(D0 + 0x14, bswap(0x00C000C0u), 4);            /* branch: S7 & S6 */
+    wr(D0 + 0x0C, bswap(CP + 0x40), 4);
+    wr(D0, bswap(0x80008000u), 4);                   /* RUN */
+    clocks(6000);
+    return gle32(STG);
+}
+
 /* PCI config: CONFIG_ADDR is written with stwbrx in the ROM, i.e. the bus
    value is the byte-swapped CF8 word. */
 static void cfg_sel(int dev, int reg) { wr(0xFEC00000, bswap(0x80000000u | (dev << 11) | (reg & 0xFC)), 4); }
@@ -448,6 +483,36 @@ int main()
     wr(0xF3000028, bswap(1u << 18), 4);             /* clear */
     CHECK(sim_top_poll_irq(4) == 0, "irq_out drops after T1 ack + PIC clear");
 
+    /* Native mode level-OR (Mac OS X): level-type sources 20-28 (here the
+     * Rage Pro line, 22) request while high and unmasked even after their
+     * event is cleared; an edge source (VIA 18 above) does not */
+    sim_top_force_pci_irq(0);
+    sim_top_poll_irq(4);
+    wr(0xF3000028, bswap(0xFFFFFFFFu), 4);
+    wr(0xF3000024, bswap(1u << 22), 4);
+    CHECK(sim_top_poll_irq(4) == 0, "level-OR: Rage Pro line low, no request");
+    sim_top_force_pci_irq(1);
+    CHECK(sim_top_poll_irq(4) == 1, "level-OR: Rage Pro line high -> irq_out");
+    wr(0xF3000028, bswap(1u << 22), 4);             /* clear the event, line still high */
+    CHECK(!(bswap(rd(0xF3000020, 4)) & (1u << 22)), "level-OR: event 22 cleared");
+    CHECK(sim_top_poll_irq(4) == 1, "level-OR: held level keeps requesting after clear");
+    wr(0xF3000024, 0, 4);
+    CHECK(sim_top_poll_irq(4) == 0, "level-OR: masked -> no request");
+    wr(0xF3000024, bswap(1u << 22), 4);
+    CHECK(sim_top_poll_irq(4) == 1, "level-OR: unmasked while high -> request again");
+    sim_top_force_pci_irq(0);
+    CHECK(sim_top_poll_irq(4) == 0, "level-OR: line low, event cleared -> no request");
+    wr(0xF3000024, bswap(0x80000000u | (1u << 22)), 4);  /* Mac OS mode: no level-OR */
+    sim_top_force_pci_irq(1);
+    sim_top_poll_irq(4);
+    wr(0xF3000028, bswap(0x80000000u), 4);
+    CHECK(sim_top_poll_irq(4) == 0, "level-OR: not in Mac OS mode");
+    sim_top_force_pci_irq(0);
+    sim_top_poll_irq(4);
+    wr(0xF3000028, bswap(0x80000000u), 4);
+    wr(0xF3000024, 0, 4);
+    sim_top_force_pci_irq(-1);
+
     /* PIC in Mac OS mode (IntMode = mask1[31]), as the NanoKernel uses it:
      * ack with bit 31 to IntClear1 (clears all events), dispatch on levels;
      * events latch on both edges */
@@ -491,6 +556,19 @@ int main()
               "MESH Select: selection timeout (int %02x exc %02x)", rd(M + 0xA0, 1), rd(M + 0x70, 1));
         wr(M + 0xA0, 0x07, 1);
         CHECK(rd(M + 0xA0, 1) == 0 && rd(M + 0x70, 1) == 0, "MESH exception cleared");
+        /* AppleMesh channel program, empty ID 3: selection timeout -> S5 low,
+           S6 low -> branch to the error exit, which unmasks the MESH interrupt */
+        wr(0xF3000028, bswap(1u << 12), 4);
+        CHECK(sim_top_poll_irq(4) == 0, "MESH CP: no interrupt pending before");
+        CHECK(mesh_cp_select(3) == 0xEE, "MESH CP: selection timeout -> error exit (stage %x)", gle32(0xA100));
+        CHECK(rd(M + 0xA0, 1) == 0x03 && rd(M + 0x70, 1) == 0x01 && rd(M + 0x90, 1) == 0x07,
+              "MESH CP: SEL_TO, int mask written by STORE_QUAD (int %02x exc %02x mask %02x)",
+              rd(M + 0xA0, 1), rd(M + 0x70, 1), rd(M + 0x90, 1));
+        CHECK(sim_top_poll_irq(4) == 1, "MESH CP: MESH interrupt -> PIC 12 -> irq_out");
+        CHECK((bswap(rd(0xF3008004, 4)) & 0x04E0) == 0x0080, "DBDMA ch0 stopped, S7..S5 = 100 after SEL_TO (%08x)",
+              bswap(rd(0xF3008004, 4)));
+        wr(M + 0xA0, 0x07, 1);
+        CHECK((bswap(rd(0xF3008004, 4)) & 0x00E0) == 0x00E0, "DBDMA ch0 S7..S5 = 111 with the interrupt clear");
         wr(0xF3000028, bswap(1u << 12), 4);
         wr(M + 0x90, 0x00, 1);
         wr(0xF3000024, 0, 4);
@@ -553,7 +631,9 @@ int main()
         wr(D8, 0x000000F0, 4);                         /* RUN off */
         CHECK(rd(D8 + 4, 4) == 0, "DBDMA ch8 status cleared");
 
-        /* channel 0: STORE_QUAD, LOAD_QUAD, wait on S0, invalid command */
+        /* channel 0: STORE_QUAD, LOAD_QUAD, wait on S0, invalid command (S7..S5 are the
+           MESH's, masked out: MESH idle with no interrupt pending = 111) */
+        const uint32_t MS = ~0xE0000000u;              /* status read without S7..S5 */
         desc(0x1200, 0x4600, 4, 0x3000, 0x11223344);   /* STORE_QUAD 4 bytes */
         desc(0x1210, 0x5600, 2, 0x3002, 0);            /* LOAD_QUAD 2 bytes from 0x3002 */
         desc(0x1220, 0x6001, 0, 0, 0);                 /* NOP, wait while (S & 1) == 1 */
@@ -564,16 +644,16 @@ int main()
         clocks(200);
         CHECK(gle32(0x3000) == 0x11223344, "STORE_QUAD -> %08x", gle32(0x3000));
         CHECK(gle32(0x1218) == 0x1122, "LOAD_QUAD -> cmdDep %08x", gle32(0x1218));
-        CHECK(gle16(0x120C) == 4 && gle16(0x120E) == 0x8401, "STORE_QUAD resCount/xferStatus %04x/%04x",
+        CHECK(gle16(0x120C) == 4 && (gle16(0x120E) & ~0xE0) == 0x8401, "STORE_QUAD resCount/xferStatus %04x/%04x",
               gle16(0x120C), gle16(0x120E));
-        CHECK(rd(D0 + 0x0C, 4) == bswap(0x1220) && rd(D0 + 4, 4) == 0x01840000,
+        CHECK(rd(D0 + 0x0C, 4) == bswap(0x1220) && (rd(D0 + 4, 4) & MS) == 0x01840000,
               "waiting on NOP while S0 (%08x %08x)", bswap(rd(D0 + 0x0C, 4)), rd(D0 + 4, 4));
         wr(D0, 0x00000100, 4);                         /* S0 = 0 */
         clocks(200);
-        CHECK(rd(D0 + 4, 4) == 0x00880000, "invalid command -> DEAD %08x", rd(D0 + 4, 4));
+        CHECK((rd(D0 + 4, 4) & MS) == 0x00880000, "invalid command -> DEAD %08x", rd(D0 + 4, 4));
         CHECK(rd(D0 + 0x0C, 4) == bswap(0x1230), "stopped at the invalid descriptor");
         wr(D0, 0x000000F0, 4);
-        CHECK(rd(D0 + 4, 4) == 0, "RUN off clears DEAD");
+        CHECK((rd(D0 + 4, 4) & MS) == 0, "RUN off clears DEAD");
 
         /* channel 9 (audio in, AWACS silence at the sample rate): a 64-byte INPUT_LAST (16 frames) is
            still ACTIVE after 500 clocks; RUN off aborts it with the interrupt */
@@ -893,7 +973,7 @@ int main()
             for (uint32_t j = 0; j < 0x400; ++j) m = m && tb_ram[0x8000 + j] == pat(5 + j / 512, j % 512);
             CHECK(m && tb_ram[0x8400] == 0, "READ(10) data in RAM through DBDMA ch 0");
         }
-        CHECK(gle16(0x160E) == 0x8400 && gle16(0x160C) == 0 && rd(D0 + 4, 4) == 0x00800000,
+        CHECK((gle16(0x160E) & ~0xE0) == 0x8400 && gle16(0x160C) == 0 && (rd(D0 + 4, 4) & ~0xE0000000u) == 0x00800000,
               "ch 0 descriptor written back, stopped (%04x %08x)", gle16(0x160E), rd(D0 + 4, 4));
         CHECK(bswap(rd(0xF300002C, 4)) & 1u, "PIC DMA level 0 (MESH DMA)");
         wr(0xF3000028, bswap(1u), 4);
@@ -946,6 +1026,14 @@ int main()
         wr(mr(0xC), 1, 1); wr(mr(3), 0x02, 1);
         clocks(5000);
         CHECK(wait_int() == 3, "ID 1 still times out");
+        /* AppleMesh channel program, ID 0 present: Select with ATN completes,
+           S6 & S7 set -> no branch, stage 5, target in MESSAGE OUT */
+        CHECK(mesh_cp_select(0) == 5, "MESH CP: select ID 0 -> stage 5 (stage %x)", gle32(0xA100));
+        CHECK(rd(mr(0xA), 1) == 0x01 && (rd(mr(4), 1) & 7) == 6, "MESH CP: connected, MESSAGE OUT (int %02x bs0 %02x)",
+              rd(mr(0xA), 1), rd(mr(4), 1));
+        wr(mr(0xA), 0x07, 1);
+        wr(mr(5), 0x80, 1); wr(mr(5), 0x00, 1);         /* SCSI bus reset: release the target */
+        clocks(100);
         uint64_t rq, rs, wq, ws;
         sim_top_drive_stats(1, &rq, &rs, &wq, &ws);
         CHECK(rq == 3 && rs == 4 && wq == 1 && ws == 1, "SCSI block requests %llu/%llu, %llu/%llu",

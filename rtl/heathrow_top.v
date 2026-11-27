@@ -22,6 +22,15 @@
  *   +0x60000..+0x7FFFF  NVRAM (8 KB, byte-mapped every 16 bytes)
  *   anything else in the window: ack, reads 0 (no bus timeouts)
  *
+ * Register bus: the CPU and the DBDMA engine share it. A DBDMA memory access
+ * whose address falls in the Heathrow window (bar) is a device-register
+ * access (Mac OS X's AppleMesh writes MESH registers with STORE_QUAD) and is
+ * served here instead of going out on dma_* (to RAM). One access at a time;
+ * a CPU strobe that arrives while the DBDMA holds the bus waits (the CPU
+ * holds addr/wdata until ack), the CPU wins ties. DBDMA data is word-wide in
+ * PPC significance with byte enables; the sub-blocks see sub-word accesses
+ * right-justified, as CPU byte/halfword accesses.
+ *
  * Feature Control Register (+0x38):
  *   Various device enable bits; Phase 2 just stores the value.
  *   Bit layout per Apple Feature Control spec (Heathrow):
@@ -34,14 +43,15 @@ module heathrow_top (
     input  wire        rst_n,
 
     /* bus slave; full 32-bit guest address */
+    input  wire [31:0] bar,       /* Heathrow BAR (window = bar[31:19]) */
     input  wire [31:0] addr,
     input  wire [31:0] wdata,
-    output reg  [31:0] rdata,
+    output wire [31:0] rdata,
     input  wire        we,
     input  wire        re,
     input  wire [1:0]  size,      /* 0=byte, 1=halfword, 2=word (ID register lanes) */
-    output reg         ack,
-    output reg         err,
+    output wire        ack,
+    output wire        err,
 
     /* IRQ output (combined from all sub-blocks) */
     output wire        irq_out,
@@ -129,8 +139,70 @@ module heathrow_top (
     output wire [2:0]  audio_rate
 );
 
+/* ---------------- register bus arbitration (CPU / DBDMA) ---------------- */
+wire [31:0] m_addr, m_wdata;
+wire        m_req, m_we;
+wire [3:0]  m_be;
+wire        io_hit = (m_addr[31:19] == bar[31:19]) && (bar != 32'h0);
+reg         ib_busy, ib_dma, c_pend, c_pwe, io_cool;
+reg  [31:0] ib_rdata;
+reg         ib_ack, ib_err;
+wire        cpu_stb  = we || re;
+wire        cpu_go   = (cpu_stb || c_pend) && !ib_busy;
+wire        dma_go   = m_req && io_hit && !ib_busy && !io_cool && !cpu_stb && !c_pend;
+wire        sel_dma  = ib_busy ? ib_dma : dma_go;
+/* DBDMA word access -> sub-word, right-justified */
+wire [1:0]  m_lane  = m_be[3] ? 2'd0 : m_be[2] ? 2'd1 : m_be[1] ? 2'd2 : 2'd3;
+wire [1:0]  m_size  = (m_be == 4'b1111) ? 2'd2 :
+                      (m_be == 4'b1100 || m_be == 4'b0011) ? 2'd1 : 2'd0;
+wire [31:0] m_wsub  = (m_size == 2'd2) ? m_wdata :
+                      (m_size == 2'd1) ? {16'h0, m_be[3] ? m_wdata[31:16] : m_wdata[15:0]} :
+                                         {24'h0, m_wdata[31 - 8 * m_lane -: 8]};
+wire [31:0] i_addr  = sel_dma ? {m_addr[31:2], m_lane} : addr;
+wire [31:0] i_wdata = sel_dma ? m_wsub : wdata;
+wire [1:0]  i_size  = sel_dma ? m_size : size;
+wire        i_we    = cpu_go ? (cpu_stb ? we : c_pwe) : (dma_go && m_we);
+wire        i_re    = cpu_go ? (cpu_stb ? re : !c_pwe) : (dma_go && !m_we);
+wire        i_ack;                 /* sub-block / local ack of the access in flight */
+wire [31:0] i_rdata;
+wire        i_err;
+assign ack   = i_ack && !ib_dma;
+assign rdata = i_rdata;
+assign err   = i_err;
+wire        io_ack = i_ack && ib_dma;
+wire [31:0] io_rdata = (m_size == 2'd2) ? i_rdata :
+                       (m_size == 2'd1) ? (m_be[3] ? {i_rdata[15:0], 16'h0} : {16'h0, i_rdata[15:0]}) :
+                                          ({i_rdata[7:0], 24'h0} >> (8 * m_lane));
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        ib_busy <= 1'b0; ib_dma <= 1'b0; c_pend <= 1'b0; c_pwe <= 1'b0; io_cool <= 1'b0;
+    end else begin
+        io_cool <= io_ack;          /* the engine drops m_req the clock after m_ack */
+        if (cpu_stb && (ib_busy || c_pend)) begin
+            c_pend <= 1'b1;
+            c_pwe  <= we;
+        end
+        if (cpu_go) begin
+            ib_busy <= 1'b1; ib_dma <= 1'b0;
+            if (!cpu_stb) c_pend <= 1'b0;
+        end else if (dma_go) begin
+            ib_busy <= 1'b1; ib_dma <= 1'b1;
+        end
+        if (i_ack) ib_busy <= 1'b0;
+    end
+end
+
+/* DBDMA memory master: Heathrow-window addresses stay here, the rest go out */
+assign dma_addr  = m_addr;
+assign dma_req   = m_req && !io_hit;
+assign dma_we    = m_we;
+assign dma_wdata = m_wdata;
+assign dma_be    = m_be;
+wire        m_ack   = io_hit ? io_ack : dma_ack;
+wire [31:0] m_rdata = io_hit ? io_rdata : dma_rdata;
+
 /* Offset within heathrow window */
-wire [23:0] h_off = addr[23:0];
+wire [23:0] h_off = i_addr[23:0];
 
 /* Sub-block chip-selects */
 wire cs_pic   = (h_off[23:8] == 16'h0000);        /* +0x00000..+0x000FF */
@@ -160,8 +232,8 @@ localparam [31:0] HEATHROW_ID_BE = 32'hF0701070;
 /* sub-word reads of the ID register, right-justified like other byte cells
    (POST/OF read the byte at +0x35) */
 wire [31:0] id_rdata =
-    (size == 2'd0) ? {24'h0, HEATHROW_ID_BE[31 - 8 * h_off[1:0] -: 8]} :
-    (size == 2'd1) ? {16'h0, h_off[1] ? HEATHROW_ID_BE[15:0] : HEATHROW_ID_BE[31:16]} :
+    (i_size == 2'd0) ? {24'h0, HEATHROW_ID_BE[31 - 8 * h_off[1:0] -: 8]} :
+    (i_size == 2'd1) ? {16'h0, h_off[1] ? HEATHROW_ID_BE[15:0] : HEATHROW_ID_BE[31:16]} :
                      HEATHROW_ID_BE;
 
 /* PIC sub-block */
@@ -178,10 +250,10 @@ heathrow_pic u_pic (
     .clk    (clk),
     .rst_n  (rst_n),
     .addr   (h_off[23:0]),
-    .wdata  (wdata),
+    .wdata  (i_wdata),
     .rdata  (pic_rdata),
-    .we     (we && cs_pic && !cs_sys),
-    .re     (re && cs_pic && !cs_sys),
+    .we     (i_we && cs_pic && !cs_sys),
+    .re     (i_re && cs_pic && !cs_sys),
     .ack    (pic_ack),
     .src1   ({9'h0, pci_irq, 3'h0, via_irq, 1'b0, escc_irq_b, escc_irq_a, 1'b0, ata0_irq, mesh_irq, 12'h0}),
                                      /* 22 = Rage Pro (OF AAPL,interrupts 0x16), 18 = VIA/Cuda,
@@ -207,28 +279,31 @@ wire        ata0_dma_ready;
 wire [31:0] ata0_dma_rdata;
 wire        mesh_dma_ready;
 wire [31:0] mesh_dma_rdata;
+wire [7:0]  mesh_dma_s;
 
 dbdma u_dbdma (
     .clk       (clk),
     .rst_n     (rst_n),
     .addr      (h_off[23:0]),
-    .wdata     (wdata),
+    .wdata     (i_wdata),
     .rdata     (dbdma_rdata),
-    .we        (we && cs_dbdma),
-    .re        (re && cs_dbdma),
+    .we        (i_we && cs_dbdma),
+    .re        (i_re && cs_dbdma),
     .ack       (dbdma_ack),
-    .m_addr    (dma_addr),
-    .m_req     (dma_req),
-    .m_we      (dma_we),
-    .m_wdata   (dma_wdata),
-    .m_be      (dma_be),
-    .m_rdata   (dma_rdata),
-    .m_ack     (dma_ack),
+    .m_addr    (m_addr),
+    .m_req     (m_req),
+    .m_we      (m_we),
+    .m_wdata   (m_wdata),
+    .m_be      (m_be),
+    .m_rdata   (m_rdata),
+    .m_ack     (m_ack),
     .dev_ready ({4'h0, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 7'h0, mesh_dma_ready}),
     .dev_stb   (dma_dev_stb),
     .dev_wdata (dma_dev_wdata),
     .dev_nbytes(dma_dev_nbytes),
     .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, 32'h0, awacs_in_data, {8{32'h0}}, mesh_dma_rdata}),
+    .dev_s     ({{15{8'h00}}, mesh_dma_s}),
+    .dev_s_en  ({{15{8'h00}}, 8'hE0}),
     .irq       (dma_irq)
 );
 
@@ -242,10 +317,10 @@ escc u_escc (
     .clk      (clk),
     .rst_n    (rst_n),
     .addr     (h_off[23:0]),
-    .wdata    (wdata),
+    .wdata    (i_wdata),
     .rdata    (escc_rdata),
-    .we       (we && cs_escc),
-    .re       (re && cs_escc),
+    .we       (i_we && cs_escc),
+    .re       (i_re && cs_escc),
     .ack      (escc_ack),
     .tx_char  (escc_tx_char_w),
     .tx_valid (escc_tx_valid_w),
@@ -265,10 +340,10 @@ awacs u_awacs (
     .clk    (clk),
     .rst_n  (rst_n),
     .addr   (h_off[23:0]),
-    .wdata  (wdata),
+    .wdata  (i_wdata),
     .rdata  (awacs_rdata),
-    .we     (we && cs_awacs),
-    .re     (re && cs_awacs),
+    .we     (i_we && cs_awacs),
+    .re     (i_re && cs_awacs),
     .ack    (awacs_ack),
     .dma_ready (awacs_dma_ready),
     .dma_stb   (dma_dev_stb[8]),
@@ -292,10 +367,10 @@ swim3_stub u_swim3 (
     .clk    (clk),
     .rst_n  (rst_n),
     .addr   (h_off[23:0]),
-    .wdata  (wdata),
+    .wdata  (i_wdata),
     .rdata  (swim3_rdata),
-    .we     (we && cs_swim3),
-    .re     (re && cs_swim3),
+    .we     (i_we && cs_swim3),
+    .re     (i_re && cs_swim3),
     .ack    (swim3_ack)
 );
 
@@ -307,10 +382,10 @@ cuda_via u_via (
     .clk    (clk),
     .rst_n  (rst_n),
     .addr   (h_off[23:0]),
-    .wdata  (wdata),
+    .wdata  (i_wdata),
     .rdata  (via_rdata),
-    .we     (we && cs_via),
-    .re     (re && cs_via),
+    .we     (i_we && cs_via),
+    .re     (i_re && cs_via),
     .ack    (via_ack),
     .irq_via(via_irq),
     .bd_addr (bd_addr),
@@ -335,12 +410,13 @@ mesh u_mesh (
     .clk    (clk),
     .rst_n  (rst_n),
     .addr   (h_off[23:0]),
-    .wdata  (wdata),
+    .wdata  (i_wdata),
     .rdata  (mesh_rdata),
-    .we     (we && cs_mesh),
-    .re     (re && cs_mesh),
+    .we     (i_we && cs_mesh),
+    .re     (i_re && cs_mesh),
     .ack    (mesh_ack),
     .irq    (mesh_irq),
+    .dma_s  (mesh_dma_s),
     .dma_ready    (mesh_dma_ready),
     .dma_stb      (dma_dev_stb[0]),
     .dma_wdata    (dma_dev_wdata),
@@ -379,10 +455,10 @@ ata u_ata0 (
     .clk          (clk),
     .rst_n        (rst_n),
     .addr         (h_off[11:0]),
-    .wdata        (wdata),
+    .wdata        (i_wdata),
     .rdata        (ata0_rdata),
-    .we           (we && cs_ata0),
-    .re           (re && cs_ata0),
+    .we           (i_we && cs_ata0),
+    .re           (i_re && cs_ata0),
     .ack          (ata0_ack),
     .irq          (ata0_irq),
     .dma_ready    (ata0_dma_ready),
@@ -411,49 +487,50 @@ nvram u_nvram (
     .clk    (clk),
     .rst_n  (rst_n),
     .addr   (h_off[23:0]),
-    .wdata  (wdata),
+    .wdata  (i_wdata),
     .rdata  (nvram_rdata),
-    .we     (we && cs_nvram),
-    .re     (re && cs_nvram),
+    .we     (i_we && cs_nvram),
+    .re     (i_re && cs_nvram),
     .ack    (nvram_ack)
 );
 
 /* IRQ output: PIC out */
 assign irq_out = irq_pic;
 
-/* FCR access and read-data/ack mux */
+/* FCR access and read-data/ack mux (one access in flight, see above) */
+assign i_ack = ib_ack, i_rdata = ib_rdata, i_err = ib_err;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         fcr      <= 32'h0;
         aux_ctrl <= 32'h0;
-        rdata <= 32'h0;
-        ack   <= 1'b0;
-        err   <= 1'b0;
+        ib_rdata <= 32'h0;
+        ib_ack   <= 1'b0;
+        ib_err   <= 1'b0;
     end else begin
-        ack <= 1'b0;
-        err <= 1'b0;
+        ib_ack <= 1'b0;
+        ib_err <= 1'b0;
 
-        if (cs_sys && (we || re)) begin
-            ack <= 1'b1;
-            if (re) rdata <= cs_id ? id_rdata : cs_fcr ? fcr : aux_ctrl;
-            if (we && cs_fcr) fcr      <= wdata;
-            if (we && cs_aux) aux_ctrl <= wdata;
-        end else if (!cs_known && (we || re)) begin
+        if (cs_sys && (i_we || i_re)) begin
+            ib_ack <= 1'b1;
+            if (i_re) ib_rdata <= cs_id ? id_rdata : cs_fcr ? fcr : aux_ctrl;
+            if (i_we && cs_fcr) fcr      <= i_wdata;
+            if (i_we && cs_aux) aux_ctrl <= i_wdata;
+        end else if (!cs_known && (i_we || i_re)) begin
             /* unmodelled cell: complete the access, read 0 */
-            ack   <= 1'b1;
-            rdata <= 32'h0;
+            ib_ack   <= 1'b1;
+            ib_rdata <= 32'h0;
         end else begin
             /* we/re are one-clock strobes (macg3_top), so a sub-block ack
                is a one-clock pulse belonging to the current access. */
-            if      (pic_ack)   begin ack <= 1'b1; rdata <= pic_rdata;   end
-            else if (dbdma_ack) begin ack <= 1'b1; rdata <= dbdma_rdata; end
-            else if (escc_ack)  begin ack <= 1'b1; rdata <= escc_rdata;  end
-            else if (awacs_ack) begin ack <= 1'b1; rdata <= awacs_rdata; end
-            else if (swim3_ack) begin ack <= 1'b1; rdata <= swim3_rdata; end
-            else if (via_ack)   begin ack <= 1'b1; rdata <= via_rdata;   end
-            else if (mesh_ack)  begin ack <= 1'b1; rdata <= mesh_rdata;  end
-            else if (nvram_ack) begin ack <= 1'b1; rdata <= nvram_rdata; end
-            else if (ata0_ack)  begin ack <= 1'b1; rdata <= ata0_rdata;  end
+            if      (pic_ack)   begin ib_ack <= 1'b1; ib_rdata <= pic_rdata;   end
+            else if (dbdma_ack) begin ib_ack <= 1'b1; ib_rdata <= dbdma_rdata; end
+            else if (escc_ack)  begin ib_ack <= 1'b1; ib_rdata <= escc_rdata;  end
+            else if (awacs_ack) begin ib_ack <= 1'b1; ib_rdata <= awacs_rdata; end
+            else if (swim3_ack) begin ib_ack <= 1'b1; ib_rdata <= swim3_rdata; end
+            else if (via_ack)   begin ib_ack <= 1'b1; ib_rdata <= via_rdata;   end
+            else if (mesh_ack)  begin ib_ack <= 1'b1; ib_rdata <= mesh_rdata;  end
+            else if (nvram_ack) begin ib_ack <= 1'b1; ib_rdata <= nvram_rdata; end
+            else if (ata0_ack)  begin ib_ack <= 1'b1; ib_rdata <= ata0_rdata;  end
         end
     end
 end

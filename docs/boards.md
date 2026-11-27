@@ -255,7 +255,56 @@ the CPU keeps running (MMIO slow, heartbeat rising). It was **display sleep**: a
 (WRITE DMA) during boot, DMA error counter 0x15; the Heathrow PIC still lacks the native-mode level-OR that xnu is said
 to need.
 
-Next steps: (1) Verilator: ROM → OF `ok` with a SCSI disk on MESH and an ATA disk on IDE0, then type
+**The "WRITE DMA" timeouts are MESH SCSI timeouts; fixed in RTL** (2026-11-25, branch `claude/great-hermann-7f95af`).
+`Timeout: T/L = 0:0 Cmd = 00ca4600 Cmd Type = 1` (then T/L 1:0 … 4:0, `Cmd` 00ca4800 / 00ca4c00) is printed by xnu's
+`IOSCSIParallelDevice::timer()` (xnu-201 source): T/L = SCSI target:LUN, `Cmd` = the address of the command object, not
+an ATA command byte. It is AppleMesh's bus scan timing out on every ID, 5 s each (`kSCSIProbeTimeoutmS`). AppleMesh
+(the 10.1 kext, read from the image with a read-only mount and disassembled for reference) drives MESH from a **DBDMA
+channel-0 program** (`initCP` copies an 80-descriptor `gDescriptorList`, addresses relocated to the MESH registers or
+the program area): key-6 `STORE_QUAD`s write MESH registers (interrupt clear, sequence `0x22` = Select+ATN, int mask
+…), then `NOP` with "wait while S5" and "branch to the error exit unless S6 & S7" (WaitSelect `0x00200020`,
+BranchSelect `0x00C000C0`), and stage numbers are stored to RAM for the interrupt handler. Our DBDMA sent the register
+stores to RAM over the ACP (dropped, counted in `DMA_ERR`: the 0x15 seen) and no device drove S5..S7, so no selection
+and no interrupt ever happened. Fix `8a9ce29` + `dbdma` timing fix: `heathrow_top` serves DBDMA accesses inside the
+Heathrow window on its own register bus (arbitrated with the CPU), `dbdma` takes device-driven status bits, `mesh`
+drives S5 = command in progress, S6 = no exception, S7 = no error (polarity follows from the program; S6/S7 may be
+swapped on the chip, the program tests them together). Bench: an AppleMesh-style select program on an empty ID (error
+exit, MESH interrupt) and on ID 0 (stage 5, MESSAGE OUT); both fail on the old RTL. Core `MacG3_osx1.rbf`
+(`macg3_puma2_osx1.mgl`): 26,030 ALMs, clk_sys +0.620 ns, HDMI +0.408 ns, hold ≥ +0.201 ns, md5 `4a24ac6a`.
+No ATA write fault has been seen; HeathrowATA (IOATAFamily `MacIOATA`) uses plain OUTPUT/INPUT descriptors.
+
+**PIC level-OR** (same commit): in native mode the Heathrow PIC now also requests while a group-1 level-type source
+(20–28, mask `0x1FF00000`; the Rage Pro at 22) is high and unmasked, after its event was cleared. That is what xnu's
+Heathrow-family driver assumes (Darwin `OHare.cpp`: dispatch `(Events & ~0x1FF00000) | (Levels & Mask & 0x1FF00000)`,
+edge sources only through their events) and what granny-smith PR 331 models. Edge sources and Mac OS mode unchanged.
+
+**Board result with the fix** (2026-11-26/27, MiSTer2, core `MacG3_osx1`):
+- Boot 1 (`run_osx.sh fix1`, image from `.pristine`, fw `jitrom_0157`): verbose boot with **no `Timeout: T/L` lines**
+  (AppleMesh's bus scan now completes), DMA_ERR **0** (was 0x15), Finder menu bar ~13 min after start, Dock ~16 min
+  (`docs/phase5a/board-osx101-fix1-verbose.png`, `board-osx101-fix1-finder.png`). **Not faster**: the five 5 s MESH
+  probe timeouts cost only ~25 s of the ~13 min. OS X then stayed up at the Finder for 34 h.
+- Write persistence: Apple menu > Restart, clicked with the seam mouse (`macg3_mouse.py --host root@mister2
+  --g3core /media/fat/macg3/main/g3core`, after `calibrate` for the OS X pointer; the Finder menu opens as a sticky
+  menu after a click; `board-osx101-restart-item.png`) → clean shutdown, Cuda `RESTART_SYSTEM` latched
+  (`g3core power` = restart). Boot 2 on the same image (`KEEPIMG=1`): fsck clean (`Checking disk` → mount, no repair;
+  `board-osx101-boot2-fsck.png`), Finder again (menu bar ~14 min, `board-osx101-boot2-finder.png`). The image's
+  mtime moves while OS X runs. No ATA write problem seen at any point.
+- Where the time goes (boot 2, fw `jitromprof_0157`, `--cfg 0x9c=2000`, 1,080 s from ~60 s after start, report
+  `sw/g3cpu/tools/profreport.py`): **38 % of host time in `jitcTlbFlush`** (~3,000 flushes/s; `tlbf_msr` 5,000/s,
+  `mtsr` 5,200/s), 4–6 guest MIPS for most of the boot, 43 % of samples on guest page 0x2000 (xnu's low-memory
+  exception code). The boot is bound by JIT TLB flushes on xnu's MSR/segment-register changes, not by disk I/O.
+  Follow-up: cheaper flushes (per-address-space TLB tags or lazy flush on MSR IR/DR toggles).
+
+**Standard Mac OS X kit (MiSTer2, `/media/fat/macg3/puma`)**: core `MacG3_osx1.rbf` (`4a24ac6a`) via
+`macg3_puma2_osx1.mgl` (`MacOSPuma2.img` on IDE0), fw `jitrom_0157.bin` (`0af5d3a8`; profiling `jitromprof_0157.bin`
+`03deef4f`), NVRAM `nvram_osx.bin` (`dba56f03`), ROM `../p1/beige.rom`, 128 MB, at OF `ok`: `0 bootr -v`. Script:
+`cd /media/fat/macg3/puma && MGL=macg3_puma2_osx1.mgl flock /media/fat/macg3/board.lock sh run_osx.sh TAG`
+(`KEEPIMG=1` keeps the image, `PROF=1 FW=jitromprof_0157.bin G3X="--cfg 0x9c=2000"` profiles; `wake_shot.sh` wakes
+display sleep). Regression with the same core: MiSTer1 9.2.2 Finder (481 s from the saved NVRAM), 4 window drags with
+MMIO_TMO 0, Special > Restart → Finder again after 323 s; MiSTer2 8.6 Finder after 73 s; DMA_ERR 0 on both (the
+old core had 9 on 9.2.2).
+
+Next steps (2026-11-24, before the IDE boot; superseded): (1) Verilator: ROM → OF `ok` with a SCSI disk on MESH and an ATA disk on IDE0, then type
 `" scsi-int/sd@0:0" open-dev .` and `" ide0/disk@0:0" open-dev .`; diff the MMIO trace against DingusPPC (whose g3beige OF
 opens disks) to find which MESH status/interrupt OF waits for and why the POST ATA probe gives up after 2 accesses.
 (2) After OF can read the disk: `boot scsi-int/sd@0:2 -v` should load BootX at 0x01C00000; Apple's OS X installer

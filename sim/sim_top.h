@@ -113,6 +113,10 @@ int sim_top_power_state(void);
 /* pulse the chipset reset (rst_n) and forget a power event */
 void sim_top_chip_reset(void);
 
+/* Bench hook: force the Rage Pro interrupt line (PIC source 22) high (1) or
+   low (0); -1 (default) = the Rage Pro model drives it. */
+void sim_top_force_pci_irq(int level);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

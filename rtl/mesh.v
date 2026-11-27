@@ -41,6 +41,13 @@
  * Writing RST in bus status 1 resets the target. Writing 1s to the
  * interrupt register clears those bits; irq = any (interrupt & int mask),
  * to Heathrow PIC source 12. MESH ID 4 = the MESH cell in Heathrow.
+ * DBDMA channel 0 status bits (dma_s, S7..S5): S5 = command in progress
+ * (CMD_DONE clear), S6 = no exception, S7 = no error, from the raw
+ * interrupt register (not the mask). Mac OS X's AppleMesh drives MESH from a
+ * DBDMA channel program: STORE_QUADs into these registers, then "wait while
+ * S5" and "branch to the error exit unless S6 & S7" (its gDescriptorList,
+ * read from the 10.1 kext; polarity follows from that program). S6/S7 may
+ * be swapped on the real chip; the program tests them only together.
  * Behaviour follows DingusPPC's MeshController / ScsiBusController and the
  * MMIO trace of its pmg3dt run with a disk on MESH (reference only,
  * nothing copied).
@@ -62,6 +69,7 @@ module mesh #(
     input  wire        re,
     output reg         ack,
     output wire        irq,
+    output wire [7:0]  dma_s,      /* DBDMA channel 0 status S7..S0 (S7..S5 driven) */
 
     /* DBDMA channel 0 device stream */
     output wire        dma_ready,
@@ -484,5 +492,6 @@ always @(posedge clk or negedge rst_n) begin
 end
 
 assign irq = |(int_stat & int_mask & (INT_CMD_DONE | INT_EXCEPTION | INT_ERROR));
+assign dma_s = {~int_stat[2], ~int_stat[1], ~int_stat[0], 5'b00000};
 
 endmodule

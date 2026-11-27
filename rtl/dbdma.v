@@ -51,6 +51,16 @@
  * irq[c]: one-clock pulse when a descriptor's interrupt test fires (and on
  * RUN cleared with a descriptor in progress); heathrow_top latches it into
  * the PIC.
+ *
+ * Device status bits: where dev_s_en[c*8+n] is set, status bit Sn of channel
+ * c is driven by the device (dev_s[c*8+n]) instead of the ChannelControl
+ * register, for the wait/branch/interrupt tests, the status read and the
+ * xferStatus write-back. Heathrow's MESH drives S5..S7 of channel 0
+ * (Mac OS X's AppleMesh channel program waits on S5 and branches on S6&S7).
+ *
+ * Memory master addresses inside the Heathrow window (STORE_QUAD /
+ * LOAD_QUAD into device registers, as AppleMesh's program does) are routed
+ * by heathrow_top to its own register bus; the engine does not care.
  */
 `include "macg3_bus.vh"
 
@@ -83,6 +93,8 @@ module dbdma #(
     output reg  [31:0]       dev_wdata,
     output reg  [2:0]        dev_nbytes,
     input  wire [NCH*32-1:0] dev_rdata,
+    input  wire [NCH*8-1:0]  dev_s,
+    input  wire [NCH*8-1:0]  dev_s_en,
 
     output reg  [NCH-1:0]    irq
 );
@@ -113,6 +125,11 @@ function bits_cond(input [1:0] f, input c);
         2'd2: bits_cond = !c;
         default: bits_cond = 1'b1;
     endcase
+endfunction
+
+/* channel status with the device-driven S bits */
+function [15:0] st_eff(input [15:0] st, input [7:0] d, input [7:0] en);
+    st_eff = {st[15:8], (st[7:0] & ~en) | (d & en)};
 endfunction
 
 function is_input(input [15:0] cmd);
@@ -177,6 +194,17 @@ reg [2:0]  e_qsz;
 wire cpu_hit = cpu_ctl && (rch == e_c);
 wire ok      = !touched && !cpu_hit;
 
+/* PH_WAIT: the wait condition no longer holds (registered: one clock late,
+   keeps the condition logic out of the channel pick) */
+reg [NCH-1:0] wait_off;
+integer kw;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) wait_off <= {NCH{1'b0}};
+    else for (kw = 0; kw < NCH; kw = kw + 1)
+        wait_off[kw] <= !bits_cond(d_cmd[kw][1:0],
+                            cond_true(wsel[kw], st_eff(stat[kw], dev_s[kw*8 +: 8], dev_s_en[kw*8 +: 8])));
+end
+
 /* ---------------- channel pick (round robin) ---------------- */
 reg [NCH-1:0] elig;
 reg [3:0]     pick_c;
@@ -188,7 +216,7 @@ always @* begin
                   (flush_pend[k] ||
                    ph[k] == PH_FETCH || ph[k] == PH_FIN ||
                    (ph[k] == PH_XFER && dev_ready[k]) ||
-                   (ph[k] == PH_WAIT && !bits_cond(d_cmd[k][1:0], cond_true(wsel[k], stat[k]))));
+                   (ph[k] == PH_WAIT && wait_off[k]));
     end
     pick_ok = 1'b0;
     pick_c  = 4'd0;
@@ -428,7 +456,7 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         E_FIN: begin
-            s = stat[e_c];
+            s = st_eff(stat[e_c], dev_s[e_c*8 +: 8], dev_s_en[e_c*8 +: 8]);
             if (bits_cond(w_cmd[1:0], cond_true(wsel[e_c], s))) begin
                 /* wait: stay on this descriptor until the condition clears */
                 if (ok) begin
@@ -462,7 +490,8 @@ always @(posedge clk or negedge rst_n) begin
                 stat[e_c] <= s;
                 cptr[e_c] <= e_newptr;
                 ph[e_c]   <= PH_FETCH;
-                if (bits_cond(w_cmd[5:4], cond_true(isel[e_c], s))) irq_n[e_c] = 1'b1;
+                if (bits_cond(w_cmd[5:4], cond_true(isel[e_c],
+                        st_eff(s, dev_s[e_c*8 +: 8], dev_s_en[e_c*8 +: 8])))) irq_n[e_c] = 1'b1;
             end
             e_st <= E_PICK;
         end
@@ -481,7 +510,7 @@ always @(posedge clk or negedge rst_n) begin
         if (re) begin
             if (!rch_ok) rdata <= 32'h0;
             else case (rreg)
-                3'd1:    rdata <= bswap({16'h0, stat[rch]});
+                3'd1:    rdata <= bswap({16'h0, st_eff(stat[rch], dev_s[rch*8 +: 8], dev_s_en[rch*8 +: 8])});
                 3'd3:    rdata <= bswap(cptr[rch]);
                 3'd4:    rdata <= bswap(isel[rch]);
                 3'd5:    rdata <= bswap(bsel[rch]);

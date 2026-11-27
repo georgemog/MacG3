@@ -22,7 +22,15 @@
  * events of both groups (the NanoKernel acks with 0x80000000 to IntClear1
  * and IntClear2, then dispatches on IntLevels & IntMask; it never reads
  * IntEvents). Behaviour as in DingusPPC MacIoBase/MacIoTwo (reference).
- * irq_out = any (events & mask) in either group.
+ * irq_out = any (events & mask) in either group, plus, in native mode only,
+ * the live level of the level-type sources 20-28 of group 1 (mask
+ * 0x1FF00000; PCI slots, Rage Pro at 22) while unmasked: Mac OS X's Heathrow
+ * driver (as Darwin xnu-201 OHare.cpp, read for reference) treats those as
+ * level interrupts and dispatches (Events & ~0x1FF00000) | (Levels & Mask &
+ * 0x1FF00000), so a level source that stays asserted must keep requesting
+ * after its event is cleared ("level-OR"). Edge sources (MESH, ATA, ESCC,
+ * AWACS, VIA, ...) request only through their latched event; IntEvents
+ * reads are unchanged. Mac OS mode (the NanoKernel) is unchanged.
  *
  * Source numbers used on the Beige (group 1): 12 MESH, 13/14 ATA,
  * 15 ESCC A, 16 ESCC B, 17 AWACS, 18 VIA/Cuda, 19 SWIM3.
@@ -128,6 +136,8 @@ always @(posedge clk or negedge rst_n) begin
     end
 end
 
-assign irq_out = |(events1 & mask1) | |(events2[30:0] & mask2[30:0]);
+localparam [31:0] LEVEL1 = 32'h1FF00000;     /* level-type sources of group 1 */
+assign irq_out = |(events1 & mask1) | |(events2[30:0] & mask2[30:0]) |
+                 (!int_mode && |(lines1 & mask1 & LEVEL1));
 
 endmodule
