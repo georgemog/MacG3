@@ -54,8 +54,17 @@ One core and one firmware, both from main `5da8355`, on both boards.
   Energy Saver sleep path (`mtmsr` with POW at `0x1ADDF0`) flushes the caches the G4 way, because `g3core` runs the CPU as
   a 7400 (default `--pvr 0x000c0201`): `dssall`, MSSCR0 DL1HWF (passes), then sets **L2CR L2HWF (0x800)** and loops
   until it clears. PearPC's L2CR write clears only L2IP (`cpu_jitc_armv7/ppc_alu.cc` case 25, `cpu_generic/ppc_opc.cc`
-  `ppc_750_l2cr_write`), so L2HWF never clears. Pre-existing (not new in this build). Fix candidate: clear L2HWF on the
-  write as well (no L2 modelled, the flush completes at once). Saved: MiSTer1 `macg3/main/hang1/` (16 MB RAM dump, logs).
+  `ppc_750_l2cr_write`), so L2HWF never clears. Pre-existing (not new in this build). Saved: MiSTer1
+  `macg3/main/hang1/` (16 MB RAM dump, logs).
+  **Fix (2026-11-27, branch `claude/l2hwf-fix-3d6dbd`): `phase2/0029` (generic) + `jit/0158` (JIT)** clear
+  `L2CR_L2HWF` (`1 << 11`) on every L2CR write, like L2IP: no L2 is modelled, so the hardware flush completes at once;
+  the bit is reserved on the 750. MSSCR0 (spr 1014) is not affected: both cores read it as 0, so the DL1HWF poll
+  already ends (a write only logs "unknown mtspr"); HID0 ICFI/DCFI/BHTCLR already self-clear; no other 7400
+  self-clearing bit is polled. Regression check: `mk_synth_rom.py` sets L2HWF and polls it (`+30`): old generic build
+  times out at the poll (`+14` onwards MISSING, FAIL), new PASS. Series 79 patches, zero offset/fuzz; `check_series.sh last`
+  11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, armhf generic + JIT link (79 JIT warnings). Firmware (same recipe as
+  `a45f4354`): BE8 `g3cpu_fw_jitrom.bin` **`91f6db19`** (LE `d3564914`), box `~/Development/MacG3-l2hwf`. Not yet run
+  on a board (idle test > 40 min at the 9.2.2 Finder on MiSTer1 is the proof).
 - **MiSTer2 8.6** (2026-11-26, `OS=86 RESTORE=1`): OF `ok` 6 s, `bye` 17 s, **Finder 73 s** after `g3core run`
   (screenshot: Mac OS 8.6 desktop, clock right). Earlier (2026-11-25) MiSTer2's `board.lock` was held by an orphan
   `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier run that inherited the lock fd), so queued runs waited until it went.
