@@ -1583,3 +1583,20 @@ both wait behind it; killing it was blocked by auto mode, asked the user. docs/b
 2026-11-26 osx-fixes: user OK -> killed the orphaned cat (pid 17293) on MiSTer2; dropped my own waiter first so the deploy
 session's run_main.sh (queued second) ran next, then requeued fix1 behind it. run_osx.sh now traps EXIT to kill its
 background children (they inherit the flock fd) and moves an old tty.log aside instead of overwriting it.
+2026-11-27 osx-fixes-finish (claude/osx-fixes-finish-35f9aa, cut from great-hermann = main 5da8355 + fix, no merge
+needed): fix1 (Nov 26, MacG3_osx1 + jitrom_0157, image from .pristine) reached the Finder, no "Timeout: T/L" lines,
+DMA_ERR 0 (was 0x15); menu bar ~13 min, Dock ~16 min = NOT faster than before (the 5 MESH probes cost only ~25 s).
+OS X stayed up 34 h; Apple menu > Restart via seam mouse (macg3_mouse.py, OS X pointer calibrated in scratchpad) ->
+Cuda RESTART_SYSTEM; boot2 (KEEPIMG=1, jitromprof_0157) fsck clean, Finder again (menu bar ~14 min). Profile boot2:
+38 % jitcTlbFlush (~3,000 flushes/s, tlbf_msr 5,000/s, mtsr 5,200/s), ~4-6 MIPS: boot time is JIT TLB flushing on
+xnu MSR/SR changes, not I/O (follow-up). run_osx.sh fix: profdrain needs <secs>. Box fit-2 tree = branch RTL, so
+MacG3_osx1 is the combined core (no refit). tb 330/330, tb_pcix 13/13, tb_ragepro PASS, tb_ps2adb 98/98. MiSTer1:
+hang2/status.txt = same idle hang (pc 001aec48 msr 1040); osx1 core 9.2.2 Finder 481 s, 4 drags TMO 0, Restart ->
+boot 2. Running: MiSTer1 boot 2, MiSTer2 8.6, sim 9.2.2 lock-step.
+2026-11-27 osx-fixes-finish: regression done, all pass on the branch (= main 5da8355 + osx fixes). MiSTer1 (osx1 core):
+9.2.2 Finder 481 s, drags TMO 0, Restart -> boot 2 Finder 323 s, DMA_ERR 0; MiSTer2 8.6 Finder 73 s. Sim 9.2.2
+lock-step (x86 co-sim built from this tree, IMPL=both lat 24 busy 20, SCSI, bye, Return at 9092): Finder, 17,895 reads /
+108 writes, 1,434,508 accesses, VRAM 345 compares 0 differ, exit frames identical, 453 mismatches = known MR4 idle poll
+(pc 0086cef0). docs/boards.md 4a: board result, profile, standard OS X kit. Profile report in the side-session notes
+folder (osx-fixes-finish_boot2_profile.txt). MiSTer1 left with lock free (guest at Finder, run_main.sh finished).
+Not deployed as _Computer/MacG3.rbf, not merged/pushed: waiting for the user.

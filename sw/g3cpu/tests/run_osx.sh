@@ -30,7 +30,7 @@ ln -sf $D/tty.log tty.log                                              # ofq.sh 
 T0=$(date +%s)
 $G run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size 0x8000000 \
     --nvram $NVRAM --timebase host $G3X > $D/run.log 2>&1
-[ -n "$PROF" ] && { ../p922/bs/profdrain $D/$TAG > $D/profdrain.log 2>&1 & PD=$!; }
+[ -n "$PROF" ] && { ../p922/bs/profdrain $D/$TAG $SECS > $D/profdrain.log 2>&1 & PD=$!; }
 i=0; while ! grep -q " ok" $D/tty.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
 echo "ok after ${i}s" | tee -a $D/info.txt; sleep 1
 ./of.sh "0 bootr -v"
