@@ -1677,3 +1677,7 @@ fails on main (reads 0) and on pre-osx RTL (cmdDep FFFFFFFF, 3 out-of-map DMA = 
 tb_pcix 13/13, tb_ragepro PASS, tb_ps2adb 98/98. sim_top_dma_bad() counts out-of-map DMA always. Sim note: POST chime
 descriptor write-backs into ROM (ffe000xc) show as sim "dma #" lines; the board ACP counts those as romwr, not DMA_ERR.
 Running: sim 9.2.2 lock-step, fit on box ~/Development/MacG3-hregs (osxfix tree + this awacs.v).
+2026-11-28 dbdma-hregs results (e525177): sim 9.2.2 lock-step Finder (17,894/108, VRAM 0 differ, 420 known mismatches,
+only the 7 POST ROM write-backs out of map). Fit 26,233 ALMs, clk_sys +0.740, HDMI +0.604, hold >= +0.241, rbf
+8b78b09d. MiSTer1 (MacG3_hregs.rbf via macg3_hregs_922.mgl) 9.2.2 Finder 374 s, DMA_ERR 0 to 927 s. MiSTer2: my first
+queued flock job vanished unrun (a "demo" run_osx took the lock); re-queued 10:30 behind it (note in side-session notes).
