@@ -1729,3 +1729,9 @@ s2chain4 (OS X s2d, 8.6, s2d profile); MiSTer1 9.2.2 s2d.
 bisect (screenshots, fixed classifier excludes gray/text frames): 0160 without IRQ check (d9bee463) menu bar 607 s /
 Dock 673 s; 0161 only (55e2aec6) 491 / 524 s; base earlier today 407 / 457 s. 0161 alone may cost time on OS X (LRU
 counts only dispatcher visits, batch evicts hot hash-only pages?) or noise: base re-run s3base in progress, then s2d.
+2026-11-28 osx-boot-speed2 OS X results (MiSTer2, pristine image each): base re-run 407/458 s (menu bar/Dock, matches
+407/457), 0161-only 491/524, 0160-old-only 607/673, s2d (8067359b) 706/790: the IRQ-word check did not help; both
+patches are net slower on OS X (9.2.2 s2d was faster, 416 s). s2c profile fallbacks dominated by lwz 238 M, stw 85 M,
+stwu 43 M (soft-TLB miss slow paths), mtmsr 45 M, mfmsr 22 M in 460 s. Hypothesis: r10 left on the null table after
+mtsr longer. Queued: s2d profile (s4prof) + base profile jitromprof_0159 with the same 460 s dump (s5baseprof).
+Decision pending on the comparison: reload r10 after load/store slow paths, or drop 0160 and rework 0161.
