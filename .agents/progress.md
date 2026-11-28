@@ -1708,3 +1708,6 @@ queued flock job vanished unrun (a "demo" run_osx took the lock); re-queued 10:3
 2026-11-28 dbdma-hregs MiSTer2: MacG3_hregs (8b78b09d) OS X 10.1 via run_osx.sh hregs (KEEPIMG, fw jitrom_0157): no T/L
 timeouts, DMA_ERR 0, Finder + Dock by 1,205 s. Both boards left at the Finder on MacG3_hregs (next run_main/run_osx
 loads its own MGL). Done; waiting for the user's OK before any merge/push/standard install.
+2026-11-28 coordinator: user said merge dbdma-hregs: merged --no-ff (main 1f180bc + log commit), only progress.md tail
+conflicted (both kept). Merged rtl/sim/sw/fpga and boards.md/phase2.md identical to the tested branch tip 92fed37
+(branch was cut from 1f180bc, main had no code changes since). Not pushed.
