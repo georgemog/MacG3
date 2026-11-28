@@ -1758,3 +1758,19 @@ loads its own MGL). Done; waiting for the user's OK before any merge/push/standa
 2026-11-28 coordinator: user said merge dbdma-hregs: merged --no-ff (main 1f180bc + log commit), only progress.md tail
 conflicted (both kept). Merged rtl/sim/sw/fpga and boards.md/phase2.md identical to the tested branch tip 92fed37
 (branch was cut from 1f180bc, main had no code changes since). Not pushed.
+
+2026-11-28 fw-install: user OK'd a new standard core from main 1f180bc (osx-fixes RTL: MESH via DBDMA, PIC level-OR).
+Box tree ~/Development/MacG3-1f180bc (git archive main fpga rtl; same layout as MacG3-main, qsf differs only in the
+Quartus version stamp). Queued behind dbdma-hregs' compile in MacG3-hregs (~/Development/build_1f180bc.sh waits for
+no quartus_sh, then compiles; build.done holds the exit code).
+2026-11-28 fw-install: my 1f180bc fit (MacG3-1f180bc, rbf b2116b56, 26,230 ALMs) FAILS timing: clk_sys -0.394 ns,
+HDMI -0.131. Not installed. MacG3-osxfix tree's rtl/ + fpga/ are identical to main 1f180bc (diff -rq, nothing newer than
+its rbf), and its rbf 4a24ac6a met timing (26,030 ALMs, clk_sys +0.620, HDMI +0.408, hold >= +0.201) and passed
+osx-fixes-finish's board regression, so install 4a24ac6a as the standard core instead (same RTL; fits differ run to
+run, likely build_id.v date). Both boards busy with other sessions' jobs (MiSTer1 m1chain.sh, MiSTer2 run_osx demo +
+hregs), so main/core_install.sh is queued under board.lock: back up 83b86f07 -> backup/MacG3_83b86f07.rbf, install
+_Computer/MacG3.rbf + main/MacG3_1f180bc.rbf, repoint macg3_main_*.mgl, smoke 922 (M1), 86 + osx (M2).
+2026-11-28 fw-install: core 4a24ac6a installed on both boards (backups + MGL repoint as planned, md5 checked under
+board.lock). Smoke with fw 91f6db19: MiSTer1 922 Finder 487 s derr 0; MiSTer2 86 Finder 72 s; MiSTer2 osx Finder +
+Dock by 18 min, derr 0 (screenshot docs/phase5a/board-osx101-core-4a24ac6a.png). Lesson: a fresh fit of unchanged
+sources can miss timing (b2116b56, clk_sys -0.394); keep the met fit's rbf, or seed-sweep, rather than ship it.
