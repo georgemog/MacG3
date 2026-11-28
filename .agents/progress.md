@@ -1703,3 +1703,8 @@ My first MiSTer2 flock waiter vanished unexplained; requeued with setsid. Chains
 Finder, DMA flat after `bye`; guest loops in the ROM DEC handler mfspr/mtspr DEC at fff12b44/50, so interrupts are
 taken), while the kit fw (comb 43e2112c) reached the Finder in 487 s on the same core minutes earlier. Bisecting on
 MiSTer1: bis_0160only fc4cfcf4, bis_0161only 55e2aec6 (box ~/Development/MacG3-speed2a/-b, bisect_box.sh).
+2026-11-28 osx-boot-speed2 bisect (MiSTer1, 9.2.2): 0161 alone Finder 481 s (= baseline); 0160 alone hangs after `bye`;
+0160 without its rfi part (isync via hash, mtmsr r10 reload) boots normally; rfi via hash alone hangs (also with the
+exception_pending check). Cause not found; rfi back on the dispatcher in 0160 (isync is the bulk of the dispatches).
+MiSTer2's s2b 8.6 run also hung; puma/jitrom_s2b.bin swapped for the 0161-only fw (55e2aec6) before its OS X "new" run
+(the 0160+rfi fw kept as puma/jitrom_s2b_6b7b51de.bin). Rebuilding the series fw (s2c) on the box.

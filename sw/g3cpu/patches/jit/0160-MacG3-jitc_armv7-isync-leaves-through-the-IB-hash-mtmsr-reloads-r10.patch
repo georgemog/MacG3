@@ -1,51 +1,53 @@
 From 0000000000000000000000000000000000000160 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
 Date: Sat, 28 Nov 2026 10:57:17 +0000
-Subject: [PATCH 0160] MacG3: jitc_armv7: isync and rfi leave through the IB hash;
- mtmsr reloads r10
+Subject: [PATCH 0160] MacG3: jitc_armv7: isync leaves through the IB hash; mtmsr
+ reloads r10
 
 The OS X 10.1 boot (jit/0159, first 420 s, before the Dock) dispatches
 212,000 times a second through the C dispatcher (ppc_new_pc_common,
 jitcNewPC, jitcMmuContext: ~15 % of core #1), and for 165,000 of them
-the target was already in the IB hash. Most come from ops that always
-went to the dispatcher: isync (xnu runs one after every lock acquire,
-mtmsr and mtsr) and rfi.
+the target was already in the IB hash. Most come from isync, which
+always went to the dispatcher: xnu runs one after every lock acquire,
+mtmsr and mtsr.
 
 isync now leaves for pc + 4 through the IB hash of the current context,
 as blr does. That still refetches after an icbi (the destroyed page left
 the hash, jitcIbFlush), after an MSR[IR] change (the hash of the new
 MSR[IR]) and after a changed mtsr (the null table until the dispatcher
-resolves the new context). rfi runs the interpreter function and leaves
-for npc through the hash. Both reload r10 first (an mtmsr, rfi or BAT /
-SDR1 write may have switched the soft-TLB) and go to the dispatcher when
-an exception is pending: one the dispatcher saw while MSR[EE] was 0 must
-be taken in a "mtmsr EE=1; isync; mtmsr EE=0" window, as before (without
-that check Mac OS 9.2.2 hung early in the boot).
+resolves the new context). It reloads r10 first (an mtmsr or a BAT /
+SDR1 write earlier in the block may have switched the soft-TLB, and a
+hash hit does not reload it) and goes to the dispatcher when an
+exception is pending: one the dispatcher saw while MSR[EE] was 0 must be
+taken in a "mtmsr EE=1; isync; mtmsr EE=0" window, as before.
 
-A hash hit does not reload r10, so mtmsr (which may switch the soft-TLB
-through ppc_set_msr) now reloads it as mtsr does (ppc_opc_gen_reload_tlb,
-moved to jitc.cc). Before, translated code after an mtmsr that changed
-MSR[DR] or MSR[PR] in the same block, or reached from it through a hash
-hit, used the old context's soft-TLB until the next dispatcher call.
-Lock-step builds are unchanged (no hash).
+mtmsr (which may switch the soft-TLB through ppc_set_msr) now reloads r10
+as mtsr does (ppc_opc_gen_reload_tlb, moved to jitc.cc). Before, code
+after an mtmsr that changed MSR[DR] or MSR[PR] in the same block used
+the old context's soft-TLB until the next dispatcher call.
+
+rfi stays on the dispatcher: sending it through the hash the same way
+hung Mac OS 8.6 and 9.2.2 in the ROM boot right after `bye` (bisected on
+the board; the cause was not found). Lock-step builds are unchanged (no
+hash).
 ---
- src/cpu/cpu_jitc_armv7/jitc.cc    | 49 +++++++++++++++++++++++++++++++
- src/cpu/cpu_jitc_armv7/ppc_alu.cc | 25 +++++++++-------
- src/cpu/cpu_jitc_armv7/ppc_dec.cc | 16 ++++++++--
- src/cpu/cpu_jitc_armv7/ppc_opc.h  |  3 ++
- 4 files changed, 81 insertions(+), 12 deletions(-)
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 39 +++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 25 ++++++++++++--------
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 13 ++++++++++-
+ src/cpu/cpu_jitc_armv7/ppc_opc.h  |  2 ++
+ 4 files changed, 68 insertions(+), 11 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 1fe3eb1..8955726 100644
+index 1fe3eb1..fd3368c 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -1819,3 +1819,52 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+@@ -1819,3 +1819,42 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
  	 * by the dispatcher. */
  	ppc_opc_gen_interpret(jitc, func);
  }
 +
 +/* jit/0160: r10 = the current soft-TLB again, after an op that may have
-+ * switched it (mtsr, mtsrin: jit/0159; mtmsr, rfi: jit/0160) */
++ * switched it (mtsr, mtsrin: jit/0159; mtmsr: jit/0160) */
 +void ppc_opc_gen_reload_tlb(JITC &jitc)
 +{
 +	jitc.asmMOV(REG_r10, (uint32)(uintptr_t)&gJitcTlb);
@@ -53,11 +55,10 @@ index 1fe3eb1..8955726 100644
 +}
 +
 +/*
-+ * jit/0160: leave the block for EA r0 through the IB hash after a
-+ * context-synchronising op (rfi, isync), instead of the C dispatcher.
-+ * The op, or one before it in the block (mtmsr, mtspr BAT/SDR1), may have
-+ * switched the soft-TLB (a hash hit does not reload r10), so r10 is
-+ * reloaded first. A pending exception (one the dispatcher saw while
++ * jit/0160: leave the block for EA r0 through the IB hash after isync,
++ * instead of the C dispatcher. An op before it in the block (mtmsr,
++ * mtspr BAT/SDR1) may have switched the soft-TLB (a hash hit does not
++ * reload r10), so r10 is reloaded first. A pending exception (one the dispatcher saw while
 + * MSR[EE] was 0) goes to the dispatcher, which takes it now that EE may
 + * be set: "mtmsr EE=1; isync; mtmsr EE=0" is how Mac OS lets pending
 + * interrupts in, and a hash hit would let that window pass.
@@ -73,15 +74,6 @@ index 1fe3eb1..8955726 100644
 +	jitc.asmBccForward(CC_NE, JITC::asmDispatchHash_size - JITC::asmCALL_cpu_size);
 +#endif
 +	jitc.asmDispatchHash();
-+}
-+
-+/* jit/0160: interpreter op that always leaves the block (rfi): on at npc */
-+void ppc_opc_gen_interpret_leave(JITC &jitc, ppc_opc_function func)
-+{
-+	ppc_opc_gen_interpret_prologue(jitc);
-+	jitc.asmCALL((NativeAddress)func);
-+	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, npc));
-+	ppc_opc_gen_leave_hash(jitc);
 +}
 +
 +/* jit/0160: isync: on at the next instruction (ppc_alu.cc) */
@@ -136,7 +128,7 @@ index c031065..a47ff40 100644
  JITCFlow ppc_opc_gen_mtsr(JITC &jitc)
  {
 diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
-index 4f96cce..9e9d370 100644
+index 4f96cce..43f344f 100644
 --- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
 +++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
 @@ -122,7 +122,14 @@ static JITCFlow ppc_opc_gen_invalid(JITC &jitc)
@@ -155,30 +147,26 @@ index 4f96cce..9e9d370 100644
  
  /* SR — native gen_ in ppc_alu.cc */
  /* mfsr, mtsr, mfsrin, mtsrin have native gen_ in ppc_alu.cc */
-@@ -131,7 +138,12 @@ GEN_INTERPRET_ENDBLOCK(mtmsr)
+@@ -131,6 +138,10 @@ GEN_INTERPRET_ENDBLOCK(mtmsr)
  /* bx - native gen_ in ppc_alu.cc */
  /* bcx has native gen_ in ppc_alu.cc */
  /* bclrx and bcctrx have native gen_ in ppc_alu.cc */
--GEN_INTERPRET_BRANCH(rfi)
-+/* jit/0160: rfi continues through the IB hash (jitc.cc) */
-+JITCFlow ppc_opc_gen_rfi(JITC &jitc)
-+{
-+    ppc_opc_gen_interpret_leave(jitc, ppc_opc_rfi);
-+    return flowEndBlockUnreachable;
-+}
++/* jit/0160: rfi stays on the C dispatcher. Leaving through the IB hash
++ * (as isync does) hung Mac OS 8.6 and 9.2.2 in the ROM boot right after
++ * `bye`, also with the exception_pending check (cause not found; the
++ * lock-step build has no hash path, so it cannot show it) */
+ GEN_INTERPRET_BRANCH(rfi)
  /* sc has native gen_ in ppc_alu.cc */
  
- /* CR */
 diff --git a/src/cpu/cpu_jitc_armv7/ppc_opc.h b/src/cpu/cpu_jitc_armv7/ppc_opc.h
-index faeff6b..72e6a01 100644
+index faeff6b..a901521 100644
 --- a/src/cpu/cpu_jitc_armv7/ppc_opc.h
 +++ b/src/cpu/cpu_jitc_armv7/ppc_opc.h
-@@ -75,6 +75,9 @@ extern "C" void jitc_fatal_gpr9_corrupt(PPC_CPU_State *cpu);
+@@ -75,6 +75,8 @@ extern "C" void jitc_fatal_gpr9_corrupt(PPC_CPU_State *cpu);
  void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func);
  void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func);
  void ppc_opc_gen_dispatch_npc(JITC &jitc);
 +void ppc_opc_gen_reload_tlb(JITC &jitc);                                  /* jit/0160 */
-+void ppc_opc_gen_interpret_leave(JITC &jitc, ppc_opc_function func);    /* jit/0160 */
 +void ppc_opc_gen_leave_next(JITC &jitc);                                  /* jit/0160 */
  
  int ppc_opc_bx(PPC_CPU_State &aCPU);
