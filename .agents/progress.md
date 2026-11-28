@@ -1716,3 +1716,4 @@ faster to the Dock (+32 s, within one-run noise?). 8.6 lock-step s2c clean (100 
 s2c queued (puma/s2chain2.sh). Profile run s2prof (jitromprof_s2c) data in puma/run_s2prof (not analysed yet).
 Not done: analyse s2prof (fwlog fallback ops, dispatch counters), repeat A/B, docs/jit_j5.md + boards.md 4a.
 Do not install s2c. Screenshots copied to the session scratchpad shots/.
+2026-11-28 osx-boot-speed2: MiSTer2 8.6 with s2c (osx1 core) Finder 78 s (0159: 72 s, kit 73 s). Board chains finished; boards free of my jobs.
