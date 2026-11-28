@@ -1708,3 +1708,4 @@ MiSTer1: bis_0160only fc4cfcf4, bis_0161only 55e2aec6 (box ~/Development/MacG3-s
 exception_pending check). Cause not found; rfi back on the dispatcher in 0160 (isync is the bulk of the dispatches).
 MiSTer2's s2b 8.6 run also hung; puma/jitrom_s2b.bin swapped for the 0161-only fw (55e2aec6) before its OS X "new" run
 (the 0160+rfi fw kept as puma/jitrom_s2b_6b7b51de.bin). Rebuilding the series fw (s2c) on the box.
+2026-11-28 osx-boot-speed2 s2c (0160 isync-only + 0161; jitrom 55343451, ls 4be7ba43, prof 11b17d91): check_series last + synth ROM pass on the box; MiSTer1 9.2.2 Finder 493 s (kit comb 481-487 s), 9.2.2 lock-step clean (100 M instr), JIT synth ROM (Linux process) PASS. MiSTer2 OS X A/B + 8.6 pending.
