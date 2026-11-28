@@ -107,7 +107,8 @@ One core and one firmware, both from main `5da8355`, on both boards.
   `check_series.sh last` 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, 79 JIT warnings; synth-ROM L2HWF check old FAIL /
   new PASS (generic native), PASS with the armhf `jitc_armv7` rom build on MiSTer1. Board: MiSTer1 `OS=922` **Finder
   486 s** (derr 9 by the end, known), `boot_lockstep.sh` 9.2.2 900 s clean (100 M instructions, 32.35 M blocks);
-  MiSTer2 `OS=86` **Finder 72 s**. MiSTer2 then went off the network (no ping) at the end of the next step's
+  MiSTer2 `OS=86` **Finder 72 s**, `boot_lockstep.sh` 8.6 900 s clean (100 M instructions, 32.35 M blocks; run later on
+  the new standard core `4a24ac6a`). MiSTer2 then went off the network (no ping) at the end of the next step's
   `RESTORE=1` copy of the 4 GB `MacOSPuma2.img.pristine` (~11 min, 8.6 guest still running and fine through it, last
   screenshot 09:57:05, image mtime 09:57:37), before the OS X guest started; power-cycled at ~10:10, dmesg lost.
   Mac OS X with `43e2112c` (MiSTer2, `puma/run_osx.sh`, core `MacG3_osx1`, `FW=../main/jitrom.bin`, `KEEPIMG=1` on a

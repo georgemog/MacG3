@@ -1774,3 +1774,4 @@ _Computer/MacG3.rbf + main/MacG3_1f180bc.rbf, repoint macg3_main_*.mgl, smoke 92
 board.lock). Smoke with fw 91f6db19: MiSTer1 922 Finder 487 s derr 0; MiSTer2 86 Finder 72 s; MiSTer2 osx Finder +
 Dock by 18 min, derr 0 (screenshot docs/phase5a/board-osx101-core-4a24ac6a.png). Lesson: a fresh fit of unchanged
 sources can miss timing (b2116b56, clk_sys -0.394); keep the met fit's rbf, or seed-sweep, rather than ship it.
+2026-11-28 jit0159-merge: MiSTer2 boot_lockstep 8.6 900 s clean on jitromls a94acbae + standard core 4a24ac6a (100 M instr, 32.35 M blocks). All checks pass. Merged main 4aa6df6 + fw-install 9a918d0 into the branch (progress/boards both sides kept); mk_patched_tree 80 patches; sw/ identical to the box tree 43e2112c was built from; rtl/fpga/sim = main.
