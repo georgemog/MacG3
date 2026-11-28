@@ -1725,3 +1725,7 @@ polled the bus IRQ word, so interrupts were noticed late and the guest spun wait
 fast path also leaves for the dispatcher when *gBusIrqWord != gBusIrqSeen (now extern). Fw s2d jitrom 8067359b,
 jitromprof a324b246 (ls unchanged 4be7ba43). Queued: MiSTer2 s2chain3 (OS X 0160-old-only / 0161-only / base bisect),
 s2chain4 (OS X s2d, 8.6, s2d profile); MiSTer1 9.2.2 s2d.
+2026-11-28 osx-boot-speed2 interim: MiSTer1 9.2.2 with s2d (8067359b) Finder 416 s (base 481-493 s). MiSTer2 OS X
+bisect (screenshots, fixed classifier excludes gray/text frames): 0160 without IRQ check (d9bee463) menu bar 607 s /
+Dock 673 s; 0161 only (55e2aec6) 491 / 524 s; base earlier today 407 / 457 s. 0161 alone may cost time on OS X (LRU
+counts only dispatcher visits, batch evicts hot hash-only pages?) or noise: base re-run s3base in progress, then s2d.
