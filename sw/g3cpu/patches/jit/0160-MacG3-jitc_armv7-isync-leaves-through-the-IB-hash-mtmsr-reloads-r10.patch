@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000160 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
 Date: Sat, 28 Nov 2026 10:57:17 +0000
-Subject: [PATCH 0160] MacG3: jitc_armv7: isync leaves through the IB hash; mtmsr
- reloads r10
+Subject: [PATCH 0160] MacG3: jitc_armv7: isync leaves through the IB hash;
+ mtmsr reloads r10
 
 The OS X 10.1 boot (jit/0159, first 420 s, before the Dock) dispatches
 212,000 times a second through the C dispatcher (ppc_new_pc_common,
@@ -22,31 +22,39 @@ the bus IRQ word and took interrupts ("mtmsr EE=1; isync; mtmsr EE=0"
 windows in xnu and Mac OS), so it goes to the dispatcher when an
 exception is pending (one seen while MSR[EE] was 0) or the IRQ word
 differs from gBusIrqSeen (the dispatcher has not seen the change yet).
-Without the IRQ-word check the OS X boot took 11 instead of 31 external
-interrupts a second and reached the menu bar 300 s later than before.
 
 mtmsr (which may switch the soft-TLB through ppc_set_msr) now reloads r10
 as mtsr does (ppc_opc_gen_reload_tlb, moved to jitc.cc). Before, code
 after an mtmsr that changed MSR[DR] or MSR[PR] in the same block used
 the old context's soft-TLB until the next dispatcher call.
 
+The reload itself was wrong since jit/0159: it emitted the raw word
+0xe59aa000 ("ldr r10, [r10]"), which the BE8 firmware stores
+byte-swapped (emit32 takes INSN_TO_LE words), so after every changed
+mtsr it ran as "adceq r9, r0, r5, ror #21": r10 kept the address of
+gJitcTlb, every inline load and store of the rest of the block missed
+into the slow path, and r9 was clobbered (harmless there: the J5 cache
+is empty after an interpreter call). Now arm_ldr_imm. With the broken
+reload also after isync and mtmsr the OS X boot did 1.33 M soft-TLB
+fills a second (0159: 225,000) and reached the menu bar 300 s later.
+
 rfi stays on the dispatcher: sending it through the hash the same way
 hung Mac OS 8.6 and 9.2.2 in the ROM boot right after `bye` (bisected on
-the board; the cause was not found). Lock-step builds are unchanged (no
-hash).
+the board, with the broken r10 reload; not retried). Lock-step builds
+are unchanged (no hash).
 ---
- src/cpu/cpu_jitc_armv7/jitc.cc    | 63 +++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 67 +++++++++++++++++++++++++++++++
  src/cpu/cpu_jitc_armv7/ppc_alu.cc | 25 +++++++-----
  src/cpu/cpu_jitc_armv7/ppc_cpu.cc |  3 +-
- src/cpu/cpu_jitc_armv7/ppc_dec.cc | 13 ++++++-
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 13 +++++-
  src/cpu/cpu_jitc_armv7/ppc_opc.h  |  2 +
- 5 files changed, 94 insertions(+), 12 deletions(-)
+ 5 files changed, 98 insertions(+), 12 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 1fe3eb1..6acfe00 100644
+index 1fe3eb1..5724e1c 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -1819,3 +1819,66 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+@@ -1819,3 +1819,70 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
  	 * by the dispatcher. */
  	ppc_opc_gen_interpret(jitc, func);
  }
@@ -56,7 +64,12 @@ index 1fe3eb1..6acfe00 100644
 +void ppc_opc_gen_reload_tlb(JITC &jitc)
 +{
 +	jitc.asmMOV(REG_r10, (uint32)(uintptr_t)&gJitcTlb);
-+	jitc.emit32(0xe59aa000);   /* ldr r10, [r10] */
++	/* ldr r10, [r10]. jit/0159 emitted the raw word 0xe59aa000, which
++	 * the BE8 firmware stores byte-swapped (emit32 wants INSN_TO_LE
++	 * words): it ran as "adceq r9, r0, r5, ror #21", so r10 kept the
++	 * address of gJitcTlb (every inline access missed into the slow path
++	 * and refilled) and r9 (a J5 cache register) was clobbered */
++	jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r10, REG_r10, 0));
 +}
 +
 +/*
@@ -68,9 +81,8 @@ index 1fe3eb1..6acfe00 100644
 + * isync; mtmsr EE=0" is how xnu and Mac OS let pending interrupts in.
 + * So the fast path goes to the dispatcher when an exception is pending
 + * (seen while MSR[EE] was 0) or the IRQ word changed since the dispatcher
-+ * last looked (ppc_cpu_poll_timer). Without the IRQ check the OS X boot
-+ * took 11 instead of 31 external interrupts a second and reached the
-+ * menu bar 300 s later.
++ * last looked (ppc_cpu_poll_timer), so interrupts are noticed as soon as
++ * before.
 + */
 +extern "C" uint32 gBusIrqSeen;
 +

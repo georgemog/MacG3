@@ -1741,3 +1741,12 @@ hash hits resume, r10 stays null -> every inline access misses until a dispatche
 jit/0162: ppc_opc_gen_interpret reloads r10 after every fallback/slow path. s2e (0160+0161+0162) jitrom a5297bdd,
 ls 4d1838a4, prof 3fdffbeb; 83 patches zero fuzz. s2d 8.6 Finder 72 s. Queued: MiSTer2 s2chain6 (OS X s2e, base,
 8.6, 8.6 lock-step, s2e profile), MiSTer1 9.2.2 s2e + lock-step.
+2026-11-28 osx-boot-speed2 ROOT CAUSE: s2e 9.2.2 FAULTed after `bye` and the 9.2.2 lock-step reported a register
+mismatch (gpr28) whose dumped A32 showed the r10 reload word byte-swapped. ppc_opc_gen_reload_tlb (from jit/0159's
+mtsr path) emitted the raw word 0xe59aa000; emit32 wants INSN_TO_LE words, so on the BE8 firmware it ran as
+"adceq r9, r0, r5, ror #21": r10 kept &gJitcTlb (garbage TLB -> every inline access missed and refilled) and r9 (J5
+cache) was clobbered. Latent in 0159 after every changed mtsr (cache empty there); 0160 put it after isync/mtmsr
+(the 1.33 M fills/s and +300 s on OS X), 0162 into load slow paths with a live r9 (register corruption). Fixed in
+0160 (arm_ldr_imm); commit messages corrected (the IRQ-word check was not the cure). rfi-via-hash hang was bisected
+with the broken reload too (not retried). s2e firmware broken: my queued MiSTer2 s2chain6 waiter killed (own job).
+Rebuilding as s2f.

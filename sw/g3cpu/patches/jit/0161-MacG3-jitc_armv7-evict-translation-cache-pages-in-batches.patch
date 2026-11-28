@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000161 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
 Date: Sat, 28 Nov 2026 10:12:27 +0000
-Subject: [PATCH 0161] MacG3: jitc_armv7: evict translation-cache pages in batches,
- one IB flush
+Subject: [PATCH 0161] MacG3: jitc_armv7: evict translation-cache pages in
+ batches, one IB flush
 
 In the OS X 10.1 boot the 16 MB translation cache fills in ~15 s and from
 then on every new fragment evicted the least recently dispatched page:
@@ -23,7 +23,7 @@ flush per page as before.
  1 file changed, 49 insertions(+), 9 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index f90ed54..cabd86c 100644
+index 5724e1c..1328e70 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
 @@ -433,9 +433,11 @@ static void jitcTlbPurgeWrites(uint32 pa_page)
