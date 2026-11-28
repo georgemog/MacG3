@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000162 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 28 Nov 2026 16:54:51 +0000
+Subject: [PATCH 0162] MacG3: jitc_armv7: reload r10 after every interpreter
+ fallback
+
+A changed mtsr leaves the address-space context: the translated soft-TLB
+and IB hash pointers go to the null tables (jit/0159) and r10 is reloaded
+to the null soft-TLB. The next inline load or store misses, and its slow
+path fill resolves the context of the new segment registers
+(jitcTlbSlot -> jitcMmuContext), which also puts the real IB hash back.
+r10 however stayed on the null table, so every later inline access of
+the block, and of every block reached through the IB hash, missed and
+refilled until the next C dispatcher visit reloaded r10.
+
+With jit/0160 (isync no longer visits the dispatcher) that lasted much
+longer: in the OS X 10.1 boot 1.33 M soft-TLB fills a second (was
+225,000), nearly all of them slow paths of lwz/stw/stwu, 13 instead of
+19 MIPS, and the menu bar 300 s later.
+
+ppc_opc_gen_interpret, which every fallback and every load/store slow
+path goes through, now reloads r10 after the helper (3 instructions,
+only on that path). mtsr, mtsrin and mtmsr drop their own reloads.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 9 +++++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 6 ++----
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 3 +--
+ 3 files changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index f1850c7..e32168d 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1835,6 +1835,8 @@ void ppc_opc_gen_dispatch_npc(JITC &jitc)
+  * branch), leave the block through the dispatcher instead of running the
+  * next translated instruction (review finding on 0109).
+  */
++void ppc_opc_gen_reload_tlb(JITC &jitc);
++
+ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+ {
+ 	ppc_opc_gen_interpret_prologue(jitc);
+@@ -1846,6 +1848,13 @@ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+ 	jitc.asmCMPw(REG_r0, REG_r1);
+ 	jitc.asmBccForward(CC_EQ, JITC::asmCALL_cpu_size);
+ 	jitc.asmCALL_cpu(PPC_STUB_NEW_PC);
++	/* jit/0162: the helper may have switched the soft-TLB: a load/store
++	 * slow path whose fill resolved the address-space context after an
++	 * mtsr (jitcTlbSlot), mtsr itself, mtmsr. Without the reload r10 stayed
++	 * on the null table, every later inline access of the block, and of
++	 * blocks reached through the IB hash (which the fill had resolved
++	 * too), missed and refilled, until the next C dispatcher visit */
++	ppc_opc_gen_reload_tlb(jitc);
+ }
+ 
+ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index a47ff40..d6333d2 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3921,15 +3921,13 @@ GEN_INTERPRET(mfsrin)
+ 
+ JITCFlow ppc_opc_gen_mtsr(JITC &jitc)
+ {
+-    ppc_opc_gen_interpret(jitc, ppc_opc_mtsr);
+-    ppc_opc_gen_reload_tlb(jitc);
++    ppc_opc_gen_interpret(jitc, ppc_opc_mtsr);   /* reloads r10 (jit/0162) */
+     return flowContinue;
+ }
+ 
+ JITCFlow ppc_opc_gen_mtsrin(JITC &jitc)
+ {
+-    ppc_opc_gen_interpret(jitc, ppc_opc_mtsrin);
+-    ppc_opc_gen_reload_tlb(jitc);
++    ppc_opc_gen_interpret(jitc, ppc_opc_mtsrin);   /* reloads r10 (jit/0162) */
+     return flowContinue;
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 43f344f..1b2c691 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -126,8 +126,7 @@ GEN_INTERPRET(mftb)
+  * block and a following isync/blr hash hit use the new one */
+ JITCFlow ppc_opc_gen_mtmsr(JITC &jitc)
+ {
+-    ppc_opc_gen_interpret(jitc, ppc_opc_mtmsr);
+-    ppc_opc_gen_reload_tlb(jitc);
++    ppc_opc_gen_interpret(jitc, ppc_opc_mtmsr);   /* reloads r10 (jit/0162) */
+     return flowEndBlock;
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+
