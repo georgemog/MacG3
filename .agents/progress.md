@@ -1600,3 +1600,32 @@ lock-step (x86 co-sim built from this tree, IMPL=both lat 24 busy 20, SCSI, bye,
 (pc 0086cef0). docs/boards.md 4a: board result, profile, standard OS X kit. Profile report in the side-session notes
 folder (osx-fixes-finish_boot2_profile.txt). MiSTer1 left with lock free (guest at Finder, run_main.sh finished).
 Not deployed as _Computer/MacG3.rbf, not merged/pushed: waiting for the user.
+
+2026-11-25 coordinator: user asked for steps 1+2 -> sessions deploy-combined (local_e666f171) and osx-fixes (local_95ffe90b).
+deploy-combined: core 83b86f07 + fw a45f4354 from main installed as _Computer/MacG3.rbf on both boards; MiSTer1 passes
+(9.2.2 Finder, drags, Restart; Shut Down by hand click); new: 9.2.2 hangs after ~34 min idle (Energy Saver L2 flush).
+MiSTer2 board.lock held by an orphaned `cat /dev/ttyS1` (pid 17293, cwd macg3/puma, ~15 h old, from an old Puma run),
+blocking deploy-combined and osx-fixes; deploy-combined asked the user whether to kill it. Lesson: background `cat`
+of ttyS1 inside a flock run inherits the lock fd; kill it when the run ends.
+
+2026-11-26 coordinator: stale cat on MiSTer2 killed by osx-fixes with the user OK (run_osx.sh now kills its background
+jobs on exit). deploy-combined: 8.6 Finder on MiSTer2 in 73 s with core 83b86f07 + fw a45f4354 (branch @fe63f6c); Mac OS X
+on the new core not yet tested; it asked the user whether to stop its own MiSTer2 runs early so osx-fixes fix1 can start.
+
+2026-11-26 coordinator: user chose to wait for MiSTer2 board.lock rather than stop deploy-combined runs early; osx-fixes fix1
+holds it since ~08:46 (image restore), deploy-combined Mac OS X test queued after it.
+
+2026-11-27 coordinator: status review -> next-steps list. User OK'd the L2HWF fix and asked for it and osx-fixes as
+separate sessions: l2hwf-fix (local_aa2133cf, branch claude/l2hwf-fix-3d6dbd: phase2/0029 + jit/0158, synth-ROM check
+fails old / passes new on generic and JIT, fw 91f6db19 built, no board idle test yet) and osx-fixes-finish (local_9b1ad093,
+branch claude/osx-fixes-finish-35f9aa @3aaaec9: OS X 10.1 Finder on MiSTer2 with no MESH T/L timeouts, clean restart +
+fsck, boot still ~13 min; sim + board regression pass; merges clean into main). Let osx-fixes-finish reload MiSTer1
+(hung 9.2.2 guest = known L2HWF hang, already dumped in main/hang1). The two branches conflict (progress.md/boards.md);
+the l2hwf branch also carries the 3 deploy-combined doc commits. Nothing merged or pushed; merge waits for user OK.
+
+2026-11-27 osx-fixes-finish: user said merge -> main f092bd0 = --no-ff merge of claude/osx-fixes-finish-35f9aa (3aaaec9)
+into 5da8355; tree identical to the tested branch (main had not moved). The coordinator's uncommitted progress entries
+were set aside and re-appended unchanged (still uncommitted, with this one). Not pushed; _Computer/MacG3.rbf untouched.
+2026-11-27 coordinator: l2hwf-fix board idle test passed (c3b9ff5: MiSTer1 9.2.2 Finder 51 min idle, no hang, wakes
+from Energy Saver sleep; kit jitrom.bin unchanged). osx-fixes-finish started speed-up-os-x-boot (local_ed3a6002).
+Both fix branches await the user's merge OK.
