@@ -1699,3 +1699,7 @@ jit/0161: batch eviction (2048 fragments, one IB flush). First fw (9db3f483, no 
 9.2.2 hung early on MiSTer1 (lock-step clean: lock-step has no hash path, so it cannot check 0160) -> fixed, fw s2b
 jitrom 6b7b51de / ls 7e57e2e7 / prof 536e700a. check_series last + synth ROM (generic and JIT Linux process) pass.
 My first MiSTer2 flock waiter vanished unexplained; requeued with setsid. Chains queued on both boards.
+2026-11-28 osx-boot-speed2: fw s2b (6b7b51de, with the exception_pending check) still hangs 9.2.2 on MiSTer1 (no
+Finder, DMA flat after `bye`; guest loops in the ROM DEC handler mfspr/mtspr DEC at fff12b44/50, so interrupts are
+taken), while the kit fw (comb 43e2112c) reached the Finder in 487 s on the same core minutes earlier. Bisecting on
+MiSTer1: bis_0160only fc4cfcf4, bis_0161only 55e2aec6 (box ~/Development/MacG3-speed2a/-b, bisect_box.sh).
