@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000160 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
-Date: Sat, 28 Nov 2026 10:11:27 +0000
+Date: Sat, 28 Nov 2026 10:57:17 +0000
 Subject: [PATCH 0160] MacG3: jitc_armv7: isync and rfi leave through the IB hash;
  mtmsr reloads r10
 
@@ -11,14 +11,16 @@ the target was already in the IB hash. Most come from ops that always
 went to the dispatcher: isync (xnu runs one after every lock acquire,
 mtmsr and mtsr) and rfi.
 
-isync now leaves for pc + 4 through the IB hash of the current context
-(asmDispatchRel), as blr does. That still refetches after an icbi (the
-destroyed page left the hash, jitcIbFlush), after an MSR[IR] change (the
-hash of the new MSR[IR]) and after a changed mtsr (the null table until
-the dispatcher resolves the new context). rfi runs the interpreter
-function, reloads r10 and leaves for npc through the hash; with an
-exception pending (one the dispatcher held while MSR[EE] was 0) it goes
-to the dispatcher, which takes it.
+isync now leaves for pc + 4 through the IB hash of the current context,
+as blr does. That still refetches after an icbi (the destroyed page left
+the hash, jitcIbFlush), after an MSR[IR] change (the hash of the new
+MSR[IR]) and after a changed mtsr (the null table until the dispatcher
+resolves the new context). rfi runs the interpreter function and leaves
+for npc through the hash. Both reload r10 first (an mtmsr, rfi or BAT /
+SDR1 write may have switched the soft-TLB) and go to the dispatcher when
+an exception is pending: one the dispatcher saw while MSR[EE] was 0 must
+be taken in a "mtmsr EE=1; isync; mtmsr EE=0" window, as before (without
+that check Mac OS 9.2.2 hung early in the boot).
 
 A hash hit does not reload r10, so mtmsr (which may switch the soft-TLB
 through ppc_set_msr) now reloads it as mtsr does (ppc_opc_gen_reload_tlb,
@@ -27,17 +29,17 @@ MSR[DR] or MSR[PR] in the same block, or reached from it through a hash
 hit, used the old context's soft-TLB until the next dispatcher call.
 Lock-step builds are unchanged (no hash).
 ---
- src/cpu/cpu_jitc_armv7/jitc.cc    | 33 +++++++++++++++++++++++++++++++
- src/cpu/cpu_jitc_armv7/ppc_alu.cc | 26 ++++++++++++++----------
- src/cpu/cpu_jitc_armv7/ppc_dec.cc | 16 +++++++++++++--
- src/cpu/cpu_jitc_armv7/ppc_opc.h  |  2 ++
- 4 files changed, 65 insertions(+), 12 deletions(-)
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 49 +++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 25 +++++++++-------
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 16 ++++++++--
+ src/cpu/cpu_jitc_armv7/ppc_opc.h  |  3 ++
+ 4 files changed, 81 insertions(+), 12 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 1fe3eb1..f90ed54 100644
+index 1fe3eb1..8955726 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -1819,3 +1819,36 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+@@ -1819,3 +1819,52 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
  	 * by the dispatcher. */
  	ppc_opc_gen_interpret(jitc, func);
  }
@@ -51,20 +53,18 @@ index 1fe3eb1..f90ed54 100644
 +}
 +
 +/*
-+ * jit/0160: interpreter op that always leaves the block (rfi): continue
-+ * at npc through the IB hash, as blr does, instead of the C dispatcher.
-+ * The op may have switched the MMU context (ppc_set_msr ->
-+ * jitcMmuContext: soft-TLB and IB hash), so r10 is reloaded before the
-+ * probe, and a hash hit does not reload it. A pending exception (one the
-+ * dispatcher could not take while MSR[EE] was 0) goes to the dispatcher,
-+ * which takes it now that the op may have set EE.
++ * jit/0160: leave the block for EA r0 through the IB hash after a
++ * context-synchronising op (rfi, isync), instead of the C dispatcher.
++ * The op, or one before it in the block (mtmsr, mtspr BAT/SDR1), may have
++ * switched the soft-TLB (a hash hit does not reload r10), so r10 is
++ * reloaded first. A pending exception (one the dispatcher saw while
++ * MSR[EE] was 0) goes to the dispatcher, which takes it now that EE may
++ * be set: "mtmsr EE=1; isync; mtmsr EE=0" is how Mac OS lets pending
++ * interrupts in, and a hash hit would let that window pass.
 + */
-+void ppc_opc_gen_interpret_leave(JITC &jitc, ppc_opc_function func)
++static void ppc_opc_gen_leave_hash(JITC &jitc)
 +{
-+	ppc_opc_gen_interpret_prologue(jitc);
-+	jitc.asmCALL((NativeAddress)func);
 +	ppc_opc_gen_reload_tlb(jitc);
-+	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, npc));
 +#ifndef MACG3_JIT_LOCKSTEP
 +	/* fixed distance to the slow call at the end of asmDispatchHash */
 +	jitc.emitAssure(3 * 4 + JITC::asmDispatchHash_size);
@@ -74,11 +74,29 @@ index 1fe3eb1..f90ed54 100644
 +#endif
 +	jitc.asmDispatchHash();
 +}
++
++/* jit/0160: interpreter op that always leaves the block (rfi): on at npc */
++void ppc_opc_gen_interpret_leave(JITC &jitc, ppc_opc_function func)
++{
++	ppc_opc_gen_interpret_prologue(jitc);
++	jitc.asmCALL((NativeAddress)func);
++	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, npc));
++	ppc_opc_gen_leave_hash(jitc);
++}
++
++/* jit/0160: isync: on at the next instruction (ppc_alu.cc) */
++void ppc_opc_gen_leave_next(JITC &jitc)
++{
++	jitc.clobberAll();
++	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, current_code_base));
++	jitc.asmADDw(REG_r0, REG_r0, (uint32)jitc.pc + 4);
++	ppc_opc_gen_leave_hash(jitc);
++}
 diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
-index c031065..1c84986 100644
+index c031065..a47ff40 100644
 --- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
 +++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
-@@ -3789,9 +3789,20 @@ int ppc_opc_sync(PPC_CPU_State &aCPU)
+@@ -3789,9 +3789,19 @@ int ppc_opc_sync(PPC_CPU_State &aCPU)
  /* jit/0148: no-ops (one core, and the bus accesses are strongly ordered) */
  JITCFlow ppc_opc_gen_sync(JITC &jitc) { return flowContinue; }
  
@@ -89,20 +107,19 @@ index c031065..1c84986 100644
 + * isync) runs the new translation and the instructions after an MSR[IR]
 + * or segment register change are fetched through the new translation.
 + * jit/0160: through the IB hash of the current context (as blr), not the
-+ * C dispatcher: xnu runs isync after every lock acquire and context
-+ * change. A destroyed page is never in the hash (jitcIbFlush); after an
-+ * mtsr the hash is the null table until the dispatcher resolves the new
-+ * context; mtmsr and mtsr reload r10 (a hash hit does not). */
++ * C dispatcher, unless an exception is pending (ppc_opc_gen_leave_hash):
++ * xnu runs isync after every lock acquire and context change. A destroyed
++ * page is never in the hash (jitcIbFlush); after an mtsr the hash is the
++ * null table until the dispatcher resolves the new context. */
 +JITCFlow ppc_opc_gen_isync(JITC &jitc)
 +{
-+    jitc.clobberAll();
-+    jitc.asmDispatchRel(jitc.pc + 4);
++    ppc_opc_gen_leave_next(jitc);
 +    return flowEndBlockUnreachable;
 +}
  
  JITCFlow ppc_opc_gen_eieio(JITC &jitc) { return flowContinue; }
  
-@@ -3906,13 +3917,8 @@ GEN_INTERPRET(mfsr)
+@@ -3906,13 +3916,8 @@ GEN_INTERPRET(mfsr)
  GEN_INTERPRET(mfsrin)
  
  /* jit/0159: mtsr may leave the address-space context (jitcSrChanged):
@@ -153,15 +170,16 @@ index 4f96cce..9e9d370 100644
  
  /* CR */
 diff --git a/src/cpu/cpu_jitc_armv7/ppc_opc.h b/src/cpu/cpu_jitc_armv7/ppc_opc.h
-index faeff6b..848583a 100644
+index faeff6b..72e6a01 100644
 --- a/src/cpu/cpu_jitc_armv7/ppc_opc.h
 +++ b/src/cpu/cpu_jitc_armv7/ppc_opc.h
-@@ -75,6 +75,8 @@ extern "C" void jitc_fatal_gpr9_corrupt(PPC_CPU_State *cpu);
+@@ -75,6 +75,9 @@ extern "C" void jitc_fatal_gpr9_corrupt(PPC_CPU_State *cpu);
  void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func);
  void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func);
  void ppc_opc_gen_dispatch_npc(JITC &jitc);
 +void ppc_opc_gen_reload_tlb(JITC &jitc);                                  /* jit/0160 */
 +void ppc_opc_gen_interpret_leave(JITC &jitc, ppc_opc_function func);    /* jit/0160 */
++void ppc_opc_gen_leave_next(JITC &jitc);                                  /* jit/0160 */
  
  int ppc_opc_bx(PPC_CPU_State &aCPU);
  int ppc_opc_bcx(PPC_CPU_State &aCPU);
