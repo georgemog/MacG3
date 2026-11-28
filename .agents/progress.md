@@ -1782,3 +1782,8 @@ Dock by 18 min, derr 0 (screenshot docs/phase5a/board-osx101-core-4a24ac6a.png).
 sources can miss timing (b2116b56, clk_sys -0.394); keep the met fit's rbf, or seed-sweep, rather than ship it.
 2026-11-28 jit0159-merge: MiSTer2 boot_lockstep 8.6 900 s clean on jitromls a94acbae + standard core 4a24ac6a (100 M instr, 32.35 M blocks). All checks pass. Merged main 4aa6df6 + fw-install 9a918d0 into the branch (progress/boards both sides kept); mk_patched_tree 80 patches; sw/ identical to the box tree 43e2112c was built from; rtl/fpga/sim = main.
 2026-11-28 jit0159-merge: merged claude/jit0159-merge-06e5ef --no-ff into main (local, user go-ahead via coordinator) after committing the coordinator's pending progress entry; only conflict progress.md tail (both kept); merged tree = tested branch tip 741d964 + that entry. Not pushed: waits for the user's OK.
+2026-11-28 coordinator: pushed main 4aa6df6..0a009f2 (jit0159 merge; user OK); main = boards (core 4a24ac6a, fw 43e2112c).
+osx-boot-speed2 (claude/osx-boot-speed2-cc20db, not merged): jit/0160 (isync/rfi via IB hash; rfi part hung 9.2.2, fixed
+in s2c) + jit/0161 (batch TC eviction) give no OS X gain: Dock 489 s vs 457 s on 43e2112c (menu bar 407 s), 8.6 78 s vs
+72-73 s, one run each. Not to be installed. Open: standard core with AWACS reg, run_main.sh OS=osx, MiSTer2 death at 4 GB
+restore, BMac/DHCP timeline, 9.2.2 disk path.
