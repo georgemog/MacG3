@@ -1711,3 +1711,9 @@ loads its own MGL). Done; waiting for the user's OK before any merge/push/standa
 2026-11-28 coordinator: user said merge dbdma-hregs: merged --no-ff (main 1f180bc + log commit), only progress.md tail
 conflicted (both kept). Merged rtl/sim/sw/fpga and boards.md/phase2.md identical to the tested branch tip 92fed37
 (branch was cut from 1f180bc, main had no code changes since). Not pushed.
+2026-11-28 coordinator: pushed main 1f180bc..4aa6df6 (dbdma-hregs merge; user OK). Step 1 (merge jit0159-merge into
+main) given to jit0159-merge itself with the user's go-ahead: after its MiSTer2 8.6 lock-step passes, merge --no-ff into
+main, no push without OK. Its branch already holds main 4aa6df6 + fw-install 9a918d0 (core 4a24ac6a standard on both
+boards); told fw-install no separate merge needed. osx-boot-speed2: 0160/0161 fw still hangs 9.2.2 after `bye` on
+MiSTer1 (guest in ROM DEC handler), bisecting. BMac question: BMac is unmodelled (reads 0) so OS X brings en0 "up" and
+may wait on DHCP/DNS; profile says the first 420 s are CPU-bound, so likely minor. A screenshot timeline would tell.
