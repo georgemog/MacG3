@@ -73,6 +73,20 @@ One core and one firmware, both from main `5da8355`, on both boards.
   stayed put); `g3core adb tap 0x38` + `g3core adb mouse 30 30` did: Finder back with the right clock
   (`docs/phase5a/board-922-idle-wake.png`). `DMA_ERR` 9 by then (`DMA_ERR_PA f3014050`, seen from ~4 min into the boot);
   not looked into.
+- **`DMA_ERR` 9 on 9.2.2 = the standard core `83b86f07` only** (2026-11-28, branch `claude/dbdma-hregs-3f76a0`):
+  Mac OS 9.2.2's sound-out DBDMA program (ch 8) reads AWACS `FRAME_COUNT` with a key-6 `LOAD_QUAD` from `F3014050` at
+  each start. `83b86f07` predates osx-fixes `8a9ce29`, so its DBDMA sent that read to the ACP (`FFFFFFFF`, `DMA_ERR`).
+  Main since `8a9ce29` serves every DBDMA access inside the Heathrow window from the register bus (the osx1 core already
+  had `DMA_ERR` 0), but `awacs.v` had no `+0x50` (read 0). Core **`MacG3_hregs.rbf` `8b78b09d`** = main RTL + AWACS
+  `FRAME_COUNT` (`docs/phase2.md` §11): 26,233 ALMs (63 %), setup clk_sys +0.740 ns, HDMI +0.604 ns, h2f_user0
+  +3.023 ns; hold ≥ +0.241 ns; recovery ≥ +3.863 ns (box `~/Development/MacG3-hregs`). MiSTer1
+  (`macg3/main/macg3_hregs_922.mgl`, `OS=922 MGL=macg3_hregs_922.mgl SECS=900 run_main.sh`, kit fw `jitrom.bin`):
+  **Finder 374 s, `DMA_ERR` 0 through 927 s** (the standard core in another session's run the same morning: 9 by 685 s);
+  `docs/phase5a/board-922-hregs-finder.png`. MiSTer2 Mac OS X 10.1 with the same rbf (`puma/macg3_puma2_hregs.mgl`,
+  `KEEPIMG=1 SECS=1200 SHOT=120 run_osx.sh hregs`, fw `jitrom_0157`): verbose boot with **no `Timeout: T/L` lines**
+  (AppleMesh's DBDMA register path unchanged), `DMA_ERR` 0, Finder + Dock by 1,205 s (image as left by earlier runs:
+  fsck repaired a leaf record count first; `docs/phase5a/board-osx101-hregs-finder.png`). Not installed as the
+  standard core.
 - **MiSTer2 8.6** (2026-11-26, `OS=86 RESTORE=1`): OF `ok` 6 s, `bye` 17 s, **Finder 73 s** after `g3core run`
   (screenshot: Mac OS 8.6 desktop, clock right). Earlier (2026-11-25) MiSTer2's `board.lock` was held by an orphan
   `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier run that inherited the lock fd), so queued runs waited until it went.
