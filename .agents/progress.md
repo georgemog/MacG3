@@ -1753,3 +1753,12 @@ Rebuilding as s2f.
 2026-11-28 osx-boot-speed2 s2f (025bf5f6): check_series last + synth pass; MiSTer1 9.2.2 Finder 486 s (base 481-493; the s2d 416 s was an outlier), 9.2.2 lock-step clean 100 M. OS X pending on MiSTer2.
 2026-11-28 osx-boot-speed2 base profile (jitromprof_0159, 460 s, DUMP at end): 8.53 G instr; fallbacks mtmsr 112 M, isync 101 M, mfmsr 28 M, mftb 23 M, lwarx 16 M, stwcx. 15 M, lwz 14 M; tlb_fill 132 M; dispatch 128 M (ib_hit 108 M). Next target after 0160: mtmsr (244 k/s).
 2026-11-28 osx-boot-speed2 OS X s2f (025bf5f6) vs base, same chain (MiSTer2, osx1 core 4a24ac6a, pristine image): s2f menu bar 374 s / Dock 425 s, 24.45 G instr in 900 s; base 524 / 575 s, 13.65 G (earlier base runs today 407/457, 407/458: base spread large). s2f beats the best base by 33 s. Second pair (s2chain8, base then s2f) queued.
+2026-11-28 osx-boot-speed2 FINAL: second pair (s2chain8) kit 43e2112c 407/458 s, s2f 491/556 s. Explained by two
+guest boot paths on the pristine image (DMA_CNT at 206 s ~0x3F0000 fast vs ~0x1C00000 slow, independent of fw): kit
+fast 407/457-458 x3, slow 524/575; s2f fast 374/425, slow 491/556 -> s2f ~33 s earlier to the menu bar in both modes
+(one screenshot interval; 19-33 s to the Dock). Corrects the coordinator's "no OS X gain" (that was the broken-reload
+s2c/s2d). s2f 8.6 Finder 77 s (kit 72-73, one run), 8.6 lock-step clean 100 M. s2f profile (460 s) vs kit: C dispatch
+128 M -> 31 M, interp 426 M -> 249 M (isync gone), tlb_fill 132 M -> 87 M, IB flush 118 k -> 49 k, but pages evicted
+32 k -> 83 k and retranslation 2x (batch too big?). Next: mtmsr 71 M / mfmsr 27 M / mftb 25 M inline, eviction batch
+size, rfi via hash retry. Docs: jit_j5.md §6, boards.md §4a. Kit fw 43e2112c has the byte-swapped 0159 r10 reload.
+Not installed/pushed/merged.
