@@ -1752,3 +1752,4 @@ with the broken reload too (not retried). s2e firmware broken: my queued MiSTer2
 Rebuilding as s2f.
 2026-11-28 osx-boot-speed2 s2f (025bf5f6): check_series last + synth pass; MiSTer1 9.2.2 Finder 486 s (base 481-493; the s2d 416 s was an outlier), 9.2.2 lock-step clean 100 M. OS X pending on MiSTer2.
 2026-11-28 osx-boot-speed2 base profile (jitromprof_0159, 460 s, DUMP at end): 8.53 G instr; fallbacks mtmsr 112 M, isync 101 M, mfmsr 28 M, mftb 23 M, lwarx 16 M, stwcx. 15 M, lwz 14 M; tlb_fill 132 M; dispatch 128 M (ib_hit 108 M). Next target after 0160: mtmsr (244 k/s).
+2026-11-28 osx-boot-speed2 OS X s2f (025bf5f6) vs base, same chain (MiSTer2, osx1 core 4a24ac6a, pristine image): s2f menu bar 374 s / Dock 425 s, 24.45 G instr in 900 s; base 524 / 575 s, 13.65 G (earlier base runs today 407/457, 407/458: base spread large). s2f beats the best base by 33 s. Second pair (s2chain8, base then s2f) queued.
