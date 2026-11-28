@@ -16,7 +16,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | Kernel cmdline | stock: `… mem=511M memmap=513M$511M …` | same |
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
-| `_Computer/MacG3.rbf` | core `4a24ac6a` (main 1f180bc RTL, osx-fixes, 2026-11-28, §1a); previous `83b86f07` in `macg3/backup/MacG3_83b86f07.rbf` | same core `4a24ac6a`; previous in `macg3/backup/MacG3_83b86f07.rbf` |
+| `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
 | Kit firmware `macg3/main/jitrom.bin` | `43e2112c` (L2HWF jit/0158 + address-space contexts jit/0159, 2026-11-28); previous `91f6db19` in `macg3/backup/jitrom_91f6db19.bin`, before that `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
@@ -132,6 +132,22 @@ One core and one firmware, both from main `5da8355`, on both boards.
   was not used: fits of this design vary run to run (MiSTer `build_id.v` carries the date), and this one is near the edge.
   Smoke tests (fw `91f6db19`): MiSTer1 `OS=922` **Finder 487 s**, derr 0; MiSTer2 `OS=86` **Finder 72 s**; MiSTer2
   `OS=osx` Finder + Dock by 18 min, derr 0, clock right (`docs/phase5a/board-osx101-core-4a24ac6a.png`).
+- **2026-11-28: standard core updated to `8b78b09d`** (main 0a009f2 RTL = 1f180bc + dbdma-hregs' AWACS `FRAME_COUNT`
+  `+0x50`, so 9.2.2's sound DBDMA no longer raises `DMA_ERR`) on both boards: `_Computer/MacG3.rbf` and
+  `macg3/main/MacG3_0a009f2.rbf`; `macg3_main_*.mgl` now name `macg3/main/MacG3_0a009f2` (old MGLs in
+  `macg3/backup/*.mgl.1f180bc`; `MacG3_1f180bc.rbf` left in `main/` for rollback); `4a24ac6a` in
+  `macg3/backup/MacG3_4a24ac6a.rbf` (md5 checked at both ends, line in `backup/README.txt`; script
+  `main/core_install2.sh`). MiSTer2 also has `puma/macg3_puma2_core0a009f2.mgl` (MacOSPuma2.img, IDE0, this rbf) for
+  `puma/run_osx.sh`. Fit: box `~/Development/MacG3-coremain` (`git archive` of main `fpga rtl`; qsf = main, **seed 1**
+  unchanged), Quartus 17.0 Lite: **26,233 ALMs (63 %)**, setup clk_sys **+0.740 ns**, HDMI **+0.604 ns**, h2f_user0
+  +3.023 ns; hold ≥ +0.241 ns; recovery ≥ +3.863 ns, removal ≥ +1.186 ns. The rbf is byte-identical to dbdma-hregs'
+  `MacG3_hregs.rbf` (same sources, same `build_id.v` date `261128`): the fit is deterministic for a given date, so the
+  run-to-run spread seen earlier (1f180bc: +0.620 vs −0.394) comes from the date stamp; a refit on another day may differ.
+  Smoke tests, kit fw `43e2112c`: MiSTer1 `OS=922` **Finder 487 s, `DMA_ERR` 0** through 928 s (was 9 on the old
+  standard cores); MiSTer2 `OS=86` **Finder 73 s**, derr 0; MiSTer2 Mac OS X 10.1 (`MGL=macg3_puma2_core0a009f2.mgl
+  FW=../main/jitrom.bin SECS=900 run_osx.sh core0a009f2`, image restored from `.pristine` with the guest stopped first):
+  **menu bar ≤ 437 s, Dock ≤ 486 s** (screenshots 437 s / 486 s), no `Timeout: T/L` lines in the verbose boot,
+  `DMA_ERR` 0 through 911 s (`docs/phase5a/board-osx101-core-8b78b09d.png`).
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
