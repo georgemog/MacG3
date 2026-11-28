@@ -1735,3 +1735,9 @@ patches are net slower on OS X (9.2.2 s2d was faster, 416 s). s2c profile fallba
 stwu 43 M (soft-TLB miss slow paths), mtmsr 45 M, mfmsr 22 M in 460 s. Hypothesis: r10 left on the null table after
 mtsr longer. Queued: s2d profile (s4prof) + base profile jitromprof_0159 with the same 460 s dump (s5baseprof).
 Decision pending on the comparison: reload r10 after load/store slow paths, or drop 0160 and rework 0161.
+2026-11-28 osx-boot-speed2: s2d profile confirms the cause: tlb_fill 614 M ~= interp 612 M in 460 s (1.33 M fills/s vs
+225 k/s on 0159): after mtsr r10 sits on the null soft-TLB; a slow-path fill resolves the context (and the IB hash),
+hash hits resume, r10 stays null -> every inline access misses until a dispatcher visit (isync used to provide one).
+jit/0162: ppc_opc_gen_interpret reloads r10 after every fallback/slow path. s2e (0160+0161+0162) jitrom a5297bdd,
+ls 4d1838a4, prof 3fdffbeb; 83 patches zero fuzz. s2d 8.6 Finder 72 s. Queued: MiSTer2 s2chain6 (OS X s2e, base,
+8.6, 8.6 lock-step, s2e profile), MiSTer1 9.2.2 s2e + lock-step.
