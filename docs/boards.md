@@ -82,7 +82,11 @@ One core and one firmware, both from main `5da8355`, on both boards.
   +3.023 ns; hold ≥ +0.241 ns; recovery ≥ +3.863 ns (box `~/Development/MacG3-hregs`). MiSTer1
   (`macg3/main/macg3_hregs_922.mgl`, `OS=922 MGL=macg3_hregs_922.mgl SECS=900 run_main.sh`, kit fw `jitrom.bin`):
   **Finder 374 s, `DMA_ERR` 0 through 927 s** (the standard core in another session's run the same morning: 9 by 685 s);
-  `docs/phase5a/board-922-hregs-finder.png`. Not installed as the standard core.
+  `docs/phase5a/board-922-hregs-finder.png`. MiSTer2 Mac OS X 10.1 with the same rbf (`puma/macg3_puma2_hregs.mgl`,
+  `KEEPIMG=1 SECS=1200 SHOT=120 run_osx.sh hregs`, fw `jitrom_0157`): verbose boot with **no `Timeout: T/L` lines**
+  (AppleMesh's DBDMA register path unchanged), `DMA_ERR` 0, Finder + Dock by 1,205 s (image as left by earlier runs:
+  fsck repaired a leaf record count first; `docs/phase5a/board-osx101-hregs-finder.png`). Not installed as the
+  standard core.
 - **MiSTer2 8.6** (2026-11-26, `OS=86 RESTORE=1`): OF `ok` 6 s, `bye` 17 s, **Finder 73 s** after `g3core run`
   (screenshot: Mac OS 8.6 desktop, clock right). Earlier (2026-11-25) MiSTer2's `board.lock` was held by an orphan
   `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier run that inherited the lock fd), so queued runs waited until it went.

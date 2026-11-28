@@ -1681,3 +1681,6 @@ Running: sim 9.2.2 lock-step, fit on box ~/Development/MacG3-hregs (osxfix tree 
 only the 7 POST ROM write-backs out of map). Fit 26,233 ALMs, clk_sys +0.740, HDMI +0.604, hold >= +0.241, rbf
 8b78b09d. MiSTer1 (MacG3_hregs.rbf via macg3_hregs_922.mgl) 9.2.2 Finder 374 s, DMA_ERR 0 to 927 s. MiSTer2: my first
 queued flock job vanished unrun (a "demo" run_osx took the lock); re-queued 10:30 behind it (note in side-session notes).
+2026-11-28 dbdma-hregs MiSTer2: MacG3_hregs (8b78b09d) OS X 10.1 via run_osx.sh hregs (KEEPIMG, fw jitrom_0157): no T/L
+timeouts, DMA_ERR 0, Finder + Dock by 1,205 s. Both boards left at the Finder on MacG3_hregs (next run_main/run_osx
+loads its own MGL). Done; waiting for the user's OK before any merge/push/standard install.
