@@ -1717,3 +1717,11 @@ s2c queued (puma/s2chain2.sh). Profile run s2prof (jitromprof_s2c) data in puma/
 Not done: analyse s2prof (fwlog fallback ops, dispatch counters), repeat A/B, docs/jit_j5.md + boards.md 4a.
 Do not install s2c. Screenshots copied to the session scratchpad shots/.
 2026-11-28 osx-boot-speed2: MiSTer2 8.6 with s2c (osx1 core) Finder 78 s (0159: 72 s, kit 73 s). Board chains finished; boards free of my jobs.
+2026-11-28 osx-boot-speed2: screenshots checked by eye: s2c was ~300 s SLOWER (still verbose SystemStarter at 457 s,
+menu bar 705 s; base menu bar 407 s, Dock 457 s; the classifier's s2c "Dock 489 s" was the gray WindowServer frame).
+s2prof (0-420 s): dispatches 212 k -> 43 k/s, IB flushes 276 -> 51/s as intended, but 13.4 MIPS (was 18.8),
+fallbacks 1.31 M/s (was 0.74 M), external interrupts taken 11/s (was 31/s): the old isync -> dispatcher path also
+polled the bus IRQ word, so interrupts were noticed late and the guest spun waiting for I/O. Fix in 0160: the isync
+fast path also leaves for the dispatcher when *gBusIrqWord != gBusIrqSeen (now extern). Fw s2d jitrom 8067359b,
+jitromprof a324b246 (ls unchanged 4be7ba43). Queued: MiSTer2 s2chain3 (OS X 0160-old-only / 0161-only / base bisect),
+s2chain4 (OS X s2d, 8.6, s2d profile); MiSTer1 9.2.2 s2d.

@@ -17,9 +17,13 @@ the hash, jitcIbFlush), after an MSR[IR] change (the hash of the new
 MSR[IR]) and after a changed mtsr (the null table until the dispatcher
 resolves the new context). It reloads r10 first (an mtmsr or a BAT /
 SDR1 write earlier in the block may have switched the soft-TLB, and a
-hash hit does not reload it) and goes to the dispatcher when an
-exception is pending: one the dispatcher saw while MSR[EE] was 0 must be
-taken in a "mtmsr EE=1; isync; mtmsr EE=0" window, as before.
+hash hit does not reload it). isync was also where the dispatcher polled
+the bus IRQ word and took interrupts ("mtmsr EE=1; isync; mtmsr EE=0"
+windows in xnu and Mac OS), so it goes to the dispatcher when an
+exception is pending (one seen while MSR[EE] was 0) or the IRQ word
+differs from gBusIrqSeen (the dispatcher has not seen the change yet).
+Without the IRQ-word check the OS X boot took 11 instead of 31 external
+interrupts a second and reached the menu bar 300 s later than before.
 
 mtmsr (which may switch the soft-TLB through ppc_set_msr) now reloads r10
 as mtsr does (ppc_opc_gen_reload_tlb, moved to jitc.cc). Before, code
@@ -31,17 +35,18 @@ hung Mac OS 8.6 and 9.2.2 in the ROM boot right after `bye` (bisected on
 the board; the cause was not found). Lock-step builds are unchanged (no
 hash).
 ---
- src/cpu/cpu_jitc_armv7/jitc.cc    | 39 +++++++++++++++++++++++++++++++
- src/cpu/cpu_jitc_armv7/ppc_alu.cc | 25 ++++++++++++--------
- src/cpu/cpu_jitc_armv7/ppc_dec.cc | 13 ++++++++++-
- src/cpu/cpu_jitc_armv7/ppc_opc.h  |  2 ++
- 4 files changed, 68 insertions(+), 11 deletions(-)
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 63 +++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 25 +++++++-----
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc |  3 +-
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 13 ++++++-
+ src/cpu/cpu_jitc_armv7/ppc_opc.h  |  2 +
+ 5 files changed, 94 insertions(+), 12 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 1fe3eb1..fd3368c 100644
+index 1fe3eb1..6acfe00 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -1819,3 +1819,42 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
+@@ -1819,3 +1819,66 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func)
  	 * by the dispatcher. */
  	ppc_opc_gen_interpret(jitc, func);
  }
@@ -58,20 +63,44 @@ index 1fe3eb1..fd3368c 100644
 + * jit/0160: leave the block for EA r0 through the IB hash after isync,
 + * instead of the C dispatcher. An op before it in the block (mtmsr,
 + * mtspr BAT/SDR1) may have switched the soft-TLB (a hash hit does not
-+ * reload r10), so r10 is reloaded first. A pending exception (one the dispatcher saw while
-+ * MSR[EE] was 0) goes to the dispatcher, which takes it now that EE may
-+ * be set: "mtmsr EE=1; isync; mtmsr EE=0" is how Mac OS lets pending
-+ * interrupts in, and a hash hit would let that window pass.
++ * reload r10), so r10 is reloaded first. isync was also where the
++ * dispatcher polled the bus IRQ word and took interrupts: "mtmsr EE=1;
++ * isync; mtmsr EE=0" is how xnu and Mac OS let pending interrupts in.
++ * So the fast path goes to the dispatcher when an exception is pending
++ * (seen while MSR[EE] was 0) or the IRQ word changed since the dispatcher
++ * last looked (ppc_cpu_poll_timer). Without the IRQ check the OS X boot
++ * took 11 instead of 31 external interrupts a second and reached the
++ * menu bar 300 s later.
 + */
++extern "C" uint32 gBusIrqSeen;
++
++static void jitcEmitAddr(JITC &jitc, NativeReg r, const void *p)
++{
++	uint32 a = (uint32)(uintptr_t)p;
++	jitc.emit32(arm_movw(ARM_CC_AL, r, (uint16)a));
++	jitc.emit32(arm_movt(ARM_CC_AL, r, (uint16)(a >> 16)));
++}
++
 +static void ppc_opc_gen_leave_hash(JITC &jitc)
 +{
 +	ppc_opc_gen_reload_tlb(jitc);
 +#ifndef MACG3_JIT_LOCKSTEP
-+	/* fixed distance to the slow call at the end of asmDispatchHash */
-+	jitc.emitAssure(3 * 4 + JITC::asmDispatchHash_size);
++	/* fixed distances to the slow call at the end of asmDispatchHash */
++	const uint irq = 9 * 4;   /* IRQ-word check: movw, movt, ldr, ldr, movw, movt, ldr, cmp, bne */
++	jitc.emitAssure(3 * 4 + irq + JITC::asmDispatchHash_size);
++	NativeAddress start = jitc.asmHERE();
 +	jitc.emit32(arm_ldrb_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, exception_pending)));
 +	jitc.emit32(arm_cmp_imm(ARM_CC_AL, REG_r1, 0));
++	jitc.asmBccForward(CC_NE, irq + JITC::asmDispatchHash_size - JITC::asmCALL_cpu_size);
++	jitcEmitAddr(jitc, REG_r1, (const void *)&gBusIrqWord);
++	jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r1, 0));   /* gBusIrqWord */
++	jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r1, 0));   /* *gBusIrqWord */
++	jitcEmitAddr(jitc, REG_r2, (const void *)&gBusIrqSeen);
++	jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r2, 0));
++	jitc.emit32(arm_cmp_reg(ARM_CC_AL, REG_r1, REG_r2, ARM_SHIFT_LSL, 0));
 +	jitc.asmBccForward(CC_NE, JITC::asmDispatchHash_size - JITC::asmCALL_cpu_size);
++	if (jitc.asmHERE() - start != 3 * 4 + irq)
++		ppc_fatal("[JITC] isync fast-path checks size %d\n", (int)(jitc.asmHERE() - start));
 +#endif
 +	jitc.asmDispatchHash();
 +}
@@ -126,6 +155,20 @@ index c031065..a47ff40 100644
 + * rest of the block misses into the fill path, which switches contexts */
  
  JITCFlow ppc_opc_gen_mtsr(JITC &jitc)
+ {
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 6ebaa24..2bd2c7b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -289,7 +289,8 @@ void ppc_dec_write(uint32 v)
+  *	host: one global-timer compare against the DEC deadline. Both
+  *	modes: level-sensitive external interrupt from the bus IRQ word.
+  */
+-static uint32 gBusIrqSeen = 0;
++/* jit/0160: read by the isync fast path (jitc.cc) */
++extern "C" { uint32 gBusIrqSeen = 0; }
+ 
+ extern "C" void ppc_cpu_poll_timer()
  {
 diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
 index 4f96cce..43f344f 100644
