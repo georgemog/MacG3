@@ -206,8 +206,9 @@ static void dma_serve(void)
     uint32_t pa = top->dma_addr & ~3u;
     if (top->dma_we) {
         uint8_t *p = dma_ptr(pa, true);
+        if (!p) ++dma_bad;
         if (!p && dma_log)
-            fprintf(stderr, "[sim] dma #%lu W pa=%08x data=%08x be=%x pc=%08x\n", ++dma_bad, pa,
+            fprintf(stderr, "[sim] dma #%lu W pa=%08x data=%08x be=%x pc=%08x\n", dma_bad, pa,
                     (unsigned)top->dma_wdata, (unsigned)top->dma_be, ppc_cpu_get_pc(0));
         if (p) {
             uint32_t v = top->dma_wdata;
@@ -216,8 +217,9 @@ static void dma_serve(void)
         }
     } else {
         uint8_t *p = dma_ptr(pa, false);
+        if (!p) ++dma_bad;
         if (!p && dma_log)
-            fprintf(stderr, "[sim] dma #%lu R pa=%08x pc=%08x\n", ++dma_bad, pa, ppc_cpu_get_pc(0));
+            fprintf(stderr, "[sim] dma #%lu R pa=%08x pc=%08x\n", dma_bad, pa, ppc_cpu_get_pc(0));
         top->dma_rdata = p ? ((uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3])
                            : 0xFFFFFFFFu;
     }
@@ -515,6 +517,7 @@ void sim_top_adb_mouse(int dx, int dy, int button)
 }
 
 uint64_t sim_top_audio_frames(void) { return audio_frames; }
+unsigned long sim_top_dma_bad(void) { return dma_bad; }
 uint32_t sim_top_audio_last(void) { return audio_last; }
 
 int sim_top_init(void)

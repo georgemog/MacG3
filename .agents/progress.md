@@ -1667,3 +1667,13 @@ claude/l2hwf-fix-3d6dbd --no-ff as 610e5d9 (also brings the standard-install kit
 refresh). Only conflict: progress.md tail (both kept). Merged series applies on pristine 2e27a1f (79 patches); merged
 sw/ = tested l2hwf tree + osx run_osx.sh; rtl/sim/fpga untouched by the merge. main 17 ahead of origin, not pushed;
 the deployed board firmware is still a45f4354 (L2HWF fw 91f6db19 not installed in the kit).
+
+2026-11-28 dbdma-hregs (claude/dbdma-hregs-3f76a0): the DMA_ERR 9 analysis (41d9a7f) was made on the standard core
+83b86f07 (main 5da8355, before osx-fixes 8a9ce29). Main's heathrow_top already sends every DBDMA m_* access inside the
+Heathrow window (any channel, any command) to the register bus; the osx1 core showed DMA_ERR 0 on 9.2.2. Left: AWACS
+had no +0x50. Added FRAME_COUNT (LE R/W like the other AWACS registers, +1 per output frame on audio_stb; DingusPPC
+stores it, never advances it). tb: ch8 LOAD_QUAD key 6 from F3014050 / OUTPUT_LAST 4 frames / LOAD_QUAD / STORE_QUAD:
+fails on main (reads 0) and on pre-osx RTL (cmdDep FFFFFFFF, 3 out-of-map DMA = board symptom), passes now; tb 339/339,
+tb_pcix 13/13, tb_ragepro PASS, tb_ps2adb 98/98. sim_top_dma_bad() counts out-of-map DMA always. Sim note: POST chime
+descriptor write-backs into ROM (ffe000xc) show as sim "dma #" lines; the board ACP counts those as romwr, not DMA_ERR.
+Running: sim 9.2.2 lock-step, fit on box ~/Development/MacG3-hregs (osxfix tree + this awacs.v).
