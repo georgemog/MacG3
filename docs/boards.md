@@ -16,7 +16,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | Kernel cmdline | stock: `… mem=511M memmap=513M$511M …` | same |
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
-| `_Computer/MacG3.rbf` | core `83b86f07` (main 5da8355, seam v3.6, 2026-11-25, §1a); previous `a3ab2e9a` in `macg3/backup/MacG3_a3ab2e9a.rbf` | same core `83b86f07`; previous in `macg3/backup/MacG3_a3ab2e9a.rbf` |
+| `_Computer/MacG3.rbf` | core `4a24ac6a` (main 1f180bc RTL, osx-fixes, 2026-11-28, §1a); previous `83b86f07` in `macg3/backup/MacG3_83b86f07.rbf` | same core `4a24ac6a`; previous in `macg3/backup/MacG3_83b86f07.rbf` |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
 | Kit firmware `macg3/main/jitrom.bin` | `91f6db19` (L2HWF fix, main 1f180bc, 2026-11-28); previous `a45f4354` in `macg3/backup/jitrom_a45f4354.bin` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
@@ -85,6 +85,16 @@ One core and one firmware, both from main `5da8355`, on both boards.
   file for file (pristine PearPC `2e27a1f`, `sw/g3cpu/patches`, `platform/baremetal`, `build_armhf.sh`), so no rebuild.
   Smoke tests, `run_main.sh` with the default FW: MiSTer1 `OS=922` **Finder 486 s** (derr 4 by then, the known sound
   DBDMA errors); MiSTer2 `OS=86` **Finder 73 s** (same as with `a45f4354`). `OS=osx` not re-run.
+- **2026-11-28: standard core updated to `4a24ac6a`** (main 1f180bc RTL = 5da8355 + osx-fixes: MESH via DBDMA channel
+  programs, PIC level-OR) on both boards: `_Computer/MacG3.rbf` and `macg3/main/MacG3_1f180bc.rbf`; the
+  `macg3_main_*.mgl` files now name `macg3/main/MacG3_1f180bc` (old MGLs in `macg3/backup/*.mgl.5da8355`;
+  `MacG3_5da8355.rbf` left in `main/` for rollback); `83b86f07` in `macg3/backup/MacG3_83b86f07.rbf`. `4a24ac6a` is
+  osx-fixes' box fit (`~/Development/MacG3-osxfix`, rtl/ + fpga/ identical to main 1f180bc, nothing newer than the rbf):
+  **26,030 ALMs**, setup clk_sys +0.620 ns, HDMI +0.408 ns, hold ≥ +0.201 ns. A fresh fit of the same sources
+  (`~/Development/MacG3-1f180bc`, rbf `b2116b56`, 26,230 ALMs) **failed timing** (clk_sys −0.394 ns, HDMI −0.131 ns), so
+  was not used: fits of this design vary run to run (MiSTer `build_id.v` carries the date), and this one is near the edge.
+  Smoke tests (fw `91f6db19`): MiSTer1 `OS=922` **Finder 487 s**, derr 0; MiSTer2 `OS=86` **Finder 72 s**; MiSTer2
+  `OS=osx` Finder + Dock by 18 min, derr 0, clock right (`docs/phase5a/board-osx101-core-4a24ac6a.png`).
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
