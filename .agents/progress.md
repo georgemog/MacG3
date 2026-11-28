@@ -1667,3 +1667,10 @@ claude/l2hwf-fix-3d6dbd --no-ff as 610e5d9 (also brings the standard-install kit
 refresh). Only conflict: progress.md tail (both kept). Merged series applies on pristine 2e27a1f (79 patches); merged
 sw/ = tested l2hwf tree + osx run_osx.sh; rtl/sim/fpga untouched by the merge. main 17 ahead of origin, not pushed;
 the deployed board firmware is still a45f4354 (L2HWF fw 91f6db19 not installed in the kit).
+
+2026-11-28 fw-install: kit firmware -> 91f6db19 (L2HWF fix) on both boards. Proved the box build matches main 1f180bc
+(108 files in patches + platform/baremetal, build_armhf.sh, pristine pearpc 2e27a1f all identical; none newer than the
+binary), so no rebuild. MiSTer1 + MiSTer2: a45f4354 -> macg3/backup/jitrom_a45f4354.bin, 91f6db19 -> macg3/main/jitrom.bin,
+md5 checked under board.lock. Smoke: MiSTer1 OS=922 Finder 486 s; MiSTer2 OS=86 Finder 73 s. Core unchanged (83b86f07);
+newer core with osx-fixes RTL waits for user OK. OS=osx not re-run. Lesson: an ssh starting a nohup'd job can hang on
+the board; wrap it in ( ... &) with timeout.
