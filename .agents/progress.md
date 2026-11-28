@@ -1689,3 +1689,14 @@ table clears 41/s (was ~3,000/s), sr_change 2,762/s, as_hit 648/s, 12.5 MIPS; to
 jitcNewPC 8 %, jitcMmuContext 5.6 %. Regression 0159: MiSTer2 8.6 Finder 72 s; MiSTer1 9.2.2 Finder 481 s (DMA_ERR 9
 as in 0157 hang2); lock-step clean on 8.6 and 9.2.2 (100 M instr, 900 s; covers early boot only). docs/boards.md 4a.
 Not pushed/merged.
+
+2026-11-28 jit0159-merge (claude/jit0159-merge-06e5ef): merged claude/awesome-bouman-62598e --no-ff (5231675); jit/0159
+hunk headers in ppc_alu.cc +7 after jit/0158 (index line refreshed), series 80 patches zero offset/fuzz. Box
+~/Development/MacG3-jit0159 (script ~/Development/j0159_box.sh): synth-ROM L2HWF generic old FAIL / new PASS,
+check_series last 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, 79 JIT warnings. Fw BE8 jitrom 43e2112c, jitromls
+a94acbae. Installed as macg3/main/jitrom.bin on both boards (91f6db19 -> backup/jitrom_91f6db19.bin, md5 both ends).
+MiSTer1: JIT armhf synth-ROM PASS, 9.2.2 Finder 486 s. MiSTer2: 8.6 Finder 72 s; then the board died (no ping) right
+after the OS=osx RESTORE=1 4 GB image copy (~09:57), before the OS X guest ran; it came back on its own ~10:05, cause
+unknown (dmesg lost). MacOSPuma2.img may be incomplete: RESTORE again. OS X smoke + 8.6 lock-step on MiSTer2 pending
+(user wants to watch an OS X boot there first). Lesson: a "0159" case glob matched the worktree path (jit0159-merge):
+match on basename.
