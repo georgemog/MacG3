@@ -1689,3 +1689,13 @@ table clears 41/s (was ~3,000/s), sr_change 2,762/s, as_hit 648/s, 12.5 MIPS; to
 jitcNewPC 8 %, jitcMmuContext 5.6 %. Regression 0159: MiSTer2 8.6 Finder 72 s; MiSTer1 9.2.2 Finder 481 s (DMA_ERR 9
 as in 0157 hang2); lock-step clean on 8.6 and 9.2.2 (100 M instr, 900 s; covers early boot only). docs/boards.md 4a.
 Not pushed/merged.
+
+2026-11-28 osx-boot-speed2 (claude/osx-boot-speed2-cc20db, from jit0159-merge 5231675): the 0159 asprof 1080 s average
+is dominated by the post-Dock idle loop (0x910d4, 1.9 M dispatches/s from ~560 s); boot window 0-420 s: 18.8 MIPS,
+212 k C-dispatcher calls/s of which 165 k/s were hash hits (isync/rfi always went to the dispatcher), 77 single-page
+TC evictions/s (16 MB cache full, each flushing the whole IB hash -> 43 k empty misses/s), 739 k fallbacks/s.
+jit/0160: isync + rfi leave through the IB hash (r10 reloaded; dispatcher if exception_pending), mtmsr reloads r10.
+jit/0161: batch eviction (2048 fragments, one IB flush). First fw (9db3f483, no exception_pending check on isync):
+9.2.2 hung early on MiSTer1 (lock-step clean: lock-step has no hash path, so it cannot check 0160) -> fixed, fw s2b
+jitrom 6b7b51de / ls 7e57e2e7 / prof 536e700a. check_series last + synth ROM (generic and JIT Linux process) pass.
+My first MiSTer2 flock waiter vanished unexplained; requeued with setsid. Chains queued on both boards.
