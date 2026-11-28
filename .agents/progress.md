@@ -1661,3 +1661,9 @@ untouched), OS=922 SECS=3600: Finder 486 s, idle 51 min without hang (MMIO risin
 min idle = Energy Saver sleep; wake_shot.sh's seam mouse writes did not wake it, g3core adb tap 0x38 + adb mouse did
 (Finder, right clock; docs/phase5a/board-922-idle-wake.png). Lesson: busybox has no pgrep. Open: DMA_ERR 9
 (DMA_ERR_PA f3014050) on this run; wake via raw seam mouse writes only.
+
+2026-11-28 coordinator: user said merge both. osx-fixes-finish was already on main (f092bd0, 2026-11-27). Merged
+claude/l2hwf-fix-3d6dbd --no-ff as 610e5d9 (also brings the standard-install kit: run_main.sh, 0114/0140 hunk-header
+refresh). Only conflict: progress.md tail (both kept). Merged series applies on pristine 2e27a1f (79 patches); merged
+sw/ = tested l2hwf tree + osx run_osx.sh; rtl/sim/fpga untouched by the merge. main 17 ahead of origin, not pushed;
+the deployed board firmware is still a45f4354 (L2HWF fw 91f6db19 not installed in the kit).
