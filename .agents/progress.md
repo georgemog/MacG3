@@ -1667,6 +1667,53 @@ claude/l2hwf-fix-3d6dbd --no-ff as 610e5d9 (also brings the standard-install kit
 refresh). Only conflict: progress.md tail (both kept). Merged series applies on pristine 2e27a1f (79 patches); merged
 sw/ = tested l2hwf tree + osx run_osx.sh; rtl/sim/fpga untouched by the merge. main 17 ahead of origin, not pushed;
 the deployed board firmware is still a45f4354 (L2HWF fw 91f6db19 not installed in the kit).
+2026-11-27 tlb-flush (claude/awesome-bouman-62598e, from osx-fixes-finish 3aaaec9): the OS X boot's 38 % jitcTlbFlush is
+every changed mtsr (~3,000/s) clearing the IR=1 IB hash (128 KB) + 2 soft-TLBs (32 KB) + ITLB in place (mtsr is an
+in-block interpreter call, so r10 kept pointing at the same table). jit/0159 (0158 is l2hwf-fix's): 8 address-space
+contexts keyed by all 16 SRs (LRU), each with its own translated soft-TLBs / IB hash / ITLB; mtsr only leaves the
+context (null tables, r10 reloaded after mtsr), the next dispatch with IR|DR=1 or soft-TLB fill switches; tlbie hits
+every live context, tlbia/SDR1/BAT free all (lazy clear), page destroy clears other contexts' IB lazily (generation).
+Box ~/Development/MacG3-asctx: check_series last native 11/11, bcl/div/smc, J1-U 364/364, fpu 60000/0, JIT link; fw
+be8 jitrom 794b4479, jitromls 4a0c5539, jitromprof 6019e573 -> MiSTer2 puma/*_0159.bin. Board run as1 (OS X, osx1
+core, image from .pristine) started 20:46 UTC.
+2026-11-27 tlb-flush as1 (MiSTer2, core MacG3_osx1, fw jitrom_0159 794b4479, MacOSPuma2 from .pristine, `0 bootr -v`):
+Finder menu bar 391 s after `g3core run` (20:57:32 -> 21:04:03), Dock 457 s; disk idle from ~540 s; 14.78 G guest
+instructions in 1,086 s (boot2 with 0157: 10.3 G in 1,080 s). Baseline fix1 (0157, same core, pristine image): menu
+bar ~13 min, Dock ~16 min -> about 2x. Screenshot classifier (menu-bar / Dock strips) in the tlb-flush scratchpad.
+Queued under board.lock: MiSTer2 chain (8.6 timed, 8.6 lock-step 900 s, OS X profile jitromprof_0159, same-day A/B
+baseline jitrom_0157); MiSTer1 chain (9.2.2 timed, 9.2.2 lock-step 900 s) behind another session's run_main.sh.
+
+2026-11-27 tlbflush (jit/0159) results: same-day A/B on MiSTer2 OS X (osx1 core, pristine image): fw 0157 menu bar
+791 s / Dock 940 s; fw 0159 menu bar 391 s / Dock 457 s (~2x). Profile 0159: jitcTlbFlush off the top (was 38 %),
+table clears 41/s (was ~3,000/s), sr_change 2,762/s, as_hit 648/s, 12.5 MIPS; top now ppc_new_pc_common 16 %,
+jitcNewPC 8 %, jitcMmuContext 5.6 %. Regression 0159: MiSTer2 8.6 Finder 72 s; MiSTer1 9.2.2 Finder 481 s (DMA_ERR 9
+as in 0157 hang2); lock-step clean on 8.6 and 9.2.2 (100 M instr, 900 s; covers early boot only). docs/boards.md 4a.
+Not pushed/merged.
+
+2026-11-28 jit0159-merge (claude/jit0159-merge-06e5ef): merged claude/awesome-bouman-62598e --no-ff (5231675); jit/0159
+hunk headers in ppc_alu.cc +7 after jit/0158 (index line refreshed), series 80 patches zero offset/fuzz. Box
+~/Development/MacG3-jit0159 (script ~/Development/j0159_box.sh): synth-ROM L2HWF generic old FAIL / new PASS,
+check_series last 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, 79 JIT warnings. Fw BE8 jitrom 43e2112c, jitromls
+a94acbae. Installed as macg3/main/jitrom.bin on both boards (91f6db19 -> backup/jitrom_91f6db19.bin, md5 both ends).
+MiSTer1: JIT armhf synth-ROM PASS, 9.2.2 Finder 486 s. MiSTer2: 8.6 Finder 72 s; then the board died (no ping) right
+after the OS=osx RESTORE=1 4 GB image copy (~09:57), before the OS X guest ran; it came back on its own ~10:05, cause
+unknown (dmesg lost). MacOSPuma2.img may be incomplete: RESTORE again. OS X smoke + 8.6 lock-step on MiSTer2 pending
+(user wants to watch an OS X boot there first). Lesson: a "0159" case glob matched the worktree path (jit0159-merge):
+match on basename.
+
+2026-11-28 fw-install: kit firmware -> 91f6db19 (L2HWF fix) on both boards. Proved the box build matches main 1f180bc
+(108 files in patches + platform/baremetal, build_armhf.sh, pristine pearpc 2e27a1f all identical; none newer than the
+binary), so no rebuild. MiSTer1 + MiSTer2: a45f4354 -> macg3/backup/jitrom_a45f4354.bin, 91f6db19 -> macg3/main/jitrom.bin,
+md5 checked under board.lock. Smoke: MiSTer1 OS=922 Finder 486 s; MiSTer2 OS=86 Finder 73 s. Core unchanged (83b86f07);
+newer core with osx-fixes RTL waits for user OK. OS=osx not re-run. Lesson: an ssh starting a nohup'd job can hang on
+the board; wrap it in ( ... &) with timeout.
+2026-11-28 jit0159-merge: MiSTer1 boot_lockstep 9.2.2 900 s clean (100 M instr, 32.35 M blocks) on jitromls a94acbae.
+OS X on MiSTer2 with kit fw 43e2112c (status session's demo, puma/run_osx.sh, osx1 core): Finder + menu bar + Dock
+<= 484 s after g3core run, DMA_ERR 0. run_main.sh OS=osx on the kit core 5da8355/83b86f07 fails at OF ("can't OPEN:"),
+likely because that core predates the osx-fixes RTL (not proven; follow-up, not in this task). docs/boards.md 1a
+updated (kit fw row 43e2112c). Merged claude/fw-install-187267 (docs only) so the fw history is complete. Pending:
+MiSTer2 8.6 lock-step once the demo frees the board.
+2026-11-28 jit0159-merge correction: run_main.sh OS=osx also fails on the osx1 core (status session ran it with NOLOAD=1), so the kit core is not the cause; open in boards.md 1a with the remaining suspects (g3core power build, --pram/rtc set, g3mem.ko) and the separate old-core MGL issue.
 
 2026-11-28 coordinator: pushed main 5da8355..1f180bc (user OK). Sessions started on user request: fw-install
 (local_d9be2f80, claude/fw-install-187267 @62ef199: fw 91f6db19 = L2HWF is now kit jitrom.bin on both boards, a45f4354
@@ -1717,3 +1764,20 @@ main, no push without OK. Its branch already holds main 4aa6df6 + fw-install 9a9
 boards); told fw-install no separate merge needed. osx-boot-speed2: 0160/0161 fw still hangs 9.2.2 after `bye` on
 MiSTer1 (guest in ROM DEC handler), bisecting. BMac question: BMac is unmodelled (reads 0) so OS X brings en0 "up" and
 may wait on DHCP/DNS; profile says the first 420 s are CPU-bound, so likely minor. A screenshot timeline would tell.
+
+2026-11-28 fw-install: user OK'd a new standard core from main 1f180bc (osx-fixes RTL: MESH via DBDMA, PIC level-OR).
+Box tree ~/Development/MacG3-1f180bc (git archive main fpga rtl; same layout as MacG3-main, qsf differs only in the
+Quartus version stamp). Queued behind dbdma-hregs' compile in MacG3-hregs (~/Development/build_1f180bc.sh waits for
+no quartus_sh, then compiles; build.done holds the exit code).
+2026-11-28 fw-install: my 1f180bc fit (MacG3-1f180bc, rbf b2116b56, 26,230 ALMs) FAILS timing: clk_sys -0.394 ns,
+HDMI -0.131. Not installed. MacG3-osxfix tree's rtl/ + fpga/ are identical to main 1f180bc (diff -rq, nothing newer than
+its rbf), and its rbf 4a24ac6a met timing (26,030 ALMs, clk_sys +0.620, HDMI +0.408, hold >= +0.201) and passed
+osx-fixes-finish's board regression, so install 4a24ac6a as the standard core instead (same RTL; fits differ run to
+run, likely build_id.v date). Both boards busy with other sessions' jobs (MiSTer1 m1chain.sh, MiSTer2 run_osx demo +
+hregs), so main/core_install.sh is queued under board.lock: back up 83b86f07 -> backup/MacG3_83b86f07.rbf, install
+_Computer/MacG3.rbf + main/MacG3_1f180bc.rbf, repoint macg3_main_*.mgl, smoke 922 (M1), 86 + osx (M2).
+2026-11-28 fw-install: core 4a24ac6a installed on both boards (backups + MGL repoint as planned, md5 checked under
+board.lock). Smoke with fw 91f6db19: MiSTer1 922 Finder 487 s derr 0; MiSTer2 86 Finder 72 s; MiSTer2 osx Finder +
+Dock by 18 min, derr 0 (screenshot docs/phase5a/board-osx101-core-4a24ac6a.png). Lesson: a fresh fit of unchanged
+sources can miss timing (b2116b56, clk_sys -0.394); keep the met fit's rbf, or seed-sweep, rather than ship it.
+2026-11-28 jit0159-merge: MiSTer2 boot_lockstep 8.6 900 s clean on jitromls a94acbae + standard core 4a24ac6a (100 M instr, 32.35 M blocks). All checks pass. Merged main 4aa6df6 + fw-install 9a918d0 into the branch (progress/boards both sides kept); mk_patched_tree 80 patches; sw/ identical to the box tree 43e2112c was built from; rtl/fpga/sim = main.

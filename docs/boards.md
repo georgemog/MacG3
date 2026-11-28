@@ -16,8 +16,9 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | Kernel cmdline | stock: `… mem=511M memmap=513M$511M …` | same |
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
-| `_Computer/MacG3.rbf` | core `83b86f07` (main 5da8355, seam v3.6, 2026-11-25, §1a); previous `a3ab2e9a` in `macg3/backup/MacG3_a3ab2e9a.rbf` | same core `83b86f07`; previous in `macg3/backup/MacG3_a3ab2e9a.rbf` |
+| `_Computer/MacG3.rbf` | core `4a24ac6a` (main 1f180bc RTL, osx-fixes, 2026-11-28, §1a); previous `83b86f07` in `macg3/backup/MacG3_83b86f07.rbf` | same core `4a24ac6a`; previous in `macg3/backup/MacG3_83b86f07.rbf` |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
+| Kit firmware `macg3/main/jitrom.bin` | `43e2112c` (L2HWF jit/0158 + address-space contexts jit/0159, 2026-11-28); previous `91f6db19` in `macg3/backup/jitrom_91f6db19.bin`, before that `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -92,6 +93,45 @@ One core and one firmware, both from main `5da8355`, on both boards.
   `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier run that inherited the lock fd), so queued runs waited until it went.
   Lesson for run scripts: start background readers with the lock fd closed, or kill them at the end.
 - **MiSTer2 Mac OS X**: not tested yet.
+- **2026-11-28: kit firmware updated to `91f6db19`** (the L2HWF fix above) on both boards, as `macg3/main/jitrom.bin`;
+  `a45f4354` kept as `macg3/backup/jitrom_a45f4354.bin` (md5 checked at both ends, line in `backup/README.txt`). Core
+  unchanged (`83b86f07`). `91f6db19` is the box build in `~/Development/MacG3-l2hwf`; its sources match main 1f180bc
+  file for file (pristine PearPC `2e27a1f`, `sw/g3cpu/patches`, `platform/baremetal`, `build_armhf.sh`), so no rebuild.
+  Smoke tests, `run_main.sh` with the default FW: MiSTer1 `OS=922` **Finder 486 s** (derr 4 by then, the known sound
+  DBDMA errors); MiSTer2 `OS=86` **Finder 73 s** (same as with `a45f4354`). `OS=osx` not re-run.
+- **2026-11-28: kit firmware updated to `43e2112c`** (jit/0158 L2HWF + jit/0159 address-space contexts, branch
+  `claude/jit0159-merge-06e5ef`) on both boards, as `macg3/main/jitrom.bin`; `91f6db19` kept as
+  `macg3/backup/jitrom_91f6db19.bin` (md5 checked at both ends, line in `backup/README.txt`); lock-step build
+  `jitromls_comb.bin` `a94acbae` next to it. Core at install time `83b86f07` (replaced by `4a24ac6a` the same day, next item). Series 80 patches, zero offset/fuzz (0159's
+  `ppc_alu.cc` hunks +7 lines after 0158). Box `~/Development/MacG3-jit0159` (`~/Development/j0159_box.sh`):
+  `check_series.sh last` 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, 79 JIT warnings; synth-ROM L2HWF check old FAIL /
+  new PASS (generic native), PASS with the armhf `jitc_armv7` rom build on MiSTer1. Board: MiSTer1 `OS=922` **Finder
+  486 s** (derr 9 by the end, known), `boot_lockstep.sh` 9.2.2 900 s clean (100 M instructions, 32.35 M blocks);
+  MiSTer2 `OS=86` **Finder 72 s**, `boot_lockstep.sh` 8.6 900 s clean (100 M instructions, 32.35 M blocks; run later on
+  the new standard core `4a24ac6a`). MiSTer2 then went off the network (no ping) at the end of the next step's
+  `RESTORE=1` copy of the 4 GB `MacOSPuma2.img.pristine` (~11 min, 8.6 guest still running and fine through it, last
+  screenshot 09:57:05, image mtime 09:57:37), before the OS X guest started; power-cycled at ~10:10, dmesg lost.
+  Mac OS X with `43e2112c` (MiSTer2, `puma/run_osx.sh`, core `MacG3_osx1`, `FW=../main/jitrom.bin`, `KEEPIMG=1` on a
+  freshly restored image, no guest running during the restore; log `puma/run_demo/`): Finder with menu bar and Dock
+  **≤ 484 s** after `g3core run` (between the 372 s and 484 s screenshots; `0 bootr -v` typed at 39 s), DMA_ERR 0;
+  in line with `jitrom_0159` alone (menu bar 391 s, Dock 457 s), vs ~13 min on 0157/0158. Open (2026-11-28): (1) `run_main.sh OS=osx` does not boot even
+  on the osx1 core (`MGL=../puma/macg3_puma2_osx1.mgl NOLOAD=1`, seam `0x00030006`, same image): OF answers
+  `0 bootr -v` with repeated "can't OPEN:" (no device name), Mac ROM shows the floppy "?". NVRAM file same md5 as
+  puma's. Remaining differences from `puma/run_osx.sh`: `./g3core` (power build) vs `../p922/g3core`, the
+  `--pram pram.bin` load + `rtc set`, and main's `g3mem.ko`; not isolated yet. (2) `macg3_main_osx.mgl` named the old kit
+  core `MacG3_5da8355` (`83b86f07`), which predates the osx-fixes RTL (MESH via DBDMA) in `MacG3_osx1` (`4a24ac6a`);
+  fixed by the standard core update below (MGLs now name `MacG3_1f180bc` = `4a24ac6a`). Also `run_main.sh` has no EXIT trap: killing it leaves `cat /dev/ttyS1` holding
+  `board.lock`. Until fixed, boot OS X with `puma/run_osx.sh` (osx1 core).
+- **2026-11-28: standard core updated to `4a24ac6a`** (main 1f180bc RTL = 5da8355 + osx-fixes: MESH via DBDMA channel
+  programs, PIC level-OR) on both boards: `_Computer/MacG3.rbf` and `macg3/main/MacG3_1f180bc.rbf`; the
+  `macg3_main_*.mgl` files now name `macg3/main/MacG3_1f180bc` (old MGLs in `macg3/backup/*.mgl.5da8355`;
+  `MacG3_5da8355.rbf` left in `main/` for rollback); `83b86f07` in `macg3/backup/MacG3_83b86f07.rbf`. `4a24ac6a` is
+  osx-fixes' box fit (`~/Development/MacG3-osxfix`, rtl/ + fpga/ identical to main 1f180bc, nothing newer than the rbf):
+  **26,030 ALMs**, setup clk_sys +0.620 ns, HDMI +0.408 ns, hold ≥ +0.201 ns. A fresh fit of the same sources
+  (`~/Development/MacG3-1f180bc`, rbf `b2116b56`, 26,230 ALMs) **failed timing** (clk_sys −0.394 ns, HDMI −0.131 ns), so
+  was not used: fits of this design vary run to run (MiSTer `build_id.v` carries the date), and this one is near the edge.
+  Smoke tests (fw `91f6db19`): MiSTer1 `OS=922` **Finder 487 s**, derr 0; MiSTer2 `OS=86` **Finder 72 s**; MiSTer2
+  `OS=osx` Finder + Dock by 18 min, derr 0, clock right (`docs/phase5a/board-osx101-core-4a24ac6a.png`).
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
@@ -368,6 +408,18 @@ edge sources only through their events) and what granny-smith PR 331 models. Edg
   `mtsr` 5,200/s), 4–6 guest MIPS for most of the boot, 43 % of samples on guest page 0x2000 (xnu's low-memory
   exception code). The boot is bound by JIT TLB flushes on xnu's MSR/segment-register changes, not by disk I/O.
   Follow-up: cheaper flushes (per-address-space TLB tags or lazy flush on MSR IR/DR toggles).
+- **Fix: jit/0159 address-space contexts** (2026-11-27). Soft-TLB, IB hash and dispatcher ITLB are kept per set of
+  the 16 SRs (8 contexts, LRU, resolved lazily at the next translated dispatch or TLB fill), so an mtsr no longer
+  clears ~165 KB of tables. Same-day A/B on MiSTer2 (core `MacG3_osx1`, image from `.pristine`, `SHOT=30`, times
+  from guest start): fw `jitrom_0157` menu bar **791 s**, Dock **940 s**, 10.0 G instructions in 1,080 s; fw
+  `jitrom_0159` menu bar **391 s**, Dock **457 s**, 14.8 G instructions. About **2x faster** to the Finder; no fault,
+  DMA_ERR 0. Profile (`jitromprof_0159`, 1,080 s): `jitcTlbFlush` gone from the top (was 38 %); table clears for a
+  new SR set 41/s (was ~3,000/s) with `sr_change` 2,762/s and `as_hit` 648/s; 12.5 guest MIPS average. Top now:
+  `ppc_new_pc_common` 16 %, `jitcNewPC` 8 %, `jitcMmuContext` 5.6 % (`tlbf_msr` 5,400/s), `ppc_cpu_poll_timer`
+  4.6 %. Regression with 0159: MiSTer2 8.6 Finder 72 s (was 73); MiSTer1 9.2.2 Finder 481 s (same; DMA_ERR 9 at the
+  end, as in the 0157 `hang2` run); `boot_lockstep.sh` (now takes `KIT`/`MGL`/`NVRAM`/`G3CORE`/`CMD`) clean on 8.6
+  and 9.2.2 (100 M instructions, 32.35 M blocks checked each, 900 s). Fw be8 md5: `jitrom_0159` `794b4479`,
+  `jitromls_0159` `4a0c5539`, `jitromprof_0159` `6019e573` (in `puma/`; the first two also in MiSTer1 `main/`).
 
 **Standard Mac OS X kit (MiSTer2, `/media/fat/macg3/puma`)**: core `MacG3_osx1.rbf` (`4a24ac6a`) via
 `macg3_puma2_osx1.mgl` (`MacOSPuma2.img` on IDE0), fw `jitrom_0157.bin` (`0af5d3a8`; profiling `jitromprof_0157.bin`
