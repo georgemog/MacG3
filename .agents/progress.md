@@ -1750,3 +1750,4 @@ cache) was clobbered. Latent in 0159 after every changed mtsr (cache empty there
 0160 (arm_ldr_imm); commit messages corrected (the IRQ-word check was not the cure). rfi-via-hash hang was bisected
 with the broken reload too (not retried). s2e firmware broken: my queued MiSTer2 s2chain6 waiter killed (own job).
 Rebuilding as s2f.
+2026-11-28 osx-boot-speed2 s2f (025bf5f6): check_series last + synth pass; MiSTer1 9.2.2 Finder 486 s (base 481-493; the s2d 416 s was an outlier), 9.2.2 lock-step clean 100 M. OS X pending on MiSTer2.
