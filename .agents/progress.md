@@ -1787,3 +1787,17 @@ osx-boot-speed2 (claude/osx-boot-speed2-cc20db, not merged): jit/0160 (isync/rfi
 in s2c) + jit/0161 (batch TC eviction) give no OS X gain: Dock 489 s vs 457 s on 43e2112c (menu bar 407 s), 8.6 78 s vs
 72-73 s, one run each. Not to be installed. Open: standard core with AWACS reg, run_main.sh OS=osx, MiSTer2 death at 4 GB
 restore, BMac/DHCP timeline, 9.2.2 disk path.
+2026-11-28 runmain-osx (claude/runmain-osx-313163): run_main.sh OS=osx is not broken in general: fw-install's 11:12
+smoke (fresh MGL load, core 4a24ac6a) reached the Finder; MiSTer2 probes 20:11 on core 0a009f2: old script fresh load
+(A) and NOLOAD=1 on a used core (B) both boot `0 bootr -v` (OF ok 35 s, no "can't OPEN"). So stale chipset, pram.bin,
+rtc set, the power g3core build and g3mem.ko are ruled out. Suspect now: the failing 10:16 run loaded the MGL first,
+then NOLOAD=1 RESTORE=1 copied the 4 GB image over the already-mounted IDE0 file. Repro F queued (main/rmx/). Draft
+script fix (uncommitted): stop guest before RESTORE, RESTORE ignores NOLOAD (reload after copy), chipset reset pulse
+per boot, EXIT trap, old logs to logs/<date>/; C (new NOLOAD), D (RESTORE full boot), E (86) running.
+2026-11-28 runmain-osx: cause = damaged image, not the script. The 10:16 "can't OPEN:" run followed MiSTer2's death at
+the end of the 09:57 RESTORE copy (power-cycled 10:10, page cache lost); the next working OS X run restored first. Repro
+F (MGL loaded, then old script NOLOAD=1 RESTORE=1, the failing order) also boots. New run_main.sh (stop guest before
+RESTORE, RESTORE ignores NOLOAD, chipset reset pulse per boot, PRAM/rtc per boot, EXIT/INT/TERM trap, logs/<date>/,
+OS X can't-OPEN hint): OS=osx RESTORE=1 BARGS=-v Finder + Dock <= 506 s (DMA_ERR 0), OS=86 Finder 73 s, core 0a009f2.
+Deployed to MiSTer2 macg3/main (old in backup/run_main.sh.77bb11b2, README line); TERM test: script, cat and watcher
+gone within 16 s (trap waits for powerwatch 30). MiSTer1 copy not updated (OS=922 untested with the new script).

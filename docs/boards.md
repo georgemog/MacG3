@@ -92,7 +92,8 @@ One core and one firmware, both from main `5da8355`, on both boards.
   (screenshot: Mac OS 8.6 desktop, clock right). Earlier (2026-11-25) MiSTer2's `board.lock` was held by an orphan
   `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier run that inherited the lock fd), so queued runs waited until it went.
   Lesson for run scripts: start background readers with the lock fd closed, or kill them at the end.
-- **MiSTer2 Mac OS X**: not tested yet.
+- **MiSTer2 Mac OS X**: `run_main.sh OS=osx` works (first Finder: 2026-11-28 smoke on core `4a24ac6a`, below; the
+  "can't OPEN" failure that morning was a damaged image, see the `run_main.sh OS=osx` item at the end of this list).
 - **2026-11-28: kit firmware updated to `91f6db19`** (the L2HWF fix above) on both boards, as `macg3/main/jitrom.bin`;
   `a45f4354` kept as `macg3/backup/jitrom_a45f4354.bin` (md5 checked at both ends, line in `backup/README.txt`). Core
   unchanged (`83b86f07`). `91f6db19` is the box build in `~/Development/MacG3-l2hwf`; its sources match main 1f180bc
@@ -121,7 +122,7 @@ One core and one firmware, both from main `5da8355`, on both boards.
   `--pram pram.bin` load + `rtc set`, and main's `g3mem.ko`; not isolated yet. (2) `macg3_main_osx.mgl` named the old kit
   core `MacG3_5da8355` (`83b86f07`), which predates the osx-fixes RTL (MESH via DBDMA) in `MacG3_osx1` (`4a24ac6a`);
   fixed by the standard core update below (MGLs now name `MacG3_1f180bc` = `4a24ac6a`). Also `run_main.sh` has no EXIT trap: killing it leaves `cat /dev/ttyS1` holding
-  `board.lock`. Until fixed, boot OS X with `puma/run_osx.sh` (osx1 core).
+  `board.lock`. (1) and the trap: resolved, see the `run_main.sh OS=osx` item below.
 - **2026-11-28: standard core updated to `4a24ac6a`** (main 1f180bc RTL = 5da8355 + osx-fixes: MESH via DBDMA channel
   programs, PIC level-OR) on both boards: `_Computer/MacG3.rbf` and `macg3/main/MacG3_1f180bc.rbf`; the
   `macg3_main_*.mgl` files now name `macg3/main/MacG3_1f180bc` (old MGLs in `macg3/backup/*.mgl.5da8355`;
@@ -132,6 +133,27 @@ One core and one firmware, both from main `5da8355`, on both boards.
   was not used: fits of this design vary run to run (MiSTer `build_id.v` carries the date), and this one is near the edge.
   Smoke tests (fw `91f6db19`): MiSTer1 `OS=922` **Finder 487 s**, derr 0; MiSTer2 `OS=86` **Finder 72 s**; MiSTer2
   `OS=osx` Finder + Dock by 18 min, derr 0, clock right (`docs/phase5a/board-osx101-core-4a24ac6a.png`).
+- **2026-11-28: `run_main.sh OS=osx` works; the "can't OPEN:" run had a damaged image** (branch
+  `claude/runmain-osx-313163`). The failing run (10:16, `NOLOAD=1 RESTORE=1 BARGS=-v`, OF `ok` after 64 s instead of
+  35 s) came right after MiSTer2 died at the end of the 09:57 `RESTORE=1` copy of `MacOSPuma2.img` (power-cycled 10:10:
+  page cache lost, so the image on USB was half written); the next OS X run that worked (puma demo) restored the image
+  first. Nothing in the script was at fault: fw-install's smoke at 11:12 (`run_main.sh OS=osx`, fresh MGL load)
+  reached the Finder, and on MiSTer2 (core `0a009f2` = `8b78b09d`, fw `43e2112c`, logs `macg3/main/rmx/`) every probe
+  found the disk (OF `ok` 35 s, `0 bootr -v`, no "can't OPEN"): (A) old script, fresh load; (B) old script `NOLOAD=1` on
+  the core the previous OS X guest used; (C) new script, same; (F) the failing order exactly: MGL loaded first, then old
+  script `NOLOAD=1 RESTORE=1` (image copied under the IDE0 mount). So `pram.bin` / `rtc set`, the power `g3core`
+  (`398b6335`), `g3mem.ko` (same `8e63a7d7` in both kits), typing, CR and core are all ruled out.
+  `run_main.sh` changes: the guest is stopped (`g3core stop`) **before** a `RESTORE=1` copy (the 09:57 death had an 8.6
+  guest running through it), `RESTORE=1` ignores `NOLOAD` (core reloaded after the copy); a chipset reset pulse (seam
+  CTRL bit 0) before every `g3core run`, so a Restart or `NOLOAD=1` run starts from the chipset state of a core load
+  (`g3core run` resets only the CPU); PRAM load + `rtc set` after the pulse, per boot; EXIT/INT/TERM trap kills the
+  `cat /dev/ttyS1` reader and the Finder watcher (no orphan holding `board.lock`; the shell runs it once the current
+  `powerwatch 30` returns, so within 30 s: board test TERM 21:17:56, all gone 21:18:12); the previous run's `tty.*.log`,
+  `run.*.log`, `progress.txt` move to `logs/<date>/`; OS X: a "can't OPEN" in the OF output logs a hint to rerun with
+  `RESTORE=1`. Board results with it: (D) `OS=osx RESTORE=1 BARGS=-v`: Finder with menu bar + Dock **≤ 506 s** after
+  the start (screenshot 20:38:40; `0 bootr -v` at 40 s), DMA_ERR 0, clock right, still there at 1,525 s; (E) `OS=86`:
+  **Finder 73 s**. MiSTer2 copy updated (old one in `macg3/backup/run_main.sh.77bb11b2`, line in `backup/README.txt`);
+  MiSTer1 copy not yet (`OS=922` not run with it).
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
