@@ -1,0 +1,542 @@
+From 0000000000000000000000000000000000000159 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 27 Nov 2026 20:42:43 +0000
+Subject: [PATCH 0159] MacG3: jitc_armv7: address-space contexts for the soft-TLB,
+ IB hash and ITLB
+
+Every mtsr/mtsrin that changed a segment register flushed the translated
+soft-TLBs (2 x 16 KB), the IR = 1 indirect-branch hash (128 KB) and the
+dispatcher ITLB. xnu (Mac OS X 10.1) switches segment registers on every
+kernel entry and exit: ~3,000 such flushes a second, 38 % of core #1
+(jitcTlbFlush) in the OS X boot profile.
+
+Keep JITC_AS_N (8) address-space contexts, each with its own translated
+tables (soft-TLB for PR = 0 and 1, IR = 1 IB hash, ITLB for PR = 0 and 1),
+keyed by all 16 segment registers, LRU. A changed mtsr only leaves the
+current context (jitcSrChanged): the translated pointers go to null
+tables that are never filled, and the code after mtsr reloads r10. The
+next translated access (a dispatch with IR or DR = 1, or a soft-TLB
+fill) finds the context of the new SRs, or clears the LRU one for a new
+SR set. A run of mtsr in real mode therefore costs one lookup.
+
+As with the 750's VSID-tagged TLB, tlbie drops the page in every live
+context; tlbia, SDR1, BAT writes, reset and state loads free every
+context (cleared when reused). A destroyed client page clears the
+current IB hash at once and the others when they next become current
+(generation count). The lock-step validator re-checks the context after
+it reloads the CPU state. New profiling counters as_hit, sr_change;
+tlb_flush now counts table clears for a new SR set.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc          | 224 +++++++++++++++++++-----
+ src/cpu/cpu_jitc_armv7/jitc.h           |  24 ++-
+ src/cpu/cpu_jitc_armv7/jitc_lockstep.cc |   3 +
+ src/cpu/cpu_jitc_armv7/jitc_prof.h      |   4 +-
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc       |  27 ++-
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc       |  21 +--
+ 6 files changed, 239 insertions(+), 64 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 1c45034..1fe3eb1 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -152,12 +152,39 @@ bool jitcCodePA(uint32 pa)
+ 	return (pa & 0xfffff000) < gMemorySize || jitcIsRomPA(pa);
+ }
+ extern "C" { JitcTlbEntry *gJitcTlb = NULL; }
+-static JitcTlbEntry *gJitcTlbs[JITC_TLB_CTX];   /* jit/0146 */
+ extern byte *gMemory;
+ extern uint32 gMemorySize;
+ 
+ extern "C" { JitcIbEntry *gJitcIbHash = NULL; }
+-static JitcIbEntry *gJitcIbs[2];   /* jit/0146: by MSR[IR] */
++
++/*
++ * jit/0159: address-space contexts (jitc.h). The untranslated tables
++ * (DR = 0 soft-TLB, IR = 0 IB hash) map EA = PA and are shared; each
++ * context has the translated ones (soft-TLB for PR = 0 and 1, IR = 1 IB
++ * hash, dispatcher ITLB for PR = 0 and 1) for one set of the 16 segment
++ * registers. gJitcAsCur is the context of the current SRs, NULL after a
++ * segment register changed until the next translated access resolves it
++ * (jitcAsResolve); meanwhile the translated pointers aim at the null
++ * tables, which are never filled and so always miss.
++ */
++struct JitcAs {
++	uint32 sr[16];
++	uint32 used;              /* LRU stamp; 0 = free (contents stale) */
++	uint32 ibgen;             /* gJitcIbGen when the IB hash was last cleared */
++	JitcTlbEntry *tlb[2];     /* by MSR[PR] */
++	JitcIbEntry *ib;
++	JitcItlbEntry *itlb;      /* [PR * JITC_ITLB_ENTRIES + index] */
++};
++static JitcAs gJitcAs[JITC_AS_N];
++static JitcAs *gJitcAsCur = NULL;
++static uint32 gJitcAsClock = 0;
++static uint32 gJitcIbGen = 1;   /* bumped when every IB hash must go (page destroyed) */
++static JitcTlbEntry *gJitcTlbReal = NULL, *gJitcTlbNull = NULL;   /* DR = 0; never filled */
++static JitcIbEntry *gJitcIbReal = NULL, *gJitcIbNull = NULL;      /* IR = 0; never filled */
++extern "C" {
++JitcItlbEntry *gJitcItlb = NULL;
++JitcItlbEntry gJitcItlbNull[2 * JITC_ITLB_ENTRIES];
++}
+ 
+ #ifdef MACG3_JIT_PROF
+ /* jit/0145: event counters (jitc_prof.h) */
+@@ -181,28 +208,113 @@ static void jitcIbClear(JitcIbEntry *t)
+ 	for (int i = 0; i < JITC_IB_ENTRIES; i++) t[i].ea = JITC_IB_INVALID;
+ }
+ 
+-/* both tables (a client page went away) */
++/* every table (a client page went away): the untranslated one and the
++ * current context's now, the other contexts' when they next become
++ * current (jit/0159) */
+ extern "C" void jitcIbFlush()
+ {
+-	jitcIbClear(gJitcIbs[0]);
+-	jitcIbClear(gJitcIbs[1]);
++	jitcIbClear(gJitcIbReal);
++	gJitcIbGen++;
++	if (gJitcAsCur) {
++		jitcIbClear(gJitcAsCur->ib);
++		gJitcAsCur->ibgen = gJitcIbGen;
++	}
+ }
+ 
+ static uint32 gJitcCtxKey = ~0u;   /* jit/0153: MSR[IR|DR|PR] of the current tables */
+ 
++static void jitcTlbClear(JitcTlbEntry *t);
++
++static void jitcItlbClear(JitcItlbEntry *t)
++{
++	for (int i = 0; i < 2 * JITC_ITLB_ENTRIES; i++) t[i].tag = 1;   /* never matches */
++}
++
++/* jit/0159: find or make the context of the current segment registers */
++static void jitcAsResolve()
++{
++	const uint32 *sr = gCPU->sr;
++	JitcAs *a = NULL, *victim = &gJitcAs[0];
++	for (int i = 0; i < JITC_AS_N; i++) {
++		JitcAs *x = &gJitcAs[i];
++		if (x->used && !memcmp(x->sr, sr, sizeof x->sr)) {
++			a = x;
++			break;
++		}
++		if (x->used < victim->used) victim = x;
++	}
++	if (a) {
++		JPROF(JP_AS_HIT);
++	} else {
++		/* a new address space (or one evicted earlier): what every
++		 * changed mtsr used to cost */
++		JPROF(JP_TLB_FLUSH);
++		a = victim;
++		memcpy(a->sr, sr, sizeof a->sr);
++		jitcTlbClear(a->tlb[0]);
++		jitcTlbClear(a->tlb[1]);
++		jitcItlbClear(a->itlb);
++		jitcIbClear(a->ib);
++		a->ibgen = gJitcIbGen;
++	}
++	if (a->ibgen != gJitcIbGen) {   /* a client page went away meanwhile */
++		jitcIbClear(a->ib);
++		a->ibgen = gJitcIbGen;
++	}
++	if (++gJitcAsClock == 0) {   /* wrapped: keep the order, roughly */
++		for (int i = 0; i < JITC_AS_N; i++)
++			if (gJitcAs[i].used) gJitcAs[i].used = 1;
++		gJitcAsClock = 2;
++	}
++	a->used = gJitcAsClock;
++	gJitcAsCur = a;
++}
++
++static void jitcAsSelect(uint32 msr)
++{
++	JitcAs *a = gJitcAsCur;
++	gJitcTlb = !(msr & MSR_DR) ? gJitcTlbReal : a ? a->tlb[(msr & MSR_PR) ? 1 : 0] : gJitcTlbNull;
++	gJitcIbHash = !(msr & MSR_IR) ? gJitcIbReal : a ? a->ib : gJitcIbNull;
++	gJitcItlb = a ? a->itlb : gJitcItlbNull;
++}
++
+ extern "C" void jitcMmuContext(uint32 msr)
+ {
+-	if (!gJitcIbs[0]) return;
++	if (!gJitcIbReal) return;
++	if (!gJitcAsCur && (msr & (MSR_IR | MSR_DR))) {   /* jit/0159 */
++		jitcAsResolve();
++		gJitcCtxKey = ~0u;
++	}
+ 	uint32 key = msr & (MSR_IR | MSR_DR | MSR_PR);
+ 	if (key == gJitcCtxKey) return;
+ 	gJitcCtxKey = key;
+-	gJitcTlb = gJitcTlbs[!(msr & MSR_DR) ? 0 : (msr & MSR_PR) ? 2 : 1];
+-	gJitcIbHash = gJitcIbs[(msr & MSR_IR) ? 1 : 0];
++	jitcAsSelect(msr);
++}
++
++/* jit/0159: mtsr/mtsrin changed a segment register: leave the context,
++ * switch to another (or a new one) at the next translated access. The
++ * translated pointers go to the null tables now, so the rest of the
++ * block (r10 is reloaded after mtsr) and the IB probes miss. */
++extern "C" void jitcSrChanged()
++{
++	JPROF(JP_SR_CHANGE);
++	if (!gJitcAsCur) return;
++	gJitcAsCur = NULL;
++	gJitcCtxKey = ~0u;
++	if (gJitcIbReal) jitcAsSelect(gCPU->msr);
++}
++
++/* jit/0159: the segment registers were loaded wholesale (lock-step state
++ * restore): leave the context if they no longer match it */
++extern "C" void jitcSrCheck()
++{
++	if (gJitcAsCur && memcmp(gJitcAsCur->sr, gCPU->sr, sizeof gJitcAsCur->sr)) jitcSrChanged();
+ }
+ 
+ void jitcIbFill(uint32 ea, NativeAddress code)
+ {
+ #ifndef MACG3_JIT_LOCKSTEP
++	if (gJitcIbHash == gJitcIbNull) return;   /* jit/0159: unresolved */
+ 	JitcIbEntry &e = gJitcIbHash[jitcIbIndex(ea)];
+ 	e.ea = ea;
+ 	e.code = code;
+@@ -219,44 +331,50 @@ static void jitcTlbClear(JitcTlbEntry *t)
+ 	}
+ }
+ 
+-/* jit/0146: an MMU update (tlbie, tlbia, mtsr, SDR1, BATs): the translated
+- * contexts only. The DR = 0 table and the IR = 0 hash map EA = PA. */
+-extern "C" void jitcItlbFlush();   /* ppc_cpu.cc, jit/0147 */
+-
+-extern "C" void jitcItlbInvalidatePage(uint32 ea);   /* ppc_cpu.cc */
+-
++/* jit/0146: an MMU update (tlbie, tlbia, SDR1, BATs): the translated
++ * contexts only. The DR = 0 table and the IR = 0 hash map EA = PA.
++ * jit/0159: tlbie drops the page (EA bits 12-27, any segment) in every
++ * live context, like the 750's VSID-tagged TLB */
+ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ {
+-	if (!gJitcTlbs[0]) return;
++	if (!gJitcIbReal) return;
+ 	JPROF(JP_TLBIE_PAGE);
+ 	uint32 i = (ea >> 12) & (JITC_TLB_ENTRIES - 1);   /* the one slot of EA bits 12-21 */
+-	for (int t = 1; t < JITC_TLB_CTX; t++) {
+-		gJitcTlbs[t][i].tag_r = JITC_TLB_INVALID;
+-		gJitcTlbs[t][i].tag_w = JITC_TLB_INVALID;
+-	}
+-	jitcItlbInvalidatePage(ea);
++	uint32 it = (ea >> 12) & (JITC_ITLB_ENTRIES - 1);
+ 	/* IB entries of the page sit in one aligned group of 1024 slots: the
+ 	 * index's low 10 bits come from the page offset, the rest from EA
+ 	 * bits 12-15 and 24-27 (jitcIbIndex) */
+-	JitcIbEntry *t = gJitcIbs[1];
+ 	uint32 g = jitcIbIndex(ea & 0x0ffff000) & ~0x3ffu;
+-	for (uint32 k = g; k < g + 1024; k++)
+-		if (!((t[k].ea ^ ea) & 0x0ffff000)) t[k].ea = JITC_IB_INVALID;
++	for (int n = 0; n < JITC_AS_N; n++) {
++		JitcAs &a = gJitcAs[n];
++		if (!a.used) continue;
++		for (int p = 0; p < 2; p++) {
++			a.tlb[p][i].tag_r = JITC_TLB_INVALID;
++			a.tlb[p][i].tag_w = JITC_TLB_INVALID;
++			a.itlb[p * JITC_ITLB_ENTRIES + it].tag = 1;
++		}
++		if (a.ibgen != gJitcIbGen) continue;   /* cleared before use anyway */
++		JitcIbEntry *t = a.ib;
++		for (uint32 k = g; k < g + 1024; k++)
++			if (!((t[k].ea ^ ea) & 0x0ffff000)) t[k].ea = JITC_IB_INVALID;
++	}
+ }
+ 
++/* jit/0159: tlbia, SDR1, BATs, reset, state load: every context goes
++ * (cleared when reused); the current one is resolved again */
+ extern "C" void jitcTlbFlush()
+ {
+-	jitcItlbFlush();
+-	if (!gJitcTlbs[0]) return;
+-	JPROF(JP_TLB_FLUSH);
+-	jitcIbClear(gJitcIbs[1]);   /* jit/0127: same MMU events */
+-	jitcTlbClear(gJitcTlbs[1]);
+-	jitcTlbClear(gJitcTlbs[2]);
++	if (!gJitcIbReal) return;
++	for (int n = 0; n < JITC_AS_N; n++) gJitcAs[n].used = 0;
++	gJitcAsCur = NULL;
++	gJitcCtxKey = ~0u;
++	jitcAsSelect(gCPU ? gCPU->msr : 0);
+ }
+ 
+ static inline JitcTlbEntry *jitcTlbSlot(uint32 ea, uint32 pa)
+ {
+ 	uint32 pa_page = pa & 0xfffff000;
++	if (gJitcTlb == gJitcTlbNull) jitcMmuContext(gCPU->msr);   /* jit/0159: resolve */
+ 	if (!gJitcTlb || pa_page >= gMemorySize || gMemorySize - pa_page < 4096) return NULL;
+ 	return &gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+ }
+@@ -267,7 +385,7 @@ void jitcTlbFillR(uint32 ea, uint32 pa)
+ 	byte *host;
+ 	if (e) {
+ 		host = gMemory + (pa & 0xfffff000);
+-	} else if (gJitcTlb && pa - gBusRomPA < gBusRomSize) {
++	} else if (gJitcTlb && gJitcTlb != gJitcTlbNull && pa - gBusRomPA < gBusRomSize) {
+ 		/* jit/0128: ROM pages are read-only, tag_r only (a store misses
+ 		 * into bus_write, which drops it) */
+ 		e = &gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+@@ -303,8 +421,9 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ static void jitcTlbPurgeWrites(uint32 pa_page)
+ {
+ 	uint32 host = (uint32)(uintptr_t)(gMemory + pa_page);
+-	for (int t = 0; t < JITC_TLB_CTX; t++) {   /* jit/0146: every context */
+-		JitcTlbEntry *tbl = gJitcTlbs[t];
++	for (int t = 0; t < 1 + 2 * JITC_AS_N; t++) {   /* jit/0146: every context */
++		JitcTlbEntry *tbl = t == 0 ? gJitcTlbReal : gJitcAs[(t - 1) >> 1].tlb[(t - 1) & 1];
++		if (t && !gJitcAs[(t - 1) >> 1].used) continue;   /* jit/0159: cleared before use */
+ 		for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+ 			JitcTlbEntry &e = tbl[i];
+ 			if (e.tag_w != JITC_TLB_INVALID && e.tag_w + e.addend == host) e.tag_w = JITC_TLB_INVALID;
+@@ -666,17 +785,40 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	/* jit/0143: one spare entry, JITC_SMC_CHECK reads the page of a store's last byte */
+ 	gJitcCodePage = (byte *)jitcAlloc(maxPages + 1);
+ 	memset(gJitcCodePage, 0, maxPages + 1);
+-	/* jit/0146: a soft-TLB per data context, an IB hash per MSR[IR] */
+-	for (int t = 0; t < JITC_TLB_CTX; t++) {
+-		gJitcTlbs[t] = (JitcTlbEntry *)jitcAlloc(JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+-		memset(gJitcTlbs[t], 0, JITC_TLB_ENTRIES * sizeof(JitcTlbEntry));
+-		jitcTlbClear(gJitcTlbs[t]);
+-	}
+-	for (int t = 0; t < 2; t++) {
+-		gJitcIbs[t] = (JitcIbEntry *)jitcAlloc(JITC_IB_ENTRIES * sizeof(JitcIbEntry));
+-		jitcIbClear(gJitcIbs[t]);
++	/* jit/0146: a soft-TLB per data context, an IB hash per MSR[IR];
++	 * jit/0159: the translated ones per address-space context */
++	{
++		const uint32 tsz = JITC_TLB_ENTRIES * sizeof(JitcTlbEntry);
++		const uint32 isz = JITC_IB_ENTRIES * sizeof(JitcIbEntry);
++		gJitcTlbReal = (JitcTlbEntry *)jitcAlloc(tsz);
++		gJitcTlbNull = (JitcTlbEntry *)jitcAlloc(tsz);
++		memset(gJitcTlbReal, 0, tsz);
++		memset(gJitcTlbNull, 0, tsz);
++		jitcTlbClear(gJitcTlbReal);
++		jitcTlbClear(gJitcTlbNull);
++		jitcItlbClear(gJitcItlbNull);
++		for (int n = 0; n < JITC_AS_N; n++) {
++			JitcAs &a = gJitcAs[n];
++			memset(&a, 0, sizeof a);
++			for (int p = 0; p < 2; p++) {
++				a.tlb[p] = (JitcTlbEntry *)jitcAlloc(tsz);
++				memset(a.tlb[p], 0, tsz);
++				jitcTlbClear(a.tlb[p]);
++			}
++			a.ib = (JitcIbEntry *)jitcAlloc(isz);
++			jitcIbClear(a.ib);
++			a.itlb = (JitcItlbEntry *)jitcAlloc(2 * JITC_ITLB_ENTRIES * sizeof(JitcItlbEntry));
++			jitcItlbClear(a.itlb);
++		}
++		gJitcIbNull = (JitcIbEntry *)jitcAlloc(isz);
++		jitcIbClear(gJitcIbNull);
++		gJitcIbReal = (JitcIbEntry *)jitcAlloc(isz);   /* last: jitcMmuContext's "ready" flag */
++		jitcIbClear(gJitcIbReal);
+ 	}
++	gJitcAsCur = NULL;
++	gJitcCtxKey = ~0u;
+ 	jitcMmuContext(gCPU ? gCPU->msr : 0);
++	if (gCPU) jitcAsSelect(gCPU->msr);
+ #ifdef MACG3_JIT_PROF
+ 	gJitProfOps = (uint32 *)jitcAlloc(JP_OPS_KEYS * 4);
+ 	memset(gJitProfOps, 0, JP_OPS_KEYS * 4);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index bf423d5..7597a30 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -452,10 +452,32 @@ struct JitcTlbEntry {
+ #define JITC_TLB_ENTRIES 1024
+ #define JITC_TLB_INVALID 0xff0u
+ extern "C" JitcTlbEntry *gJitcTlb;
+-#define JITC_TLB_CTX 3
++/*
++ * jit/0159: address-space contexts. Every changed mtsr flushed both DR = 1
++ * tables, the IR = 1 IB hash (128 KB) and the ITLB: ~3,000 times a second
++ * in the Mac OS X 10.1 boot (xnu switches segment registers on kernel
++ * entry and exit), 38 % of core #1. Now the translated tables belong to a
++ * context keyed by all 16 segment registers (JITC_AS_N of them, LRU); a
++ * changed mtsr only leaves the current context, and the next translated
++ * access (dispatch with IR or DR = 1, soft-TLB fill) switches to the
++ * context of the new SRs, clearing a table set only for an SR set not
++ * cached. Like the 750's VSID-tagged TLB, tlbie drops a page in every
++ * context; tlbia, SDR1 and BAT writes drop every context.
++ */
++#define JITC_AS_N 8
+ extern "C" void jitcTlbFlush();
+ /* jit/0146: select the soft-TLB and IB hash of this MSR's context */
+ extern "C" void jitcMmuContext(uint32 msr);
++/* jit/0159: a segment register changed (mtsr, mtsrin) / may have (state load) */
++extern "C" void jitcSrChanged();
++extern "C" void jitcSrCheck();
++/* jit/0147/0159: the dispatcher's code-translation cache (ppc_cpu.cc) of
++ * the current context, [PR * JITC_ITLB_ENTRIES + index]; gJitcItlbNull
++ * (never filled) while the context is unresolved */
++#define JITC_ITLB_ENTRIES 256
++struct JitcItlbEntry { uint32 tag; uint32 pa; };
++extern "C" JitcItlbEntry *gJitcItlb;
++extern "C" JitcItlbEntry gJitcItlbNull[2 * JITC_ITLB_ENTRIES];
+ /* jit/0153: tlbie: drop one EA page (EA bits 12-27, any segment) from the
+  * translated soft-TLB contexts, the IR = 1 IB hash and the dispatcher's
+  * code-translation cache, instead of flushing them all */
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+index d9402b8..140ae47 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+@@ -41,6 +41,7 @@
+ extern PPC_CPU_State *gCPU;
+ extern byte *gMemory;
+ extern "C" void jitcMmuContext(uint32 msr);   /* jit/0146 */
++extern "C" void jitcSrCheck();   /* jit/0159 */
+ 
+ bool gJitcLsLogWrites = false;
+ bool gJitcLsSideEffect = false;
+@@ -349,6 +350,7 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+ 	undo(gLsJitLog);
+ 
+ 	c = gLsPre;
++	jitcSrCheck();   /* jit/0159 */
+ 	jitcMmuContext(c.msr);   /* jit/0146: the replay's soft-TLB context */
+ 	gLsIntLog.n = 0;
+ 	gLsIntLog.overflow = false;
+@@ -442,6 +444,7 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+ 		memcpy(gMemory + w.pa, w.fin, w.size);
+ 	}
+ 	c = gLsJit;
++	jitcSrCheck();   /* jit/0159 */
+ 	jitcMmuContext(c.msr);
+ 	gLsChecked++;
+ 	gLsInsns += steps;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index d074c20..cbcacb3 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -31,7 +31,7 @@ enum {
+ 	JP_SMC_DATA,		/* store into a code page, missed the code */
+ 	JP_INV_PA,		/* jitcInvalidatePA dropped a page (DBDMA snoop) */
+ 	JP_ICBI_DROP,		/* icbi dropped a page */
+-	JP_TLB_FLUSH,		/* jitcTlbFlush (soft-TLB + IB hash) */
++	JP_TLB_FLUSH,		/* translated tables cleared (jit/0159: a new address-space context) */
+ 	JP_TLBF_EXC,		/* ... from ppc_exception */
+ 	JP_TLBF_MSR,		/* ... from an MSR context change (mtmsr, rfi) */
+ 	JP_IB_FLUSH,		/* jitcIbFlush (includes page destroys) */
+@@ -57,6 +57,8 @@ enum {
+ 	JP_EMIT_GPR_LD,		/* ... ldr of a guest GPR from [r11] */
+ 	JP_EMIT_GPR_ST,		/* ... str of a guest GPR to [r11] */
+ 	JP_EMIT_RC_MOV,		/* ... GPR access turned into a register move (J5) */
++	JP_AS_HIT,		/* jit/0159: SR set found in the address-space contexts */
++	JP_SR_CHANGE,		/* jit/0159: mtsr/mtsrin changed an SR (left the context) */
+ 	JP_NUM_EVENTS,
+ 	JP_EXC_BASE = 48,	/* + (vector >> 8): exceptions by vector, 32 */
+ 	JP_NUM = 80,
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 4fddb39..c031065 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3715,7 +3715,7 @@ int ppc_opc_mtsr(PPC_CPU_State &aCPU)
+         return 0;
+     }
+     aCPU.sr[SR & 0xf] = aCPU.gpr[rS];
+-    ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
++    jitcSrChanged();   /* jit/0159: was a flush of the translated tables */
+     return 0;
+ }
+ 
+@@ -3738,7 +3738,7 @@ int ppc_opc_mtsrin(PPC_CPU_State &aCPU)
+         return 0;
+     }
+     aCPU.sr[aCPU.gpr[rB] >> 28] = aCPU.gpr[rS];
+-    ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
++    jitcSrChanged();   /* jit/0159 */
+     return 0;
+ }
+ 
+@@ -3905,9 +3905,28 @@ GEN_INTERPRET(mfsr)
+ 
+ GEN_INTERPRET(mfsrin)
+ 
+-GEN_INTERPRET(mtsr)
++/* jit/0159: mtsr may leave the address-space context (jitcSrChanged):
++ * reload the soft-TLB base, so the rest of the block misses into the
++ * fill path, which switches contexts */
++static void ppc_opc_gen_reload_tlb(JITC &jitc)
++{
++    jitc.asmMOV(REG_r10, (uint32)(uintptr_t)&gJitcTlb);
++    jitc.emit32(0xe59aa000);   /* ldr r10, [r10] */
++}
+ 
+-GEN_INTERPRET(mtsrin)
++JITCFlow ppc_opc_gen_mtsr(JITC &jitc)
++{
++    ppc_opc_gen_interpret(jitc, ppc_opc_mtsr);
++    ppc_opc_gen_reload_tlb(jitc);
++    return flowContinue;
++}
++
++JITCFlow ppc_opc_gen_mtsrin(JITC &jitc)
++{
++    ppc_opc_gen_interpret(jitc, ppc_opc_mtsrin);
++    ppc_opc_gen_reload_tlb(jitc);
++    return flowContinue;
++}
+ 
+ GEN_INTERPRET(tlbia)
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 40908a8..6ebaa24 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -446,20 +446,8 @@ extern "C" NativeAddress ppc_link_c(uint32 ofs, uint32 *site)
+  * translations of translatable pages (RAM, ROM) are cached; misses and
+  * ISIs take the full walk.
+  */
+-#define JITC_ITLB_ENTRIES 256
+-struct JitcItlbEntry { uint32 tag; uint32 pa; };
+-static JitcItlbEntry gJitcItlb[2][JITC_ITLB_ENTRIES];
+-
+-extern "C" void jitcItlbFlush()
+-{
+-	for (int p = 0; p < 2; p++)
+-		for (int i = 0; i < JITC_ITLB_ENTRIES; i++) gJitcItlb[p][i].tag = 1;   /* never matches */
+-}
+-
+-extern "C" void jitcItlbInvalidatePage(uint32 ea)   /* jit/0153 */
+-{
+-	for (int p = 0; p < 2; p++) gJitcItlb[p][(ea >> 12) & (JITC_ITLB_ENTRIES - 1)].tag = 1;
+-}
++/* jit/0159: one per address-space context (jitc.cc, gJitcItlb); flushed
++ * and invalidated there */
+ 
+ static inline bool ppc_code_pa(PPC_CPU_State &c, uint32 ea, uint32 &pa)
+ {
+@@ -467,14 +455,14 @@ static inline bool ppc_code_pa(PPC_CPU_State &c, uint32 ea, uint32 &pa)
+ 		pa = ea;
+ 		return true;
+ 	}
+-	JitcItlbEntry &e = gJitcItlb[(c.msr & MSR_PR) ? 1 : 0][(ea >> 12) & (JITC_ITLB_ENTRIES - 1)];
++	JitcItlbEntry &e = gJitcItlb[((c.msr & MSR_PR) ? JITC_ITLB_ENTRIES : 0) + ((ea >> 12) & (JITC_ITLB_ENTRIES - 1))];
+ 	if (e.tag == (ea & 0xfffff000)) {
+ 		pa = e.pa | (ea & 0xfff);
+ 		return true;
+ 	}
+ 	JPROF(JP_MMU_CODE);
+ 	if (ppc_effective_to_physical(c, ea, PPC_MMU_READ | PPC_MMU_CODE, pa) != PPC_MMU_OK) return false;
+-	if (jitcCodePA(pa)) {
++	if (jitcCodePA(pa) && gJitcItlb != gJitcItlbNull) {
+ 		e.tag = ea & 0xfffff000;
+ 		e.pa = pa & 0xfffff000;
+ 	}
+@@ -596,7 +584,6 @@ static void ppc_timebase_init()
+ 
+ bool ppc_cpu_init()
+ {
+-	jitcItlbFlush();   /* jit/0147 */
+ 	if (!gCPU) {
+ 		/* 16-byte aligned for vr[] (bump allocator on bare-metal, malloc on Linux) */
+ 		size_t p = (size_t)cpu_platform_alloc(sizeof(PPC_CPU_State) + 15);
+-- 
+2.54.0 (Apple Git-157)
+

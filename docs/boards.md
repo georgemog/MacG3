@@ -354,6 +354,18 @@ edge sources only through their events) and what granny-smith PR 331 models. Edg
   `mtsr` 5,200/s), 4–6 guest MIPS for most of the boot, 43 % of samples on guest page 0x2000 (xnu's low-memory
   exception code). The boot is bound by JIT TLB flushes on xnu's MSR/segment-register changes, not by disk I/O.
   Follow-up: cheaper flushes (per-address-space TLB tags or lazy flush on MSR IR/DR toggles).
+- **Fix: jit/0159 address-space contexts** (2026-11-27). Soft-TLB, IB hash and dispatcher ITLB are kept per set of
+  the 16 SRs (8 contexts, LRU, resolved lazily at the next translated dispatch or TLB fill), so an mtsr no longer
+  clears ~165 KB of tables. Same-day A/B on MiSTer2 (core `MacG3_osx1`, image from `.pristine`, `SHOT=30`, times
+  from guest start): fw `jitrom_0157` menu bar **791 s**, Dock **940 s**, 10.0 G instructions in 1,080 s; fw
+  `jitrom_0159` menu bar **391 s**, Dock **457 s**, 14.8 G instructions. About **2x faster** to the Finder; no fault,
+  DMA_ERR 0. Profile (`jitromprof_0159`, 1,080 s): `jitcTlbFlush` gone from the top (was 38 %); table clears for a
+  new SR set 41/s (was ~3,000/s) with `sr_change` 2,762/s and `as_hit` 648/s; 12.5 guest MIPS average. Top now:
+  `ppc_new_pc_common` 16 %, `jitcNewPC` 8 %, `jitcMmuContext` 5.6 % (`tlbf_msr` 5,400/s), `ppc_cpu_poll_timer`
+  4.6 %. Regression with 0159: MiSTer2 8.6 Finder 72 s (was 73); MiSTer1 9.2.2 Finder 481 s (same; DMA_ERR 9 at the
+  end, as in the 0157 `hang2` run); `boot_lockstep.sh` (now takes `KIT`/`MGL`/`NVRAM`/`G3CORE`/`CMD`) clean on 8.6
+  and 9.2.2 (100 M instructions, 32.35 M blocks checked each, 900 s). Fw be8 md5: `jitrom_0159` `794b4479`,
+  `jitromls_0159` `4a0c5539`, `jitromprof_0159` `6019e573` (in `puma/`; the first two also in MiSTer1 `main/`).
 
 **Standard Mac OS X kit (MiSTer2, `/media/fat/macg3/puma`)**: core `MacG3_osx1.rbf` (`4a24ac6a`) via
 `macg3_puma2_osx1.mgl` (`MacOSPuma2.img` on IDE0), fw `jitrom_0157.bin` (`0af5d3a8`; profiling `jitromprof_0157.bin`
