@@ -1,0 +1,96 @@
+#!/bin/sh
+# Standard MacG3 board kit (/media/fat/macg3/main): one core + one firmware built from main, booted from an MGL.
+#   OS=922  Mac OS 9.2.2, /media/usb0/games/MacG3/macos922.img on SCSI ID 0 (MiSTer1)   -> `bye` at the OF prompt
+#   OS=86   Mac OS 8.6,   /media/usb0/games/MacG3/macos86_scsi.img on SCSI ID 0 (MiSTer2) -> `bye`
+#   OS=osx  Mac OS X 10.1, /media/usb0/games/MacG3/MacOSPuma2.img on IDE0 (MiSTer2), NVRAM nvram_osx.bin
+#           (Apple's Old World OF 2.0f1 patch in nvramrc, boot-device ide0/disk@0:3) -> `0 bootr` at the OF prompt
+# Run on the board:  cd /media/fat/macg3/main && OS=922 flock /media/fat/macg3/board.lock sh run_main.sh
+# Shut Down / Restart in the guest work (seam >= v3.5, g3core powerwatch): Shut Down -> core #1 stopped, chipset held in
+# reset (HDMI blank), script ends; Restart -> guest re-run from the ROM, the OF command typed again (up to MAXBOOTS).
+# Battery-backed Cuda PRAM + RTC (seam >= v3.6): loaded from pram.bin, clock set from Linux, saved every 30 s.
+# Mac OS settings (xPRAM, in the 8 KB Heathrow NVRAM): booted from nvram_$OS.bin when it exists, else from the template
+# (nvram_ab_false.bin; nvram_osx.bin for OS=osx); saved to nvram_$OS.bin on Shut Down / Restart (NVSAVE=0: off; off by
+# default for osx so the nvramrc patch always comes from the template).
+# progress.txt: one line per 30 s, one per power event, "FINDER at Ns" once low memory shows the Finder (OS 8/9).
+# env: OS (default 922), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
+#      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
+#      from <img>.pristine first), BARGS (osx: extra boot args, e.g. -v), G3X (more g3core run args), RAM (default 128 MB).
+# After SECS the guest keeps running, but nothing watches for Shut Down any more.
+cd /media/fat/macg3/main || exit 1
+OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
+RAM=${RAM:-0x8000000}; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}
+case $OS in
+  922) IMG=/media/usb0/games/MacG3/macos922.img;      NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
+  86)  IMG=/media/usb0/games/MacG3/macos86_scsi.img;  NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
+  osx) IMG=/media/usb0/games/MacG3/MacOSPuma2.img;    NVT=nvram_osx.bin;      CMD="0 bootr $BARGS";  NVSAVE=${NVSAVE:-0} ;;
+  *)   echo "OS must be 922, 86 or osx"; exit 1 ;;
+esac
+NVF=nvram_$OS.bin
+[ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
+[ -e $IMG ] || { echo "image $IMG missing"; exit 1; }
+[ -e $NVT ] || { echo "NVRAM template $NVT missing"; exit 1; }
+grep -q "path=\"$IMG\"" $MGL || { echo "$MGL does not mount $IMG"; exit 1; }
+if [ -n "$RESTORE" ]; then [ -e $IMG.pristine ] || { echo "no $IMG.pristine"; exit 1; }; cp $IMG.pristine $IMG || exit 1; sync; fi
+$G3CORE stop >/dev/null 2>&1
+if [ -z "$NOLOAD" ]; then
+  echo "load_core /media/fat/macg3/main/$MGL" > /dev/MiSTer_cmd
+  sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+  sleep 5
+fi
+[ "$(cat /tmp/CORENAME)" = MacG3 ] || { echo "MacG3 core not loaded"; exit 1; }
+V=$(devmem 0xFF200004 32); echo "core $(cat /tmp/CORENAME) seam $V OS $OS"
+[ $((V)) -ge $((0x00030006)) ] || { echo "need the seam v3.6 core"; exit 1; }
+[ "$(cat /sys/devices/system/cpu/cpu1/online)" = 0 ] || echo 0 > /sys/devices/system/cpu/cpu1/online
+lsmod | grep -q g3mem || insmod ./g3mem.ko || exit 1     # this board's own build (vermagic must match)
+PW=
+if [ -n "$PRAM" ]; then
+  [ -e "$PRAM" ] && $G3CORE pram load "$PRAM"
+  $G3CORE rtc set
+  PW="--pram $PRAM"
+fi
+stty -F /dev/ttyS1 115200 raw -echo -crtscts
+T0=$(date +%s); CAT=; LW=; boots=0
+: > progress.txt
+log() { echo "$(( $(date +%s) - T0 ))s $*" | tee -a progress.txt; }
+nvsave() { [ "$NVSAVE" = 1 ] && $G3CORE nvram save $NVF > /dev/null && log "NVRAM saved to $NVF"; }
+
+lowwatch() {   # OS 8/9: first "app=Finder mbar=20" after the menu bar has been away (old guest RAM survives reloads)
+  seen=; while :; do sleep 5; L=$(./lowmem 2>/dev/null)
+    echo "$L" | grep -q 'mbar=20' || seen=1
+    if [ -n "$seen" ] && echo "$L" | grep -q 'app=Finder mbar=20'; then log "FINDER at $(( $(date +%s) - TB ))s after boot $boots start"; break; fi
+  done; }
+
+boot() {
+  boots=$((boots + 1)); TB=$(date +%s)
+  NV=$NVT; [ "$NVSAVE" = 1 ] && [ -e $NVF ] && NV=$NVF
+  [ -n "$CAT" ] && kill $CAT 2>/dev/null; [ -n "$LW" ] && kill $LW 2>/dev/null
+  cat /dev/ttyS1 > tty.$boots.log & CAT=$!
+  $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM ${G3X} \
+      --nvram $NV --timebase host > run.$boots.log 2>&1
+  i=0; while ! grep -q " ok" tty.$boots.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
+  log "boot $boots: OF ok after ${i}s (NVRAM $NV)"; sleep 1
+  s=$CMD; while [ -n "$s" ]; do printf "%s" "${s%"${s#?}"}" > /dev/ttyS1; s=${s#?}; sleep 0.2; done
+  printf "\r" > /dev/ttyS1
+  if [ "$CMD" = bye ]; then
+    sleep 8; D=$(devmem 0xFF20002C 32); [ $((D)) -gt $((0x30000)) ] || { log "retry-cr"; printf "\r" > /dev/ttyS1; }
+    lowwatch & LW=$!
+  fi
+  log "boot $boots: $CMD sent"
+}
+
+boot
+while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
+  $G3CORE powerwatch 30 $PW; rc=$?
+  case $rc in
+    0)  [ -n "$PW" ] && $G3CORE pram save "$PRAM" > /dev/null
+        log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)" ;;
+    10) log "guest Shut Down: Cuda POWER_DOWN, board idle"; nvsave
+        devmem 0xFF200008 32 1; break ;;   # nvram save took the chipset out of reset
+    11) log "guest Restart: Cuda RESTART_SYSTEM"; nvsave
+        [ $boots -ge $MAXBOOTS ] && { log "MAXBOOTS $MAXBOOTS reached, stopping"; break; }
+        boot ;;
+    *)  log "powerwatch exit $rc"; break ;;
+  esac
+done
+kill $CAT $LW 2>/dev/null; $G3CORE status | head -4; tail -3 progress.txt; sync
+exit 0

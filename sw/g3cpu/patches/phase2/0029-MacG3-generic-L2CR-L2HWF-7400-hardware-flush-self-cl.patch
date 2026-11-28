@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 18:50:40 +0000
+Subject: [PATCH] MacG3: generic: L2CR L2HWF (7400 hardware flush) self-clears
+
+Mac OS 9.2.2 hung after ~34 min idle: Energy Saver's sleep path flushes
+the caches the 7400 way (g3core runs the CPU as a 7400): dssall,
+MSSCR0 DL1HWF (MSSCR0 reads 0, passes), then sets L2CR L2HWF (0x800)
+and polls until it clears. Only L2IP was cleared on L2CR writes, so the
+poll never ended.
+
+No L2 is modelled, so the hardware flush completes at once: clear
+L2HWF on every L2CR write, like L2IP. The bit is reserved on the 750.
+---
+ src/cpu/cpu_generic/ppc_cpu.h  | 1 +
+ src/cpu/cpu_generic/ppc_opc.cc | 6 +++++-
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_generic/ppc_cpu.h b/src/cpu/cpu_generic/ppc_cpu.h
+index 074e9de..71d5dc9 100644
+--- a/src/cpu/cpu_generic/ppc_cpu.h
++++ b/src/cpu/cpu_generic/ppc_cpu.h
+@@ -151,6 +151,7 @@ extern PPC_CPU_State gCPU;
+ #define HID0_BHTCLR	(1 << 2)
+ #define L2CR_L2E	(1u << 31)
+ #define L2CR_L2I	(1 << 21)
++#define L2CR_L2HWF	(1 << 11)	/* 7400 hardware flush; reserved on the 750 */
+ #define L2CR_L2IP	(1 << 0)
+ #define THRM_TIN	(1u << 31)
+ #define THRM_TIV	(1 << 30)
+diff --git a/src/cpu/cpu_generic/ppc_opc.cc b/src/cpu/cpu_generic/ppc_opc.cc
+index 5330dc4..6168a58 100644
+--- a/src/cpu/cpu_generic/ppc_opc.cc
++++ b/src/cpu/cpu_generic/ppc_opc.cc
+@@ -336,8 +336,12 @@ static void ppc_750_l2cr_write(uint32 v)
+ 	 *	register keeps its value so size/clock/enable probes read back
+ 	 *	what was written. Global invalidate (L2I) completes at once:
+ 	 *	L2IP (bit 31, in progress) always reads 0.
++	 *	The 7400 hardware flush (L2HWF, bit 20) completes at once too:
++	 *	Mac OS 9 Energy Saver sets it before sleep and polls until it
++	 *	clears (it hung there after ~34 min idle). The bit is reserved
++	 *	on the 750, so clearing it is harmless.
+ 	 */
+-	gCPU.hid[SPR750_L2CR] = v & ~L2CR_L2IP;
++	gCPU.hid[SPR750_L2CR] = v & ~(L2CR_L2IP | L2CR_L2HWF);
+ }
+ 
+ static void ppc_750_breakpoint_warn(const char *name, uint32 v)

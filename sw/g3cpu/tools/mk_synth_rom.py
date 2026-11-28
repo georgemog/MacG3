@@ -8,6 +8,8 @@ exercises what the first few hundred instructions of a real ROM do:
   * reads PVR, HID1 (PLL config), MSR
   * HID0 flash-invalidate bits (ICFI/DCFI must self-clear)
   * L2CR global invalidate, polling L2IP until clear
+  * L2CR hardware flush (7400 L2HWF, 0x800), polling until it self-clears
+    (Mac OS 9 Energy Saver sleep path; hung forever before phase2/0029, jit/0158)
   * THRM1/THRM3 thermal assist probe
   * Grackle PCI config cycles (CONFIG_ADDR 0xfec00000 / CONFIG_DATA 0xfee00000,
     little-endian via stwbrx/lwbrx): host bridge ID and PICR1
@@ -119,6 +121,7 @@ EXPECT = {
     0x24: ("sc taken via 0xfff00c00 (count)", 0x00000001),
     0x28: ("0x00333304 -> program exc, SRR1 & 0x00080000", 0x00080000),
     0x2C: ("RAM PA 0x1000 readback", 0x12345678),
+    0x30: ("L2CR after L2HWF, L2HWF polled clear", 0x00200000),
     0xFC: ("done marker", 0x600DC0DE),
 }
 
@@ -172,6 +175,12 @@ def build():
     m.label('l2poll')
     m.mfspr(7, 'L2CR'); m.andi_(7, 7, 1); m.bne('l2poll')
     m.mfspr(7, 'L2CR'); m.stw(7, 0x10, 10)
+    # L2CR hardware flush (7400 L2HWF, bit 20 = 0x800; reserved on the 750) + poll until clear,
+    # as Energy Saver's sleep path does on a 7400 (no L2 is modelled: must complete at once)
+    m.mfspr(6, 'L2CR'); m.ori(6, 6, 0x0800); m.mtspr('L2CR', 6)
+    m.label('l2hwfpoll')
+    m.mfspr(7, 'L2CR'); m.andi_(7, 7, 0x0800); m.bne('l2hwfpoll')
+    m.mfspr(7, 'L2CR'); m.stw(7, 0x30, 10)
     # thermal assist
     m.li(6, 1); m.mtspr('THRM3', 6)
     m.li32(6, (30 << 23) | 1); m.mtspr('THRM1', 6)

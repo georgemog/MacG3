@@ -16,8 +16,68 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | Kernel cmdline | stock: `… mem=511M memmap=513M$511M …` | same |
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
-| `_Computer/MacG3.rbf` | core `a3ab2e9a` (main 344be22 RTL: seam v3.4, PS/2→ADB, Cuda SR fix, 2026-11-23; older in `macg3/backup/`) | same core `a3ab2e9a` (older in `macg3/backup/`) |
-| Core #1 kit | `macg3/p1b`, `p3b`, `j3`, … | `macg3/core1` (all of it, see §3) |
+| `_Computer/MacG3.rbf` | core `83b86f07` (main 5da8355, seam v3.6, 2026-11-25, §1a); previous `a3ab2e9a` in `macg3/backup/MacG3_a3ab2e9a.rbf` | same core `83b86f07`; previous in `macg3/backup/MacG3_a3ab2e9a.rbf` |
+| Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
+| Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
+
+## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
+
+One core and one firmware, both from main `5da8355`, on both boards.
+
+- **Firmware**: full patch series on pristine PearPC `2e27a1f` (77 patches, **zero offset/fuzz** after refreshing the hunk
+  headers of jit/0114 and jit/0140), `check_series.sh last` 11/11 + bcl/div/smc, J1-U 364 cases, FPU 60000/0, armhf
+  generic + jitc_armv7 link (79 JIT warnings). `CPU=jitc_armv7 build_armhf.sh <dir> rom` + `make -C
+  sw/g3cpu/platform/baremetal PP=<dir>/src`: `out/be8/g3cpu_fw_jitrom.bin` = kit `jitrom.bin` **`a45f4354`** (ROM-window
+  write drop in `bus_bm.cc`, jit/0157). `g3core` from main = **`398b6335`**, byte-identical to MiSTer1's
+  `p922/g3core.power` (powerwatch, pram, nvram save, rtc). Box tree `~/Development/MacG3-main`.
+- **Core**: Quartus 17.0, box `~/Development/MacG3-main/fpga`: **26,056 ALMs (62 %)**, timing met (Slow 1100 mV 100 °C):
+  setup clk_sys +1.038 ns, HDMI +0.114 ns, h2f_user0 +3.785 ns; hold ≥ +0.247 ns; recovery ≥ +4.188, removal ≥ +1.029.
+  rbf **`83b86f07`** (seam v3.6), installed as `_Computer/MacG3.rbf` on both boards and as `macg3/main/MacG3_5da8355.rbf`
+  (MGLs name this copy, so Main_MiSTer reprograms the FPGA when another core is loaded).
+- **Kit `/media/fat/macg3/main/`** (repo `sw/g3cpu/tests/run_main.sh`): `MacG3_5da8355.rbf`, `jitrom.bin`, `g3core`,
+  `g3mem.ko` (this board's own: MiSTer1 `81db5323` 5.15, MiSTer2 `8e63a7d7` 6.18), `nvram_ab_false.bin`, `lowmem`,
+  `crsrmem`, `vblwatch`, `memdump`, `of.sh`, `wake_shot.sh`; ROM from `../p1/beige.rom`. MiSTer1: `macg3_main_922.mgl`
+  (`macos922.img`, SCSI 0). MiSTer2: `macg3_main_86.mgl` (`macos86_scsi.img`, SCSI 0), `macg3_main_osx.mgl`
+  (`MacOSPuma2.img`, IDE0) + `nvram_osx.bin` (`dba56f03`). Run:
+  `cd /media/fat/macg3/main && OS=922|86|osx flock /media/fat/macg3/board.lock sh run_main.sh` (OS 8/9: `bye` at OF `ok`;
+  osx: `0 bootr`, `BARGS=-v` for verbose). Shut Down / Restart handled (powerwatch); PRAM/RTC in `pram.bin`; xPRAM saved
+  to `nvram_$OS.bin` (not for osx); `RESTORE=1` copies the image back from `.pristine`; `progress.txt` logs
+  `FINDER at Ns` (OS 8/9, from low memory). `macg3_mouse.py --kit /media/fat/macg3/main --g3core ./g3core powertest`
+  works against it (its "NVRAM saved and rebooted from it: NO" line is a false negative there: it looks for `nvram.bin`).
+- **MiSTer1 9.2.2** (2026-11-25): Finder 174 s (first boot) / 357 s (after the hang below, disk check) / 327 s after a
+  Restart; window drag OK (`rp2d/wdrag.sh` 3 reps + one with a screenshot at the drop, no H2F timeouts); `powertest`:
+  Restart → reboot after 25 s, PRAM + RTC kept, boot 2 from `nvram_922.bin`, Finder 389 s after Restart; Shut Down: pointer
+  "lost" over the menu bar again, finished by hand (`special shutdown`, menu ignored presses ~1–2 min) → POWER_DOWN,
+  NVRAM saved, core #1 STOPPED, screen blank.
+- **Hang after ~34 min idle at the 9.2.2 Finder** (first run): screen black, MMIO counter and guest Ticks frozen, CPU
+  still executing, mouse wiggle does nothing. Guest pc `001AEC48`, MSR `00001040` (real mode, EE off): Mac OS's
+  Energy Saver sleep path (`mtmsr` with POW at `0x1ADDF0`) flushes the caches the G4 way, because `g3core` runs the CPU as
+  a 7400 (default `--pvr 0x000c0201`): `dssall`, MSSCR0 DL1HWF (passes), then sets **L2CR L2HWF (0x800)** and loops
+  until it clears. PearPC's L2CR write clears only L2IP (`cpu_jitc_armv7/ppc_alu.cc` case 25, `cpu_generic/ppc_opc.cc`
+  `ppc_750_l2cr_write`), so L2HWF never clears. Pre-existing (not new in this build). Saved: MiSTer1
+  `macg3/main/hang1/` (16 MB RAM dump, logs).
+  **Fix (2026-11-27, branch `claude/l2hwf-fix-3d6dbd`): `phase2/0029` (generic) + `jit/0158` (JIT)** clear
+  `L2CR_L2HWF` (`1 << 11`) on every L2CR write, like L2IP: no L2 is modelled, so the hardware flush completes at once;
+  the bit is reserved on the 750. MSSCR0 (spr 1014) is not affected: both cores read it as 0, so the DL1HWF poll
+  already ends (a write only logs "unknown mtspr"); HID0 ICFI/DCFI/BHTCLR already self-clear; no other 7400
+  self-clearing bit is polled. Regression check: `mk_synth_rom.py` sets L2HWF and polls it (`+30`): old generic build
+  times out at the poll (`+14` onwards MISSING, FAIL), new PASS; the same with the armhf `jitc_armv7` rom build
+  run as a Linux process on MiSTer1 (null backend, under `board.lock`): old FAIL, new PASS. Series 79 patches, zero offset/fuzz; `check_series.sh last`
+  11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, armhf generic + JIT link (79 JIT warnings). Firmware (same recipe as
+  `a45f4354`): BE8 `g3cpu_fw_jitrom.bin` **`91f6db19`** (LE `d3564914`), box `~/Development/MacG3-l2hwf`, on MiSTer1
+  as `macg3/main/jitrom_l2hwf.bin` (kit `jitrom.bin` unchanged).
+  **Board proof (MiSTer1, 2026-11-27):** `OS=922 FW=jitrom_l2hwf.bin SECS=3600 run_main.sh`, standard core: Finder
+  at 486 s, then left idle **51 min** with no hang: MMIO counter kept rising, guest Ticks advancing at 60/s
+  (`crsrmem`). From ~38 min idle the screen is black and the firmware heartbeat rises ~3x faster (Energy Saver sleep,
+  which before the fix never got past the L2HWF poll). `wake_shot.sh` (raw seam mouse writes) did not wake it (cursor
+  stayed put); `g3core adb tap 0x38` + `g3core adb mouse 30 30` did: Finder back with the right clock
+  (`docs/phase5a/board-922-idle-wake.png`). `DMA_ERR` 9 by then (`DMA_ERR_PA f3014050`, seen from ~4 min into the boot);
+  not looked into.
+- **MiSTer2 8.6** (2026-11-26, `OS=86 RESTORE=1`): OF `ok` 6 s, `bye` 17 s, **Finder 73 s** after `g3core run`
+  (screenshot: Mac OS 8.6 desktop, clock right). Earlier (2026-11-25) MiSTer2's `board.lock` was held by an orphan
+  `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier run that inherited the lock fd), so queued runs waited until it went.
+  Lesson for run scripts: start background readers with the lock fd closed, or kill them at the end.
+- **MiSTer2 Mac OS X**: not tested yet.
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 

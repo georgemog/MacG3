@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 18:51:02 +0000
+Subject: [PATCH] MacG3: jitc_armv7: L2CR L2HWF (7400 hardware flush)
+ self-clears
+
+Same fix as phase2/0029 for the generic core. Mac OS 9.2.2 hung after
+~34 min idle on the board: Energy Saver's sleep path sets L2CR L2HWF
+(0x800) and polls until it clears, but the JIT's mtspr L2CR only cleared
+L2IP. No L2 is modelled, so clear L2HWF on every L2CR write too; the bit
+is reserved on the 750.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 9 ++++++++-
+ src/cpu/cpu_jitc_armv7/ppc_cpu.h  | 1 +
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index a1b7223..4fddb39 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3674,7 +3674,14 @@ int ppc_opc_mtspr(PPC_CPU_State &aCPU)
+         case 18: aCPU.hid[SPR750_IABR] = aCPU.gpr[rS]; ppc_750_breakpoint_warn("IABR", aCPU.gpr[rS]); return 0;
+         case 21: aCPU.hid[SPR750_DABR] = aCPU.gpr[rS]; ppc_750_breakpoint_warn("DABR", aCPU.gpr[rS]); return 0;
+         case 24: PPC_OPC_WARN("write(%08x) to spr %d:%d (?) not supported!\n", aCPU.gpr[rS], spr1, spr2); return 0;
+-        case 25: aCPU.hid[SPR750_L2CR] = aCPU.gpr[rS] & ~L2CR_L2IP; return 0;   /* no L2: L2I completes at once */
++        case 25:
++            /*
++             * L2CR: no L2 is modelled, so global invalidate (L2IP) and the 7400 hardware
++             * flush (L2HWF, which Mac OS 9 Energy Saver sets and polls before sleep) complete
++             * at once. L2HWF is reserved on the 750, so clearing it is harmless.
++             */
++            aCPU.hid[SPR750_L2CR] = aCPU.gpr[rS] & ~(L2CR_L2IP | L2CR_L2HWF);
++            return 0;
+         case 27: aCPU.hid[SPR750_ICTC] = aCPU.gpr[rS]; return 0;
+         case 28: aCPU.hid[SPR750_THRM1] = aCPU.gpr[rS]; return 0;
+         case 29: aCPU.hid[SPR750_THRM2] = aCPU.gpr[rS]; return 0;
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.h b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+index 400d138..c65ca48 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+@@ -291,6 +291,7 @@ void ppc_jitc_retire_partial(uint32 pc);	/* jit/0116 */
+ #define HID0_ICFI	(1 << 11)
+ #define HID0_DCFI	(1 << 10)
+ #define HID0_BHTCLR	(1 << 2)
++#define L2CR_L2HWF	(1 << 11)	/* 7400 hardware flush; reserved on the 750 */
+ #define L2CR_L2IP	(1 << 0)
+ #define THRM_TIN	(1u << 31)
+ #define THRM_TIV	(1 << 30)

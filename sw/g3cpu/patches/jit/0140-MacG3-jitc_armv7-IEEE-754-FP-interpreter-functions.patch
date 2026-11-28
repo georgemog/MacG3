@@ -77,7 +77,7 @@ index 8d2fb76..0743684 100644
  
  /*
   *	mfmsr		Move from Machine State Register
-@@ -3337,82 +3314,13 @@ int ppc_opc_mtcrf(PPC_CPU_State &aCPU)
+@@ -3339,82 +3316,13 @@ int ppc_opc_mtcrf(PPC_CPU_State &aCPU)
      return 0;
  }
  

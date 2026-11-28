@@ -1629,3 +1629,35 @@ were set aside and re-appended unchanged (still uncommitted, with this one). Not
 2026-11-27 coordinator: l2hwf-fix board idle test passed (c3b9ff5: MiSTer1 9.2.2 Finder 51 min idle, no hang, wakes
 from Energy Saver sleep; kit jitrom.bin unchanged). osx-fixes-finish started speed-up-os-x-boot (local_ed3a6002).
 Both fix branches await the user's merge OK.
+
+2026-11-25 standard-install (claude/gallant-herschel-684299): one core + one firmware from main 5da8355 on both boards.
+Series on pristine 2e27a1f: 77 patches, zero offset/fuzz after refreshing hunk headers of jit/0114 (+1) and jit/0140 (+2);
+check_series last passes. fw BE8 jitrom a45f4354, g3core 398b6335 (= p922/g3core.power). Core: 26,056 ALMs, clk_sys
++1.038, HDMI +0.114, hold >= +0.247, rbf 83b86f07 -> _Computer/MacG3.rbf on both (a3ab2e9a in macg3/backup/) and
+macg3/main/MacG3_5da8355.rbf. Kit macg3/main + run_main.sh (OS=922|86|osx). MiSTer1 9.2.2: Finder, window drag,
+Restart/Shut Down pass (Shut Down finished by hand: pointer lost over menu bar). Found: guest hangs ~34 min idle at the
+Finder - Energy Saver sleep flushes L2 via L2CR L2HWF (CPU is a 7400 by default PVR) and PearPC never clears L2HWF;
+pre-existing, fix not applied (needs user OK). MiSTer2 blocked: orphan `cat /dev/ttyS1` holds board.lock (kill denied
+by auto-mode; user to decide). Box free since 08:30.
+
+2026-11-26 standard-install: MiSTer2 8.6 on the main kit (core 83b86f07, fw a45f4354): Finder 73 s after g3core run
+(OF ok 6 s, bye 17 s). The orphan cat holding MiSTer2's board.lock was already gone. Killing my own run_main watcher
+(to free the lock early for the Mac OS X session) is denied by auto mode; it ends by itself at SECS=1200.
+
+2026-11-26 standard-install: user chose to wait out the lock (no kills). My 8.6 runs ended; the Mac OS X fixes
+session's run_osx.sh fix1 took MiSTer2 at ~08:46; my OS=osx run_main (SECS=1500, no RESTORE) is queued behind it.
+
+2026-11-27 l2hwf-fix (claude/l2hwf-fix-3d6dbd, fast-forwarded onto claude/gallant-herschel-684299 for the hang note +
+run_main.sh): 9.2.2 idle hang fixed in both cores. phase2/0029 (generic ppc_750_l2cr_write) + jit/0158 (mtspr 31:25)
+clear new L2CR_L2HWF (1<<11) on every L2CR write, like L2IP. MSSCR0 (spr 1014) checked: both cores read it 0, DL1HWF poll
+ends; no other polled 7400 self-clearing bit. Regression: mk_synth_rom.py +30 sets L2HWF and polls; old build FAIL
+(hangs at poll), new PASS, generic native (box) and armhf JIT rom (Linux process on MiSTer1, queued behind another
+session's run). Series 79 patches zero offset/fuzz; check_series last 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0.
+Firmware BE8 jitrom 91f6db19 (LE d3564914), box ~/Development/MacG3-l2hwf, copy ~/macg3-fits/l2hwf/jitrom_l2hwf.bin.
+Not deployed: board idle test (> 40 min at 9.2.2 Finder, MiSTer1 macg3/main) waits for the user's OK.
+
+2026-11-27 l2hwf-fix board proof (user OK'd): MiSTer1, standard core + fw jitrom_l2hwf.bin (91f6db19, kit jitrom.bin
+untouched), OS=922 SECS=3600: Finder 486 s, idle 51 min without hang (MMIO rising, Ticks 60/s). Black screen from ~38
+min idle = Energy Saver sleep; wake_shot.sh's seam mouse writes did not wake it, g3core adb tap 0x38 + adb mouse did
+(Finder, right clock; docs/phase5a/board-922-idle-wake.png). Lesson: busybox has no pgrep. Open: DMA_ERR 9
+(DMA_ERR_PA f3014050) on this run; wake via raw seam mouse writes only.
