@@ -1667,3 +1667,28 @@ claude/l2hwf-fix-3d6dbd --no-ff as 610e5d9 (also brings the standard-install kit
 refresh). Only conflict: progress.md tail (both kept). Merged series applies on pristine 2e27a1f (79 patches); merged
 sw/ = tested l2hwf tree + osx run_osx.sh; rtl/sim/fpga untouched by the merge. main 17 ahead of origin, not pushed;
 the deployed board firmware is still a45f4354 (L2HWF fw 91f6db19 not installed in the kit).
+
+2026-11-28 coordinator: pushed main 5da8355..1f180bc (user OK). Sessions started on user request: fw-install
+(local_d9be2f80, claude/fw-install-187267 @62ef199: fw 91f6db19 = L2HWF is now kit jitrom.bin on both boards, a45f4354
+backed up; MiSTer1 9.2.2 Finder 486 s, MiSTer2 8.6 73 s; core unchanged, OS X not re-run), jit0159-merge (local_d4c7c0e4:
+0159 on top of 0158, combined fw 43e2112c built, board chains queued; replaces 91f6db19 in the kit, one firmware with
+both fixes), dbdma-hregs (local_1c53d584: serve DBDMA accesses in the Heathrow BAR from device registers, AWACS 0x50;
+queued for box/boards). Not merged: 41d9a7f (l2hwf-fix, AWACS DMA_ERR analysis), 62ef199.
+2026-11-28 coordinator: started osx-boot-speed2 (local_466016fe, from claude/jit0159-merge-06e5ef: cut jitcNewPC /
+ppc_new_pc_common / jitcMmuContext). MiSTer2 went dark (no ping) during jit0159-merge's 8.6 run with kit fw 43e2112c:
+`bye` 17 s, RUNNING to 259 s (dma flat, derr 0), then the whole board (Linux too) stopped; user power-cycled ~10:10.
+Log kept as macg3/main/progress_86_died_*.txt; told jit0159-merge (43e2112c suspect; 8.6 Finder 73 s on 91f6db19).
+User asked to watch an OS X boot: run_main.sh OS=osx RESTORE=1 BARGS=-v MGL=../puma/macg3_puma2_osx1.mgl NOLOAD=1 under
+board.lock (kit fw 43e2112c). Gotcha: run_main.sh refuses with the Menu core loaded; load the MGL first.
+2026-11-28 coordinator: correction (from jit0159-merge): its 8.6 run on fw 43e2112c passed (Finder 72 s; 259 s was SECS
+end). MiSTer2 died at the end of RESTORE's 4 GB image copy/sync (with an 8.6 guest running) or at the next load_core;
+my demo's identical copy (no guest running) survived. run_main.sh OS=osx is broken: OF `0 bootr -v` -> repeated
+"can't OPEN:" (empty device) -> Mac ROM floppy "?" icon; same nvram_osx.bin as puma (md5 dba56f03). Differences vs the
+working puma/run_osx.sh: ./g3core (power build) + --pram pram.bin, main g3mem.ko. Not root-caused. Killing run_main
+left an orphan `cat /dev/ttyS1` holding board.lock again (run_main.sh has no EXIT trap; run_osx.sh does). Demo via
+puma/run_osx.sh (osx1 core, FW=../main/jitrom.bin 43e2112c, KEEPIMG=1): bootr at 39 s, kernel verbose ~118 s,
+WindowServer ~245 s, Aqua desktop + icons ~372 s, derr 0.
+2026-11-28 coordinator: OS X demo (puma/run_osx.sh, osx1 core 4a24ac6a, fw 43e2112c) reached the Finder with menu bar +
+Dock at <=484 s after g3core run (bootr 39 s), derr 0, still at the Finder at the 1514 s end (10:46). Board lock then
+passed to dbdma-hregs (OS X run); fw-install (installing 4a24ac6a as the standard core, since its own fit from 1f180bc
+failed timing: clk_sys -0.394, HDMI -0.131) and jit0159-merge's 8.6 lock-step are queued.
