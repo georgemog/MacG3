@@ -631,6 +631,39 @@ int main()
         wr(D8, 0x000000F0, 4);                         /* RUN off */
         CHECK(rd(D8 + 4, 4) == 0, "DBDMA ch8 status cleared");
 
+        /* AWACS FRAME_COUNT (+0x50, little-endian like the other AWACS registers): CPU write/read
+           back, counts output frames; Mac OS 9.2.2's sound-out program reads it with a key-6
+           LOAD_QUAD from F3014050 (Heathrow register bus, not RAM: no DMA_ERR) */
+        wr(0xF3014050, bswap(100), 4);
+        CHECK(rd(0xF3014050, 4) == bswap(100), "AWACS FRAME_COUNT reads back %08x", rd(0xF3014050, 4));
+        for (int k = 0; k < 4; ++k) {
+            uint32_t a = 0x2100 + 4 * k;
+            tb_ram[a] = 0x30; tb_ram[a + 1] = k; tb_ram[a + 2] = 0x40; tb_ram[a + 3] = k;
+        }
+        desc(0x1400, 0x5600, 4, 0xF3014050, 0xFFFFFFFF); /* LOAD_QUAD key 6, FRAME_COUNT -> cmdDep */
+        desc(0x1410, 0x1000, 16, 0x2100, 0);           /* OUTPUT_LAST 4 frames */
+        desc(0x1420, 0x5600, 4, 0xF3014050, 0xFFFFFFFF);
+        desc(0x1430, 0x6000, 0, 0, 0);                 /* NOP */
+        desc(0x1440, 0x4600, 4, 0xF3014050, 7);        /* STORE_QUAD key 6: FRAME_COUNT = 7 */
+        desc(0x1450, 0x7000, 0, 0, 0);
+        unsigned long bad0 = sim_top_dma_bad();
+        f0 = sim_top_audio_frames();
+        wr(D8 + 0x0C, bswap(0x1400), 4);
+        wr(D8, 0x008000F0, 4);                         /* RUN */
+        clocks(8 * 3030);
+        CHECK(rd(D8 + 4, 4) == 0x00800000, "FRAME_COUNT program idle on STOP %08x", rd(D8 + 4, 4));
+        CHECK(sim_top_audio_frames() - f0 == 4, "FRAME_COUNT program: 4 frames played (%llu)",
+              (unsigned long long)(sim_top_audio_frames() - f0));
+        CHECK(gle32(0x1408) == 100, "LOAD_QUAD F3014050 -> FRAME_COUNT %08x (want 100)", gle32(0x1408));
+        CHECK(gle32(0x1428) == 104, "LOAD_QUAD after 4 frames -> %08x (want 104)", gle32(0x1428));
+        CHECK(gle16(0x140E) == 0x8400 && gle16(0x144E) == 0x8400, "quad xferStatus %04x/%04x",
+              gle16(0x140E), gle16(0x144E));
+        CHECK(rd(0xF3014050, 4) == bswap(7), "STORE_QUAD -> FRAME_COUNT %08x (want 7)", bswap(rd(0xF3014050, 4)));
+        CHECK(sim_top_dma_bad() == bad0, "no DBDMA access left the RAM/register map (%lu)", sim_top_dma_bad() - bad0);
+        wr(0xF3000028, bswap(1u << 8), 4);
+        wr(D8, 0x000000F0, 4);
+        CHECK(rd(D8 + 4, 4) == 0, "DBDMA ch8 status cleared");
+
         /* channel 0: STORE_QUAD, LOAD_QUAD, wait on S0, invalid command (S7..S5 are the
            MESH's, masked out: MESH idle with no interrupt pending = 111) */
         const uint32_t MS = ~0xE0000000u;              /* status read without S7..S5 */

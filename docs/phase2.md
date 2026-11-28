@@ -476,3 +476,27 @@ generic core, the JIT and lock-step all agree and nothing traps.
 | MiSTer1 Linux (cpu0, no core change), `run_jit_diff.sh` generic / JIT / lock-step | **59/59** (30 `jd_<s>`, `jd_bcl/srawi/mcrxr/oe`, new **`jd_div`**, 20 `jm_`, 4 `jl_`); `jd_div` + `jl_101–104` also 5/5 three-way |
 | 11 test ELFs on the board, generic / JIT / lock-step | 11/11 each |
 | `jd_div` with the pre-fix board binaries (`ls/ppc-gen`, `ls/ppc-jitp`) | generic: "division by zero", single-step, SIGFPE (rc 136); JIT: exit 83 (83 failed checks) — the test catches both |
+
+## 11. AWACS FRAME_COUNT and DBDMA accesses to device registers (2026-11-28)
+
+Mac OS 9.2.2's sound-out DBDMA program (channel 8) starts with `LOAD_QUAD` key 6 (KEY_SYSTEM) from PA `F3014050` =
+AWACS `+0x50`, result into the descriptor's `cmdDep`, then `OUTPUT_LAST` buffers, `STORE_QUAD`, `STOP`. Real Heathrow
+(and DingusPPC's `xfer_quad`) serve a DBDMA address inside their own BAR from the device register. Since `8a9ce29`
+(Mac OS X AppleMesh) `heathrow_top` does that for every channel and every command: any memory-master access whose
+address is in the Heathrow window goes to the register bus, arbitrated with the CPU. Before that the read went to RAM
+(the ACP answered `FFFFFFFF` and counted `DMA_ERR`, 9 per 9.2.2 boot on the standard core `83b86f07`).
+
+`awacs.v` now has **`FRAME_COUNT` at `+0x50`** (DingusPPC `AWAC_FRAME_COUNT`): 32 bits, little-endian like the other
+AWACS registers (the CPU and a DBDMA quad see it byte-swapped), read/write; it counts each sample frame the output DMA
+delivers to the codec (`audio_stb`). DingusPPC only stores the written value and never advances it; Apple's register
+name and the driver's use (sampled at each program start) say it is a running frame counter, so it counts here.
+Nothing else in the sound path changed (`+0x30` clip count and `+0x40` byte swap still read 0).
+
+Bench (`make -C sim tb`, 339 checks): CPU write/read-back of `FRAME_COUNT`; a channel-8 program `LOAD_QUAD` key 6 from
+`F3014050` → `cmdDep` = 100, `OUTPUT_LAST` 4 frames, `LOAD_QUAD` → 104, `STORE_QUAD` key 6 → `FRAME_COUNT` = 7, and no
+DBDMA access outside RAM/ROM/registers (`sim_top_dma_bad()`, now counted with or without `MACG3_SIM_DMA_LOG`). Main
+before this change fails 4 checks (reads 0); the pre-`8a9ce29` RTL fails them with `cmdDep` `FFFFFFFF` and 3 accesses
+sent out, the board symptom. Sim 9.2.2 lock-step (IMPL=both, lat 24 busy 20, SCSI, `bye`, Return at 9 092): Finder at
+17 894 reads / 108 writes, VRAM 347 compares 0 differ, exit frames identical, 420 known `GUI_STAT` poll mismatches;
+the only out-of-map DBDMA accesses are the 7 POST chime descriptor write-backs into ROM (`ffe000xc`), which the board's
+`macg3_acp` counts as ROM-window writes, not `DMA_ERR`. Board: `docs/boards.md` §1a.

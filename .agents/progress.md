@@ -1714,3 +1714,47 @@ likely because that core predates the osx-fixes RTL (not proven; follow-up, not 
 updated (kit fw row 43e2112c). Merged claude/fw-install-187267 (docs only) so the fw history is complete. Pending:
 MiSTer2 8.6 lock-step once the demo frees the board.
 2026-11-28 jit0159-merge correction: run_main.sh OS=osx also fails on the osx1 core (status session ran it with NOLOAD=1), so the kit core is not the cause; open in boards.md 1a with the remaining suspects (g3core power build, --pram/rtc set, g3mem.ko) and the separate old-core MGL issue.
+
+2026-11-28 coordinator: pushed main 5da8355..1f180bc (user OK). Sessions started on user request: fw-install
+(local_d9be2f80, claude/fw-install-187267 @62ef199: fw 91f6db19 = L2HWF is now kit jitrom.bin on both boards, a45f4354
+backed up; MiSTer1 9.2.2 Finder 486 s, MiSTer2 8.6 73 s; core unchanged, OS X not re-run), jit0159-merge (local_d4c7c0e4:
+0159 on top of 0158, combined fw 43e2112c built, board chains queued; replaces 91f6db19 in the kit, one firmware with
+both fixes), dbdma-hregs (local_1c53d584: serve DBDMA accesses in the Heathrow BAR from device registers, AWACS 0x50;
+queued for box/boards). Not merged: 41d9a7f (l2hwf-fix, AWACS DMA_ERR analysis), 62ef199.
+2026-11-28 coordinator: started osx-boot-speed2 (local_466016fe, from claude/jit0159-merge-06e5ef: cut jitcNewPC /
+ppc_new_pc_common / jitcMmuContext). MiSTer2 went dark (no ping) during jit0159-merge's 8.6 run with kit fw 43e2112c:
+`bye` 17 s, RUNNING to 259 s (dma flat, derr 0), then the whole board (Linux too) stopped; user power-cycled ~10:10.
+Log kept as macg3/main/progress_86_died_*.txt; told jit0159-merge (43e2112c suspect; 8.6 Finder 73 s on 91f6db19).
+User asked to watch an OS X boot: run_main.sh OS=osx RESTORE=1 BARGS=-v MGL=../puma/macg3_puma2_osx1.mgl NOLOAD=1 under
+board.lock (kit fw 43e2112c). Gotcha: run_main.sh refuses with the Menu core loaded; load the MGL first.
+2026-11-28 coordinator: correction (from jit0159-merge): its 8.6 run on fw 43e2112c passed (Finder 72 s; 259 s was SECS
+end). MiSTer2 died at the end of RESTORE's 4 GB image copy/sync (with an 8.6 guest running) or at the next load_core;
+my demo's identical copy (no guest running) survived. run_main.sh OS=osx is broken: OF `0 bootr -v` -> repeated
+"can't OPEN:" (empty device) -> Mac ROM floppy "?" icon; same nvram_osx.bin as puma (md5 dba56f03). Differences vs the
+working puma/run_osx.sh: ./g3core (power build) + --pram pram.bin, main g3mem.ko. Not root-caused. Killing run_main
+left an orphan `cat /dev/ttyS1` holding board.lock again (run_main.sh has no EXIT trap; run_osx.sh does). Demo via
+puma/run_osx.sh (osx1 core, FW=../main/jitrom.bin 43e2112c, KEEPIMG=1): bootr at 39 s, kernel verbose ~118 s,
+WindowServer ~245 s, Aqua desktop + icons ~372 s, derr 0.
+2026-11-28 coordinator: OS X demo (puma/run_osx.sh, osx1 core 4a24ac6a, fw 43e2112c) reached the Finder with menu bar +
+Dock at <=484 s after g3core run (bootr 39 s), derr 0, still at the Finder at the 1514 s end (10:46). Board lock then
+passed to dbdma-hregs (OS X run); fw-install (installing 4a24ac6a as the standard core, since its own fit from 1f180bc
+failed timing: clk_sys -0.394, HDMI -0.131) and jit0159-merge's 8.6 lock-step are queued.
+2026-11-28 dbdma-hregs (claude/dbdma-hregs-3f76a0): the DMA_ERR 9 analysis (41d9a7f) was made on the standard core
+83b86f07 (main 5da8355, before osx-fixes 8a9ce29). Main's heathrow_top already sends every DBDMA m_* access inside the
+Heathrow window (any channel, any command) to the register bus; the osx1 core showed DMA_ERR 0 on 9.2.2. Left: AWACS
+had no +0x50. Added FRAME_COUNT (LE R/W like the other AWACS registers, +1 per output frame on audio_stb; DingusPPC
+stores it, never advances it). tb: ch8 LOAD_QUAD key 6 from F3014050 / OUTPUT_LAST 4 frames / LOAD_QUAD / STORE_QUAD:
+fails on main (reads 0) and on pre-osx RTL (cmdDep FFFFFFFF, 3 out-of-map DMA = board symptom), passes now; tb 339/339,
+tb_pcix 13/13, tb_ragepro PASS, tb_ps2adb 98/98. sim_top_dma_bad() counts out-of-map DMA always. Sim note: POST chime
+descriptor write-backs into ROM (ffe000xc) show as sim "dma #" lines; the board ACP counts those as romwr, not DMA_ERR.
+Running: sim 9.2.2 lock-step, fit on box ~/Development/MacG3-hregs (osxfix tree + this awacs.v).
+2026-11-28 dbdma-hregs results (e525177): sim 9.2.2 lock-step Finder (17,894/108, VRAM 0 differ, 420 known mismatches,
+only the 7 POST ROM write-backs out of map). Fit 26,233 ALMs, clk_sys +0.740, HDMI +0.604, hold >= +0.241, rbf
+8b78b09d. MiSTer1 (MacG3_hregs.rbf via macg3_hregs_922.mgl) 9.2.2 Finder 374 s, DMA_ERR 0 to 927 s. MiSTer2: my first
+queued flock job vanished unrun (a "demo" run_osx took the lock); re-queued 10:30 behind it (note in side-session notes).
+2026-11-28 dbdma-hregs MiSTer2: MacG3_hregs (8b78b09d) OS X 10.1 via run_osx.sh hregs (KEEPIMG, fw jitrom_0157): no T/L
+timeouts, DMA_ERR 0, Finder + Dock by 1,205 s. Both boards left at the Finder on MacG3_hregs (next run_main/run_osx
+loads its own MGL). Done; waiting for the user's OK before any merge/push/standard install.
+2026-11-28 coordinator: user said merge dbdma-hregs: merged --no-ff (main 1f180bc + log commit), only progress.md tail
+conflicted (both kept). Merged rtl/sim/sw/fpga and boards.md/phase2.md identical to the tested branch tip 92fed37
+(branch was cut from 1f180bc, main had no code changes since). Not pushed.

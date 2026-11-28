@@ -63,6 +63,8 @@ int sim_top_pram_save(const char *path);
 /* Sound out: frames the AWACS has played so far, and the last frame
    (left << 16 | right). */
 uint64_t sim_top_audio_frames(void);
+/* DBDMA memory-master accesses outside guest RAM/ROM so far (the board's DMA_ERR) */
+unsigned long sim_top_dma_bad(void);
 uint32_t sim_top_audio_last(void);
 
 /* ADB input. code: ADB key code, bit 7 set = key released. Mouse: relative

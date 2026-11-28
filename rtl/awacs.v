@@ -17,6 +17,14 @@
  *             [7:0]   = codec write strobe/misc
  *   +0x14014  ?
  *   +0x14020  AWACS_CODEC_STATUS  codec status (read)
+ *   +0x14050  AWACS_FRAME_COUNT   output frame counter (Screamer; DingusPPC
+ *             AWAC_FRAME_COUNT): 32-bit, little-endian like the others (the
+ *             CPU sees it byte-swapped), read/write; counts every sample frame
+ *             the output DMA delivers to the codec (audio_stb). Mac OS 9.2.2's
+ *             sound-out DBDMA program reads it with a key-6 LOAD_QUAD from
+ *             F3014050 at each start (Heathrow serves DBDMA accesses inside
+ *             its window from the register bus). DingusPPC stores it and never
+ *             advances it.
  *
  * Values below are as the CPU loads/stores them (PPC significance).
  *   - CODEC_STATUS = 0x00314000: Screamer (rev 3), Crystal (maker 1),
@@ -79,6 +87,8 @@ module awacs (
 reg [31:0] sound_ctrl;
 reg [31:0] codec_ctrl;    /* bit 24 = busy */
 reg [3:0]  busy_cnt;      /* countdown to clear busy */
+reg [31:0] frames;        /* FRAME_COUNT, host (LE register) order */
+wire [31:0] wdata_sw = {wdata[7:0], wdata[15:8], wdata[23:16], wdata[31:24]};
 
 localparam BUSY_CYCLES = 4'd4;
 
@@ -154,10 +164,12 @@ always @(posedge clk or negedge rst_n) begin
         sound_ctrl <= 32'h0;
         codec_ctrl <= 32'h0;
         busy_cnt   <= 4'h0;
+        frames     <= 32'h0;
         rdata      <= 32'h0;
         ack        <= 1'b0;
     end else begin
         ack <= 1'b0;
+        if (audio_stb) frames <= frames + 32'd1;
 
         /* Auto-clear busy bit after BUSY_CYCLES clocks */
         if (busy_cnt != 4'h0) begin
@@ -185,6 +197,10 @@ always @(posedge clk or negedge rst_n) begin
                 end
                 8'h20: begin  /* CODEC_STATUS (+0x14020) */
                     if (re) rdata <= 32'h00314000;   /* Screamer, Crystal, valid */
+                end
+                8'h50: begin  /* FRAME_COUNT (+0x14050), LE register */
+                    if (re) rdata <= {frames[7:0], frames[15:8], frames[23:16], frames[31:24]};
+                    if (we) frames <= wdata_sw;
                 end
                 default: begin
                     if (re) rdata <= 32'h0;
