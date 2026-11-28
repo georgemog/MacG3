@@ -99,10 +99,14 @@ One core and one firmware, both from main `5da8355`, on both boards.
   Mac OS X with `43e2112c` (MiSTer2, `puma/run_osx.sh`, core `MacG3_osx1`, `FW=../main/jitrom.bin`, `KEEPIMG=1` on a
   freshly restored image, no guest running during the restore; log `puma/run_demo/`): Finder with menu bar and Dock
   **≤ 484 s** after `g3core run` (between the 372 s and 484 s screenshots; `0 bootr -v` typed at 39 s), DMA_ERR 0;
-  in line with `jitrom_0159` alone (menu bar 391 s, Dock 457 s), vs ~13 min on 0157/0158. `run_main.sh OS=osx` on the
-  kit core `83b86f07` does not boot (OF `0 bootr -v` -> repeated "can't OPEN:", floppy "?"). Likely cause, not proven:
-  `macg3_main_osx.mgl` loads the kit core `MacG3_5da8355` (`83b86f07`), which predates the osx-fixes RTL in
-  `MacG3_osx1` (`4a24ac6a`; same image, same slot). Use `puma/run_osx.sh` with the osx1 core until a newer kit core is installed.
+  in line with `jitrom_0159` alone (menu bar 391 s, Dock 457 s), vs ~13 min on 0157/0158. Open (2026-11-28): (1) `run_main.sh OS=osx` does not boot even
+  on the osx1 core (`MGL=../puma/macg3_puma2_osx1.mgl NOLOAD=1`, seam `0x00030006`, same image): OF answers
+  `0 bootr -v` with repeated "can't OPEN:" (no device name), Mac ROM shows the floppy "?". NVRAM file same md5 as
+  puma's. Remaining differences from `puma/run_osx.sh`: `./g3core` (power build) vs `../p922/g3core`, the
+  `--pram pram.bin` load + `rtc set`, and main's `g3mem.ko`; not isolated yet. (2) `macg3_main_osx.mgl` names the kit
+  core `MacG3_5da8355` (`83b86f07`), which predates the osx-fixes RTL (MESH via DBDMA) in `MacG3_osx1` (`4a24ac6a`), so it
+  would likely fail on its own. Also `run_main.sh` has no EXIT trap: killing it leaves `cat /dev/ttyS1` holding
+  `board.lock`. Until fixed, boot OS X with `puma/run_osx.sh` (osx1 core).
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 

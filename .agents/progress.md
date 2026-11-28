@@ -1713,3 +1713,4 @@ OS X on MiSTer2 with kit fw 43e2112c (status session's demo, puma/run_osx.sh, os
 likely because that core predates the osx-fixes RTL (not proven; follow-up, not in this task). docs/boards.md 1a
 updated (kit fw row 43e2112c). Merged claude/fw-install-187267 (docs only) so the fw history is complete. Pending:
 MiSTer2 8.6 lock-step once the demo frees the board.
+2026-11-28 jit0159-merge correction: run_main.sh OS=osx also fails on the osx1 core (status session ran it with NOLOAD=1), so the kit core is not the cause; open in boards.md 1a with the remaining suspects (g3core power build, --pram/rtc set, g3mem.ko) and the separate old-core MGL issue.
