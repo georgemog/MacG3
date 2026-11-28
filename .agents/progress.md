@@ -1707,3 +1707,9 @@ binary), so no rebuild. MiSTer1 + MiSTer2: a45f4354 -> macg3/backup/jitrom_a45f4
 md5 checked under board.lock. Smoke: MiSTer1 OS=922 Finder 486 s; MiSTer2 OS=86 Finder 73 s. Core unchanged (83b86f07);
 newer core with osx-fixes RTL waits for user OK. OS=osx not re-run. Lesson: an ssh starting a nohup'd job can hang on
 the board; wrap it in ( ... &) with timeout.
+2026-11-28 jit0159-merge: MiSTer1 boot_lockstep 9.2.2 900 s clean (100 M instr, 32.35 M blocks) on jitromls a94acbae.
+OS X on MiSTer2 with kit fw 43e2112c (status session's demo, puma/run_osx.sh, osx1 core): Finder + menu bar + Dock
+<= 484 s after g3core run, DMA_ERR 0. run_main.sh OS=osx on the kit core 5da8355/83b86f07 fails at OF ("can't OPEN:"),
+likely because that core predates the osx-fixes RTL (not proven; follow-up, not in this task). docs/boards.md 1a
+updated (kit fw row 43e2112c). Merged claude/fw-install-187267 (docs only) so the fw history is complete. Pending:
+MiSTer2 8.6 lock-step once the demo frees the board.

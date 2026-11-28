@@ -18,7 +18,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `83b86f07` (main 5da8355, seam v3.6, 2026-11-25, §1a); previous `a3ab2e9a` in `macg3/backup/MacG3_a3ab2e9a.rbf` | same core `83b86f07`; previous in `macg3/backup/MacG3_a3ab2e9a.rbf` |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `91f6db19` (L2HWF fix, main 1f180bc, 2026-11-28); previous `a45f4354` in `macg3/backup/jitrom_a45f4354.bin` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `43e2112c` (L2HWF jit/0158 + address-space contexts jit/0159, 2026-11-28); previous `91f6db19` in `macg3/backup/jitrom_91f6db19.bin`, before that `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -85,6 +85,24 @@ One core and one firmware, both from main `5da8355`, on both boards.
   file for file (pristine PearPC `2e27a1f`, `sw/g3cpu/patches`, `platform/baremetal`, `build_armhf.sh`), so no rebuild.
   Smoke tests, `run_main.sh` with the default FW: MiSTer1 `OS=922` **Finder 486 s** (derr 4 by then, the known sound
   DBDMA errors); MiSTer2 `OS=86` **Finder 73 s** (same as with `a45f4354`). `OS=osx` not re-run.
+- **2026-11-28: kit firmware updated to `43e2112c`** (jit/0158 L2HWF + jit/0159 address-space contexts, branch
+  `claude/jit0159-merge-06e5ef`) on both boards, as `macg3/main/jitrom.bin`; `91f6db19` kept as
+  `macg3/backup/jitrom_91f6db19.bin` (md5 checked at both ends, line in `backup/README.txt`); lock-step build
+  `jitromls_comb.bin` `a94acbae` next to it. Core unchanged (`83b86f07`). Series 80 patches, zero offset/fuzz (0159's
+  `ppc_alu.cc` hunks +7 lines after 0158). Box `~/Development/MacG3-jit0159` (`~/Development/j0159_box.sh`):
+  `check_series.sh last` 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, 79 JIT warnings; synth-ROM L2HWF check old FAIL /
+  new PASS (generic native), PASS with the armhf `jitc_armv7` rom build on MiSTer1. Board: MiSTer1 `OS=922` **Finder
+  486 s** (derr 9 by the end, known), `boot_lockstep.sh` 9.2.2 900 s clean (100 M instructions, 32.35 M blocks);
+  MiSTer2 `OS=86` **Finder 72 s**. MiSTer2 then went off the network (no ping) at the end of the next step's
+  `RESTORE=1` copy of the 4 GB `MacOSPuma2.img.pristine` (~11 min, 8.6 guest still running and fine through it, last
+  screenshot 09:57:05, image mtime 09:57:37), before the OS X guest started; power-cycled at ~10:10, dmesg lost.
+  Mac OS X with `43e2112c` (MiSTer2, `puma/run_osx.sh`, core `MacG3_osx1`, `FW=../main/jitrom.bin`, `KEEPIMG=1` on a
+  freshly restored image, no guest running during the restore; log `puma/run_demo/`): Finder with menu bar and Dock
+  **≤ 484 s** after `g3core run` (between the 372 s and 484 s screenshots; `0 bootr -v` typed at 39 s), DMA_ERR 0;
+  in line with `jitrom_0159` alone (menu bar 391 s, Dock 457 s), vs ~13 min on 0157/0158. `run_main.sh OS=osx` on the
+  kit core `83b86f07` does not boot (OF `0 bootr -v` -> repeated "can't OPEN:", floppy "?"). Likely cause, not proven:
+  `macg3_main_osx.mgl` loads the kit core `MacG3_5da8355` (`83b86f07`), which predates the osx-fixes RTL in
+  `MacG3_osx1` (`4a24ac6a`; same image, same slot). Use `puma/run_osx.sh` with the osx1 core until a newer kit core is installed.
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
