@@ -1700,3 +1700,10 @@ after the OS=osx RESTORE=1 4 GB image copy (~09:57), before the OS X guest ran; 
 unknown (dmesg lost). MacOSPuma2.img may be incomplete: RESTORE again. OS X smoke + 8.6 lock-step on MiSTer2 pending
 (user wants to watch an OS X boot there first). Lesson: a "0159" case glob matched the worktree path (jit0159-merge):
 match on basename.
+
+2026-11-28 fw-install: kit firmware -> 91f6db19 (L2HWF fix) on both boards. Proved the box build matches main 1f180bc
+(108 files in patches + platform/baremetal, build_armhf.sh, pristine pearpc 2e27a1f all identical; none newer than the
+binary), so no rebuild. MiSTer1 + MiSTer2: a45f4354 -> macg3/backup/jitrom_a45f4354.bin, 91f6db19 -> macg3/main/jitrom.bin,
+md5 checked under board.lock. Smoke: MiSTer1 OS=922 Finder 486 s; MiSTer2 OS=86 Finder 73 s. Core unchanged (83b86f07);
+newer core with osx-fixes RTL waits for user OK. OS=osx not re-run. Lesson: an ssh starting a nohup'd job can hang on
+the board; wrap it in ( ... &) with timeout.

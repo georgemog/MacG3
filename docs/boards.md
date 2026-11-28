@@ -18,6 +18,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `83b86f07` (main 5da8355, seam v3.6, 2026-11-25, §1a); previous `a3ab2e9a` in `macg3/backup/MacG3_a3ab2e9a.rbf` | same core `83b86f07`; previous in `macg3/backup/MacG3_a3ab2e9a.rbf` |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
+| Kit firmware `macg3/main/jitrom.bin` | `91f6db19` (L2HWF fix, main 1f180bc, 2026-11-28); previous `a45f4354` in `macg3/backup/jitrom_a45f4354.bin` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -78,6 +79,12 @@ One core and one firmware, both from main `5da8355`, on both boards.
   `cat /dev/ttyS1` (ppid 1, ~15 h old, from an earlier run that inherited the lock fd), so queued runs waited until it went.
   Lesson for run scripts: start background readers with the lock fd closed, or kill them at the end.
 - **MiSTer2 Mac OS X**: not tested yet.
+- **2026-11-28: kit firmware updated to `91f6db19`** (the L2HWF fix above) on both boards, as `macg3/main/jitrom.bin`;
+  `a45f4354` kept as `macg3/backup/jitrom_a45f4354.bin` (md5 checked at both ends, line in `backup/README.txt`). Core
+  unchanged (`83b86f07`). `91f6db19` is the box build in `~/Development/MacG3-l2hwf`; its sources match main 1f180bc
+  file for file (pristine PearPC `2e27a1f`, `sw/g3cpu/patches`, `platform/baremetal`, `build_armhf.sh`), so no rebuild.
+  Smoke tests, `run_main.sh` with the default FW: MiSTer1 `OS=922` **Finder 486 s** (derr 4 by then, the known sound
+  DBDMA errors); MiSTer2 `OS=86` **Finder 73 s** (same as with `a45f4354`). `OS=osx` not re-run.
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
