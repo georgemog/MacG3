@@ -2064,3 +2064,16 @@ hps-disks 1 (handover docs), l2hwf-fix 1 (progress), osx-boot-speed2 1 (progress
 (11-20 alt phase3), relaxed-swartz 1 (phase2/0029 boot-ROM write drop); dirty: divw-by-zero (uncommitted progress
 notes). Kept, merged but <24 h: core-main, disk922-speed, fw-0164-install, fw-s2f-install, jit-mtmsr, jit0159-merge,
 runmain-osx. HANDOFF §6.00 added (main 106ba49, boards, timings, in flight, backlog; jit/0166 clash flagged).
+2026-11-29 coordinator: merged claude/housekeeping-851075 (57d50bd, pushed). Archived 6 sessions (core-main, runmain-osx,
+fw-s2f-install, jit-mtmsr, disk922-speed, fw-0164-install); osx-fixes-finish, speed-up-os-x-boot-cut-j, fw-install,
+dbdma-hregs, jit0159-merge refused (live background work) -> user archives from sidebar. Board runs have no priority:
+board.lock flock waiters wake in arbitrary order; only one session's own chain is ordered. Suggested order if needed:
+clean-shutdown, jit-translate, jit-ldst-fallback, nvram86-slow.
+2026-11-29 coordinator: jit-ldst-fallback p2 halved interp fallbacks (45.2 M -> 23.6 M) but slower (9.2.2 252 vs 242-247 s,
+8.6 73 vs 68 s): I/O mappings in main soft-TLB evicted hot RAM pages (Heathrow F3000000 shares entry 0 with low-mem
+globals). p3 (2e33ee79) uses a separate 256-entry I/O cache; A/B queued both boards. Renumber clash still open.
+2026-11-29 coordinator: board.lock priority enforced by `sw/g3cpu/tests/qgate.sh`, running on both boards since 12:20
+(log /media/fat/macg3/qgate.log). Order cs > jt > ls > nv by cmdline path prefix. Waiting flocks of lower owners
+SIGSTOPped while a higher owner has live processes, SIGCONT after; holders never touched, nothing killed; exits when
+no owner processes remain (max 36 h). MiSTer1: ls/m1p3 already held the lock, finishes first, then jt. MiSTer2: cs
+running; jt, ls, nv stopped. All four sessions told.
