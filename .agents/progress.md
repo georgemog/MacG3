@@ -1987,3 +1987,8 @@ both 293-298 s (x3), DMA_ERR 0. MiSTer2 8.6 73 -> 68 s; OS X fast path menu bar/
 (<=368/<=439 s). Lock-step 9.2.2 and 8.6 clean (100 M). check_series last pass, 84 patches no fuzz. Profile: IB table
 clears 598 k -> 9.4 k per boot. Committed on claude/disk922-speed-f87406; not installed/merged/pushed. Board test
 copies + logs in macg3/main/dsk/ on both boards; both boards idle, lock free.
+
+2026-11-29 coordinator: merged jit-mtmsr (180d3e8) and disk922-speed (a65d61b) into main with user OK. Conflicts:
+progress.md union; jit_j5.md both added §7 -> mtmsr stays §7, disk922 renumbered §8 (refs in jit_j5.md and
+boards.md updated). Combined series 85 patches applies. 0163+0164 together not built/lock-stepped/board-tested yet.
+Not pushed.
