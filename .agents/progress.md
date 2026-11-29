@@ -2209,3 +2209,4 @@ osx-boot-speed2, recursing-cartwright, relaxed-swartz); branches kept.
 claude/ab922-305d8c 4506333+ace80ec, unmerged). nvram86-slow: culprit xPRAM 0xB1 (saved 0x70, template 0x00; revert
 -> 70 s vs 85-90 s); bit + Command-hold chains queued. disk-cow c1: boot start 9 s vs 724 s, clean disk, 3.9 MB
 overlay, but menu bar/Dock ~40-50 s later than baseline; c2/c3/r2 queued.
+2026-11-29 coordinator: review 21:09. MiSTer1 idle (ldst p4 build/runs never queued, session idle). MiSTer2: nv chain11/12, cow c3, kit install queued.
