@@ -433,3 +433,14 @@ words that were not overwritten), a smaller destroy.
 OS X screenshots every ~18 s from 240 s: both runs first show the menu bar at 367–368 s and the Dock at 439 s,
 so OS X neither gains nor loses at this resolution (its boot does few SMC drops). Lock-step builds never fill the IB
 hash, so they check the JIT's code, not jit/0164's invalidation; the boots are what test that.
+
+### 8.6 saved-NVRAM slowdown = same SMC path (nvram86-slow, 2026-11-29)
+
+The 8.6 boot from a saved NVRAM (Finder 85–90 s vs 68 s, fw 59cedabd) comes from xPRAM byte 0xB1 (NVRAM `0x13B1`,
+0 in `nvram_ab_false.bin`, 0x70 after a session; 0x10 gives 166 s, 0x20 106 s, 0x40 85 s). With it set, Starting Up
+runs guest-written code at EA `0x69010000`–`0x6901E000` (likely the 68k DR emulator's code cache, sized by 0xB1).
+That is the region the 9.2.2 profile above churns on. Sampler (`jitromprof_0159`, 2 kHz, 229 s, template vs 0xB1 =
+0x10): 79 → 6.6 MIPS, C 13 → 74 %, `smc_data` 3.4 k → 21 k/s, page create/destroy 28 → 1.1 k/s,
+`xlate_insns` 4.8 k → 51 k/s, `emit_words` 94 k → 1.08 M/s, `ib_empty` 12 k → 69 k/s. A cheaper retranslation of
+SMC-dropped pages would help both 9.2.2 and 8.6 with a saved NVRAM, and the 8.6 case gives a quick A/B that needs no
+disk changes. To reproduce: on MiSTer2 `nv/vB1_10.bin` = saved NVRAM with `0x13B1 = 0x10`.
