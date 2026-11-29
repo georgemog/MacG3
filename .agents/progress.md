@@ -2065,3 +2065,8 @@ lock-step on jt3 100 M clean; 8.6 lock-step (MiSTer2) 100 M clean; 8.6 jt3 83/83
 430-449 / Dock 505-524 vs kit 412-430 / 505-523 (no gain, within a screenshot step). jt3 profile 112-240 s: 14.8 M
 ops/s (kit 10.1 M), page destroys 32/s (1,345), translated insns 31 k/s (73 k). docs/jit_j5.md section 9. Committed
 patches 0165/0166 + prof names on claude/jit-translate-2345c3; not installed, not merged, not pushed.
+2026-11-29 jit-translate: user asked to install in all board kits. Installed under board.lock (main/jt/fw_install_jt3.sh,
+md5 both ends): main/jitrom.bin b4c8e730 + main/jitromls_jt3.bin 0d8987de on MiSTer1 and MiSTer2; old 59cedabd in
+backup/jitrom_59cedabd.bin + README line; run_main.sh unchanged. Post-install default FW: MiSTer1 9.2.2 Finder 245 s,
+clean Shut Down, derr 0; MiSTer2 8.6 Finder 84 s, derr 0. Warned jit-ldst-fallback (its queued MiSTer2 osx3b run used
+kit jitrom.bin as baseline). docs/boards.md kit table + entry. Branch not merged/pushed (0166 number clash with ldst).

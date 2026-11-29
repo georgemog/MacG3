@@ -18,7 +18,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `59cedabd` (jit/0160–0164: s2f + 0163 mtmsr inline + 0164 per-page IB drop, main 70ad086, 2026-11-29, §1a); previous `025bf5f6` (s2f) in `macg3/backup/jitrom_025bf5f6.bin`, before that `43e2112c`, `91f6db19`, `a45f4354` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `b4c8e730` (jit/0160–0166: 59cedabd + 0165 icbi/SMC drop only on a changed translated word + 0166 partial drop by translation run, branch claude/jit-translate-2345c3 on main 106ba49, 2026-11-29, §1a); previous `59cedabd` in `macg3/backup/jitrom_59cedabd.bin`, before that `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -230,6 +230,18 @@ The modules are **not** interchangeable: `insmod` refuses a module whose vermagi
 Both kernels: Arm GNU 10.2-2020.11 toolchain, `CONFIG_MODVERSIONS` off, no module signing, `CONFIG_DEVMEM=y`
 without `STRICT_DEVMEM`, `CONFIG_HOTPLUG_CPU=y`. The 6.18 kernel xz-compresses its own modules; `g3mem.ko` is
 loaded uncompressed with `insmod`.
+- **2026-11-29: kit firmware updated to `b4c8e730` (jit/0165 + jit/0166, branch `claude/jit-translate-2345c3` on
+  main 106ba49)** on both boards. 0165: `icbi` and SMC stores drop a code page only if a translated word changed;
+  0166: a changed word drops only the translation runs over it (docs/jit_j5.md §9). Box build `~/Development/MacG3-jt3`
+  (`~/w/jt3`): 86 patches, zero offset/fuzz; `check_series` 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, synth PASS,
+  79 JIT warnings. BE8 jitrom **`b4c8e730`**, lock-step `jitromls_jt3.bin` **`0d8987de`**, profile `b067bb27`.
+  Lock-step clean, 100 M each: 9.2.2 (MiSTer1) and 8.6 (MiSTer2). A/B vs kit 59cedabd (MiSTer1 `main/jt/chain.log`,
+  clean Shut Down each run): 9.2.2 Finder **240/244 s vs 291 s** ×4; MiSTer2 8.6 83/83 vs 84/84 s; OS X 10.1 menu
+  bar 430–449 vs 412–430 s, Dock 505–524 vs 505–523 s (no gain). Install `main/jt/fw_install_jt3.sh` under
+  `board.lock`, md5 checked: `main/jitrom.bin` `b4c8e730`, `main/jitromls_jt3.bin` `0d8987de`; old fw
+  `backup/jitrom_59cedabd.bin` with a `backup/README.txt` line. `run_main.sh` unchanged (`1c9bec42`). Post-install
+  check, default FW (`main/jt/post/`): MiSTer1 `OS=922` **Finder 245 s**, clean Shut Down, derr 0; MiSTer2 `OS=86`
+  **Finder 84 s**, derr 0.
 
 ## 2. What core #1 needs
 
