@@ -2193,3 +2193,15 @@ claude/osx-boot-speed2-cc20db 97d6ac5, original date kept. Dropped l2hwf-fix 41d
 sound-out LOAD_QUAD from F3014050): same facts on main in docs/phase2.md §11 and boards.md (dbdma-hregs), and its
 "dbdma.v sends every m_* access to the memory master" no longer holds since 8a9ce29.
 2026-11-29 osx-boot-speed2: user said "install" s2f, but fw-s2f-install already installed it (main 81244d3) and MiSTer2 kit main/jitrom.bin is now 59cedabd (newer, likely 0163+0164 via fw-0164-install). Installed nothing: s2f would be a downgrade. Branch docs abe8d27 left unmerged (main has s2f docs).
+2026-11-29 coordinator: folded in uncommitted divw-by-zero worktree notes (2026-11-23) before removing the worktree:
+2026-11-23 divw-by-zero: run13 (RTL, MACG3_RAGEPRO_STALL_LOG) - RTL access latency is 1-15 clocks (no long stalls
+before the crash; one 3.6M-clock access is the post-crash junk loop). Stall theory dead: the crash is a timing race
+exposed by a few clocks per access. Added MACG3_RAGEPRO_MODEL_LAT (model ack delay); runs lat 4/8/12 with model IRQ
+on test whether the model alone reproduces it.
+2026-11-23 divw-by-zero: model + IRQ with ack latency 4/8 reaches the Finder -> not a plain timing race. Correction:
+run7/run11 mixed model status with RTL irq line (inconsistent), weak evidence. Clean: pure RTL crashes, pure model
+not. Found: RTL sets CRTC_INT_CNTL VLINE_INT (bit 4) every frame at line == CRTC_VLINE (0 at reset) regardless of
+VLINE_INT_EN; model never sets it; driver reads 0x17 vs 0x07 (lock-step masks 0x15). run14 = RTL with VLINE_INT only
+while VLINE_INT_EN (uncommitted experiment in rtl/ragepro.v).
+2026-11-29 coordinator: removed 8 stale worktrees (922-rtl-card, combined-fit, divw-by-zero, hps-disks, l2hwf-fix,
+osx-boot-speed2, recursing-cartwright, relaxed-swartz); branches kept.
