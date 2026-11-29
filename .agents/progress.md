@@ -2176,3 +2176,12 @@ I/O polling flooding the HPS-FPGA bus (bus_rd +26 %); rebased, jit/0167 (p4) + v
 leftover-branches (fold l2hwf-fix 41d9a7f / osx-boot-speed2 97d6ac5, verdicts on 6 kept worktrees). Gate order now
 cs jt ab ls nv cow kit. MiSTer2 kit run_main.sh install queued as kit/install_runmain.sh (runs last, when queue empties).
 Archived clean-shutdown, jit-translate, housekeeping; 5 older sessions still refuse archive (live work) -> sidebar.
+2026-11-29 coordinator: leftover-branches e125d51 (claude/leftover-notes-b8da07): osx-boot-speed2 97d6ac5 note appended,
+l2hwf-fix 41d9a7f dropped (already on main); all 6 kept worktrees judged droppable; awaiting user OK to merge/remove.
+ab922 interim (MiSTer1 9.2.2, all clean, new run_main.sh): 59cedabd 290 (warm-up) / 286 s, b4c8e730 240 s; 6 runs left.
+2026-11-29 coordinator: qgate v1 was costly (nvram86-slow measured one scan at 13 s wall / 4.8 s CPU on MiSTer2; every
+5 s with jobs live): a per-PID tr|grep|head|grep fork pipeline on the single Linux CPU that Main_MiSTer uses for hps_io.
+Likely cause of 8.6 68 -> ~84 s and 9.2.2 59cedabd 242-248 -> 286-291 s after 12:20. v2 (builtin /proc/*/stat reads,
+one grep per cycle, 15 s interval): 0.12 s CPU per scan. Deployed MiSTer2 18:48, MiSTer1 18:49 (after ab922's last run).
+Timings 12:20-18:49 are inflated in absolute terms; same-set A/B ratios still hold. ab922 final: b4c8e730 239-241 s
+(x4) vs 59cedabd 286-291 s (x4, + warm-up 290), all clean, under v1.
