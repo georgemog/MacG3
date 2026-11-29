@@ -2345,3 +2345,10 @@ jitcPartialDrop 6.3 % (4.1 k partial drops/s, 11 words each), emit/translate ~22
 retranslation). So the bookkeeping of a partial drop costs more than the retranslation. jit/0169: IB slots of the
 dropped words only (fixed index per EA), xlated rebuilt over the dropped range only, dead run slots reused. rt2 =
 0168+0169 (jitrom a9d6c999, ls 09dbd9a4, prof 12eed8ee). SMC ELF case 6 passes under the Linux JIT (kit and rt1).
+2026-11-29 jit-smc-retrans: profiles 8.6 nv/vB1_10 (MiSTer2, t 20-105/115 s): rt1 (0168 cut) = kit: part_words 45 k/s
+unchanged, Finder 116 vs kit 115 s -> the changed word is in the run's first block; cut does not fire here (diag
+counters build rtd queued). rt2 (+0169 with run-slot reuse): jitcIbDropPage gone, jitcPartialDrop 6.3 -> 3.1 %, but
+evict 9 -> 288/s and xlate 66 k -> 84 k insns/s: the 255-run whole-page drop is the page's GC for dead native code;
+reuse let it fill the TC. 0169 v2 without reuse; 0170 (emit32 inline, rcPrepare over set bits, imm12 fast path, same
+code). rt3 = 0168+0169(reuse)+0170; rt4 = 0168+0169v2+0170 (jitrom 2b02a058, ls 073755b3, prof 9c63a576).
+Lock-step: 8.6 rt1, rt2 clean (100 M); 9.2.2 on rt3 running (MiSTer1). check_series rt2, rt3 pass.

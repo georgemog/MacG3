@@ -16,15 +16,18 @@ rebuilt from every run of the page).
   page and table. Whole-page destroys keep jitcIbDropPage.
 - xlated: the dropped words' bits are cleared and set again from the
   live runs over that range only.
-- A dropped run's slot is used again by the next new run (ndead), so a
-  churned page no longer runs out of its 255 run slots and drops whole.
+
+Dropped runs keep their slots: the whole-page drop once a page has made
+255 runs is what frees the native code of its dropped runs (reusing the
+slots let that garbage fill the 16 MB translation cache: 288 page
+evictions a second instead of 9, 84,000 instructions translated a second
+instead of 66,000).
 ---
-  src/cpu/cpu_jitc_armv7/jitc.cc | 64 +++++++++++++++++++++++++++++++++++-------
-  src/cpu/cpu_jitc_armv7/jitc.h  |  1 +
-  2 files changed, 55 insertions(+), 10 deletions(-)
+  src/cpu/cpu_jitc_armv7/jitc.cc | 49 +++++++++++++++++++++++++++++++++++-------
+  1 file changed, 41 insertions(+), 8 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 0d2e2a1..b0c374d 100644
+index 0d2e2a1..2bc0f26 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
 @@ -353,6 +353,29 @@ static void jitcIbDropGroup(JitcIbEntry *t, uint32 pg)
@@ -57,15 +60,7 @@ index 0d2e2a1..b0c374d 100644
  /* jit/0164: a client page goes away: its IB hash slots in the untranslated
   * table and in every context that is not due for a full clear anyway */
  static void jitcIbDropPage(ClientPage *cp)
-@@ -492,6 +515,7 @@ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp, bool ibflush = tru
- 	cp->ibn = 0;
- 	cp->nruns = cp->nlinks = 0;        /* jit/0165 */
- 	cp->nfalls = 0;                    /* jit/0168 */
-+	cp->ndead = 0;                     /* jit/0169 */
- 	JPROF(JP_PAGE_DESTROY);
- 	if (cp->baseaddress < gMemorySize) gJitcCodePage[cp->baseaddress >> 12] = 0;
- 	jitcDestroyFragments(jitc, cp->tcf_current);
-@@ -656,14 +680,20 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+@@ -656,14 +679,20 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
  		}
  	}
  	if (!any) return false;   /* cannot happen: be safe */
@@ -89,15 +84,7 @@ index 0d2e2a1..b0c374d 100644
  		if (cp->runFall[r]) cp->nfalls--;
  		cp->runFall[r] = fall;
  		if (fall) {
-@@ -672,6 +702,7 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
- 		} else {
- 			cp->runStart[r] = JITC_RUN_DEAD;
- 			cp->runEnd[r] = 0;
-+			cp->ndead++;   /* jit/0169: the slot can be used again */
- 		}
- 	}
- 	for (uint32 i = 0; i < cp->nlinks; ) {
-@@ -688,12 +719,16 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+@@ -688,12 +717,16 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
  			i++;
  		}
  	}
@@ -119,39 +106,6 @@ index 0d2e2a1..b0c374d 100644
  	JPROF(JP_PART_DROP);
  	JPROF_ADD(JP_PART_WORDS, words);
  	return true;
-@@ -972,9 +1007,18 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
- 	jitc.currentCFGBlockIdx = 0;
- 	JPROF(JP_XLATE_ENTRY);
- 
--	/* jit/0165: a new run */
-+	/* jit/0165: a new run; jit/0169: in a dropped run's slot if there is
-+	 * one (a churned page used to run out of the 255 and drop whole) */
- 	uint32 run = cp->nruns;
--	if (run < JITC_CP_RUNS) {
-+	if (cp->ndead && run <= JITC_CP_RUNS) {
-+		for (uint32 r = 0; r < cp->nruns; r++)
-+			if (cp->runStart[r] == JITC_RUN_DEAD) { run = r; break; }
-+		cp->ndead = run < cp->nruns ? cp->ndead - 1 : 0;
-+	}
-+	if (run < cp->nruns) {
-+		cp->runStart[run] = cp->runEnd[run] = ofs >> 2;
-+		cp->runFall[run] = NULL;
-+	} else if (run < JITC_CP_RUNS) {
- 		cp->runStart[run] = cp->runEnd[run] = ofs >> 2;
- 		cp->runFall[run] = NULL;   /* jit/0168 */
- 		cp->nruns = run + 1;
-diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
-index 5a03de4..006c05d 100644
---- a/src/cpu/cpu_jitc_armv7/jitc.h
-+++ b/src/cpu/cpu_jitc_armv7/jitc.h
-@@ -151,6 +151,7 @@ struct ClientPage {
- 	uint32 *runFall[JITC_CP_RUNS];
- 	uint16 linkWord[JITC_CP_LINKS];
- 	uint16 nfalls;
-+	uint16 ndead;   /* jit/0169: dropped runs whose slots are free again */
- };
- 
- struct NativeRegType {
 -- 
 2.17.1
 

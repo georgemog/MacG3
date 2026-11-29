@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000170 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 29 Nov 2026 23:55:00 +0000
+Subject: [PATCH 0170] MacG3: jitc_armv7: cheaper translation (emit32 inline,
+ rcPrepare over the operands)
+
+With guest code that is rewritten all the time (Mac OS 8.6 start-up with
+a small 68k-emulator code cache: 66,000 guest instructions translated a
+second, 22 ARM words each) translating costs more than running the code.
+Three translator hot spots, with the same emitted code:
+
+- JITC::emit32 inline in jitc.h (5.3 % of core #1): the emitAssure(4)
+  call only when the fragment is nearly full.
+- JITC::rcPrepare (4.0 %) walks the set bits of the operand mask (one to
+  three) instead of all 32 GPRs, lowest first as before.
+- arm_try_encode_imm12 (in asmMOV, 3.7 %): values up to 0xff without the
+  rotation loop (also avoids the 32-bit shift of the rot = 0 step).
+---
+  src/cpu/cpu_jitc_armv7/armv7asm.h |  6 +++++-
+  src/cpu/cpu_jitc_armv7/jitc.cc    | 17 +++++------------
+  src/cpu/cpu_jitc_armv7/jitc.h     | 14 ++++++++++++++
+  3 files changed, 24 insertions(+), 13 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/armv7asm.h b/src/cpu/cpu_jitc_armv7/armv7asm.h
+index db43a9f..d2fcc2e 100644
+--- a/src/cpu/cpu_jitc_armv7/armv7asm.h
++++ b/src/cpu/cpu_jitc_armv7/armv7asm.h
+@@ -61,7 +61,11 @@
+  */
+ static inline int arm_try_encode_imm12(uint32 value, uint32 *out)
+ {
+-	for (int rot = 0; rot < 16; rot++) {
++	if (value <= 0xffu) {   /* jit/0170: the common case, as rot = 0 below */
++		*out = value;
++		return 1;
++	}
++	for (int rot = 1; rot < 16; rot++) {
+ 		uint32 unrot = (value << (rot * 2)) | (value >> (32 - rot * 2));
+ 		if ((unrot & 0xffu) == unrot) {
+ 			*out = ((uint32)rot << 8) | unrot;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 2bc0f26..2e8cd69 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1387,16 +1387,7 @@ void JITC::flushCarry()                           {}
+  * Code-stream emitters — patch 0104
+  * ========================================================================== */
+ 
+-void JITC::emit32(uint32 insn)
+-{
+-	JPROF(JP_EMIT_WORDS);
+-	/* jit/0112: never run off the end of a fragment (multi-instruction
+-	 * sequences with precomputed offsets call emitAssure() first) */
+-	emitAssure(4);
+-	*(uint32 *)currentPage->tcp = insn;
+-	currentPage->tcp += 4;
+-	currentPage->bytesLeft -= 4;
+-}
++/* JITC::emit32: inline in jitc.h (jit/0170) */
+ 
+ /* jit/0116: a data word in the code stream, read with LDR: host byte
+  * order (when a BE8 build swaps instruction words in emit32(), this one
+@@ -1510,8 +1501,10 @@ void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
+ 	/* keep every operand of this op: never evict one for another */
+ 	for (int i = 0; i < RC_SLOTS; i++)
+ 		if (rcGuest[i] >= 0 && (gprMask & (1u << rcGuest[i]))) rcStamp[i] = ++rcClock;
+-	for (int g = 0; g < 32; g++) {
+-		if (!(gprMask & (1u << g)) || rcFind(g) >= 0) continue;
++	/* jit/0170: the operands only, lowest first as before (was: all 32) */
++	for (uint32 m = gprMask; m; m &= m - 1) {
++		int g = __builtin_ctz(m);
++		if (rcFind(g) >= 0) continue;
+ 		int v = -1;
+ 		for (int i = 0; i < RC_SLOTS; i++) if (rcGuest[i] < 0) { v = i; break; }
+ 		if (v < 0) {
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 5a03de4..dccbe30 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -562,4 +562,18 @@ static inline uint32 jitcIbIndex(uint32 ea) { return ((ea ^ (ea >> 12)) >> 2) &
+ 
+ #include "jitc_prof.h"   /* jit/0145 */
+ 
++/* jit/0170: inline (was out of line in jitc.cc: 5.3 % of core #1 in the
++ * 8.6 start-up with the 68k emulator's small code cache, 1.5 M words/s).
++ * jit/0112: never run off the end of a fragment (multi-instruction
++ * sequences with precomputed offsets call emitAssure() first); the
++ * emitAssure(4) test, only taken when it can act. */
++inline void JITC::emit32(uint32 insn)
++{
++	JPROF(JP_EMIT_WORDS);
++	if (__builtin_expect((int)currentPage->bytesLeft < 8, 0)) emitAssure(4);
++	*(uint32 *)currentPage->tcp = insn;
++	currentPage->tcp += 4;
++	currentPage->bytesLeft -= 4;
++}
++
+ #endif /* __JITC_H__ */
+-- 
+2.17.1
+
