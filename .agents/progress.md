@@ -2276,3 +2276,4 @@ Hot guest code EA 0x69010000-0x6901E000 (guest-written; same region as the 9.2.2
 plus 0x68070000/0x68077000. Decision: legit guest behaviour (likely 68k DR emulator code cache sized by 0xB1); root fix
 is JIT SMC retranslation (open jit_j5 item), not run_main. run_main unchanged (cs's SDNVSAVE=0 already keeps scripted
 8.6 boots on the template). Documented in boards.md and jit_j5.md. Workaround if ever needed: zero NVRAM 0x13B1 (70 s).
+2026-11-29 coordinator: merged nvram86-slow (1ef127b, user OK; jit_j5 conflict both-sides, nvram subsection after §10), pushed. 22:08: MiSTer1 ls p4 A/B; MiSTer2 cow r2 then c4/c5, kit install last.
