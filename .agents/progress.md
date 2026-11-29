@@ -2205,3 +2205,7 @@ VLINE_INT_EN; model never sets it; driver reads 0x17 vs 0x07 (lock-step masks 0x
 while VLINE_INT_EN (uncommitted experiment in rtl/ragepro.v).
 2026-11-29 coordinator: removed 8 stale worktrees (922-rtl-card, combined-fit, divw-by-zero, hps-disks, l2hwf-fix,
 osx-boot-speed2, recursing-cartwright, relaxed-swartz); branches kept.
+2026-11-29 coordinator: session notes. ab922: under gate v2 9.2.2 Finder b4c8e730 201 s vs 59cedabd 247 s (branch
+claude/ab922-305d8c 4506333+ace80ec, unmerged). nvram86-slow: culprit xPRAM 0xB1 (saved 0x70, template 0x00; revert
+-> 70 s vs 85-90 s); bit + Command-hold chains queued. disk-cow c1: boot start 9 s vs 724 s, clean disk, 3.9 MB
+overlay, but menu bar/Dock ~40-50 s later than baseline; c2/c3/r2 queued.
