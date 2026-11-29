@@ -1927,3 +1927,11 @@ MiSTer1 run_main.sh old.
 
 2026-11-29 coordinator: user picked step 1: install s2f fw (jit/0160-0162) as kit fw on both boards + smoke tests,
 copy new run_main.sh to MiSTer1. Started fw-s2f-install session.
+
+2026-11-29 coordinator: user picked step 2: started jit-mtmsr session (mtmsr fast path, jit/0163; 112 M fallbacks in
+OS X boot). Shares boards with fw-s2f-install.
+
+2026-11-29 coordinator: fw-s2f-install done: kit fw 025bf5f6 (s2f, byte-identical to tested) on both boards,
+43e2112c backed up; MiSTer1 run_main.sh updated. Smoke: 9.2.2 Finder 487 s DMA_ERR 0; 8.6 73 s; OS X menu bar
+<=365 s, Dock <=427 s (43e2112c 437/486). Docs 7e24cef on claude/fw-s2f-install-d258da (FF from main, not merged).
+jit-mtmsr: patch b3739ad, box checks clean, board chains queued.
