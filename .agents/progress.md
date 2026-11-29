@@ -1822,3 +1822,15 @@ Merge question (osx-boot-speed2 + core-main) still open.
 2026-11-28 coordinator: runmain-osx done: OS X "can't OPEN" was an image damaged by MiSTer2's crash mid-RESTORE copy,
 not run_main.sh. Script hardened, 93303eb on claude/runmain-osx-313163, deployed to MiSTer2 (OS X RESTORE=1 Finder
 <=506 s, 8.6 73 s); MiSTer1 copy not updated. Three branches await merge OK (runmain-osx, osx-boot-speed2, core-main).
+2026-11-28 core-main (claude/core-main-3d74e3): fit of main 0a009f2 RTL (osx-fixes + AWACS FRAME_COUNT; rtl/ identical
+to MacG3-hregs, qsf differs only in the version stamp) in box ~/Development/MacG3-coremain, seed 1 unchanged: met timing,
+26,233 ALMs, clk_sys +0.740, HDMI +0.604, h2f_user0 +3.023, hold >= +0.241, recovery >= +3.863, removal >= +1.186.
+rbf 8b78b09d = byte-identical to dbdma-hregs' MacG3_hregs (same sources + same build_id date -> deterministic fit).
+Staged as macg3/main/MacG3_0a009f2.rbf on both boards. MiSTer1 installed (main/core_install2.sh under board.lock:
+backup/MacG3_4a24ac6a.rbf, _Computer/MacG3.rbf, macg3_main_*.mgl -> MacG3_0a009f2, old MGLs *.mgl.1f180bc), 922 smoke
+running. MiSTer2 queued behind osx-boot-speed2's s2chain3/4 (86 then OS X via run_osx.sh; script stops the guest
+before run_osx's 4 GB restore). Note: ssh + nohup ... & to MiSTer2 hangs and the job dies with ssh; use setsid.
+2026-11-28 core-main: core 8b78b09d (main 0a009f2 RTL) installed as standard on both boards (backup/MacG3_4a24ac6a.rbf,
+md5 at both ends). Smoke on kit fw 43e2112c: MiSTer1 922 Finder 487 s, DMA_ERR 0 to 928 s; MiSTer2 86 Finder 73 s;
+MiSTer2 OS X (run_osx.sh, puma/macg3_puma2_core0a009f2.mgl, restore with guest stopped): menu bar <= 437 s, Dock <= 486 s,
+no T/L timeouts, DMA_ERR 0 to 911 s. MiSTer2 survived the 4 GB restore (guest stopped first). boards.md §1/§1a updated.
