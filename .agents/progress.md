@@ -2222,3 +2222,4 @@ absolute times inflated; result written as relative (-17 %). Added gate v2 boots
 201 s, 59cedabd 247 s (-19 %). Docs reworded. MiSTer1 idle, guest off.
 2026-11-29 coordinator: merged ab922 (54b1e56, user OK), pushed. Nudged jit-ldst-fallback to queue p4 + F/N/C A/B on idle MiSTer1.
 2026-11-29 coordinator: nvram86-slow: xPRAM 0xB1 is a value, not a flag (0x10 166 s, 0x20 106 s, 0x40/0x70 85 s, 0 70 s); Cmd-hold no effect, so VM theory weakened. Stall in Starting Up bar before first extension. chain13 guest-PC profile queued MiSTer2.
+2026-11-29 coordinator: nvram86-slow done (6afb84a, unmerged): 0xB1 sizes a guest code area at 0x69010000+ that is rewritten during Starting Up; JIT retranslates it (79 -> 6.6 MIPS). Decided: JIT fix (cheaper SMC retranslate), not an NVRAM hack; no run_main change.
