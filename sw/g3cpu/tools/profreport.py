@@ -16,7 +16,9 @@ JP = ["dispatch", "disp_link", "disp_ext", "disp_dec", "xlate_entry", "xlate_ins
       "bat_sdr1", "ib_hit", "ib_conflict", "ib_empty", "tlb_fill", "tlb_conflict", "tlbie_page",
       "emit_words", "emit_gpr_ld", "emit_gpr_st", "emit_rc_mov",
       "as_hit", "sr_change",   # jit/0159; tlb_flush = new address-space contexts since then
-      "icbi_same", "smc_same", "xlate_re", "drop_words"]   # jit/0165
+      "icbi_same", "smc_same", "xlate_re", "drop_words",   # jit/0165
+      "part_drop", "part_words",   # jit/0166
+      "ls_fast_io", "ls_fast_code"]   # jit/0167: jitcLsFast
 EXC = 48   # JP_EXC_BASE (jit/0153; 32 before)
 JIT_BASE, JIT_END = 0x26000000, 0x27000000
 

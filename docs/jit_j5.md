@@ -632,3 +632,70 @@ That is the region the 9.2.2 profile above churns on. Sampler (`jitromprof_0159`
 `xlate_insns` 4.8 k → 51 k/s, `emit_words` 94 k → 1.08 M/s, `ib_empty` 12 k → 69 k/s. A cheaper retranslation of
 SMC-dropped pages would help both 9.2.2 and 8.6 with a saved NVRAM, and the 8.6 case gives a quick A/B that needs no
 disk changes. To reproduce: on MiSTer2 `nv/vB1_10.bin` = saved NVRAM with `0x13B1 = 0x10`.
+
+## 11. jit/0167: load/store slow path without the interpreter (2026-11-29)
+
+### Where the load/store fallbacks came from
+
+New slow-path reason counters (profiling builds; `prof.cc` prints them on doorbell 5, `profreport.py` knows the
+events) split the gen_ls interpreter fallbacks of a clean 9.2.2 boot to the Finder (p1 profile, 45.2 M fallbacks in
+all, ~22 M of them loads/stores):
+
+| Reason | Count | Mostly |
+|---|---|---|
+| I/O (not RAM, not ROM) | ~8.9 M | lwbrx 3.8 M (Heathrow interrupt registers), lbz 2.0 M, stb 1.2 M; 7.2 M at F3xxxxxx |
+| Store into a page with translated code | ~7.4 M | stwu 3.3 M, stw 2.2 M, sth 1.8 M (missed the translated words) |
+| Soft-TLB slot valid for the page | ~5.5 M | lwz 4.0 M, lbzu 0.8 M: the fixup bug below |
+| RAM soft-TLB miss | ~2.5 M | cold / conflict |
+
+OS X 10.1 (460 s): lbz 10.5 M, lwz 9.3 M, divwu 6.8 M, lwbrx 3.3 M, lhz 1.5 M of 33.6 M.
+
+### Changes
+
+1. **Fixups across a fragment boundary.** `asmBccFixup` / `asmBFixup` / `asmCBZwFixup` took the branch address
+   before `emit32()`, which may move to the next fragment and leave a jump at the old end; `asmResolveFixup` then
+   patched that jump and the real branch stayed unpatched, so every run of an access on a boundary took the slow path
+   with a valid TLB entry. The helpers call `emitAssure()` first.
+2. **`jitcLsFast(ea, info)`** in the gen_ls slow path, before the interpreter: a store to a RAM page with translated
+   code (soft-TLB `tag_x` = page | `CODE_W`, same addend as `tag_r`) or an access to an I/O page (separate 256-entry
+   cache keyed by soft-TLB table, PA addend, IO_R/IO_W bits) is done in C with `ppc_read/write_physical_*` (SMC word
+   check, lock-step hooks and bus accesses as the interpreter), then the slow path reloads its J5 registers. Anything
+   else returns 1 and goes to the interpreter as before. Fills are where `jitcTlbFillR/W` used to give up; flushes,
+   tlbie and slot remaps clear them; never under lock-step.
+
+### Fallbacks after (p3 profile)
+
+| | before | after |
+|---|---|---|
+| 9.2.2 to Finder+20 s: interpreter fallbacks | 45.2 M | 24.4 M (ls_fast_io 10.8 M, ls_fast_code 7.0 M) |
+| OS X 10.1 at 460 s: interpreter fallbacks | 33.6 M | 10.7 M (left: divwu 9.3 M, bc 0.5 M) |
+| OS X 10.1 at 460 s: tlb_fill | 9.29 M | 26.9 k |
+
+### Results (MiSTer1 9.2.2 clean boots, main `run_main.sh` SHUTDOWN=1, queue gate v2, fresh core load, SECS 480)
+
+All boots Cuda POWER_DOWN, `derr` 0, no DFA. `lowwatch` polls every 5 s, so Finder times fall in 5 s buckets
+(~196–197 and ~201–202 s here); the real time sits near a bucket edge.
+
+| Firmware | Finder (s) |
+|---|---|
+| kit `b4c8e730` (0165+0166) | 202, 201, 202, 201, 202, 202 (warm-up 196) |
+| **0167 `8eb732fa`** | **196, 197, 197, 197** |
+| F `fe3ea007`: fixup fix only | 196, 197 |
+| N `6a34f700`: `jitcLsFast` returns 1 at once | 202, 202 |
+| C `2681b12a`: no I/O cache fill | 196, 202 |
+
+Order: w4 k p p k k p p k (chain c4), then k F N C C N F k (c5). 0167 is one bucket faster than the kit in every
+boot: a gain of 0–10 s, most likely a few seconds. The fixup fix alone gives it; the stubbed call (N) costs it back, so
+the C path and the code-page path are about neutral on the 9.2.2 boot time while halving the fallbacks.
+
+Earlier p2/p3 board runs (2026-11-29 morning, gate v1) had 0167 4 % slower than `59cedabd`; ab922 showed gate v1
+itself added ~45 s to a 9.2.2 boot (kit 290 s vs 201 s under v2), so those runs are void. The slot-eviction
+explanation in the first version's notes was never confirmed.
+
+| Other | |
+|---|---|
+| `check_series.sh` (box, 0167 on main) | native 11/11, bcl, div, smc, J1-U 364, fpu_ieee 60000/0, 79 warnings |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1, p3 = same code) | 100 M instructions, clean |
+| `boot_lockstep.sh` 8.6 (MiSTer2, p3) | 100 M instructions, clean |
+
+Not redone under gate v2: 8.6 and OS X 10.1 timings (MiSTer2). Next: divwu (9.3 M OS X fallbacks) inline.

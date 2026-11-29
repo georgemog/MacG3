@@ -1,0 +1,516 @@
+From 0000000000000000000000000000000000000167 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 29 Nov 2026 12:00:00 +0000
+Subject: [PATCH 0167] MacG3: jitc_armv7: load/store slow path: fragment-boundary
+ fixups, I/O and code-page stores without the interpreter
+
+Interpreter fallbacks of the gen_ls loads/stores (lwz, lwbrx, stwu, stw,
+lbz, sth, stb, ...) were ~22 M of the 45 M fallbacks of a clean Mac OS
+9.2.2 boot to the Finder (MiSTer1). New slow-path reason counters
+(profiling builds only) split them by the soft-TLB slot the inline
+compare saw and by what the interpreter's access did:
+
+  I/O (not RAM, not ROM)            ~8.9 M  lwbrx 3.8 M (Heathrow interrupt
+                                            registers), lbz 2.0 M, stb 1.2 M,
+                                            stw 0.8 M; 7.2 M at F3xxxxxx,
+                                            1.9 M at 82xxxxxx
+  stores into pages with code       ~7.4 M  stwu 3.3 M, stw 2.2 M, sth 1.8 M
+                                            (smc_data: the store missed the
+                                            translated words)
+  slot valid for the page           ~5.5 M  lwz 4.0 M, lbzu 0.8 M, lwzx 0.3 M
+  RAM soft-TLB miss (cold/conflict) ~2.5 M
+
+1. Fixups across a fragment boundary. asmBccFixup / asmBFixup /
+   asmCBZwFixup took the branch's address before emit32(), which moves to
+   the next fragment when this one is full and leaves a jump at the old
+   end. asmResolveFixup then patched that jump into an unconditional
+   branch to the fixup target, and the real branch in the new fragment
+   stayed unpatched. For gen_ls's miss branch every execution of an access
+   that sat on a boundary went to the slow path although its soft-TLB
+   entry was valid (the third line above). The helpers now call
+   emitAssure() first. (A conditional fixup elsewhere would have lost its
+   condition; the ops that needed it already called emitAssure.)
+
+2. jitcLsFast. Two places say where an access the inline code never takes
+   can go without the interpreter's EA->PA walk:
+   - the soft-TLB entry's spare word becomes tag_x = EA page |
+     JITC_TLBX_CODE_W, a RAM page with translated code (host addend
+     shared with tag_r: same page, so nothing is evicted);
+   - I/O pages (not RAM, not ROM) sit in a separate 256-entry
+     direct-mapped cache keyed by soft-TLB table, index EA bits 12-19 ^
+     18-25, with the PA addend and IO_R / IO_W permission bits. A first
+     version kept them in the slot too and evicted the RAM page of the
+     same index: F3000000 (Heathrow interrupt registers) shares slot 0
+     with the low-memory globals page.
+   jitcTlbFillR/W set them where they used to give up (I/O, code page),
+   after the same successful translation; flushes, tlbie and remapping of
+   the slot clear them; never under lock-step. The gen_ls slow path first
+   calls jitcLsFast(EA, info): when one covers the access (one page, right
+   permission) it does the op with ppc_read/write_physical_* (so the SMC
+   word check, lock-step hooks and bus_read/bus_write are the
+   interpreter's), byte reversal, sign extension and the update form as
+   the interpreter ops do, writes the GPRs in gCPU and returns 0; the slow
+   path then reloads its J5 cache registers and continues. Otherwise 1:
+   the interpreter as before. A store that drops the page (SMC) refills
+   the slot as a plain page.
+
+Profiling builds: per-opcode / per-PC / per-PA-MB slow-path reasons
+(jprof_ls, jprof_ls_finish; prof.cc prints them with doorbell 5), events
+ls_fast_io / ls_fast_code.
+
+Results (MiSTer1, Mac OS 9.2.2 clean boots to the Finder, run_main.sh
+SHUTDOWN=1, queue gate v2, all Cuda POWER_DOWN, derr 0; the Finder poll
+steps 5 s): without this patch (0165+0166, b4c8e730) 201-202 s in 6 of 6
+boots, with it 196-197 s in 4 of 4, ABBA. Interpreter fallbacks 45.2 M ->
+24.4 M (ls_fast_io 10.8 M, ls_fast_code 7.0 M); OS X 10.1 at 460 s 33.6 M
+-> 10.7 M. Bisect: the fixup fix alone 196/197 s; with jitcLsFast
+stubbed to return 1 at once 202/202 s; without the I/O cache 196/202 s.
+Lock-step 9.2.2 and 8.6: 100 M instructions each, clean.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 218 ++++++++++++++++++++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc.h      |  24 +++-
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  26 ++++
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc  |  21 +++
+ 4 files changed, 287 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index ad56372..bcf8eea 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -371,12 +371,41 @@ static void jitcIbDropPage(ClientPage *cp)
+ 	}
+ }
+ 
++/*
++ * jit/0167: I/O pages for jitcLsFast, apart from the soft-TLB: an I/O
++ * entry in the slot itself (first version) evicted the RAM page of the
++ * same index, F3000000 (Heathrow interrupt registers) shares slot 0 with
++ * the low-memory globals page, and the 9.2.2 boot got ~4 M more refills
++ * and 4 % slower. Direct-mapped, keyed by table, index EA bits 12-19 ^
++ * 18-25 (F30xx000, 82000000, 82700000, 82800000 all apart). Dropped with
++ * the table's entries (jitcTlbClear, jitcTlbInvalidatePage).
++ */
++struct JitcIocEntry {
++	JitcTlbEntry *tbl;   /* NULL = invalid */
++	uint32 tag;          /* EA page | JITC_TLBX_IO_R / IO_W */
++	uint32 addend;       /* PA = ea + addend */
++	uint32 pad;
++};
++#define JITC_IOC_ENTRIES 256
++static JitcIocEntry gJitcIoc[JITC_IOC_ENTRIES];
++static inline uint32 jitcIocIndex(uint32 ea)
++{
++	return ((ea >> 12) ^ (ea >> 18)) & (JITC_IOC_ENTRIES - 1);
++}
++static void jitcIocDrop(JitcTlbEntry *t)
++{
++	for (int i = 0; i < JITC_IOC_ENTRIES; i++)
++		if (gJitcIoc[i].tbl == t) gJitcIoc[i].tbl = NULL;
++}
++
+ static void jitcTlbClear(JitcTlbEntry *t)
+ {
+ 	for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+ 		t[i].tag_r = JITC_TLB_INVALID;
+ 		t[i].tag_w = JITC_TLB_INVALID;
++		t[i].tag_x = JITC_TLB_INVALID;
+ 	}
++	jitcIocDrop(t);
+ }
+ 
+ /* jit/0146: an MMU update (tlbie, tlbia, SDR1, BATs): the translated
+@@ -399,6 +428,9 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 		for (int p = 0; p < 2; p++) {
+ 			a.tlb[p][i].tag_r = JITC_TLB_INVALID;
+ 			a.tlb[p][i].tag_w = JITC_TLB_INVALID;
++			a.tlb[p][i].tag_x = JITC_TLB_INVALID;
++			JitcIocEntry &io = gJitcIoc[jitcIocIndex(ea)];
++			if (io.tbl == a.tlb[p]) io.tbl = NULL;
+ 			a.itlb[p * JITC_ITLB_ENTRIES + it].tag = 1;
+ 		}
+ 		if (a.ibgen != gJitcIbGen) continue;   /* cleared before use anyway */
+@@ -427,24 +459,54 @@ static inline JitcTlbEntry *jitcTlbSlot(uint32 ea, uint32 pa)
+ 	return &gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+ }
+ 
++/*
++ * jit/0167: an I/O page for jitcLsFast (tag_x, jitc.h): the slot's mapping
++ * becomes ea page -> pa page, so tag_r/tag_w go unless tag_x already is
++ * this mapping (then the permission is added). Only in a translated table
++ * or the DR = 0 one (not the null table), never under lock-step.
++ */
++static void jitcTlbFillIO(uint32 ea, uint32 pa, uint32 perm)
++{
++#ifndef MACG3_JIT_LOCKSTEP
++	if (!gJitcTlb || gJitcTlb == gJitcTlbNull) return;
++	if (pa - gBusRomPA < gBusRomSize) return;
++	JitcIocEntry &io = gJitcIoc[jitcIocIndex(ea)];
++	uint32 page = ea & 0xfffff000, addend = (pa & 0xfffff000) - page;
++	if (io.tbl == gJitcTlb && (io.tag & 0xfffff000) == page && io.addend == addend) {
++		io.tag |= perm;
++		return;
++	}
++	io.tbl = gJitcTlb;
++	io.tag = page | perm;
++	io.addend = addend;
++#else
++	(void)ea; (void)pa; (void)perm;
++#endif
++}
++
+ void jitcTlbFillR(uint32 ea, uint32 pa)
+ {
+ 	JitcTlbEntry *e = jitcTlbSlot(ea, pa);
+ 	byte *host;
+ 	if (e) {
+ 		host = gMemory + (pa & 0xfffff000);
++		JPROF_LSOUT(JP_LSOUT_RAM, pa);
+ 	} else if (gJitcTlb && gJitcTlb != gJitcTlbNull && pa - gBusRomPA < gBusRomSize) {
+ 		/* jit/0128: ROM pages are read-only, tag_r only (a store misses
+ 		 * into bus_write, which drops it) */
+ 		e = &gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+ 		host = gBusRom + ((pa - gBusRomPA) & 0xfffff000);
++		JPROF_LSOUT(JP_LSOUT_ROM, pa);
+ 	} else {
++		JPROF_LSOUT(JP_LSOUT_IO, pa);
++		jitcTlbFillIO(ea, pa, JITC_TLBX_IO_R);
+ 		return;
+ 	}
+ 	uint32 addend = (uint32)(uintptr_t)host - (ea & 0xfffff000);
+ 	JPROF(JP_TLB_FILL);
+ 	if (e->tag_r != JITC_TLB_INVALID && e->tag_r != (ea & 0xfffff000)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) e->tag_w = JITC_TLB_INVALID;   /* the slot is one mapping */
++	if (e->addend != addend) e->tag_x = JITC_TLB_INVALID;
+ 	e->addend = addend;
+ 	e->tag_r = ea & 0xfffff000;
+ }
+@@ -453,11 +515,24 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ {
+ #ifndef MACG3_JIT_LOCKSTEP
+ 	JitcTlbEntry *e = jitcTlbSlot(ea, pa);
+-	if (!e || gJitcCodePage[pa >> 12]) return;
++	if (!e) { JPROF_LSOUT(JP_LSOUT_IO, pa); jitcTlbFillIO(ea, pa, JITC_TLBX_IO_W); return; }
+ 	uint32 addend = (uint32)(uintptr_t)(gMemory + (pa & 0xfffff000)) - (ea & 0xfffff000);
++	if (gJitcCodePage[pa >> 12]) {
++		/* jit/0167: tag_x lets jitcLsFast do the next stores to this page */
++		JPROF_LSOUT(JP_LSOUT_CODEW, pa);
++		if (e->addend != addend) {
++			e->tag_r = JITC_TLB_INVALID;
++			e->tag_w = JITC_TLB_INVALID;
++		}
++		e->addend = addend;
++		e->tag_x = (ea & 0xfffff000) | JITC_TLBX_CODE_W;
++		return;
++	}
++	JPROF_LSOUT(JP_LSOUT_RAM, pa);
+ 	JPROF(JP_TLB_FILL);
+ 	if (e->tag_w != JITC_TLB_INVALID && e->tag_w != (ea & 0xfffff000)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) e->tag_r = JITC_TLB_INVALID;
++	if (e->addend != addend) e->tag_x = JITC_TLB_INVALID;
+ 	e->addend = addend;
+ 	e->tag_w = ea & 0xfffff000;
+ #else
+@@ -465,6 +540,133 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ #endif
+ }
+ 
++/*
++ * jit/0167: the gen_ls slow path calls this before the interpreter.
++ * 0 = done: an I/O load/store or a store into a page with translated code
++ * whose page translation is cached in tag_x (jitc.h); the GPRs are written
++ * in gCPU (the slow path reloads its cache registers). 1 = not handled
++ * (anything else, an access that crosses the page): the interpreter. Same
++ * semantics as the interpreter ops (ppc_mmu.cc) minus the EA->PA walk, the
++ * physical access is the same ppc_read/write_physical_* (SMC check,
++ * lock-step hooks, bus_read/bus_write, whose result the interpreter op
++ * returns to nobody either). A load writes rD (and rA) only when the read
++ * succeeded, as the interpreter does.
++ */
++extern "C" uint32 jitcLsFast(uint32 ea, uint32 info)
++{
++	JitcTlbEntry *e = &gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++	uint32 x = e->tag_x;
++	uint32 lg = (info >> 10) & 3, size = 1u << lg;
++	bool store = info & JITC_LSF_STORE;
++	if ((ea & 0xfff) > 0x1000 - size) return 1;
++	uint32 pa;
++	bool code = false;
++	if (store && !((x ^ ea) & 0xfffff000) && (x & JITC_TLBX_CODE_W)) {
++		pa = ea + e->addend - (uint32)(uintptr_t)gMemory;
++		code = true;
++	} else {
++		const JitcIocEntry &io = gJitcIoc[jitcIocIndex(ea)];
++		if (io.tbl != gJitcTlb || ((io.tag ^ ea) & 0xfffff000) ||
++		    !(io.tag & (store ? JITC_TLBX_IO_W : JITC_TLBX_IO_R))) return 1;
++		pa = ea + io.addend;
++	}
++	PPC_CPU_State &c = *gCPU;
++	uint32 rd = info & 31, ra = (info >> 5) & 31;
++	if (store) {
++		uint32 v = c.gpr[rd];
++		if (info & JITC_LSF_BREV) v = size == 4 ? ppc_bswap_word(v) : ppc_bswap_half((uint16)v);
++		int r;
++		if (size == 4) r = ppc_write_physical_word(pa, v);
++		else if (size == 2) r = ppc_write_physical_half(pa, (uint16)v);
++		else r = ppc_write_physical_byte(pa, (uint8)v);
++		if (ra && r == PPC_MMU_OK) c.gpr[ra] = ea;
++		/* the store may have dropped the page's translations (SMC): then
++		 * it is a plain page again and the inline path can take it */
++		if (code && !gJitcCodePage[pa >> 12]) jitcTlbFillW(ea, pa);
++	} else {
++		uint32 v;
++		int r;
++		if (size == 4) {
++			r = ppc_read_physical_word(pa, v);
++			if (info & JITC_LSF_BREV) v = ppc_bswap_word(v);
++		} else if (size == 2) {
++			uint16 h;
++			r = ppc_read_physical_half(pa, h);
++			if (info & JITC_LSF_BREV) h = ppc_bswap_half(h);
++			v = (info & JITC_LSF_SEXT) ? (uint32)(sint32)(sint16)h : h;
++		} else {
++			uint8 b;
++			r = ppc_read_physical_byte(pa, b);
++			v = b;
++		}
++		if (r == PPC_MMU_OK) {
++			if (ra) c.gpr[ra] = ea;
++			c.gpr[rd] = v;
++		}
++	}
++#ifdef MACG3_JIT_PROF
++	JPROF(code ? JP_LS_FAST_CODE : JP_LS_FAST_IO);
++	JPROF_LSOUT(code ? JP_LSOUT_FCODE : JP_LSOUT_FIO, pa);
++	jprof_ls_finish();
++#endif
++	return 0;
++}
++
++#ifdef MACG3_JIT_PROF
++/* jit/0167: gen_ls slow-path reasons (jitc_prof.h). jprof_ls runs at the
++ * slow-path entry (r0 = EA, r1 = the slot the inline code compared, r2 =
++ * key << 16 | store << 15 | log2 size << 12 | page offset >> 2), the
++ * interpreter's access sets gJpLsOut, jprof_ls_finish (after the
++ * interpreter call, or at the next entry / report when the op left the
++ * block) counts the pair */
++extern "C" {
++uint32 gJitProfLsKey[JP_LS_OPS];
++uint32 gJitProfLs[JP_LS_OPS][JP_LSPRE_N * JP_LSOUT_N];
++uint32 gJitProfLsPc[4 * JP_LS_PCS];
++uint32 gJitProfLsIo[JP_LS_IO];
++uint32 gJpLsOut, gJpLsPa;
++static int sLsOp = -1;
++static uint32 sLsPre, sLsPc;
++void jprof_ls_finish()
++{
++	if (sLsOp < 0) return;
++	uint32 o = gJpLsOut;
++	gJitProfLs[sLsOp][sLsPre * JP_LSOUT_N + o]++;
++	if (o == JP_LSOUT_IO) gJitProfLsIo[gJpLsPa >> 20]++;
++	gJitProfLsPc[4 * sLsPc + 3] = sLsPre << 4 | o;
++	sLsOp = -1;
++}
++uint32 jprof_ls(uint32 ea, void *slot, uint32 info)
++{
++	jprof_ls_finish();
++	uint32 key = info >> 16, store = (info >> 15) & 1, size = 1u << ((info >> 12) & 3);
++	JitcTlbEntry *t = gJitcTlb, *e = (JitcTlbEntry *)slot;
++	uint32 tag = store ? e->tag_w : e->tag_r;
++	uint32 pre;
++	if ((ea & 0xfff) + size > 0x1000) pre = JP_LSPRE_XPAGE;
++	else if (t == gJitcTlbNull) pre = JP_LSPRE_NULLTAB;
++	else if (e != &t[(ea >> 12) & (JITC_TLB_ENTRIES - 1)]) pre = JP_LSPRE_STALE;
++	else if (tag == JITC_TLB_INVALID) pre = JP_LSPRE_EMPTY;
++	else if (tag != (ea & 0xfffff000)) pre = JP_LSPRE_OTHER;
++	else pre = JP_LSPRE_SAME;
++	int k;
++	for (k = 0; k < JP_LS_OPS - 1; k++) {
++		if (gJitProfLsKey[k] == key + 1) break;
++		if (!gJitProfLsKey[k]) { gJitProfLsKey[k] = key + 1; break; }
++	}
++	uint32 pc = gCPU->current_code_base + ((info & 0x3ff) << 2);
++	uint32 i = (pc >> 2) & (JP_LS_PCS - 1);
++	uint32 *s = &gJitProfLsPc[4 * i];
++	if (s[0] != pc) { s[0] = pc; s[1] = 0; }
++	s[1]++;
++	s[2] = ea;
++	sLsOp = k; sLsPre = pre; sLsPc = i;
++	gJpLsOut = JP_LSOUT_NONE; gJpLsPa = 0;
++	return ea;
++}
++}
++#endif
++
+ /* a page got translated code: its stores must take the slow path (SMC) */
+ static void jitcTlbPurgeWrites(uint32 pa_page)
+ {
+@@ -1945,8 +2147,20 @@ void JITC::asmFMOV_r_S(int, int)            {}
+ 
+ /* ---------- Branch fixup stubs ---------- */
+ 
++/*
++ * jit/0167: the fixup helpers make room first. emit32() moves to the next
++ * fragment when this one is full and puts a jump at the old end; the
++ * address taken before it pointed at that jump, so asmResolveFixup turned
++ * the jump into an unconditional branch to the fixup target (and the real
++ * branch in the new fragment was never patched). For the gen_ls miss
++ * branch that sent every execution of an access sitting on a fragment
++ * boundary into the slow path (~5.5 M of the 9.2.2 boot's load/store
++ * fallbacks, with the soft-TLB entry valid); a conditional fixup elsewhere
++ * would have lost its condition.
++ */
+ NativeAddress JITC::asmBccFixup(A32Cond cond)
+ {
++	emitAssure(4);
+ 	NativeAddress at = currentPage->tcp;
+ 	emit32(arm_b((uint)cond, 0));
+ 	return at;
+@@ -1954,6 +2168,7 @@ NativeAddress JITC::asmBccFixup(A32Cond cond)
+ 
+ NativeAddress JITC::asmBFixup()
+ {
++	emitAssure(4);
+ 	NativeAddress at = currentPage->tcp;
+ 	emit32(arm_b(ARM_CC_AL, 0));
+ 	return at;
+@@ -1961,6 +2176,7 @@ NativeAddress JITC::asmBFixup()
+ 
+ NativeAddress JITC::asmCBZwFixup(NativeReg rt)
+ {
++	emitAssure(8);
+ 	emit32(arm_cmp_imm(ARM_CC_AL, rt, 0));
+ 	NativeAddress at = currentPage->tcp;
+ 	emit32(arm_b(ARM_CC_EQ, 0));
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index a2733a3..b525f99 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -476,10 +476,32 @@ struct JitcTlbEntry {
+ 	uint32 tag_r;
+ 	uint32 tag_w;
+ 	uint32 addend;   /* host address = ea + addend */
+-	uint32 pad;
++	uint32 tag_x;    /* jit/0167: EA page | JITC_TLBX_CODE_W for jitcLsFast, else JITC_TLB_INVALID */
+ };
+ #define JITC_TLB_ENTRIES 1024
+ #define JITC_TLB_INVALID 0xff0u
++/*
++ * jit/0167: accesses the inline code never takes, done by jitcLsFast (C,
++ * called from the gen_ls slow path before the interpreter) without the
++ * interpreter's EA->PA walk: I/O pages (not RAM, not ROM; a separate
++ * cache in jitc.cc, so they never evict a RAM page) for loads / stores, and
++ * stores to RAM
++ * pages with translated code (host addend shared with tag_r; the store
++ * goes through ppc_write_physical_*, which checks the translated words).
++ * Set by jitcTlbFillR/W after a successful translation, like tag_r/tag_w;
++ * never under lock-step.
++ */
++#define JITC_TLBX_IO_R   1u
++#define JITC_TLBX_IO_W   2u
++#define JITC_TLBX_CODE_W 4u
++/* jitcLsFast info word */
++#define JITC_LSF_RD(r)   ((uint32)(r))           /* rD / rS */
++#define JITC_LSF_RA(r)   ((uint32)(r) << 5)      /* update forms: rA = EA */
++#define JITC_LSF_LG(l)   ((uint32)(l) << 10)     /* log2 size */
++#define JITC_LSF_STORE   (1u << 12)
++#define JITC_LSF_SEXT    (1u << 13)
++#define JITC_LSF_BREV    (1u << 14)
++extern "C" uint32 jitcLsFast(uint32 ea, uint32 info);
+ extern "C" JitcTlbEntry *gJitcTlb;
+ /*
+  * jit/0159: address-space contexts. Every changed mtsr flushed both DR = 1
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 8e5753b..bdfb643 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -65,6 +65,8 @@ enum {
+ 	JP_DROP_WORDS,		/* jit/0165: translated words thrown away by SMC/icbi drops */
+ 	JP_PART_DROP,		/* jit/0165: SMC/icbi: only the runs over the changed words dropped */
+ 	JP_PART_WORDS,		/* jit/0165: translated words those partial drops threw away */
++	JP_LS_FAST_IO,		/* jit/0167: jitcLsFast did an I/O access */
++	JP_LS_FAST_CODE,	/* jit/0167: ... a store into a page with translated code */
+ 	JP_NUM_EVENTS,
+ 	JP_EXC_BASE = 48,	/* + (vector >> 8): exceptions by vector, 32 */
+ 	JP_NUM = 80,
+@@ -77,6 +79,21 @@ enum {
+ /* program exceptions by instruction word: 256 slots {opcode, count} */
+ #define JP_PRG_SLOTS 256
+ 
++/*
++ * jit/0167: why gen_ls loads/stores take the slow path. pre = the soft-TLB
++ * slot when the inline compare failed, out = what the interpreter's access
++ * did (jitcTlbFillR/W); counted per opcode (32 slots by key), per guest PC
++ * (2048 slots {pc, count, last ea, pre << 4 | out}, last pc wins a slot) and,
++ * for accesses that could not be filled (not RAM), per PA MB.
++ */
++enum { JP_LSPRE_XPAGE, JP_LSPRE_NULLTAB, JP_LSPRE_STALE, JP_LSPRE_EMPTY, JP_LSPRE_OTHER,
++       JP_LSPRE_SAME, JP_LSPRE_N };
++enum { JP_LSOUT_NONE, JP_LSOUT_RAM, JP_LSOUT_ROM, JP_LSOUT_IO, JP_LSOUT_CODEW, JP_LSOUT_FIO,
++       JP_LSOUT_FCODE, JP_LSOUT_N };   /* FIO, FCODE: done by jitcLsFast */
++#define JP_LS_OPS 32
++#define JP_LS_PCS 2048
++#define JP_LS_IO 4096
++
+ #ifdef MACG3_JIT_PROF
+ extern "C" {
+ extern uint32 gJitProf[JP_NUM];
+@@ -84,7 +101,15 @@ extern uint32 *gJitProfOps;
+ extern uint32 *gJitProfDisp;
+ extern uint32 gJitProfPrg[2 * JP_PRG_SLOTS];
+ void jprof_interp(uint32 key);
++extern uint32 gJitProfLsKey[JP_LS_OPS];
++extern uint32 gJitProfLs[JP_LS_OPS][JP_LSPRE_N * JP_LSOUT_N];
++extern uint32 gJitProfLsPc[4 * JP_LS_PCS];
++extern uint32 gJitProfLsIo[JP_LS_IO];
++extern uint32 gJpLsOut, gJpLsPa;
++uint32 jprof_ls(uint32 ea, void *slot, uint32 info);   /* returns ea (r0 for jitcLsFast) */
++void jprof_ls_finish();
+ }
++#define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))
+ #define JPROF(i) (gJitProf[(i)]++)
+ #define JPROF_ADD(i, n) (gJitProf[(i)] += (n))
+ static inline void jprof_dispatch(uint32 ea)
+@@ -102,6 +127,7 @@ static inline void jprof_program(uint32 opc)
+ #else
+ static inline void jprof_program(uint32) {}
+ #define JPROF(i) ((void)0)
++#define JPROF_LSOUT(o, pa) ((void)0)
+ #define JPROF_ADD(i, n) ((void)0)
+ static inline void jprof_dispatch(uint32) {}
+ #endif
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 1aa7247..73709e6 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2299,7 +2299,28 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+     if (update) jitc.asmSTRw_cpu(REG_r0, GPR_OFS(rA));
+     NativeAddress toDone = jitc.asmBFixup();
+     jitc.asmResolveFixup(toSlow);
++#ifdef MACG3_JIT_PROF
++    {
++        /* jit/0167: slow-path reason (r0 = EA, r1 = slot) */
++        uint32 op = jitc.current_opc, pri = op >> 26;
++        uint32 key = (pri << 10) | (pri == 31 ? (op >> 1) & 0x3ff : 0);
++        uint32 lg = size == 4 ? 2 : size == 2 ? 1 : 0;
++        jitc.asmMOV(REG_r2, key << 16 | (store ? 1u << 15 : 0) | lg << 12 | ((uint32)jitc.pc & 0xffc) >> 2);
++        jitc.asmCALL((NativeAddress)jprof_ls);
++    }
++#endif
++    /* jit/0167: I/O and stores into code pages without the interpreter
++     * (jitcLsFast, r0 = EA); 1 = not handled */
++    jitc.asmMOV(REG_r1, JITC_LSF_RD(rD) | (update ? JITC_LSF_RA(rA) : 0) |
++                JITC_LSF_LG(size == 4 ? 2 : size == 2 ? 1 : 0) | (store ? JITC_LSF_STORE : 0) |
++                (sext ? JITC_LSF_SEXT : 0) | (brev ? JITC_LSF_BREV : 0));
++    jitc.asmCALL((NativeAddress)jitcLsFast);
++    NativeAddress toFast = jitc.asmCBZwFixup(REG_r0);
+     ppc_opc_gen_interpret(jitc, slow);
++#ifdef MACG3_JIT_PROF
++    jitc.asmCALL((NativeAddress)jprof_ls_finish);
++#endif
++    jitc.asmResolveFixup(toFast);
+     if (jitc.rcMemOp) jitc.rcReloadAfterSlow();   /* jit/0155: what the interpreter wrote */
+     jitc.asmResolveFixup(toDone);
+     return flowContinue;
+-- 
+2.43.0
+
