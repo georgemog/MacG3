@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000170 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000169 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
 Date: Sun, 29 Nov 2026 23:55:00 +0000
-Subject: [PATCH 0170] MacG3: jitc_armv7: cheaper translation (emit32 inline,
+Subject: [PATCH 0169] MacG3: jitc_armv7: cheaper translation (emit32 inline,
  rcPrepare over the operands)
 
 With guest code that is rewritten all the time (Mac OS 8.6 start-up with
@@ -22,7 +22,7 @@ Three translator hot spots, with the same emitted code:
   3 files changed, 24 insertions(+), 13 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/armv7asm.h b/src/cpu/cpu_jitc_armv7/armv7asm.h
-index db43a9f..d2fcc2e 100644
+index db43a9f..85833ab 100644
 --- a/src/cpu/cpu_jitc_armv7/armv7asm.h
 +++ b/src/cpu/cpu_jitc_armv7/armv7asm.h
 @@ -61,7 +61,11 @@
@@ -30,7 +30,7 @@ index db43a9f..d2fcc2e 100644
  static inline int arm_try_encode_imm12(uint32 value, uint32 *out)
  {
 -	for (int rot = 0; rot < 16; rot++) {
-+	if (value <= 0xffu) {   /* jit/0170: the common case, as rot = 0 below */
++	if (value <= 0xffu) {   /* jit/0169: the common case, as rot = 0 below */
 +		*out = value;
 +		return 1;
 +	}
@@ -39,10 +39,10 @@ index db43a9f..d2fcc2e 100644
  		if ((unrot & 0xffu) == unrot) {
  			*out = ((uint32)rot << 8) | unrot;
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 2bc0f26..2e8cd69 100644
+index 1d7dfe8..92d0732 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -1387,16 +1387,7 @@ void JITC::flushCarry()                           {}
+@@ -1298,16 +1298,7 @@ void JITC::flushCarry()                           {}
   * Code-stream emitters — patch 0104
   * ========================================================================== */
  
@@ -56,17 +56,17 @@ index 2bc0f26..2e8cd69 100644
 -	currentPage->tcp += 4;
 -	currentPage->bytesLeft -= 4;
 -}
-+/* JITC::emit32: inline in jitc.h (jit/0170) */
++/* JITC::emit32: inline in jitc.h (jit/0169) */
  
  /* jit/0116: a data word in the code stream, read with LDR: host byte
   * order (when a BE8 build swaps instruction words in emit32(), this one
-@@ -1510,8 +1501,10 @@ void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
+@@ -1421,8 +1412,10 @@ void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
  	/* keep every operand of this op: never evict one for another */
  	for (int i = 0; i < RC_SLOTS; i++)
  		if (rcGuest[i] >= 0 && (gprMask & (1u << rcGuest[i]))) rcStamp[i] = ++rcClock;
 -	for (int g = 0; g < 32; g++) {
 -		if (!(gprMask & (1u << g)) || rcFind(g) >= 0) continue;
-+	/* jit/0170: the operands only, lowest first as before (was: all 32) */
++	/* jit/0169: the operands only, lowest first as before (was: all 32) */
 +	for (uint32 m = gprMask; m; m &= m - 1) {
 +		int g = __builtin_ctz(m);
 +		if (rcFind(g) >= 0) continue;
@@ -74,14 +74,14 @@ index 2bc0f26..2e8cd69 100644
  		for (int i = 0; i < RC_SLOTS; i++) if (rcGuest[i] < 0) { v = i; break; }
  		if (v < 0) {
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
-index 5a03de4..dccbe30 100644
+index a2733a3..9f75b15 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc.h
-@@ -562,4 +562,18 @@ static inline uint32 jitcIbIndex(uint32 ea) { return ((ea ^ (ea >> 12)) >> 2) &
+@@ -552,4 +552,18 @@ static inline uint32 jitcIbIndex(uint32 ea) { return ((ea ^ (ea >> 12)) >> 2) &
  
  #include "jitc_prof.h"   /* jit/0145 */
  
-+/* jit/0170: inline (was out of line in jitc.cc: 5.3 % of core #1 in the
++/* jit/0169: inline (was out of line in jitc.cc: 5.3 % of core #1 in the
 + * 8.6 start-up with the 68k emulator's small code cache, 1.5 M words/s).
 + * jit/0112: never run off the end of a fragment (multi-instruction
 + * sequences with precomputed offsets call emitAssure() first); the

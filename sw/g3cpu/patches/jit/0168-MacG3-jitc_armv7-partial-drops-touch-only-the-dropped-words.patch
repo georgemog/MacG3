@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000169 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000168 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
-Date: Sun, 29 Nov 2026 23:30:00 +0000
-Subject: [PATCH 0169] MacG3: jitc_armv7: partial drops touch only the dropped
+Date: Sun, 29 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0168] MacG3: jitc_armv7: partial drops touch only the dropped
  words
 
 In the Mac OS 8.6 start-up with a small 68k-emulator code cache (xPRAM
@@ -27,14 +27,14 @@ instead of 66,000).
   1 file changed, 41 insertions(+), 8 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 0d2e2a1..2bc0f26 100644
+index ad56372..1d7dfe8 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
 @@ -353,6 +353,29 @@ static void jitcIbDropGroup(JitcIbEntry *t, uint32 pg)
  		if ((t[k].ea & 0xfffff000) == pg) t[k].ea = JITC_IB_INVALID;
  }
  
-+/* jit/0169: the IB hash slots of words w0..w1 of a client page only (a
++/* jit/0168: the IB hash slots of words w0..w1 of a client page only (a
 + * partial drop): an EA's slot is fixed (jitcIbIndex), so one probe per
 + * word and EA page in each table, where jitcIbDropPage scans the page's
 + * 1024-slot group in every table (9.4 % of core #1 in the 8.6 start-up
@@ -60,31 +60,29 @@ index 0d2e2a1..2bc0f26 100644
  /* jit/0164: a client page goes away: its IB hash slots in the untranslated
   * table and in every context that is not due for a full clear anyway */
  static void jitcIbDropPage(ClientPage *cp)
-@@ -656,14 +679,20 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
- 		}
+@@ -585,12 +608,18 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 			if (cp->runStart[r] <= w && w <= cp->runEnd[r]) { kill[r >> 5] |= 1u << (r & 31); any = true; }
  	}
  	if (!any) return false;   /* cannot happen: be safe */
 -	uint32 words = 0;
 +	uint32 words = 0, lo = 1024, hi = 0;
  	for (uint32 r = 0; r < cp->nruns; r++) {
- 		uint32 c = cut[r];
- 		if (c == 0xffff) continue;
-+		uint32 e = cp->runEnd[r];
- 		uint32 *fall = c > cp->runStart[r] ? (uint32 *)cp->entrypoints[c] : NULL;
--		for (uint32 x = c; x <= cp->runEnd[r]; x++)
-+		for (uint32 x = c; x <= e; x++) {
+ 		if (!(kill[r >> 5] & (1u << (r & 31)))) continue;
+-		for (uint32 x = cp->runStart[r]; x <= cp->runEnd[r]; x++)
++		uint32 a = cp->runStart[r], e = cp->runEnd[r];
++		for (uint32 x = a; x <= e; x++) {
  			if (cp->entrypoints[x] && cp->runOf[x] == r) cp->entrypoints[x] = NULL;
--		words += cp->runEnd[r] - c + 1;
-+			cp->xlated[x >> 5] &= ~(1u << (x & 31));   /* jit/0169: set again below if another run has it */
+-		words += cp->runEnd[r] - cp->runStart[r] + 1;
++			cp->xlated[x >> 5] &= ~(1u << (x & 31));   /* jit/0168: set again below if a live run has it */
 +		}
-+		jitcIbDropWords(cp, c, e);   /* jit/0169 */
-+		if (c < lo) lo = c;
++		jitcIbDropWords(cp, a, e);   /* jit/0168 */
++		if (a < lo) lo = a;
 +		if (e > hi) hi = e;
-+		words += e - c + 1;
- 		if (cp->runFall[r]) cp->nfalls--;
- 		cp->runFall[r] = fall;
- 		if (fall) {
-@@ -688,12 +717,16 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
++		words += e - a + 1;
+ 		cp->runStart[r] = JITC_RUN_DEAD;
+ 		cp->runEnd[r] = 0;
+ 	}
+@@ -607,11 +636,15 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
  			i++;
  		}
  	}
@@ -92,7 +90,8 @@ index 0d2e2a1..2bc0f26 100644
 -	for (uint32 r = 0; r < cp->nruns; r++)
 -		for (uint32 x = cp->runStart[r]; x <= cp->runEnd[r] && x < 1024; x++)
 -			cp->xlated[x >> 5] |= 1u << (x & 31);
-+	/* jit/0169: xlated again only where the dropped words were (was: the
+-	jitcIbDropPage(cp);
++	/* jit/0168: xlated again only where the dropped words were (was: the
 +	 * whole page from every run) */
 +	for (uint32 r = 0; r < cp->nruns; r++) {
 +		uint32 a = cp->runStart[r], b = cp->runEnd[r];
@@ -101,8 +100,6 @@ index 0d2e2a1..2bc0f26 100644
 +		if (b > hi) b = hi;
 +		for (uint32 x = a; x <= b; x++) cp->xlated[x >> 5] |= 1u << (x & 31);
 +	}
- 	jitcFallFix(cp);
--	jitcIbDropPage(cp);
  	JPROF(JP_PART_DROP);
  	JPROF_ADD(JP_PART_WORDS, words);
  	return true;

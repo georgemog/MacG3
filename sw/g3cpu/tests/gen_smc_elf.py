@@ -15,10 +15,10 @@ of its own (TEXT + 0x4000 .. TEXT + 0x6fff):
   4. halfword and byte stores into a translated "li" (its immediate)
   5. a misaligned stw across a page boundary whose second page starts with a
      translated routine (only the second page's bytes change the code)
-  6. (jit/0168) a routine of three blocks that fall through into each other
-     (bne past one addi each), its later blocks rewritten 24 times, called
-     with every taken / not-taken pattern: a changed word cuts the run at
-     its block, the kept blocks fall through into the new translation
+  6. (jit/0166, jit/0168) a routine of three blocks that fall through into
+     each other (bne past one addi each: one translation run, plus the runs
+     the taken branches start), its second and third blocks rewritten 24
+     times, called with every taken / not-taken pattern
 
 Every rewrite is followed by dcbst / sync / icbi / isync, as Book II asks.
 It prints the REGS lines like the J1-D ELFs (a jd_* case for
