@@ -259,3 +259,73 @@ inline, tune the eviction batch size, retry `rfi` through the IB hash now that t
 Encoder untouched (no golden changes). Firmware be8 md5: `jitrom_s2f` `025bf5f6`, `jitromls_s2f` `377e316e`,
 `jitromprof_s2f` `31de816f` (MiSTer2 `puma/`; built on the box from `claude/osx-boot-speed2-cc20db`). Not installed
 as the kit firmware.
+
+## 7. jit/0163: `mtmsr`, `mfmsr` and `mftb` inline (2026-11-29)
+
+After s2f the top OS X fallbacks were `mtmsr` 71 M, `mfmsr` 27 M and `mftb` 25 M (460 s profile). `tlbf_msr` (MSR
+context changes, `mtmsr` + `rfi`) was only 4.71 M, so at least 93 % of the `mtmsr` calls leave IR/DR/PR alone; xnu
+mostly flips EE.
+
+### Change (`jit/0163`)
+
+| Op | Translation |
+|---|---|
+| `mtmsr` | Privilege check, flush the GPR cache. Inline store to `msr` when IR/DR/PR are unchanged, no SE/POW/unsupported bit is set in the new value, and either EE does not go 0→1 or no interrupt waits (`exception_pending` clear and `*gBusIrqWord == gBusIrqSeen`). Otherwise interpreter `ppc_opc_mtmsr` (context switch, r10 reload from 0162); after it, if EE=1 and an interrupt waits, the block leaves through the C dispatcher at pc+4 so the interrupt is taken right after the `mtmsr`. Ends the block either way (as before). |
+| `mfmsr` | Privilege check, `ldr msr` / store to `gpr[rD]`. |
+| `mftb` / `mftbu` (TBR 268/269) | Direct call to a one-word helper (`ppc_tb_read()` low/high) and store to `gpr[rD]`; other TBRs keep the interpreter. |
+
+Interrupt check: the old path (`ppc_set_msr` then `flowEndBlock`) never looked at pending interrupts itself, they
+were taken at the next C dispatcher visit. The new slow path takes them at least as early. `emitAssure` is called
+before each group of fixups, because a fixup address taken before an `emit32` that moves to the next fragment
+points at the wrong place.
+
+### Results (MiSTer2, core `MacG3_osx1`, back to back new/base/base/new, 720 s each)
+
+Base = s2f `025bf5f6` (now the kit firmware), new = `jitrom_m3` `0ecf4455`. Times read by eye from screenshots
+~17–33 s apart.
+
+| Run | Firmware | Mode (DMA_CNT at 206 s) | Menu bar | Dock |
+|---|---|---|---|---|
+| m3new1 | 0163 | slow (0x1C1) | 490 s | 523 s |
+| m3base2 | s2f | slow (0x1C2) | 490 s | 556 s |
+| m3new2 | 0163 | fast (0x040) | 374 s | 407 s |
+| m3base1 | s2f | fast (0x03E) | 374 s | 424 s |
+
+Same screenshot for the menu bar in both modes; the Dock one screenshot earlier in both (17 s fast, 33 s slow).
+Within the screenshot resolution the gain is 0–33 s to the menu bar and ~17–33 s to the Dock, i.e. a few percent at
+best. Two pairs only.
+
+Profile (460 s, fast mode, `jitromprof_m3` `0662cbad`) against s2f:
+
+| Counter (460 s) | s2f | 0163 |
+|---|---|---|
+| guest instructions | 8.44 G | 8.63 G (+2 %) |
+| interpreter fallbacks | 249 M | **159 M** |
+| `mtmsr` fallbacks (now the slow path only) | 71 M | 31 M |
+| `mfmsr` / `mftb` fallbacks | 27 M / 25 M | 0 / 0 |
+| C dispatcher entries | 30.9 M | 29.3 M |
+| `tlbf_msr` | 4.71 M | 4.77 M |
+
+Top fallbacks now: `mtmsr` 31 M, `lwarx` 16.5 M, `lbz` 14.6 M, `stwcx.` 14.5 M, `dcbt` 10.6 M,
+`divwu` 10.3 M.
+
+Finding: 90 M fewer fallbacks buy only ~2 % more guest instructions in the same time, so each interpreter fallback
+was cheap relative to the rest of the boot; the OS X boot is not dominated by these ops. 31 M `mtmsr` still take the
+slow path although only 4.8 M change the context: most are probably EE 0→1 with the bus IRQ word differing from
+`gBusIrqSeen` (it is only updated in the dispatcher, so a level IRQ held while EE=0 sends every enable down the slow
+path). Counting slow-path reasons is the next step before more work here.
+
+### Correctness (0163)
+
+| Check | Result |
+|---|---|
+| `mk_patched_tree.sh` | 84 patches, no offset/fuzz |
+| `check_series.sh last` (box) | native 11/11, bcl, div, smc, J1-U 364/364, fpu_ieee 60000/0; warnings 213 (79 JIT), unchanged |
+| `mk_synth_rom.py` checks (generic + JIT), MiSTer1 JIT synth ROM Linux process | PASS |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1), `jitromls_m3` `2a2a819d` | 100 M instructions, clean |
+| `boot_lockstep.sh` 8.6 (MiSTer2), `jitromls_m3` | 100 M instructions, 32.36 M blocks checked, clean |
+| MiSTer2 8.6 to the Finder | 72 s (s2f 77 s, kit before 72–73 s; one run) |
+| MiSTer1 9.2.2 to the Finder | 486 s (s2f 486 s back to back) |
+| MiSTer2 OS X 10.1 | menu bar + Dock, no fault, both modes |
+
+Not installed as the kit firmware.
