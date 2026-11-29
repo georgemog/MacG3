@@ -18,7 +18,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `025bf5f6` (s2f: jit/0160–0162 on top of 0158/0159, main c5dbe97, 2026-11-29, §1a); previous `43e2112c` in `macg3/backup/jitrom_43e2112c.bin`, before that `91f6db19`, `a45f4354` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `59cedabd` (jit/0160–0164: s2f + 0163 mtmsr inline + 0164 per-page IB drop, main 70ad086, 2026-11-29, §1a); previous `025bf5f6` (s2f) in `macg3/backup/jitrom_025bf5f6.bin`, before that `43e2112c`, `91f6db19`, `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -205,6 +205,25 @@ One core and one firmware, both from main `5da8355`, on both boards.
   clean (100 M). Test copies and logs: `macg3/main/dsk/` on both boards (`m1chain.log`, `m2chain.log`).
   To time a boot without Disk First Aid, end the previous run with Special › Shut Down (`macg3_mouse.py special
   shutdown`, or the ADB power key `g3core adb tap 0x7f` + Return): clean boot ~350 s with the sampler (dirty: 522 s).
+- **2026-11-29: kit firmware updated to `59cedabd` (jit/0160–0164, main 70ad086) and `run_main.sh` to `1c9bec42`
+  (`DFA=1` default)** on both boards. jit/0163 and jit/0164 had only been tested apart, each on s2f; this is the first
+  build with both. Build: box `~/Development/MacG3-fw0164` (`git archive` of main 70ad086 `sw` + pristine PearPC
+  `2e27a1f`), fixed work path `~/w/fw0164` (`~/Development/fw0164_box.sh`): 85 patches, zero offset/fuzz;
+  `check_series.sh last` 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, synth ROM PASS, 79 JIT warnings (unchanged).
+  BE8 jitrom **`59cedabd`**, lock-step `jitromls_f64.bin` **`9075e115`**, profile `62bfcf62`. Lock-step clean,
+  100 M instructions each: 9.2.2 on MiSTer1 (32.36 M blocks) and 8.6 on MiSTer2 (32.36 M blocks). Smoke tests ran
+  before the install with `FW=f64/jitrom_f64.bin`, the repo `run_main.sh` and a fresh core load
+  (`main/f64/m1chain.sh` / `m2chain.sh`, logs in `main/f64/`). MiSTer1 `OS=922` on a dirty boot: **Finder 293 s**, DFA
+  alert dismissed at 132 s, `DMA_ERR` 0 (disk922-speed, 0164 + DFA: 293–298 s; s2f kit 487 s). A clean boot after
+  another session's Shut Down reached the Finder in 242 s. MiSTer2 `OS=86`: **Finder 68 s**, derr 0 (s2f 73 s; 0164
+  alone 68 s). MiSTer2 `OS=osx RESTORE=1 BARGS=-v`, back to back with the s2f kit fw, screenshots every ~18 s
+  (times from boot start): new fw **menu bar ≤ 368 s** (none at 350 s), **Dock ≤ 422 s** (none at 404 s); s2f
+  menu bar ≤ 368 s, Dock ≤ 439 s (none at 421 s). That is the 17–33 s Dock gain jit/0163 showed. `DMA_ERR` 0 on
+  both through 929 s. Install (`main/f64/fw_install4.sh`, under `board.lock`, md5 checked at both ends): `main/jitrom.bin`
+  = `59cedabd`, plus `main/jitromls_f64.bin`, `main/run_main.sh` `1c9bec42`, `main/dfa_alert.py` `a4fc8a0d` and
+  `main/boot_timeline.sh` `3d31c8cd`. Old copies are `macg3/backup/jitrom_025bf5f6.bin` and
+  `backup/run_main.sh.043352b3`, each with a line in `backup/README.txt`. Post-install check with the default FW
+  (`main/f64/post/`): MiSTer1 `OS=922` **Finder 248 s** (no DFA alert, so a clean boot after another session's Shut Down), derr 0; MiSTer2 `OS=86` **Finder 68 s**, derr 0. The guests were left running.
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
