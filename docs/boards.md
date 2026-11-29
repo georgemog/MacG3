@@ -17,6 +17,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
+| Kit `macg3/main/run_main.sh` | `5f053ef2` (main b46abe5: SHUTDOWN=1 clean Shut Down + DFA=1, 2026-11-29); previous `1c9bec42` in `macg3/backup/run_main.sh.1c9bec42` | `1c9bec42` (not updated by ab922) |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
 | Kit firmware `macg3/main/jitrom.bin` | `b4c8e730` (jit/0160–0166: 59cedabd + 0165 icbi/SMC drop only on a changed translated word + 0166 partial drop by translation run, branch claude/jit-translate-2345c3 on main 106ba49, 2026-11-29, §1a); previous `59cedabd` in `macg3/backup/jitrom_59cedabd.bin`, before that `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
@@ -256,6 +257,17 @@ loaded uncompressed with `insmod`.
   `backup/jitrom_59cedabd.bin` with a `backup/README.txt` line. `run_main.sh` unchanged (`1c9bec42`). Post-install
   check, default FW (`main/jt/post/`): MiSTer1 `OS=922` **Finder 245 s**, clean Shut Down, derr 0; MiSTer2 `OS=86`
   **Finder 84 s**, derr 0.
+- **2026-11-29: MiSTer1 kit `run_main.sh` updated to `5f053ef2` (main b46abe5, SHUTDOWN=1 + DFA=1; branch
+  `claude/ab922-305d8c`).** `main/ab/install.sh` under `board.lock`, guest stopped first; old `1c9bec42` in
+  `backup/run_main.sh.1c9bec42` with a `backup/README.txt` line; md5 checked on the Mac and the board. MiSTer2 kit
+  unchanged. Then a 9.2.2 A/B of the kit firmware (`main/ab/chain.sh`, one `flock` per run, `OS=922 SECS=480`, fresh
+  core load, every run ended in a clean Shut Down after a clean one, derr 0, no Disk First Aid alert; results
+  `main/ab/time.log`): warm-up `59cedabd` 290 s, then old/new/new/old ×2: **`59cedabd` 286, 291, 291, 291 s (mean
+  290) vs `b4c8e730` 240, 240, 241, 239 s (mean 240), −17 %** (relative gain; both firmwares under the same
+  conditions). These ran under queue gate v1 (`qgate.sh` forked a pipeline per PID every 5 s, up to ~4.8 s CPU per
+  scan on the one Linux CPU that Main_MiSTer uses to serve the disk), which inflates the absolute times. Under gate v2
+  (since 18:49, <1 % CPU), one clean boot each: **`b4c8e730` 201 s, `59cedabd` 247 s (−19 %)**; those are the
+  absolute figures (docs/jit_j5.md §10).
 
 ## 2. What core #1 needs
 

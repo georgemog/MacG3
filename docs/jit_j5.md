@@ -586,6 +586,30 @@ Boots after another session's unclean 9.2.2 stops were 40–50 s slower with no 
 
 Chain d: jt3 Finder 240–244 s vs kit 291 s (−17 %), step 1 alone 275 s.
 
+**Confirmation A/B after the install (2026-11-29 17:24–18:47, MiSTer1, branch `claude/ab922-305d8c`).** Kit
+`run_main.sh` `5f053ef2` (SHUTDOWN=1, DFA=1), `OS=922 SECS=480`, fresh core load each run, warm-up boot on `59cedabd`
+first; every boot followed a clean Shut Down, ended in Cuda POWER_DOWN (26–42 s), derr 0, no DFA alert, so none was
+discarded (`main/ab/time.log`):
+
+| Round | old `59cedabd` | new `b4c8e730` | new `b4c8e730` | old `59cedabd` |
+|---|---|---|---|---|
+| a | 286 s | 240 s | 240 s | 291 s |
+| b | 291 s | 241 s | 239 s | 291 s |
+
+Mean 290 s vs 240 s: **`b4c8e730` is 17 % faster to the 9.2.2 Finder** (spread 2 s on the new fw, 5 s on the old).
+That is the relative gain: both firmwares ran under the same conditions. The absolute times are inflated: all of
+these ran under queue gate v1 (`/media/fat/macg3/qgate.sh` forked a `tr|grep|head|grep` pipeline per PID every 5 s,
+up to ~4.8 s CPU per scan on the single Linux CPU that Main_MiSTer uses to serve the disk; found by nvram86-slow), and
+the jt chain d numbers above probably were too. Under gate v2 (since 18:49, <1 % CPU), one clean boot each, same
+script, back to back after clean Shut Downs:
+
+| Gate v2 | `b4c8e730` | `59cedabd` |
+|---|---|---|
+| Finder | **201 s** | 247 s |
+
+−46 s (−19 %), consistent with the v1 A/B. 201 s is the absolute 9.2.2 Finder time for the kit firmware (cf. 207 s in
+chain c early, before the gate load).
+
 | Other | kit | jt3 |
 |---|---|---|
 | MiSTer2 8.6 (n/b/b/n) | 84, 84 s | 83, 83 s |

@@ -2210,3 +2210,13 @@ claude/ab922-305d8c 4506333+ace80ec, unmerged). nvram86-slow: culprit xPRAM 0xB1
 -> 70 s vs 85-90 s); bit + Command-hold chains queued. disk-cow c1: boot start 9 s vs 724 s, clean disk, 3.9 MB
 overlay, but menu bar/Dock ~40-50 s later than baseline; c2/c3/r2 queued.
 2026-11-29 coordinator: review 21:09. MiSTer1 idle (ldst p4 build/runs never queued, session idle). MiSTer2: nv chain11/12, cow c3, kit install queued.
+2026-11-29 ab922: MiSTer1 kit run_main.sh -> 5f053ef2 (main b46abe5, SHUTDOWN=1) via main/ab/install.sh under
+board.lock, guest stopped; backup/run_main.sh.1c9bec42 + README line; md5 OK both ends. 9.2.2 A/B chain
+main/ab/chain.sh (one flock per step, SECS=480, fresh core load, clean Shut Down each): w0 59cedabd 290 s, a1o
+59cedabd 286 s, a1n b4c8e730 240 s (all POWER_DOWN, derr 0, no DFA); 6 runs left.
+2026-11-29 ab922: DONE. 9.2.2 A/B (MiSTer1, kit run_main.sh 5f053ef2, all clean-after-clean, POWER_DOWN, derr 0, no DFA):
+59cedabd 286/291/291/291 s vs b4c8e730 240/240/241/239 s -> b4c8e730 -17 % (50 s), confirmed. Docs: boards.md kit
+table + entry, jit_j5.md §10. MiSTer1 idle, guest shut down, lock free. MiSTer2 kit run_main.sh not touched.
+2026-11-29 ab922: coordinator: A/B ran under queue gate v1 (~4.8 s CPU per 5 s scan on the disk-serving Linux CPU), so
+absolute times inflated; result written as relative (-17 %). Added gate v2 boots (main/ab/chain2.sh, clean): b4c8e730
+201 s, 59cedabd 247 s (-19 %). Docs reworded. MiSTer1 idle, guest off.
