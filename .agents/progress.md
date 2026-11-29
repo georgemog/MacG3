@@ -1787,3 +1787,38 @@ osx-boot-speed2 (claude/osx-boot-speed2-cc20db, not merged): jit/0160 (isync/rfi
 in s2c) + jit/0161 (batch TC eviction) give no OS X gain: Dock 489 s vs 457 s on 43e2112c (menu bar 407 s), 8.6 78 s vs
 72-73 s, one run each. Not to be installed. Open: standard core with AWACS reg, run_main.sh OS=osx, MiSTer2 death at 4 GB
 restore, BMac/DHCP timeline, 9.2.2 disk path.
+2026-11-28 coordinator: user picked step 1 -> started core-main (local_c78612bf, branch from main 0a009f2+): timing-clean core from main incl. AWACS FRAME_COUNT (seed sweep / RTL fix if needed), install on both boards replacing 4a24ac6a, smoke 922/86/OS X via puma/run_osx.sh.
+2026-11-28 coordinator: correction: osx-boot-speed2 is still active (resumed after usage reset). Fixed screenshot classifier: s2c OS X menu bar 705 s / Dock 789 s vs base 407/457 (much slower, not 489); bisect + s2d queued ~75 min on MiSTer2, so core-main's MiSTer2 smoke tests wait behind it.
+2026-11-28 coordinator: core-main: new core from main installed on MiSTer1, 9.2.2 smoke pass; MiSTer2 queued behind osx-boot-speed2. User asked step 2 -> started runmain-osx (local_17213dd2): bisect run_osx.sh -> run_main.sh (PRAM/rtc, g3core build, g3mem.ko, typing) for OF 'can't OPEN', EXIT trap, kit OS X MGL -> standard core.
+
+2026-11-28 coordinator: osx-boot-speed2 found s2c/s2d slowdown cause (1.33 M soft-TLB fills/s vs 225 k/s; r10
+soft-TLB pointer stale after mtsr -> lwz/stw slow paths), fixed in jit/0162, s2e fw queued on both boards. No timings
+yet. runmain-osx probe chain A-E still queued. Nothing merged/pushed.
+
+2026-11-28 coordinator: correction to previous entry: s2e (jit/0162) hung 9.2.2 after bye; lock-step showed the r10
+reload from 0159's mtsr code stored byte-swapped. osx-boot-speed2 fixed it, s2f passes box checks, board timings
+pending. Nothing merged/pushed.
+
+2026-11-28 coordinator: core-main done: core 8b78b09d (main 0a009f2, AWACS reg, timing met seed 1) is the standard core
+on both boards, 3 smoke tests pass; docs 58c4c33 on claude/core-main-3d74e3, not merged (asked user).
+
+2026-11-28 coordinator: osx-boot-speed2 s2f on MiSTer1: 9.2.2 Finder 486 s (= current 481-493 s), lock-step clean
+100 M instr. Earlier s2d 416 s was a one-off. OS X timings still pending. core-main merge question still open.
+
+2026-11-28 coordinator: osx-boot-speed2 profiled current fw OS X boot (460 s): lwz fallbacks ~14 M vs 238 M on broken
+s2c/s2d (confirms byte-swap cause); top fallback mtmsr 112 M. s2f OS X timing still pending.
+
+2026-11-28 coordinator: osx-boot-speed2 s2f OS X: menu bar 374 s / Dock 425 s vs current fw 524/575 s same board back to
+back; 24.5 G vs 13.7 G guest instr in 900 s (~1.8x). Times read by eye; current fw varies (earlier 407/457).
+
+2026-11-28 coordinator: osx-boot-speed2 final: jit/0160-0162 (s2f) + docs committed abe8d27 on
+claude/osx-boot-speed2-cc20db; OS X menu bar ~33 s earlier than kit fw 43e2112c on both boot paths (corrects the
+374 vs 524 s single-pair figure), 8.6/9.2.2 lock-step clean. Not installed/merged/pushed; asked user.
+
+2026-11-28 coordinator: runmain-osx probes A/B (MiSTer2, core 0a009f2) booted 0 bootr -v and found the disk even with
+NOLOAD -> stale chipset ruled out (corrects my relay). C-E (new script) + repro F (image copy after MGL mount) running.
+Merge question (osx-boot-speed2 + core-main) still open.
+
+2026-11-28 coordinator: runmain-osx done: OS X "can't OPEN" was an image damaged by MiSTer2's crash mid-RESTORE copy,
+not run_main.sh. Script hardened, 93303eb on claude/runmain-osx-313163, deployed to MiSTer2 (OS X RESTORE=1 Finder
+<=506 s, 8.6 73 s); MiSTer1 copy not updated. Three branches await merge OK (runmain-osx, osx-boot-speed2, core-main).
