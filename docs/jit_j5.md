@@ -433,3 +433,69 @@ words that were not overwritten), a smaller destroy.
 OS X screenshots every ~18 s from 240 s: both runs first show the menu bar at 367–368 s and the Dock at 439 s,
 so OS X neither gains nor loses at this resolution (its boot does few SMC drops). Lock-step builds never fill the IB
 hash, so they check the JIT's code, not jit/0164's invalidation; the boots are what test that.
+
+## 9. jit/0165–0166: drop only translated code that changed (2026-11-29)
+
+The 9.2.2 extension phase (Starting Up, about 112–250 s after OF `ok`) spends most of its time translating code it
+already translated. Mac OS 9's 68k emulator keeps a code cache at EA 0x690xxxxx: it writes compiled PPC blocks, runs
+`icbi` over them, and later patches blocks it has already run. Kit fw `59cedabd` profile, t 112–249 s:
+10.1 M ops/s, 1,345 page destroys/s (icbi 750, SMC 589), 73 k guest insns translated/s at about 22 emitted ARM words
+each.
+
+### Why pages are dropped and translated again
+
+1. `icbi` dropped the whole 4 KB ClientPage every time, even when no translated word on it had changed. Most `icbi`s
+   come right after the emulator wrote a new block next to blocks already translated on the same page.
+2. A store into a translated word dropped the page before the store, so a store of the same value still dropped it.
+3. When one word did change, the whole page went: on average about 690 translated words for a change of a few.
+
+### Changes
+
+- **jit/0165**: each ClientPage keeps `code[1024]`, the guest word as it was first translated (valid where its
+  `xlated` bit is set). `icbi` (new `jitcIcbi`) and the SMC check compare the range against it and drop the page only
+  if a translated word differs. `JITC_SMC_CHECK` now runs after the store in all four writers, so the compare sees
+  the new value. Counters `icbi_same`, `smc_same`, `xlate_re` (instructions translated on a page dropped before),
+  `drop_words`.
+- **jit/0166**: each translation run (`jitcNewEntrypoint` until an unreachable flow end or page end) is recorded as
+  `[runStart, runEnd]`, with each entry point's run in `runOf[]` and each same-page link slot patched by `ppc_link_c`
+  in `linkSlot[]` (`jitcNoteLink`). A changed word kills only the runs that cover it: their entry points are cleared,
+  links into them are reset to the patch-slot branch, `xlated` is rebuilt from the live runs and the page's IB hash
+  entries are dropped. Over 255 runs or 255 links on a page, it falls back to the whole-page drop. Counters
+  `part_drop`, `part_words`.
+
+### Profile after (jt3 `jitromprof` `b067bb27`, t 112–240 s)
+
+| Counter | kit 59cedabd | 0165 only | 0165+0166 (64 runs) | 0165+0166 (255 runs) |
+|---|---|---|---|---|
+| guest ops/s | 10.1 M | | | **14.8 M** |
+| page destroys/s | 1,345 | 714 | 93 | **32** |
+| partial drops/s (words each) | | | 852 (~9) | 1,788 (~11) |
+| guest insns translated/s | 73 k | | | **31 k** (27 k on dropped pages) |
+| Finder in the profile run | 274 s | 259 s | 239 s | 275 s* |
+
+\* the jt3 profile run came after boards had been slowed by unclean stops from other runs; compare the A/B below.
+
+### Results (MiSTer1 9.2.2 clean boots, `run_main.sh` DFA=1 SHUTDOWN=1, all Cuda POWER_DOWN, `derr` 0)
+
+Boots after another session's unclean 9.2.2 stops were 40–50 s slower with no DFA alert, so compare within a chain.
+
+| Chain | kit 59cedabd | 0165 `c4fca32e` | 0165+0166/64 `1d754baa` | 0165+0166/255 `b4c8e730` |
+|---|---|---|---|---|
+| c (early) | 248 s | | 207 s | |
+| c (late) | 292 s | 276, 280 s | 260 s | |
+| d | 291, 291, 291, 291 s | 275 s | | **240, 244 s** |
+
+Chain d: jt3 Finder 240–244 s vs kit 291 s (−17 %), step 1 alone 275 s.
+
+| Other | kit | jt3 |
+|---|---|---|
+| MiSTer2 8.6 (n/b/b/n) | 84, 84 s | 83, 83 s |
+| MiSTer2 OS X 10.1 (screenshots ~18 s) | menu bar 412–430 s, Dock 505–523 s | menu bar 430–449 s, Dock 505–524 s |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1) | | 100 M instructions, 32.36 M blocks, clean |
+| `boot_lockstep.sh` 8.6 (MiSTer2) | | 100 M instructions, 32.36 M blocks, clean |
+| `check_series.sh` (box, all three builds) | | native 11/11, bcl, div, smc, J1-U 364, fpu_ieee 60000/0, 79 warnings, synth PASS; 86 patches with no offset/fuzz |
+
+OS X in this session was slower for both firmwares than in section 8 (menu bar ~368 s there); it shows no gain, and
+the one-frame later menu bar for jt3 is within one screenshot step. Next: most remaining translation (27 k of 31 k
+insns/s) is still retranslation of killed runs; a run that only had a word patched could be re-emitted from that word
+on. The whole-page destroy (4 KB memset) no longer matters at 32/s.

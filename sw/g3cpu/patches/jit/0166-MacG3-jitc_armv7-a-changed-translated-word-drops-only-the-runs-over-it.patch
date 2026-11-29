@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000166 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 29 Nov 2026 13:00:00 +0000
+Subject: [PATCH 0166] MacG3: jitc_armv7: a changed translated word drops only
+ the runs over it
+
+After jit/0165 a store or icbi that really changes a translated word
+still threw away all of the page's translations. In Mac OS 9.2.2's
+68k-emulator code cache most pages hold many compiled blocks, and the
+emulator patches the code of blocks it already ran.
+
+A client page now keeps its translation runs (one per jitcNewEntrypoint:
+words runStart..runEnd, straight on to an unconditional branch or the
+page end; up to JITC_CP_RUNS = 255), the run every entry point points
+into (runOf), and the same-page links ppc_link_c patched (slot and the
+run of the target, up to JITC_CP_LINKS = 255). A changed translated word
+drops only the runs over it: their entry points, the patched links into
+them (reset to the asmJumpRel slow path) and the page's IB hash slots;
+the xlated bits are rebuilt from the live runs, so the changed words are
+copied again when translated again. Native code of a dropped run stays
+in the page's fragments until the page goes, unreachable (the code
+running at the time finishes its block, as before). A page with more runs
+or links than tracked drops whole, as before. DMA snooping
+(jitcInvalidatePA) and evictions drop whole pages.
+
+Profiling counters: part_drop, part_words.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 86 ++++++++++++++++++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.h      | 21 ++++++++++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  2 +
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc  |  1 +
+ 4 files changed, 107 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 19969ec..ad56372 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -490,6 +490,7 @@ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp, bool ibflush = tru
+ {
+ 	if (ibflush) jitcIbDropPage(cp);   /* jit/0127: hash entries may point into this page; jit/0164 */
+ 	cp->ibn = 0;
++	cp->nruns = cp->nlinks = 0;        /* jit/0165 */
+ 	JPROF(JP_PAGE_DESTROY);
+ 	if (cp->baseaddress < gMemorySize) gJitcCodePage[cp->baseaddress >> 12] = 0;
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+@@ -562,8 +563,76 @@ static int jitcCodeChanged(ClientPage *cp, uint32 w0, uint32 w1)
+ 	return r;
+ }
+ 
+-static void jitcSmcDrop(JITC &jitc, ClientPage *cp)
++/*
++ * jit/0165: a translated word of w0..w1 changed: drop only the runs over
++ * a changed word (their entry points, the patched links into them, the
++ * page's IB hash slots) and keep the page's other translations. Their
++ * native code stays in the page's fragments until the page goes. The
++ * xlated bits are rebuilt from the live runs, so the changed words are
++ * copied again when they are translated again. false: the runs or links
++ * are not all known, drop the whole page.
++ */
++static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
++{
++	if (cp->nruns > JITC_CP_RUNS || cp->nlinks > JITC_CP_LINKS) return false;
++	const uint32 *mem = (const uint32 *)(gMemory + cp->baseaddress);
++	uint32 kill[(JITC_CP_RUNS + 31) / 32];
++	memset(kill, 0, sizeof kill);
++	bool any = false;
++	for (uint32 w = w0; w <= w1; w++) {
++		if (!(cp->xlated[w >> 5] & (1u << (w & 31))) || mem[w] == cp->code[w]) continue;
++		for (uint32 r = 0; r < cp->nruns; r++)
++			if (cp->runStart[r] <= w && w <= cp->runEnd[r]) { kill[r >> 5] |= 1u << (r & 31); any = true; }
++	}
++	if (!any) return false;   /* cannot happen: be safe */
++	uint32 words = 0;
++	for (uint32 r = 0; r < cp->nruns; r++) {
++		if (!(kill[r >> 5] & (1u << (r & 31)))) continue;
++		for (uint32 x = cp->runStart[r]; x <= cp->runEnd[r]; x++)
++			if (cp->entrypoints[x] && cp->runOf[x] == r) cp->entrypoints[x] = NULL;
++		words += cp->runEnd[r] - cp->runStart[r] + 1;
++		cp->runStart[r] = JITC_RUN_DEAD;
++		cp->runEnd[r] = 0;
++	}
++	for (uint32 i = 0; i < cp->nlinks; ) {
++		uint32 r = cp->linkRun[i];
++		if (kill[r >> 5] & (1u << (r & 31))) {
++			uint32 *slot = cp->linkSlot[i];
++			*slot = arm_b(ARM_CC_AL, 1);   /* back to the slow path (asmJumpRel) */
++			platform_sync_icache(slot, 4);
++			cp->nlinks--;
++			cp->linkSlot[i] = cp->linkSlot[cp->nlinks];
++			cp->linkRun[i] = cp->linkRun[cp->nlinks];
++		} else {
++			i++;
++		}
++	}
++	memset(cp->xlated, 0, sizeof cp->xlated);
++	for (uint32 r = 0; r < cp->nruns; r++)
++		for (uint32 x = cp->runStart[r]; x <= cp->runEnd[r] && x < 1024; x++)
++			cp->xlated[x >> 5] |= 1u << (x & 31);
++	jitcIbDropPage(cp);
++	JPROF(JP_PART_DROP);
++	JPROF_ADD(JP_PART_WORDS, words);
++	return true;
++}
++
++extern "C" void jitcNoteLink(ClientPage *cp, uint32 *slot, uint32 ofs)
++{
++	uint32 n = cp->nlinks;
++	if (n > JITC_CP_LINKS) return;
++	if (n == JITC_CP_LINKS || cp->nruns > JITC_CP_RUNS) {
++		cp->nlinks = JITC_CP_LINKS + 1;   /* unknown from now on */
++		return;
++	}
++	cp->linkSlot[n] = slot;
++	cp->linkRun[n] = cp->runOf[(ofs & 0xfff) >> 2];
++	cp->nlinks = n + 1;
++}
++
++static void jitcSmcDrop(JITC &jitc, ClientPage *cp, uint32 w0, uint32 w1)
+ {
++	if (jitcPartialDrop(cp, w0, w1)) return;
+ #ifdef MACG3_JIT_PROF
+ 	uint32 n = 0;
+ 	for (int i = 0; i < 32; i++)   /* no libgcc: no __builtin_popcount */
+@@ -598,7 +667,7 @@ extern "C" void jitcIcbi(uint32 pa)
+ 	if (!((cp->xlated[w >> 5] >> (w & 31)) & 0xff)) return;
+ 	if (jitcCodeChanged(cp, w, w + 7) == 2) {
+ 		JPROF(JP_ICBI_DROP);
+-		jitcSmcDrop(jitc, cp);
++		jitcSmcDrop(jitc, cp, w, w + 7);
+ 	} else {
+ 		JPROF(JP_ICBI_SAME);
+ 	}
+@@ -635,7 +704,7 @@ extern "C" void jitcSmcStore(uint32 pa, uint32 size)
+ 				if (hit == 2) {
+ 					gJitcSmcInvalidations++;
+ 					JPROF(JP_SMC_DROP);
+-					jitcSmcDrop(jitc, cp);
++					jitcSmcDrop(jitc, cp, ofs >> 2, (ofs + n - 1) >> 2);
+ 				} else if (hit == 1) {
+ 					JPROF(JP_SMC_SAME);
+ 				} else {
+@@ -771,6 +840,7 @@ static ClientPage *jitcGetOrCreateClientPage(JITC &jitc, uint32 baseaddr)
+ static inline void jitcCreateEntrypoint(ClientPage *cp, uint32 ofs)
+ {
+ 	cp->entrypoints[ofs >> 2] = cp->tcp;
++	cp->runOf[ofs >> 2] = (uint8)cp->curRun;   /* jit/0165 */
+ }
+ 
+ static inline NativeAddress jitcGetEntrypoint(ClientPage *cp, uint32 ofs)
+@@ -819,6 +889,15 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	jitc.currentCFGBlockIdx = 0;
+ 	JPROF(JP_XLATE_ENTRY);
+ 
++	/* jit/0165: a new run */
++	uint32 run = cp->nruns;
++	if (run < JITC_CP_RUNS) {
++		cp->runStart[run] = cp->runEnd[run] = ofs >> 2;
++		cp->nruns = run + 1;
++	} else {
++		cp->nruns = JITC_CP_RUNS + 1;   /* too many: unknown */
++	}
++	cp->curRun = run;
+ 	NativeAddress entry = cp->tcp;
+ 	jitcCreateEntrypoint(cp, ofs);
+ 	jitc.flushFrom = entry;   /* jit/0126 */
+@@ -841,6 +920,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 			cp->xlated[ofs >> 7] |= bit;
+ 			cp->code[ofs >> 2] = raw;      /* jit/0165: the first translation's word */
+ 		}
++		if (run < JITC_CP_RUNS) cp->runEnd[run] = ofs >> 2;
+ 		JPROF(JP_XLATE_INSNS);
+ #ifdef MACG3_JIT_PROF
+ 		if (baseaddr < gMemorySize && gJitProfDropped[baseaddr >> 12]) JPROF(JP_XLATE_RE);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index ed0011f..a2733a3 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -104,6 +104,11 @@ struct TranslationCacheFragment {
+ /* jit/0164: EA pages through which a client page's code went into the
+  * IB hash; one more than this many = unknown, flush the whole hash */
+ #define JITC_CP_IBEA_N 4
++/* jit/0165: translation runs and same-page links a client page keeps
++ * track of; one more = unknown, a changed word drops the whole page */
++#define JITC_CP_RUNS  255   /* runOf[] is a byte */
++#define JITC_CP_LINKS 255
++#define JITC_RUN_DEAD 0xffff
+ 
+ struct ClientPage {
+ 	NativeAddress entrypoints[1024];
+@@ -122,6 +127,20 @@ struct ClientPage {
+ 	ClientPage *lessRU;
+ 	uint32 ibea[JITC_CP_IBEA_N];   /* jit/0164: jitcIbFill EA pages */
+ 	uint32 ibn;                    /* how many; > JITC_CP_IBEA_N: too many */
++	/* jit/0165: a run = one jitcNewEntrypoint() translation, words
++	 * runStart..runEnd (straight on to an unconditional branch or the
++	 * page end; its entry points are the start and each word after a
++	 * block end). runOf[w] = the run entrypoints[w] points into. A
++	 * patched same-page link (ppc_link_c) remembers its slot and the run
++	 * of its target. A changed translated word drops only the runs over
++	 * it (jitcPartialDrop). nruns/nlinks > the array: unknown. */
++	uint16 runStart[JITC_CP_RUNS];
++	uint16 runEnd[JITC_CP_RUNS];
++	uint8  runOf[1024];
++	uint32 *linkSlot[JITC_CP_LINKS];
++	uint8  linkRun[JITC_CP_LINKS];
++	uint16 nruns, nlinks;
++	uint32 curRun;
+ };
+ 
+ struct NativeRegType {
+@@ -503,6 +522,8 @@ extern uint64 gJitcSmcInvalidations, gJitcSmcDataStores;
+  * one of the block's translated words no longer holds what it was
+  * translated from */
+ extern "C" void jitcIcbi(uint32 pa);
++/* jit/0165: ppc_link_c patched slot to the code of page offset ofs of cp */
++extern "C" void jitcNoteLink(ClientPage *cp, uint32 *slot, uint32 ofs);
+ /* jit/0128: pa is in RAM or in the boot ROM window (translatable) */
+ bool jitcCodePA(uint32 pa);
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 86cf2bf..8e5753b 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -63,6 +63,8 @@ enum {
+ 	JP_SMC_SAME,		/* jit/0165: store over translated words that left them unchanged: kept */
+ 	JP_XLATE_RE,		/* jit/0165: guest instructions translated in a page an SMC/icbi drop hit before */
+ 	JP_DROP_WORDS,		/* jit/0165: translated words thrown away by SMC/icbi drops */
++	JP_PART_DROP,		/* jit/0165: SMC/icbi: only the runs over the changed words dropped */
++	JP_PART_WORDS,		/* jit/0165: translated words those partial drops threw away */
+ 	JP_NUM_EVENTS,
+ 	JP_EXC_BASE = 48,	/* + (vector >> 8): exceptions by vector, 32 */
+ 	JP_NUM = 80,
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 2a6c1f0..ae4e4ee 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -430,6 +430,7 @@ extern "C" NativeAddress ppc_link_c(uint32 ofs, uint32 *site)
+ 		if (*slot != b) {
+ 			*slot = b;
+ 			platform_sync_icache(slot, 4);
++			jitcNoteLink(cp, slot, ofs);   /* jit/0165 */
+ 		}
+ 	}
+ #endif
+-- 
+2.17.1
+

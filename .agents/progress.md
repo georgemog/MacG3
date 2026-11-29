@@ -2041,3 +2041,27 @@ another session's cs/pkeyx.sh. Post-install checks (default FW) pending.
 dfa_alert.py a4fc8a0d, boot_timeline.sh 3d31c8cd; backups 025bf5f6 + run_main.sh.043352b3). Post-install, default FW:
 MiSTer1 9.2.2 Finder 248 s (clean boot, no DFA alert) derr 0; MiSTer2 8.6 Finder 68 s derr 0. docs/boards.md kit
 table + dated entry updated. Guests left running; lock free.
+2026-11-29 jit-translate (claude/jit-translate-2345c3): cause of slow 9.2.2 extension loading = page drops in the 68k
+emulator's code cache (EA 0x690xxxxx): icbi 750/s (new block's first line holds the end of an older translated block),
+real SMC stores 589/s (emulator patches blocks it ran), each dropped page retranslated. jit/0165: per-page copy of
+translated words; icbi/stores (check moved after the store) drop only if a translated word changed. jit/0166: a
+changed word drops only the translation runs over it (entry points, patched same-page links, IB slots), limits
+255 runs/links (jt3). Profiling fw, MiSTer1 clean boots: Finder kit 274 s, 0165 259 s, 0165+0166(64) 239 s; page
+destroys 1345 -> 714 -> 93/s. check_series pass for all three (87 patches, zero fuzz). Box ~/Development/MacG3-jt{,2,3},
+work ~/w/jt{,2,3}; fw be8 jt1 c4fca32e, jt2 1d754baa, jt3 b4c8e730 (ls 0d8987de, prof b067bb27). Board A/B + lock-step
+queued (MiSTer1 jt/chain3.sh, MiSTer2 jt/m2chain.sh). Slip: my first chain's doorbell waiter ran before taking
+board.lock and sent doorbell 5 to clean-shutdown's guest at 10:26 (log report only); fixed (jt/profstep.sh under lock).
+2026-11-29 jit-translate interim A/B: MiSTer1 9.2.2 clean boots 0165+0166(64 runs) 207 s vs kit 248 s (one each, both
+clean Shut Down). MiSTer2 8.6 jt3 83/83 s vs kit 84/84 s (all ~83 s, not 68: NVRAM state, same for all). User noted
+unclean 9.2.2 stops on MiSTer1: they are jit-ldst-fallback's SECS=300 runs (power key at/before the Finder, dialog never
+comes, g3core stop); jt runs (SECS=400) shut down cleanly. Told that session; added a kit warm-up + extra x1 to chain d.
+2026-11-29 jit-translate MiSTer1 chain c done (9.2.2 clean boots, derr 0): x2 207, b 248 | x1 276, x2 260, b 292, x1 280 s.
+After the ls/ unclean stops every boot (kit too) is 40-50 s slower without a DFA alert: guest disk/NVRAM state changed,
+so compare only within a group. Order holds: 0165+0166 < 0165 < kit (later group: -32 s / -12..16 s). Chain d (jt3) running.
+
+2026-11-29 jit-translate: A/B done. MiSTer1 chain d (kit warm-up, then alternating): kit 59cedabd 291/291/291/291 s,
+jt3 (0165+0166, 255 runs/links) b4c8e730 240/244 s, jt1 (0165 only) 275 s; all clean Shut Down, derr 0. 9.2.2
+lock-step on jt3 100 M clean; 8.6 lock-step (MiSTer2) 100 M clean; 8.6 jt3 83/83 vs kit 84/84; OS X jt3 menu bar
+430-449 / Dock 505-524 vs kit 412-430 / 505-523 (no gain, within a screenshot step). jt3 profile 112-240 s: 14.8 M
+ops/s (kit 10.1 M), page destroys 32/s (1,345), translated insns 31 k/s (73 k). docs/jit_j5.md section 9. Committed
+patches 0165/0166 + prof names on claude/jit-translate-2345c3; not installed, not merged, not pushed.
