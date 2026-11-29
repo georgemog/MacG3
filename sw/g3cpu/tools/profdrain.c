@@ -51,7 +51,10 @@ int main(int argc, char **argv)
 	FILE *fc = fopen(name, "w");
 	if (!fs || !fc) { perror("fopen"); return 1; }
 	if (ring[0] != G3_PROF_MAGIC) fprintf(stderr, "warning: ring magic %08x\n", ring[0]);
-	uint32_t size = ring[2], tail = ring[1];
+	/* the header's magic and size have been seen zeroed on MiSTer1 (2026-11-29, s2f
+	   profiling fw, run_main.sh) while the head kept counting: fall back to the
+	   firmware's constant instead of counting every sample as lost */
+	uint32_t size = ring[2] ? ring[2] : G3_PROF_ENTRIES, tail = ring[1];
 	uint64_t lost = 0, t0 = now_ms(), next = t0;
 	uint32_t buf[4 * 1024];
 	while (now_ms() - t0 < (uint64_t)secs * 1000) {
