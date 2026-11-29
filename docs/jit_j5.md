@@ -146,8 +146,14 @@ from selection to completion, ~1.2 MB/s), so the guest is reading the disk at th
 (no IDE0 accesses at all; the IDE-empty experiment changed nothing). Faster disk service (larger requests, read-ahead
 in Main_MiSTer, or serving the image from DDR) is the next big step for the boot time; the CPU side gains less now.
 
+**Correction (2026-11-29, §7):** that stretch is not disk-bound. It is Mac OS's "did not shut down properly" alert
+after Disk First Aid has finished, waiting ~100 s to close itself: no disk request at all (per-request sampler
+`tools/dsamp.c`), screenshots show the alert with "Verification and repairs completed successfully". The ring dump
+held the last 16,384 disk-register accesses, i.e. the Disk First Aid reads from before the stretch. `DMA_CNT` counts
+DBDMA words (4 bytes) and is flat because nothing is read. Disk service is ~4 % of the boot.
+
 Next steps, in order of expected gain:
-1. Disk service rate in the HPS path (~110 s of 376 s).
+1. ~~Disk service rate in the HPS path (~110 s of 376 s).~~ Not disk (correction above, §7).
 2. IB hash: make flushes cheap (generation tag instead of clearing 128 KB) and destroy-time invalidation per page
    instead of flushing both tables; a 2-way hash for the 68k emulator's dispatch.
 3. Remaining fallbacks: lha/lhau misses (TLB conflicts, 3,900 conflicts/s), lwarx/stwcx., mftb, isync, rfi.
@@ -259,3 +265,102 @@ inline, tune the eviction batch size, retry `rfi` through the IB hash now that t
 Encoder untouched (no golden changes). Firmware be8 md5: `jitrom_s2f` `025bf5f6`, `jitromls_s2f` `377e316e`,
 `jitromprof_s2f` `31de816f` (MiSTer2 `puma/`; built on the box from `claude/osx-boot-speed2-cc20db`). Not installed
 as the kit firmware.
+
+## 7. Mac OS 9.2.2 boot breakdown; Disk First Aid alert and jit/0164 (2026-11-29)
+
+Question: is the 9.2.2 boot (MiSTer1, kit fw `025bf5f6`, core `8b78b09d`, `run_main.sh OS=922`: Finder 487 s) bound
+by the disk path? **No.** Measured with a new sampler, the profiling firmware and screenshots.
+
+### Tools
+
+- `tools/dsamp.c` (static ARM, Linux core #0): polls the LW block server's status registers (`macg3_blk.v` DRIVES
+  `[14:12]` = each drive's `blk_req`, held until the host acks; LBA, sector count, write bit) every 200 µs (`nanosleep`:
+  Main_MiSTer busy-loops on the only Linux CPU and serves hps_io, so a spinning sampler would slow the path it
+  measures) and logs one line per block request (time, unit, R/W, LBA, sectors, service time) and one per second
+  (requests, sectors, service ms, MMIO/DMA/DMA_ERR/ATA deltas, MIPS from the mailbox, guest Ticks, CurApName,
+  MBarHeight). It costs ~5–7 % of the boot time (522–546 s instead of 487 s), so time-to-Finder runs go without it.
+- `tests/boot_timeline.sh`: `run_main.sh` + dsamp + a Main_MiSTer screenshot every N s.
+- Profiling firmware (`make jitprof`) + `tools/profdrain` (fixed: the ring header's magic/size read 0 on MiSTer1, so
+  every sample counted as lost; it now falls back to `G3_PROF_ENTRIES`).
+
+### Where the 487 s go (dsamp run, kit fw, t from OF `ok`; Finder at 508 s in this perturbed run)
+
+| Phase | t (s) | Disk requests | MB read | HPS service | MIPS | What |
+|---|---|---|---|---|---|---|
+| `bye` → Disk First Aid done | 0–141 | 9,084 | 42.0 | 14.7 s (10 %) | 21 | Welcome, extensions start, Disk First Aid verifies the volume |
+| DFA alert idle | 141–245 | **0** | 0 | 0 | 11.4 | "Verification and repairs completed successfully", Done button, closes itself after ~100 s |
+| Starting Up | 245–508 | 4,545 | 19.7 | 7.1 s (2.6 %) | 4–6 | extensions loading, CPU-bound in the JIT |
+| **Total** | 0–508 | **13,629** | **61.8** | **21.8 s (4.2 %)** | 12.9 | |
+
+- Requests: 13,569 reads, 60 writes, all SCSI ID 0, all data by DBDMA (`DMA_CNT` counts 4-byte DBDMA words: 15.9 M
+  at the Finder = 61.8 MB); 4,549 one-sector, 1,964 eight-sector, 6,305 sixteen-sector (the drive's 8 KB buffer).
+  HPS service ≈ 0.15 ms + 0.14 ms/sector (~3.5 MB/s), median 1.6 ms, p90 2.6 ms. ATA: 14 accesses (OF/ROM IDE probe).
+- MMIO: 5.5 s of 598 s inside bus accesses (profiling counters `bus_ticks`).
+- So a disk backend with zero latency would save at most ~22 s; the guest does not wait on interrupt latency or
+  retries in a measurable way (no long service times, no timeouts, `DMA_ERR` 0).
+
+The 9.2.2 image is never shut down: every `run_main.sh` run leaves the guest running and the next one stops it, so
+every boot is a boot after an unclean stop. After a Special › Shut Down (Cuda POWER_DOWN) the next boot reached the
+Finder at 336 s (dsamp time; the same run style gave 508 s dirty): **Disk First Aid costs ~170 s per boot**, ~104 s
+of it the finished alert waiting.
+
+### Starting Up profile (kit fw, 2 kHz sampler, 260–530 s)
+
+C 65 %, JIT code 35 %. **`jitcIbFlush` 23 %**, `jitcNewPC` 7.7 %, translation (`emit32`, `asmMOV`, `rcPrepare`,
+…) ~12 %, `ppc_new_pc_common` 3.7 %. Guest code at EA `0x69010000`–`0x6902e000` (extension code run once),
+~4,500 translations/s, ~420 SMC page drops/s, ~1,000 IB table clears/s. Every client-page destroy outside the batch
+evictions (SMC, `icbi`, DBDMA snoop) cleared the untranslated IB hash and the current context's (2 × 16K entries) and
+bumped the generation, so each other context cleared its table too when it next became current.
+
+### Fixes
+
+| Change | Layer | What |
+|---|---|---|
+| `jit/0164` | JIT | A client page remembers the EA pages its code entered the IB hash through (`jitcIbFill`, up to 4; more = unknown → full flush). Destroying it drops only those EA pages' slots: one aligned group of 1024 slots per EA page, in the untranslated table and every live context whose table is current. Batch evictions (0161) still flush once. Numbered after jit-mtmsr's `jit/0163` (`ppc_alu.cc`/`ppc_dec.cc`; no overlap, both orders apply with no offset/fuzz). |
+| `run_main.sh` `DFA=1` + `tests/dfa_alert.py` | board script | After `bye` (OS 8/9), every 3 s while the menu bar is not up and `DMA_CNT` has not moved for 3 s, read the frame buffer from VRAM and press Return (`g3core adb tap 0x24`) if the finished alert is on screen; once. VRAM: host PA `0x3C000000`, 640×480 RGB555 little-endian, pitch 1280, visible at +1792 (9.2.2's ATI driver; pixel-exact against a Main_MiSTer screenshot). Two crops (Done button, "completed" line) must match exact hashes. While the check runs the button is Stop and not the default, so it never matches then. ~0.9 s per check (Python start-up). |
+
+Not done: clean Shut Down at the end of `run_main.sh` (would also skip the ~40–60 s verify); the disk path itself.
+
+### Results (2026-11-29, core `8b78b09d`, kit `run_main.sh` `043352b3` vs the new one, fresh core load each run, no sampler)
+
+Firmware: kit `025bf5f6` (s2f) vs **`jitrom_0164` `9347c029`** (s2f + jit/0164, box `~/Development/MacG3-disk922`,
+work dir `~/w/disk922`; lock-step `jitromls_0164` `eea45840`, profiling `jitromprof_0164` `4f7f948b`).
+
+| MiSTer1 9.2.2, `OS=922` (every boot after an unclean stop) | Finder | Runs |
+|---|---|---|
+| kit fw, kit `run_main.sh` | 487 s | 486, 487, 487 (02:00–02:30), 487, 487 (A legs) |
+| kit fw + `DFA=1` | **380 s** | 380, 380 (alert dismissed at 141 s) |
+| jit/0164, no DFA | **400 s** | 400, 400, 400, 400 |
+| **jit/0164 + `DFA=1`** | **293–298 s** | 298, 293, 298 (alert dismissed at 131–132 s) |
+| (kit fw, clean boot after Shut Down, with the sampler) | ~350 s | 1 (dirty with the sampler: 522 s) |
+
+`DMA_ERR` 0 in every run. The two fixes add up: −107 s (alert) and −87 s (JIT), **487 → ~296 s (−39 %)**.
+
+| Regression checks | Kit | jit/0164 |
+|---|---|---|
+| MiSTer2 8.6, `OS=86` | 73 s | **68 s** |
+| MiSTer2 OS X 10.1, `OS=osx RESTORE=1 BARGS=-v` (fast path, `DMA_CNT` 0x3E39xx at 202 s) | menu bar 351–368 s, Dock 422–439 s | menu bar 351–367 s, Dock 422–439 s (same screenshots) |
+| `DMA_ERR` (all runs) | 0 | 0 |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1), 900 s | | 100 M instructions, 32.38 M blocks, clean |
+| `boot_lockstep.sh` 8.6 (MiSTer2), 900 s | | 100 M instructions, 32.36 M blocks, clean |
+| `check_series.sh last` (box) | | native 11/11, bcl, div, smc, J1-U 364, fpu_ieee 60000/0, 79 JIT warnings; 84 patches, no offset/fuzz |
+
+Profile, kit `run_main.sh` (no DFA), 2 kHz, ~558 s each: Finder 546 s (`jitromprof_s2f`-equivalent `d965a070`,
+kit patches) vs **437 s** (`jitromprof_0164`).
+
+| Counter (whole run) | s2f | s2f + jit/0164 |
+|---|---|---|
+| IB table clears (`ib_flush`) | 597,769 | **9,361** |
+| C dispatcher entries | 61.8 M | **28.8 M** |
+| IB probes that found an empty slot | 44.2 M | **5.8 M** |
+| page destroys / SMC drops | 298 k / 123 k | 412 k / 170 k (more guest work done in the same time) |
+| guest instructions in ~558 s | 7.15 G | 8.95 G |
+
+Starting Up (270–420 s) with 0164: C 57 %, JIT code 43 %; `jitcIbFlush` gone; `jitcNewPC` 9.8 %, translation
+(`emit32`, `rcPrepare`, `asmMOV`, …) ~15 %, `jitcDestroyClientPage` 4.9 % (the 4 KB entry-point table memset),
+`platform_sync_icache` 2.7 %. Next for this phase: cheaper retranslation of SMC-dropped pages (keep the fragments of
+words that were not overwritten), a smaller destroy.
+
+OS X screenshots every ~18 s from 240 s: both runs first show the menu bar at 367–368 s and the Dock at 439 s,
+so OS X neither gains nor loses at this resolution (its boot does few SMC drops). Lock-step builds never fill the IB
+hash, so they check the JIT's code, not jit/0164's invalidation; the boots are what test that.

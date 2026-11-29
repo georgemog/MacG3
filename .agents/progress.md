@@ -1945,3 +1945,19 @@ as is (test kit, already has jitrom_s2f.bin). Smoke (fresh core load, core 8b78b
 to 928 s; MiSTer2 86 Finder 73 s; MiSTer2 OS=osx RESTORE=1 BARGS=-v menu bar <= 365 s, Dock <= 427 s (fast path,
 DMA_CNT 0x3E7D91 at 202 s), derr 0 to 928 s, no can't-OPEN/T-L (43e2112c: 437/486 s run_osx, <= 506 s run_main).
 boards.md §1 table + §1a item. Not merged/pushed.
+
+2026-11-29 disk922-speed: measured the 9.2.2 boot on MiSTer1 (kit fw 025bf5f6, core 8b78b09d) with a new Linux
+sampler (tools/dsamp.c: LW block-server status per request + seam counters + low memory). The disk path is NOT the
+bottleneck: 13.6 k requests, 62 MB, 21.8 s of HPS service (4 %) in the boot; MMIO trap time ~5.5 s. J5's "110 s
+disk-bound stretch" is Mac OS's Disk First Aid alert after the unclean stop every run_main run leaves: it idles
+~104 s with no I/O after "Verification ... completed". The rest is extension loading at 4-6 MIPS, where jitcIbFlush
+(SMC page drops, ~500/s) took 23 % of core #1. Fixes: run_main.sh DFA=1 (dfa_alert.py reads the Rage Pro frame
+buffer from VRAM PA 0x3C000000, presses Return on the finished alert) and jit/0164 (per-page IB hash drop; numbered
+after jit-mtmsr's 0163, no overlap, both apply clean in either order). Correction to my own chain: busybox ash kept
+FW=/DFA= set in front of a shell function call, so 3 legs ran 0164 without the dismiss; re-run with env per step.
+
+2026-11-29 disk922-speed done: MiSTer1 9.2.2 Finder kit 487 s (x5) -> DFA=1 380 s (x2) -> jit/0164 400 s (x4) ->
+both 293-298 s (x3), DMA_ERR 0. MiSTer2 8.6 73 -> 68 s; OS X fast path menu bar/Dock same screenshots as kit
+(<=368/<=439 s). Lock-step 9.2.2 and 8.6 clean (100 M). check_series last pass, 84 patches no fuzz. Profile: IB table
+clears 598 k -> 9.4 k per boot. Committed on claude/disk922-speed-f87406; not installed/merged/pushed. Board test
+copies + logs in macg3/main/dsk/ on both boards; both boards idle, lock free.

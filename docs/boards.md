@@ -191,6 +191,20 @@ One core and one firmware, both from main `5da8355`, on both boards.
   from boot start; `docs/phase5a/board-osx101-fw-s2f.png` = 458 s), `DMA_ERR` 0 through 928 s; `DMA_CNT` 0x3E7D91 at
   202 s, so the "fast" boot path (s2f fast path 374 / 425 s with `run_osx.sh`). 43e2112c on the same core: menu bar
   ≤ 437 s, Dock ≤ 486 s (run_osx.sh), Finder + Dock ≤ 506 s (run_main.sh).
+- **2026-11-29: where the 9.2.2 boot goes (branch `claude/disk922-speed-f87406`, docs/jit_j5.md §7).** Not the disk:
+  13.6 k block requests, 62 MB, **21.8 s of HPS service (4 %)** in the 487 s to the Finder (`tools/dsamp.c`, per
+  request from the LW block server's status registers). Every `run_main.sh` boot follows an unclean stop (the run
+  ends with the guest running, the next run stops it), so Mac OS runs **Disk First Aid** (~40–60 s of reads) and then
+  leaves its finished "did not shut down properly" alert up for **~104 s with no I/O** (J5's "disk-bound stretch").
+  The rest is extension loading at 4–6 MIPS, where `jitcIbFlush` took 23 % of core #1. Fixes (not installed):
+  `run_main.sh` **`DFA=1`** (default; `dfa_alert.py` next to it reads the Rage Pro frame buffer from VRAM, PA
+  `0x3C000000`, RGB555 LE, pitch 1280, +1792, and presses Return on the finished alert) and **`jit/0164`** (per-page
+  IB-hash drop; fw `jitrom_0164` `9347c029`, ls `eea45840`). MiSTer1 `OS=922`, same core, fresh load: kit 487 s
+  (×5) → `DFA=1` 380 s (×2) → jit/0164 400 s (×4) → **both 293–298 s (×3)**; `DMA_ERR` 0. MiSTer2: 8.6 73 → 68 s;
+  OS X (fast path) menu bar / Dock in the same screenshots as the kit (≤ 368 / ≤ 439 s); 8.6 and 9.2.2 lock-step
+  clean (100 M). Test copies and logs: `macg3/main/dsk/` on both boards (`m1chain.log`, `m2chain.log`).
+  To time a boot without Disk First Aid, end the previous run with Special › Shut Down (`macg3_mouse.py special
+  shutdown`, or the ADB power key `g3core adb tap 0x7f` + Return): clean boot ~350 s with the sampler (dirty: 522 s).
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
