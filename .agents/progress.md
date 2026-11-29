@@ -2163,3 +2163,9 @@ md5 both ends): main/jitrom.bin b4c8e730 + main/jitromls_jt3.bin 0d8987de on MiS
 backup/jitrom_59cedabd.bin + README line; run_main.sh unchanged. Post-install default FW: MiSTer1 9.2.2 Finder 245 s,
 clean Shut Down, derr 0; MiSTer2 8.6 Finder 84 s, derr 0. Warned jit-ldst-fallback (its queued MiSTer2 osx3b run used
 kit jitrom.bin as baseline). docs/boards.md kit table + entry. Branch not merged/pushed (0166 number clash with ldst).
+2026-11-29 coordinator: merged claude/jit-translate-2345c3 as e814478 (pushed); its jit_j5.md section renumbered §10
+(clean-shutdown owns §9), boards.md ref fixed. Told jit-ldst-fallback to renumber to 0167, rebase, A/B vs b4c8e730.
+16:15: hostname `mister2` stopped resolving from the Mac; board fine at root@192.168.1.96 (watchers using the name fail).
+2026-11-29 coordinator: user rebooted MiSTer2 ~16:22: all queued jobs lost (nv chain1 x2 incl. t_vQ8a mid-run with 8.6
+guest up -> 8.6 image likely dirty; cow chain not started). qgate.sh now idles when the queue is empty instead of
+exiting (36 h cap); restarted on MiSTer2 (MiSTer1 still on the older copy). nvram86-slow and disk-cow told to requeue.

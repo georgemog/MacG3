@@ -5,7 +5,7 @@
 # Owner of a process = first "<tag>/" path token (tag from ORDER) in its cmdline (cwd /media/fat/macg3/main).
 # A waiting flock (a flock process with no children = not holding the lock) is SIGSTOPped while any
 # higher-priority owner still has live processes, and SIGCONTed once none do. Lock holders are never touched.
-# Nothing is killed. Exits when no owner processes remain (or after 36 h). Log: /media/fat/macg3/qgate.log
+# Nothing is killed. Idles while no owner has processes; exits after 36 h. Log: /media/fat/macg3/qgate.log
 ORDER="cs jt ls nv cow"
 ALT=$(echo $ORDER | tr " " "|")
 LOG=/media/fat/macg3/qgate.log
@@ -23,7 +23,7 @@ while [ $(date +%s) -lt $END ]; do
 		[ "$p" = "$$" ] && continue
 		o=$(owner $p); [ -n "$o" ] && live="$live $o"
 	done
-	[ -z "$live" ] && break
+	[ -z "$live" ] && { sleep 30; continue; }   # idle: wait for new jobs (until END)
 	for p in $(ls /proc | grep -E '^[0-9]+$'); do
 		c=$(cat /proc/$p/comm 2>/dev/null); [ "$c" = "flock" ] || continue
 		haschild $p && continue                 # holder: leave alone
