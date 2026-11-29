@@ -224,6 +224,20 @@ One core and one firmware, both from main `5da8355`, on both boards.
   `main/boot_timeline.sh` `3d31c8cd`. Old copies are `macg3/backup/jitrom_025bf5f6.bin` and
   `backup/run_main.sh.043352b3`, each with a line in `backup/README.txt`. Post-install check with the default FW
   (`main/f64/post/`): MiSTer1 `OS=922` **Finder 248 s** (no DFA alert, so a clean boot after another session's Shut Down), derr 0; MiSTer2 `OS=86` **Finder 68 s**, derr 0. The guests were left running.
+- **2026-11-29: clean Shut Down at the end of `run_main.sh` (branch `claude/clean-shutdown-a9ccdf`, docs/jit_j5.md
+  §9).** `SHUTDOWN=1` (default): at the end of a run, in the EXIT/INT/TERM trap, and at the start when the guest an
+  earlier `run_main.sh` booted is still up (`/tmp/macg3_guest`), the script presses the ADB power key and Return on
+  the "Are you sure you want to shut down your computer now?" dialog, and waits for Cuda POWER_DOWN (`g3core
+  powerwatch`; timeout 180 s, OS X 600 s, then `g3core stop` as before). The power key is `g3core adb down 0x7f 0x7f`
+  then `up 0x7f 0x7f` (Talk R0 `7F 7F`, as a real keyboard); `adb tap 0x7f` (the note above) sends `7F FF` and does
+  nothing. Measured Shut Down: 9.2.2 31–32 s after a settled Finder (93–141 s while start-up items still run), 8.6
+  15–16 s, OS X 10.1 66–172 s (power key every 120 s: a second key during logout opens a dialog Return cannot
+  answer; boot after a clean Shut Down showed no fsck errors). Clean 9.2.2 boots (MiSTer1, f64 fw `59cedabd` = s2f + jit/0163 + jit/0164): **Finder 248,
+  242, 248 s**, no Disk First Aid, no alert (kit fw: 329 s clean, 385 s dirty with `DFA=1`). `SHUTDOWN=0`: old
+  behaviour. Test copies and logs: `macg3/main/cs/` on both boards.
+  8.6 finding (not changed): the NVRAM saved at Shut Down (`nvram_86.bin`, 128 bytes of xPRAM differ from the template)
+  makes the next 8.6 boot reach the Finder at 110 s instead of 68 s; MiSTer2's copy from these tests is parked as
+  `main/cs/nvram_86_saved.bin`, so kit 8.6 runs boot from the template until that is understood.
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 

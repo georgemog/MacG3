@@ -433,3 +433,103 @@ words that were not overwritten), a smaller destroy.
 OS X screenshots every ~18 s from 240 s: both runs first show the menu bar at 367–368 s and the Dock at 439 s,
 so OS X neither gains nor loses at this resolution (its boot does few SMC drops). Lock-step builds never fill the IB
 hash, so they check the JIT's code, not jit/0164's invalidation; the boots are what test that.
+
+## 9. Clean Shut Down at the end of `run_main.sh`; where a clean 9.2.2 boot goes (2026-11-29)
+
+Branch `claude/clean-shutdown-a9ccdf`. §8 left one cost: every `run_main.sh` run ended with the guest running and the
+next run stopped it, so every Mac OS 8/9 boot followed an unclean stop (Disk First Aid's verify, then its alert).
+
+### `SHUTDOWN=1` (default)
+
+`guest_off()` in `run_main.sh`, run at the end of a run (SECS expired, MAXBOOTS), from the EXIT/INT/TERM trap, and at
+the start of a run when the guest an earlier `run_main.sh` booted is still up (`/tmp/macg3_guest` = its OS and NVRAM
+file, written at boot, removed after a Shut Down, Restart or stop; tmpfs, so a Linux reboot clears it):
+
+1. ADB power key: `g3core adb down 0x7f 0x7f; sleep 0.1; g3core adb up 0x7f 0x7f`. A real ADB keyboard reports the
+   power key as Talk R0 = `7F 7F` (up `FF FF`); Cuda's keyboard queue answers Talk R0 with two queued events, so two
+   writes to the seam's ADB_KEY register give exactly that. `g3core adb tap 0x7f` gives `7F FF` + `FF FF`, which
+   Mac OS ignores (that is why `docs/boards.md`'s earlier note did not work).
+2. "Are you sure you want to shut down your computer now?" (Restart / Sleep / Cancel / **Shut Down**, the default
+   button) on 8.6, 9.2.2 and OS X 10.1. It does not come at once: 9.2.2 showed it 4–45 s after the key (still busy
+   with start-up items for minutes after the Finder appears), so the script presses Return every 5 s until the guest
+   is off (a Return before the dialog only toggles a Finder rename), and the power key again every 60 s. OS X drops
+   some power keys (one only woke a sleeping display; loginwindow missed others, while one it takes shows the dialog in
+   4–6 s), but a power key pressed while OS X is already logging out opens a second dialog with no default button,
+   which Return cannot answer and which stalls the Shut Down (vosxe, vosxf: 600 s timeout). So for OS X: power key
+   every 120 s, Return only 10 and 15 s after each (the one earlier pass, vosxc, had keys 180 s apart).
+3. `g3core powerwatch` (running from the first key) sees Cuda POWER_DOWN: core #1 stopped, chipset held in reset,
+   PRAM/RTC saved. The NVRAM is **not** saved (`SDNVSAVE=1` saves it): a saved `nvram_86.bin` (128 bytes of xPRAM
+   differ from the template) makes the next 8.6 boot reach the Finder at 110–111 s instead of 68 s (MiSTer2, ×3 vs
+   ×1), so scripted runs keep booting from the NVRAM file they found, as before; a Shut Down chosen in the guest still
+   saves it. Timeout `SDSECS` (default 180 s; OS X 600 s), then `g3core stop` (unclean, as before) and a
+   `shutdown failed` line in `progress.txt`.
+
+`SHUTDOWN=0`: the old behaviour (guest left running; the next run stops it). `DFA=1` stays as the safety net for a
+boot after an unclean stop (crash, power cut, failed shutdown).
+
+### Clean 9.2.2 boot times (MiSTer1, core `8b78b09d`, fresh core load each run, `cs/run_main.sh`)
+
+| Firmware | Boot after | Finder | Shut Down took |
+|---|---|---|---|
+| kit `025bf5f6` (s2f) | unclean stop (v922c, `DFA=1`: alert dismissed at 141 s) | 385 s | 141 s |
+| kit `025bf5f6` | **Shut Down** (v922d): no Disk First Aid, no alert | **329 s** | 93 s |
+| f64 `59cedabd` (s2f + jit/0163 + jit/0164) | unclean stop, `DFA=1` (fw-0164-install n922b) | 293 s | — |
+| **f64 `59cedabd`** | **Shut Down** (t1, t2, t3) | **248, 242, 248 s** | 32, 31, 31 s |
+| f64 profiling `62bfcf62` + dsamp (p1) | Shut Down | 274 s (sampler + profiler) | 32 s |
+
+### OS X 10.1 and 8.6 (MiSTer2, kit fw `025bf5f6`, fresh core load each run)
+
+| Run | Boot after | Result | Shut Down took |
+|---|---|---|---|
+| 8.6 ×5 | Shut Down | Finder 68–73 s (template NVRAM), 110–111 s (saved NVRAM) | 15–16 s |
+| OS X vosxc (keys 180 s apart) | unclean stop | `-v`: fsck "Invalid leaf record count", repaired; desktop | 235 s |
+| OS X vosxe, vosxf (key every 20 s) | — | second dialog during logout, 600 s timeout, `g3core stop` | failed |
+| **OS X vosxg** (key every 120 s) | unclean stop (vosxf) | desktop; Cuda POWER_DOWN | **66 s** |
+| **OS X vosxh** (key every 120 s) | **Shut Down** (vosxg) | `-v`: "Checking disk", no fsck errors; Finder + Dock | **172 s** (first key dropped, second at +120 s taken) |
+
+OS X Shut Down takes 66–172 s because loginwindow drops some power keys; the 120 s cycle is slow, not wrong. One
+earlier probe (osxkey, kit fw) panicked ("double panic", 0x700) with the dialog up and no input: a guest/JIT bug,
+not the script; not seen in vosxg/vosxh.
+
+`DMA_ERR` 0 in every run. So with jit/0164 the clean boot is **~246 s**: −47 s against `DFA=1` (the Disk First Aid
+verify, ~1,700 fewer requests), −241 s (−49 %) against the 487 s kit boot of §8. The Shut Down itself is 31–32 s after
+a settled Finder, longer when it follows start-up items (93–141 s).
+
+### Where the ~246 s go (p1: profiling fw, 2 kHz, dsamp; dsamp t: Finder at 274 s; profile windows 2–110 / 110–257 s)
+
+| Phase | t (s) | Disk requests | MB | HPS service | MIPS | Core #1 |
+|---|---|---|---|---|---|---|
+| Welcome, early extensions | 0–120 | 4,807 | 23.2 | 7.3 s (6 %) | ~22 | (2–110 s) JIT code 70.6 %, translate 8.2 %, dispatch/IB 6.8 %, interp/slow 3.6 %, MMU/TLB 3.2 %, bus 2.7 % |
+| Extension loading ("Starting Up", icons) | 120–274 | 2,354 | 8.6 | 3.0 s (2 %) | **7–8** | (110–257 s) **JIT code 43.5 %, translate 26.5 %, page destroy + icache 8.3 %, dispatch/IB 13.0 %**, interp/slow 3.2 %, MMU/TLB 3.3 % |
+| **Total to the Finder** | 0–274 | **7,161** | **31.8** | **10.3 s (3.8 %)** | 14.8 | |
+
+Disk vs CPU: the disk is busy 3.8 % of the boot; a zero-latency disk saves ≤ 10 s. The boot is CPU-bound in the JIT,
+and the extension-loading half runs at a third of the first half's MIPS.
+
+Extension loading in detail (t 110–257 s): `jitcNewPC` 9.9 %, `emit32` 5.7 %, `jitcDestroyClientPage` 4.9 %,
+`rcPrepare` 4.2 %, `asmMOV` 3.9 %, `platform_sync_icache` 2.7 %, `ppc_effective_to_physical` 1.9 %,
+`ppc_new_pc_common` 1.8 %; 6–8 k translations/s and 600–700 SMC page drops/s (run-once extension code at EA
+`0x69010000`–`0x6903ffff` and the 68k emulator's pages at `0x68060000`–`0x680fffff`). Counters over the run: 25.4 M
+dispatches (55 k/s), of which the IB hash hit 11.8 M (46 %; 7.9 M conflicts, 5.7 M empty); `tlbf_exc` 5.1 k/s +
+`tlbf_msr` 5.9 k/s soft-TLB flushes, `tlb_fill` 54 k/s; program exceptions 4.4 k/s (`0x0FFFxxxx` NanoKernel calls).
+
+Interpreter fallbacks (doorbell 5 report at the Finder + 20 s): 42.3 M of 4.64 G instructions (0.9 %, ~133 k/s).
+Top opcodes: `lwbrx` 4.44 M, `stwu` 3.69 M, `stw` 3.40 M, `lbz` 2.45 M, `bc` 2.24 M, `sth` 2.18 M, `lwz` 2.02 M,
+`stwcx.` 1.83 M, `lwarx` 1.82 M, `mfspr` 1.79 M, `rfi` 1.79 M, `icbi` 1.74 M, `dcbst` 1.67 M, `divwu` 1.62 M, `twi`
+1.59 M, `stb` 1.35 M. Cheap at this rate (interp/slow paths 3.2–3.6 % of core #1).
+
+### Top 3 costs left (candidates; not changed here)
+
+1. **Translation churn in extension loading, ~35 % of core #1 there** (translate 26.5 % + destroy/icache 8.3 %):
+   code that runs once is translated, its pages are dropped by SMC (data written next to code) and translated
+   again. Ideas: interpret a block for its first N executions before translating it; keep the fragments of an
+   SMC-dropped page whose words were not overwritten (§8 "Next"); a cheaper `jitcDestroyClientPage` (4 KB
+   entry-point table memset per destroy) and a narrower icache sync.
+2. **The dispatcher, ~13 %** (`jitcNewPC` 9.9 %): 55 k entries/s with a 46 % IB-hash hit rate. Ideas: a larger or
+   2-way IB hash, fewer exits to the dispatcher (more `disp_link` chaining), fewer soft-TLB/IB flushes per exception
+   and `rfi` (11 k/s).
+3. **The first 120 s at ~22 MIPS**, 70 % in translated code (68k emulator `0x68000000` 32 %, extension code, the
+   NanoKernel at `0x00100000` 12 %): guest work, so code quality: register-cache moves (`emit_rc_mov` 112 k/s of
+   emitted words), and the program-exception path for NanoKernel calls (4.4 k/s, each one a soft-TLB flush). Smaller
+   than 1 and 2.
+
