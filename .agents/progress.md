@@ -2169,3 +2169,10 @@ kit jitrom.bin as baseline). docs/boards.md kit table + entry. Branch not merged
 2026-11-29 coordinator: user rebooted MiSTer2 ~16:22: all queued jobs lost (nv chain1 x2 incl. t_vQ8a mid-run with 8.6
 guest up -> 8.6 image likely dirty; cow chain not started). qgate.sh now idles when the queue is empty instead of
 exiting (36 h cap); restarted on MiSTer2 (MiSTer1 still on the older copy). nvram86-slow and disk-cow told to requeue.
+2026-11-29 ab922: MiSTer1 kit run_main.sh -> 5f053ef2 (main b46abe5, SHUTDOWN=1) via main/ab/install.sh under
+board.lock, guest stopped; backup/run_main.sh.1c9bec42 + README line; md5 OK both ends. 9.2.2 A/B chain
+main/ab/chain.sh (one flock per step, SECS=480, fresh core load, clean Shut Down each): w0 59cedabd 290 s, a1o
+59cedabd 286 s, a1n b4c8e730 240 s (all POWER_DOWN, derr 0, no DFA); 6 runs left.
+2026-11-29 ab922: DONE. 9.2.2 A/B (MiSTer1, kit run_main.sh 5f053ef2, all clean-after-clean, POWER_DOWN, derr 0, no DFA):
+59cedabd 286/291/291/291 s vs b4c8e730 240/240/241/239 s -> b4c8e730 -17 % (50 s), confirmed. Docs: boards.md kit
+table + entry, jit_j5.md §10. MiSTer1 idle, guest shut down, lock free. MiSTer2 kit run_main.sh not touched.

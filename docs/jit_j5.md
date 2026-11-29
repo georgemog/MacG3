@@ -586,6 +586,20 @@ Boots after another session's unclean 9.2.2 stops were 40–50 s slower with no 
 
 Chain d: jt3 Finder 240–244 s vs kit 291 s (−17 %), step 1 alone 275 s.
 
+**Confirmation A/B after the install (2026-11-29 17:24–18:47, MiSTer1, branch `claude/ab922-305d8c`).** Kit
+`run_main.sh` `5f053ef2` (SHUTDOWN=1, DFA=1), `OS=922 SECS=480`, fresh core load each run, warm-up boot on `59cedabd`
+first; every boot followed a clean Shut Down, ended in Cuda POWER_DOWN (26–42 s), derr 0, no DFA alert, so none was
+discarded (`main/ab/time.log`):
+
+| Round | old `59cedabd` | new `b4c8e730` | new `b4c8e730` | old `59cedabd` |
+|---|---|---|---|---|
+| a | 286 s | 240 s | 240 s | 291 s |
+| b | 291 s | 241 s | 239 s | 291 s |
+
+Mean 290 s vs 240 s: **`b4c8e730` is 50 s (17 %) faster to the 9.2.2 Finder**, with a spread of 2 s on the new fw and
+5 s on the old. The 207 s (chain c) and 245 s (post-install) single boots were outliers / board state; 240 s is the
+clean-boot number for the kit firmware.
+
 | Other | kit | jt3 |
 |---|---|---|
 | MiSTer2 8.6 (n/b/b/n) | 84, 84 s | 83, 83 s |
