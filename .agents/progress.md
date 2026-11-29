@@ -2055,3 +2055,12 @@ ldst -> 0167). All four sessions (nvram86-slow, clean-shutdown, jit-translate, j
 2026-11-29 coordinator: clean-shutdown OS X verify runs failed: power key re-sent every 20 s opened a second
 no-default dialog mid-logout, stalled to 600 s timeout. Fix + 2 new OS X runs queued on MiSTer2. nvram86-slow:
 xPRAM range bisect (4 runs) pending.
+2026-11-29 housekeeping: removed 17 merged, clean worktrees (>24 h old) + local branches with worktree remove / branch -d
+(no force, no remote deletes, no push): 922-board-stall, ata-counter, awesome-bouman, boot-speed, dbdma-hregs,
+elastic-volhard, frosty-shamir, fw-install, gallant-herschel, great-hermann, jit-real-core, jovial-turing,
+optimistic-taussig, osx-fixes-finish, ps2-adb, sharp-allen, work-review-status-report (codegraph-patched-tree); pruned.
+Kept, unmerged: 922-rtl-card 3 (sim 9.2.2 RTL-card debug switches + docs), combined-fit 2 (phase3 fit docs),
+hps-disks 1 (handover docs), l2hwf-fix 1 (progress), osx-boot-speed2 1 (progress 97d6ac5), recursing-cartwright 5
+(11-20 alt phase3), relaxed-swartz 1 (phase2/0029 boot-ROM write drop); dirty: divw-by-zero (uncommitted progress
+notes). Kept, merged but <24 h: core-main, disk922-speed, fw-0164-install, fw-s2f-install, jit-mtmsr, jit0159-merge,
+runmain-osx. HANDOFF §6.00 added (main 106ba49, boards, timings, in flight, backlog; jit/0166 clash flagged).

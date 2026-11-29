@@ -225,10 +225,48 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
+### 6.00 Current state (2026-11-29, `main` at `106ba49`)
+
+Sections 6.1–6.4 below are older dated notes; this block is the current picture. **Boards:** MiSTer1 and MiSTer2
+both run core **`8b78b09d`** and kit firmware **`59cedabd`** (`jit/0160–0164`: s2f, `0163` inline `mtmsr`, `0164`
+per-page IB-hash drop; lock-step `9075e115`), with `run_main.sh` `1c9bec42` **`DFA=1`** by default (`dfa_alert.py`
+reads the frame buffer from VRAM and presses Return on the finished Disk First Aid alert). Details and backups:
+`docs/boards.md` §1a and the 2026-11-29 entries.
+
+| Boot (`run_main.sh`, fresh core load) | Now | Before |
+|---|---|---|
+| MiSTer1 Mac OS 9.2.2 to the Finder | **242–248 s** clean boot (no DFA alert), **293 s** dirty (alert dismissed at ~132 s) | 487 s (s2f kit, no DFA) |
+| MiSTer2 Mac OS 8.6 to the Finder | **68 s** (template NVRAM) | 73 s |
+| MiSTer2 OS X 10.1 (`OS=osx RESTORE=1 BARGS=-v`, fast path) | menu bar **≤ 368 s**, Dock **≤ 422 s** | ≤ 368 / ≤ 439 s (s2f) |
+
+`DMA_ERR` 0 in all of them; 8.6 and 9.2.2 lock-step 100 M clean. Where the 9.2.2 time went and what 0164 + DFA cut:
+`docs/jit_j5.md` §8.
+
+**In flight** (own worktrees, not merged):
+- `clean-shutdown` — `run_main.sh` ends runs with a clean guest Shut Down (9.2.2 31–32 s, 8.6 16 s; OS X check
+  pending). Owns `run_main.sh`.
+- `nvram86-slow` — 8.6 reaches the Finder in 68 s from the template NVRAM but 110–111 s from the `nvram_86.bin` saved
+  at Shut Down; bisecting the 0x1000 / xPRAM / 0x1400 areas.
+- `jit-translate` — cut translate/SMC cost in 9.2.2 extension loading (`jit/0165–0166`).
+- `jit-ldst-fallback` — `lwbrx`/`stw`/`stwu`/`lbz` slow paths, **also numbered `jit/0166`**: the two clash, renumber
+  one before either merges (overlap expected in `jitc_prof.h`, `prof.cc`, `profreport.py`, near `jitcTlbFillW`).
+
+**Backlog:**
+- MiSTer2's Linux died at the end of `RESTORE=1`'s 4 GB image copy/sync (an earlier crash damaged the OS X image);
+  not understood.
+- BMac is unmodelled (reads 0): OS X brings `en0` up and may wait on DHCP/DNS. Needs a network stub and an A/B boot.
+- The pointer is lost after Shut Down (powertest: lost over the menu bar, Special menu stayed open; finished by hand).
+
 ### 6.0 Housekeeping
 
 Done 2026-11-15 (branch `claude/housekeeping-5d1a`): merged branches/worktrees deleted (all of them, §3 "Git"),
 patches refreshed (zero offset/fuzz), `.gitignore` covers `sw/ROM/` and `.codegraph/`.
+**2026-11-29 (branch `claude/housekeeping-851075`):** 17 merged, clean worktrees older than 24 h removed with their
+local branches (`git worktree remove`, `git branch -d`; no remote branches touched). Kept: the four in-flight
+worktrees above; merged ones touched in the last 24 h (`core-main`, `disk922-speed`, `fw-0164-install`,
+`fw-s2f-install`, `jit-mtmsr`, `jit0159-merge`, `runmain-osx`); and branches with commits not on `main`
+(`922-rtl-card` 3, `combined-fit` 2, `hps-disks` 1, `l2hwf-fix` 1, `osx-boot-speed2` 1, `recursing-cartwright` 5,
+`relaxed-swartz` 1) plus `divw-by-zero` (uncommitted `progress.md` notes). List: `.agents/progress.md` 2026-11-29.
 
 ### 6.1 Track C — J2 → J3
 
