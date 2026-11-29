@@ -2339,3 +2339,9 @@ jitcFallFix); gen_smc_elf.py case 6 (3 fall-through blocks rewritten 24x, all br
 check_series rt1 pass (79 warnings). Box ~/Development/MacG3-rt, ~/w/rt1; fw rt1 jitrom 62140262, ls 2cc5e0d4,
 prof f0722bb9. Queued: MiSTer2 rt/r1.sh (kit baseline + kit profile 8.6 nv/vB1_10) and rt/r2.sh (SMC ELF under
 Linux JIT kit/rt1, 8.6 lock-step, rt1 profile + timing); MiSTer1 rt/m1a.sh (9.2.2 lock-step + clean warm-up).
+2026-11-29 jit-smc-retrans: kit b4c8e730 on 8.6 nv/vB1_10.bin (MiSTer2, rt/run_main.sh = kit + NVF override): Finder
+116/116 s (profile fw 126 s). Kit profile t 20-115 s after OF ok: 11.7 MIPS, C 59 %: jitcIbDropPage 9.4 %,
+jitcPartialDrop 6.3 % (4.1 k partial drops/s, 11 words each), emit/translate ~22 %; xlate 65.6 k insns/s (62.5 k
+retranslation). So the bookkeeping of a partial drop costs more than the retranslation. jit/0169: IB slots of the
+dropped words only (fixed index per EA), xlated rebuilt over the dropped range only, dead run slots reused. rt2 =
+0168+0169 (jitrom a9d6c999, ls 09dbd9a4, prof 12eed8ee). SMC ELF case 6 passes under the Linux JIT (kit and rt1).
