@@ -2041,3 +2041,12 @@ another session's cs/pkeyx.sh. Post-install checks (default FW) pending.
 dfa_alert.py a4fc8a0d, boot_timeline.sh 3d31c8cd; backups 025bf5f6 + run_main.sh.043352b3). Post-install, default FW:
 MiSTer1 9.2.2 Finder 248 s (clean boot, no DFA alert) derr 0; MiSTer2 8.6 Finder 68 s derr 0. docs/boards.md kit
 table + dated entry updated. Guests left running; lock free.
+2026-11-29 housekeeping: removed 17 merged, clean worktrees (>24 h old) + local branches with worktree remove / branch -d
+(no force, no remote deletes, no push): 922-board-stall, ata-counter, awesome-bouman, boot-speed, dbdma-hregs,
+elastic-volhard, frosty-shamir, fw-install, gallant-herschel, great-hermann, jit-real-core, jovial-turing,
+optimistic-taussig, osx-fixes-finish, ps2-adb, sharp-allen, work-review-status-report (codegraph-patched-tree); pruned.
+Kept, unmerged: 922-rtl-card 3 (sim 9.2.2 RTL-card debug switches + docs), combined-fit 2 (phase3 fit docs),
+hps-disks 1 (handover docs), l2hwf-fix 1 (progress), osx-boot-speed2 1 (progress 97d6ac5), recursing-cartwright 5
+(11-20 alt phase3), relaxed-swartz 1 (phase2/0029 boot-ROM write drop); dirty: divw-by-zero (uncommitted progress
+notes). Kept, merged but <24 h: core-main, disk922-speed, fw-0164-install, fw-s2f-install, jit-mtmsr, jit0159-merge,
+runmain-osx. HANDOFF §6.00 added (main 106ba49, boards, timings, in flight, backlog; jit/0166 clash flagged).
