@@ -2128,3 +2128,9 @@ stopped/running flock states carried over.
 2026-11-29 coordinator: new backlog item in HANDOFF §6.00: disk data path through DDR. Guest disk ~3.5 MB/s is set by
 the hps_io sd_* link (256 16-bit words per sector, ~0.55 us/word, Main_MiSTer busy-looping); a RAM cache would not help.
 Idea: handshake stays on hps_io, sector data via reserved DDR + f2sdram. 9.2.2 gain <= ~22 s; measure OS X disk share first.
+2026-11-29 coordinator: jit-translate queued a kit fw install (b4c8e730 = jit/0165+0166, backup 59cedabd, one check
+boot per board) on both boards' board.lock; branch unmerged, user approval not seen -> asked user. jit-ldst-fallback
+pinned 59cedabd as ls/jitrom_kit.bin for its A/B; p3 8.6 level with kit (p2 regression gone).
+2026-11-29 coordinator: user approved jit-translate kit install (already done): kit fw b4c8e730 on both boards, 59cedabd
+backed up, docs cdade2b (unmerged). Post-install check: 9.2.2 Finder 245 s (no visible gain vs 242-248; single boot,
+needs clean-boot repeats), 8.6 84 s (NVRAM state, kit same). Other sessions' kit baseline is now b4c8e730.
