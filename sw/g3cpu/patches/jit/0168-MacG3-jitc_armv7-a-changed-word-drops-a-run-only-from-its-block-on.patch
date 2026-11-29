@@ -1,0 +1,252 @@
+From 0000000000000000000000000000000000000168 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 29 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0168] MacG3: jitc_armv7: a changed word drops a run only from
+ its block on
+
+jit/0166 dropped every translation run over a changed word, whole. A
+run goes on past conditional branches (one block each), and the code
+the guest patches is usually the end of a run: Mac OS's 68k emulator
+patches the exit branch of a block it compiled and ran, so the whole
+run was translated again for one word.
+
+Now a run is cut at the block the first changed word is in (the run's
+last entry point at or before it): the blocks before stay, runEnd moves
+back, and the dropped block's first native word, which the last kept
+block falls through into, becomes a branch (runFall). jitcFallFix
+points it at the native code of that word once it is translated again
+(after each translation on the page and each partial drop), and at
+that word's dispatch stub until then. The stubs (asmDispatchRel(w * 4)
+for each page word w: current_code_base + w * 4 through the IB hash)
+are made once at init in the last fragments of the translation cache.
+Links into a cut run are reset only if they go to a dropped word
+(linkWord). A changed word in a run's first block drops the run, as
+before. part_words now counts the words dropped.
+---
+  src/cpu/cpu_jitc_armv7/jitc.cc | 111 +++++++++++++++++++++++++++++++++++++----
+  src/cpu/cpu_jitc_armv7/jitc.h  |  10 ++++
+  2 files changed, 110 insertions(+), 11 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index ad56372..0d2e2a1 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -491,6 +491,7 @@ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp, bool ibflush = tru
+ 	if (ibflush) jitcIbDropPage(cp);   /* jit/0127: hash entries may point into this page; jit/0164 */
+ 	cp->ibn = 0;
+ 	cp->nruns = cp->nlinks = 0;        /* jit/0165 */
++	cp->nfalls = 0;                    /* jit/0168 */
+ 	JPROF(JP_PAGE_DESTROY);
+ 	if (cp->baseaddress < gMemorySize) gJitcCodePage[cp->baseaddress >> 12] = 0;
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+@@ -564,45 +565,125 @@ static int jitcCodeChanged(ClientPage *cp, uint32 w0, uint32 w1)
+ }
+ 
+ /*
+- * jit/0165: a translated word of w0..w1 changed: drop only the runs over
++ * jit/0168: dispatch stubs for a cut run's fall-through, one per page word
++ * w (asmDispatchRel(w * 4) as at the page end: current_code_base + w * 4
++ * through the IB hash, the dispatcher on a miss), made once at init in
++ * the last fragments of the translation cache. They only read
++ * current_code_base, so one set serves every page.
++ */
++static NativeAddress gJitcFallStubs = NULL;
++#define JITC_FALL_STUBS_SIZE (1024 * JITC::asmDispatchRel_size)
++
++static inline NativeAddress jitcFallStub(uint32 w)
++{
++	return gJitcFallStubs + w * JITC::asmDispatchRel_size;
++}
++
++static void jitcFallStubsInit(JITC &jitc, NativeAddress area)
++{
++	ClientPage *d = (ClientPage *)jitcAlloc(sizeof(ClientPage));
++	memset(d, 0, sizeof *d);
++	d->tcp = area;
++	d->bytesLeft = JITC_FALL_STUBS_SIZE + 64;   /* never a next fragment */
++	jitc.currentPage = d;
++	for (uint32 w = 0; w < 1024; w++) {
++		jitc.pc = w * 4 - 4;   /* segment count up to word w, as a fall-through */
++		jitc.asmDispatchRel(w * 4);
++		if (d->tcp != area + (w + 1) * JITC::asmDispatchRel_size)
++			ppc_fatal("[JITC] fall stub size %d\n", (int)(d->tcp - area));
++	}
++	platform_sync_icache(area, JITC_FALL_STUBS_SIZE);
++	jitc.currentPage = NULL;
++	jitc.pc = 0;
++	gJitcFallStubs = area;
++}
++
++/*
++ * jit/0168: point each cut run's fall-through slot at the native code of
++ * the word after the run when there is an entry point for it (any run's:
++ * an entry point is a block start, all guest state in memory, as at the
++ * fall-through), at that word's dispatch stub when there is none.
++ */
++static void jitcFallFix(ClientPage *cp)
++{
++	if (!cp->nfalls || cp->nruns > JITC_CP_RUNS) return;
++	for (uint32 r = 0; r < cp->nruns; r++) {
++		uint32 *s = cp->runFall[r];
++		if (!s) continue;
++		uint32 b = cp->runEnd[r] + 1u;
++		NativeAddress t = cp->entrypoints[b];
++		if (!t) t = jitcFallStub(b);
++		uint32 ins = arm_b(ARM_CC_AL, (sint32)((t - (NativeAddress)s) / 4));
++		if (*s != ins) {
++			*s = ins;
++			platform_sync_icache(s, 4);
++		}
++	}
++}
++
++/*
++ * jit/0166: a translated word of w0..w1 changed: drop only the runs over
+  * a changed word (their entry points, the patched links into them, the
+  * page's IB hash slots) and keep the page's other translations. Their
+  * native code stays in the page's fragments until the page goes. The
+  * xlated bits are rebuilt from the live runs, so the changed words are
+  * copied again when they are translated again. false: the runs or links
+  * are not all known, drop the whole page.
++ * jit/0168: a run is dropped only from the block the first changed word
++ * is in (the run's last entry point at or before the word that the run
++ * made; a run is several blocks when it went on past conditional
++ * branches). The blocks before it stay; the last of them falls through
++ * natively into the dropped block's first native word, which becomes a
++ * branch (runFall, jitcFallFix). The 68k emulator's code cache patches
++ * the end of blocks it already ran, so most of a run usually stays.
+  */
+ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ {
+ 	if (cp->nruns > JITC_CP_RUNS || cp->nlinks > JITC_CP_LINKS) return false;
+ 	const uint32 *mem = (const uint32 *)(gMemory + cp->baseaddress);
+-	uint32 kill[(JITC_CP_RUNS + 31) / 32];
+-	memset(kill, 0, sizeof kill);
++	uint16 cut[JITC_CP_RUNS];   /* first dropped word of each run, 0xffff: kept */
++	memset(cut, 0xff, cp->nruns * sizeof cut[0]);
+ 	bool any = false;
+ 	for (uint32 w = w0; w <= w1; w++) {
+ 		if (!(cp->xlated[w >> 5] & (1u << (w & 31))) || mem[w] == cp->code[w]) continue;
+-		for (uint32 r = 0; r < cp->nruns; r++)
+-			if (cp->runStart[r] <= w && w <= cp->runEnd[r]) { kill[r >> 5] |= 1u << (r & 31); any = true; }
++		for (uint32 r = 0; r < cp->nruns; r++) {
++			uint32 s = cp->runStart[r];
++			if (s > w || w > cp->runEnd[r]) continue;
++			uint32 c = w;   /* this run's block start at or before w */
++			while (c > s && !(cp->entrypoints[c] && cp->runOf[c] == r)) c--;
++			if (c < cut[r]) cut[r] = (uint16)c;
++			any = true;
++		}
+ 	}
+ 	if (!any) return false;   /* cannot happen: be safe */
+ 	uint32 words = 0;
+ 	for (uint32 r = 0; r < cp->nruns; r++) {
+-		if (!(kill[r >> 5] & (1u << (r & 31)))) continue;
+-		for (uint32 x = cp->runStart[r]; x <= cp->runEnd[r]; x++)
++		uint32 c = cut[r];
++		if (c == 0xffff) continue;
++		uint32 *fall = c > cp->runStart[r] ? (uint32 *)cp->entrypoints[c] : NULL;
++		for (uint32 x = c; x <= cp->runEnd[r]; x++)
+ 			if (cp->entrypoints[x] && cp->runOf[x] == r) cp->entrypoints[x] = NULL;
+-		words += cp->runEnd[r] - cp->runStart[r] + 1;
+-		cp->runStart[r] = JITC_RUN_DEAD;
+-		cp->runEnd[r] = 0;
++		words += cp->runEnd[r] - c + 1;
++		if (cp->runFall[r]) cp->nfalls--;
++		cp->runFall[r] = fall;
++		if (fall) {
++			cp->runEnd[r] = (uint16)(c - 1);
++			cp->nfalls++;
++		} else {
++			cp->runStart[r] = JITC_RUN_DEAD;
++			cp->runEnd[r] = 0;
++		}
+ 	}
+ 	for (uint32 i = 0; i < cp->nlinks; ) {
+ 		uint32 r = cp->linkRun[i];
+-		if (kill[r >> 5] & (1u << (r & 31))) {
++		if (cut[r] != 0xffff && cp->linkWord[i] >= cut[r]) {
+ 			uint32 *slot = cp->linkSlot[i];
+ 			*slot = arm_b(ARM_CC_AL, 1);   /* back to the slow path (asmJumpRel) */
+ 			platform_sync_icache(slot, 4);
+ 			cp->nlinks--;
+ 			cp->linkSlot[i] = cp->linkSlot[cp->nlinks];
+ 			cp->linkRun[i] = cp->linkRun[cp->nlinks];
++			cp->linkWord[i] = cp->linkWord[cp->nlinks];
+ 		} else {
+ 			i++;
+ 		}
+@@ -611,6 +692,7 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 	for (uint32 r = 0; r < cp->nruns; r++)
+ 		for (uint32 x = cp->runStart[r]; x <= cp->runEnd[r] && x < 1024; x++)
+ 			cp->xlated[x >> 5] |= 1u << (x & 31);
++	jitcFallFix(cp);
+ 	jitcIbDropPage(cp);
+ 	JPROF(JP_PART_DROP);
+ 	JPROF_ADD(JP_PART_WORDS, words);
+@@ -627,6 +709,7 @@ extern "C" void jitcNoteLink(ClientPage *cp, uint32 *slot, uint32 ofs)
+ 	}
+ 	cp->linkSlot[n] = slot;
+ 	cp->linkRun[n] = cp->runOf[(ofs & 0xfff) >> 2];
++	cp->linkWord[n] = (uint16)((ofs & 0xfff) >> 2);   /* jit/0168 */
+ 	cp->nlinks = n + 1;
+ }
+ 
+@@ -893,6 +976,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	uint32 run = cp->nruns;
+ 	if (run < JITC_CP_RUNS) {
+ 		cp->runStart[run] = cp->runEnd[run] = ofs >> 2;
++		cp->runFall[run] = NULL;   /* jit/0168 */
+ 		cp->nruns = run + 1;
+ 	} else {
+ 		cp->nruns = JITC_CP_RUNS + 1;   /* too many: unknown */
+@@ -992,6 +1076,7 @@ extern "C" NativeAddress jitcNewPC(JITC &jitc, uint32 entry)
+ 		} else {
+ 			result = jitcNewEntrypoint(jitc, cp, baseaddr, entry & 0xfff);
+ 			jitcFlushTranslation(jitc);
++			jitcFallFix(cp);   /* jit/0168: link cut runs to the new code */
+ 		}
+ 	}
+ 	return result;
+@@ -1076,6 +1161,8 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	 * each (were ~33,000 small ones: minutes of first-fit list walking
+ 	 * in the bare-metal firmware's heap before the first instruction). */
+ 	uint32 nfrag = tcSize / FRAGMENT_SIZE;
++	/* jit/0168: the last fragments hold the fall-through dispatch stubs */
++	nfrag -= (JITC_FALL_STUBS_SIZE + FRAGMENT_SIZE - 1) / FRAGMENT_SIZE;
+ 	TranslationCacheFragment *frags = (TranslationCacheFragment *)
+ 		jitcAlloc(nfrag * sizeof(TranslationCacheFragment));
+ 	for (uint32 i = 0; i < nfrag; i++) {
+@@ -1116,6 +1203,8 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	nr->moreRU = NULL;
+ 	MRUreg = nr;
+ 
++	jitcFallStubsInit(*this, (NativeAddress)(translationCache + nfrag * FRAGMENT_SIZE));   /* jit/0168 */
++
+ 	/* Clear register maps */
+ 	for (uint i = 0; i < sizeof clientReg / sizeof clientReg[0]; i++)
+ 		clientReg[i] = REG_NO;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index a2733a3..5a03de4 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -141,6 +141,16 @@ struct ClientPage {
+ 	uint8  linkRun[JITC_CP_LINKS];
+ 	uint16 nruns, nlinks;
+ 	uint32 curRun;
++	/* jit/0168: a changed word cuts its run at the block it is in: the
++	 * blocks before it stay, runEnd moves back, and runFall[r] is the
++	 * first native word of the dropped block, which the last kept block
++	 * falls through into. jitcFallFix() points it at the native code of
++	 * word runEnd + 1 once that is translated again, at the dispatch stub
++	 * for that word (jitcFallStub) until then. linkWord[i] = the word
++	 * linkSlot[i] jumps to. nfalls = runs with a runFall. */
++	uint32 *runFall[JITC_CP_RUNS];
++	uint16 linkWord[JITC_CP_LINKS];
++	uint16 nfalls;
+ };
+ 
+ struct NativeRegType {
+-- 
+2.17.1
+

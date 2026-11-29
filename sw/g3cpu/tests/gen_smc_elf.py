@@ -15,6 +15,10 @@ of its own (TEXT + 0x4000 .. TEXT + 0x6fff):
   4. halfword and byte stores into a translated "li" (its immediate)
   5. a misaligned stw across a page boundary whose second page starts with a
      translated routine (only the second page's bytes change the code)
+  6. (jit/0168) a routine of three blocks that fall through into each other
+     (bne past one addi each), its later blocks rewritten 24 times, called
+     with every taken / not-taken pattern: a changed word cuts the run at
+     its block, the kept blocks fall through into the new translation
 
 Every rewrite is followed by dcbst / sync / icbi / isync, as Book II asks.
 It prints the REGS lines like the J1-D ELFs (a jd_* case for
@@ -34,6 +38,7 @@ FAIL = 30           # r30 = failure count
 PAGE_A = 0x4000     # V (data next to code), F (rewritten), F2 (written, never translated)
 PAGE_B = 0x5000     # H (halfword / byte patched immediate)
 PAGE_C = 0x6000     # G (first word rewritten by a page-crossing stw)
+PAGE_D = 0x7000     # M (three fall-through blocks, later ones rewritten)
 OFS_V, OFS_F, OFS_F2 = 0x000, 0x100, 0x200
 BLR = 0x4e800020
 
@@ -142,13 +147,31 @@ def build():
     c.check_eq(27, 5)
     c.check_eq(29, 0)
 
+    # 6. M: r29 = 0; r3 == 0: r29 += inc; r4 == 0: r29 += 0x10; r28 = K
+    #    rewrite K (word 7, third block) every time, inc (word 3, second
+    #    block) from 1 to 2 half way; r3 / r4 take all four patterns
+    inc = 1
+    for i in range(24):
+        if i == 12:
+            inc = 2
+            c.add(li32(22, TEXT + PAGE_D + 12), li32(23, d_form(14, 29, 29, inc)))
+            c.add(d_form(36, 23, 22, 0), sync_code(22))
+        k = 0x100 + i
+        c.add(li32(22, TEXT + PAGE_D + 28), li32(23, li(28, k)))
+        c.add(d_form(36, 23, 22, 0), sync_code(22))
+        for r3, r4 in ((i & 1, i & 2), (0, 0), (1, 1)):
+            c.add(li(3, r3), li(4, r4), li(28, 0))
+            c.call(PAGE_D)
+            c.check_eq(28, k)
+            c.check_eq(29, (inc if r3 == 0 else 0) + (0x10 if r4 == 0 else 0))
+
     # hexdump_code uses r3, r4, r28-r30: count in r31 and in r2 ("REGS 00")
     c.add(d_form(24, FAIL, 31, 0), d_form(14, 2, FAIL, 0))   # mr r31,r30 ; addi r2,r30,0
     c.add(hexdump_code(len(REGS) + 4))
     c.add(d_form(24, 31, 3, 0), 0x00333304)                   # mr r3,r31 ; exit
     assert c.here() <= PAGE_A, "main code overlaps the routine pages"
 
-    text = bytearray(PAGE_C + 0x1000)
+    text = bytearray(PAGE_D + 0x1000)
     text[0:c.here()] = b''.join(struct.pack('>I', w) for w in c.w)
 
     def put(ofs, words):
@@ -158,6 +181,11 @@ def build():
     put(PAGE_A + OFS_F, [li(29, 1), BLR])
     put(PAGE_B, [li(29, 0x40), BLR])
     put(PAGE_C, [li(29, 5), BLR])
+    put(PAGE_D, [li(29, 0), d_form(11, 0, 3, 0), bc(4, 2, 8),     # cmpwi r3,0 ; bne +8
+                 d_form(14, 29, 29, 1),                           # addi r29,r29,1
+                 d_form(11, 0, 4, 0), bc(4, 2, 8),                # cmpwi r4,0 ; bne +8
+                 d_form(14, 29, 29, 0x10),                        # addi r29,r29,0x10
+                 li(28, 0xff), BLR])
     data = bytearray(0x400)
     data[0:16] = b'0123456789abcdef'
     data[0x100:0x100 + 17] = b'REGS nn ________\n'

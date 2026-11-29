@@ -2331,3 +2331,11 @@ jitromls == p4's, as LOCKSTEP skips the I/O cache). MiSTer1 chain ls/c5.sh waits
 0-10 s, likely a few s, from the fixup fix. Earlier "0167 slower" runs were gate v1 noise (void). docs/jit_j5.md §11,
 patch message updated (dropped 4 % claim). 8.6/OS X not redone under v2.
 2026-11-30 coordinator: user OK merge + install. Merged jit-ldst-fallback (824a9d1, jit/0167, jit_j5 §11), pushed. Sent smc-retrans: rebase on 824a9d1, refresh 0168-0169, §12, combined build + check_series + lockstep + MiSTer1 9.2.2 ABBA, then install in both kits (backup b4c8e730).
+2026-11-29 jit-smc-retrans (claude/jit-smc-retrans-191565, worktree jit-translate-2345c3): based on main, patch numbered
+jit/0168 (ldst owns 0167, unmerged; renumber if needed at merge). No new JP_ events (ldst's 0167 fills JP_ up to
+JP_EXC_BASE=48). jit/0168: a changed word cuts its run at the block it is in (keeps the blocks before, the last kept
+block falls through into a branch: global per-word dispatch stubs at the end of the TC, relinked to the new code by
+jitcFallFix); gen_smc_elf.py case 6 (3 fall-through blocks rewritten 24x, all branch patterns), passes natively.
+check_series rt1 pass (79 warnings). Box ~/Development/MacG3-rt, ~/w/rt1; fw rt1 jitrom 62140262, ls 2cc5e0d4,
+prof f0722bb9. Queued: MiSTer2 rt/r1.sh (kit baseline + kit profile 8.6 nv/vB1_10) and rt/r2.sh (SMC ELF under
+Linux JIT kit/rt1, 8.6 lock-step, rt1 profile + timing); MiSTer1 rt/m1a.sh (9.2.2 lock-step + clean warm-up).
