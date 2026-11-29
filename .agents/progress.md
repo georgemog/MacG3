@@ -2220,3 +2220,4 @@ table + entry, jit_j5.md §10. MiSTer1 idle, guest shut down, lock free. MiSTer2
 2026-11-29 ab922: coordinator: A/B ran under queue gate v1 (~4.8 s CPU per 5 s scan on the disk-serving Linux CPU), so
 absolute times inflated; result written as relative (-17 %). Added gate v2 boots (main/ab/chain2.sh, clean): b4c8e730
 201 s, 59cedabd 247 s (-19 %). Docs reworded. MiSTer1 idle, guest off.
+2026-11-29 coordinator: merged ab922 (54b1e56, user OK), pushed. Nudged jit-ldst-fallback to queue p4 + F/N/C A/B on idle MiSTer1.
