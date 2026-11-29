@@ -2185,3 +2185,6 @@ Likely cause of 8.6 68 -> ~84 s and 9.2.2 59cedabd 242-248 -> 286-291 s after 12
 one grep per cycle, 15 s interval): 0.12 s CPU per scan. Deployed MiSTer2 18:48, MiSTer1 18:49 (after ab922's last run).
 Timings 12:20-18:49 are inflated in absolute terms; same-set A/B ratios still hold. ab922 final: b4c8e730 239-241 s
 (x4) vs 59cedabd 286-291 s (x4, + warm-up 290), all clean, under v1.
+2026-11-29 coordinator: nvram86-slow control under qgate v2 (chain9 MiSTer2): template NVRAM 67-68 s on both fw, so the
+gate v1 cost (~16 s) is confirmed gone. Saved NVRAM: b4c8e730 +7 s, 59cedabd +17 s (jt3 shrinks gap). Next: byte
+bisect of xPRAM 0x20-0xFF on 59cedabd.
