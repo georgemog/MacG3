@@ -2176,3 +2176,6 @@ main/ab/chain.sh (one flock per step, SECS=480, fresh core load, clean Shut Down
 2026-11-29 ab922: DONE. 9.2.2 A/B (MiSTer1, kit run_main.sh 5f053ef2, all clean-after-clean, POWER_DOWN, derr 0, no DFA):
 59cedabd 286/291/291/291 s vs b4c8e730 240/240/241/239 s -> b4c8e730 -17 % (50 s), confirmed. Docs: boards.md kit
 table + entry, jit_j5.md §10. MiSTer1 idle, guest shut down, lock free. MiSTer2 kit run_main.sh not touched.
+2026-11-29 ab922: coordinator: A/B ran under queue gate v1 (~4.8 s CPU per 5 s scan on the disk-serving Linux CPU), so
+absolute times inflated; result written as relative (-17 %). Added gate v2 boots (main/ab/chain2.sh, clean): b4c8e730
+201 s, 59cedabd 247 s (-19 %). Docs reworded. MiSTer1 idle, guest off.

@@ -263,8 +263,11 @@ loaded uncompressed with `insmod`.
   unchanged. Then a 9.2.2 A/B of the kit firmware (`main/ab/chain.sh`, one `flock` per run, `OS=922 SECS=480`, fresh
   core load, every run ended in a clean Shut Down after a clean one, derr 0, no Disk First Aid alert; results
   `main/ab/time.log`): warm-up `59cedabd` 290 s, then old/new/new/old ×2: **`59cedabd` 286, 291, 291, 291 s (mean
-  290) vs `b4c8e730` 240, 240, 241, 239 s (mean 240), −17 %**. Confirms the jt chain d result; the 245 s post-install
-  check was one boot, consistent with 240 ± a few s (docs/jit_j5.md §10).
+  290) vs `b4c8e730` 240, 240, 241, 239 s (mean 240), −17 %** (relative gain; both firmwares under the same
+  conditions). These ran under queue gate v1 (`qgate.sh` forked a pipeline per PID every 5 s, up to ~4.8 s CPU per
+  scan on the one Linux CPU that Main_MiSTer uses to serve the disk), which inflates the absolute times. Under gate v2
+  (since 18:49, <1 % CPU), one clean boot each: **`b4c8e730` 201 s, `59cedabd` 247 s (−19 %)**; those are the
+  absolute figures (docs/jit_j5.md §10).
 
 ## 2. What core #1 needs
 
