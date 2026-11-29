@@ -2169,3 +2169,8 @@ kit jitrom.bin as baseline). docs/boards.md kit table + entry. Branch not merged
 2026-11-29 coordinator: user rebooted MiSTer2 ~16:22: all queued jobs lost (nv chain1 x2 incl. t_vQ8a mid-run with 8.6
 guest up -> 8.6 image likely dirty; cow chain not started). qgate.sh now idles when the queue is empty instead of
 exiting (36 h cap); restarted on MiSTer2 (MiSTer1 still on the older copy). nvram86-slow and disk-cow told to requeue.
+2026-11-29 leftover-notes (claude/leftover-notes-b8da07): folding in unmerged leftovers. Entry below is from
+claude/osx-boot-speed2-cc20db 97d6ac5, original date kept. Dropped l2hwf-fix 41d9a7f (2026-11-28, DMA_ERR 9 =
+sound-out LOAD_QUAD from F3014050): same facts on main in docs/phase2.md §11 and boards.md (dbdma-hregs), and its
+"dbdma.v sends every m_* access to the memory master" no longer holds since 8a9ce29.
+2026-11-29 osx-boot-speed2: user said "install" s2f, but fw-s2f-install already installed it (main 81244d3) and MiSTer2 kit main/jitrom.bin is now 59cedabd (newer, likely 0163+0164 via fw-0164-install). Installed nothing: s2f would be a downgrade. Branch docs abe8d27 left unmerged (main has s2f docs).
