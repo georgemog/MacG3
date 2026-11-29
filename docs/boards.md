@@ -648,6 +648,25 @@ Fix (branch `claude/jovial-turing-646636`):
   set, boot 1 from `nvram.bin` → Finder with the right local time (`docs/phase5a/pram_reload_finder.png`); NVRAM after
   that session differs from the one saved before the reload by 12 bytes (from `nvram_ab_false.bin` by 138).
   Boot from the saved NVRAM took ~7 min to the Finder vs ~4–5 min from `nvram_ab_false.bin` (not investigated).
+- Saved-NVRAM slowdown, 8.6 (nvram86-slow, 2026-11-29, MiSTer2): the cause is **xPRAM byte 0xB1** (NVRAM offset
+  `0x13B1`). The template has it 0; Mac OS writes it during a session (0x70 in the `nvram_86.bin` saved at Shut Down),
+  so a boot from the saved NVRAM runs with it set. Finder times (fw 59cedabd, clean Shut Down each run, qgate v2):
+  template 68 s, saved 85–90 s, saved with 0xB1 = 0 70 s (the other 2 s is OF time from the 0x1000–0x11BF record);
+  0xB1 = 0x10 166 s, 0x20 106 s, 0x40 85 s. Smaller nonzero = slower, so it is a size, not a flag. Reverting
+  any other group of differing bytes (xPRAM 0x4E–4F, 0x80–87, 0x8A, 0xB8–BE, 0xE3) leaves it at 85 s.
+  xPRAM 0x77 = 0 (or 0x78–0x7B missing) gives a flashing "?" floppy instead. Kit fw b4c8e730 (jt3) shrinks the
+  gap to +7 s (68 → 74–75 s).
+  Mechanism (2 kHz sampler, `jitromprof_0159`, template vs 0xB1 = 0x10): the time is in "Starting Up…" before the
+  first extension icon. With 0xB1 set the guest runs code it writes at EA `0x69010000`–`0x6901E000`, and code at
+  `0x68070000`/`0x68077000` gets hot. That looks like a code cache sized by 0xB1 (probably the 68k DR emulator's).
+  The JIT pays for every rewrite: 6.6 vs 79 MIPS, C 74 % vs 13 %, SMC data hits 21 k/s, page create/destroy 1.1 k/s,
+  translations 4.5 k/s (51 k instructions/s), 1.08 M emitted words/s. This is the same guest region and cost as the 9.2.2
+  Starting Up profile (`docs/jit_j5.md`), which runs it with 0xB1 = 0. Guest behaviour is legitimate (real hardware
+  pays nothing for it), so the root fix is cheaper JIT retranslation of SMC-dropped pages (the open item in
+  `docs/jit_j5.md`), not a board script change. Scripted runs are not affected: clean-shutdown's `run_main.sh`
+  has `SDNVSAVE=0`, so scripted Shut Downs don't save NVRAM and 8.6 keeps booting from the template. A boot from
+  a hand-saved `nvram_86.bin` is slower until the JIT fix lands. Clearing 0x13B1 before such a boot gives 70 s
+  (one-byte workaround, not applied).
 
 ## 5. Board gotchas
 

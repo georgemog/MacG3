@@ -622,3 +622,13 @@ OS X in this session was slower for both firmwares than in section 8 (menu bar ~
 the one-frame later menu bar for jt3 is within one screenshot step. Next: most remaining translation (27 k of 31 k
 insns/s) is still retranslation of killed runs; a run that only had a word patched could be re-emitted from that word
 on. The whole-page destroy (4 KB memset) no longer matters at 32/s.
+### 8.6 saved-NVRAM slowdown = same SMC path (nvram86-slow, 2026-11-29)
+
+The 8.6 boot from a saved NVRAM (Finder 85–90 s vs 68 s, fw 59cedabd) comes from xPRAM byte 0xB1 (NVRAM `0x13B1`,
+0 in `nvram_ab_false.bin`, 0x70 after a session; 0x10 gives 166 s, 0x20 106 s, 0x40 85 s). With it set, Starting Up
+runs guest-written code at EA `0x69010000`–`0x6901E000` (likely the 68k DR emulator's code cache, sized by 0xB1).
+That is the region the 9.2.2 profile above churns on. Sampler (`jitromprof_0159`, 2 kHz, 229 s, template vs 0xB1 =
+0x10): 79 → 6.6 MIPS, C 13 → 74 %, `smc_data` 3.4 k → 21 k/s, page create/destroy 28 → 1.1 k/s,
+`xlate_insns` 4.8 k → 51 k/s, `emit_words` 94 k → 1.08 M/s, `ib_empty` 12 k → 69 k/s. A cheaper retranslation of
+SMC-dropped pages would help both 9.2.2 and 8.6 with a saved NVRAM, and the 8.6 case gives a quick A/B that needs no
+disk changes. To reproduce: on MiSTer2 `nv/vB1_10.bin` = saved NVRAM with `0x13B1 = 0x10`.

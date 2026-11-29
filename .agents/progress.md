@@ -2223,3 +2223,56 @@ absolute times inflated; result written as relative (-17 %). Added gate v2 boots
 2026-11-29 coordinator: merged ab922 (54b1e56, user OK), pushed. Nudged jit-ldst-fallback to queue p4 + F/N/C A/B on idle MiSTer1.
 2026-11-29 coordinator: nvram86-slow: xPRAM 0xB1 is a value, not a flag (0x10 166 s, 0x20 106 s, 0x40/0x70 85 s, 0 70 s); Cmd-hold no effect, so VM theory weakened. Stall in Starting Up bar before first extension. chain13 guest-PC profile queued MiSTer2.
 2026-11-29 coordinator: nvram86-slow done (6afb84a, unmerged): 0xB1 sizes a guest code area at 0x69010000+ that is rewritten during Starting Up; JIT retranslates it (79 -> 6.6 MIPS). Decided: JIT fix (cheaper SMC retranslate), not an NVRAM hack; no run_main change.
+2026-11-29 nvram86-slow: saved vs template NVRAM differ in 128 bytes in three areas: 0x1040-0x1252 (Mac OS area, incl.
+"RobG" at 0x117C and a record of NVRAM/Grackle/ROM pointers at 0x11C8), xPRAM 0x1300-0x13FF (template all zero, saved
+has NuMc + settings), 0x1400-0x1412. OF block unchanged. Bisect on MiSTer2 (own copy macg3/main/nv/, clean Shut Down
+script from clean-shutdown): area 0x1000-0x12FF alone 75 s (OF ok +2 s, "Welcome to Mac OS" ~12 s longer); xPRAM
+alone 82 s ("Starting Up..." bar stalls); 0x1400 alone 68 s (= template). Not additive to 110 s: A+B and halves queued.
+2026-11-29 nvram86-slow: MiSTer2 kit jitrom.bin became 59cedabd (jit/0164) at 09:38, between clean-shutdown's slow runs
+(110 s, older fw) and my bisect. On 59cedabd the full saved NVRAM gives 85 s and A+B 85 s, so the bisect numbers are
+not comparable with the 68/110 s pair. Queued template/saved controls x2 on the new fw before going further.
+2026-11-29 nvram86-slow: on fw 59cedabd controls give template 73/68 s, saved 85/85 s: the cost is now ~17 s (42 s on
+the older fw, so CPU-bound guest work, not a device timeout; DMA totals equal). Area 0x1000-0x11BF ("RobG" marker):
+OF ok +2 s, Finder 70 s; 0x11C0-0x12FF none. xPRAM NuMc + 0x00-0x1F only: no startup disk (flashing "?" floppy,
+xPRAM 0x78-0x7B = 0 with NuMc valid). xPRAM NuMc + 0x20-0xFF: 83 s. Splitting 0x20-0xFF into three ranges next.
+2026-11-29 nvram86-slow: board.lock now has a priority gate (qgate.sh: cs > jt > ls > nv), so nv/ jobs wait hours.
+Queued byte-level xPRAM variants (0x8A, 0x80-0x87, 0xB0-0xBF, 0xE3, 0x4E-0x4F, 0x77) right behind the range bisect
+so a second wait in the queue is not needed.
+2026-11-29 nvram86-slow: MiSTer2 rebooted 16:22 (now root@192.168.1.96), my chains died (t_vQ8a void). Kit fw now
+b4c8e730. Requeued nv/chain7.sh: RESTORE=1 template boot, then controls + xPRAM range/byte bisect + controls again.
+2026-11-29 nvram86-slow: chain7 void: after the reboot MiSTer2 sat at the Menu core, run_main.sh refuses that, so all
+15 runs exited at once (progress.txt lines were a stale osx run's). Requeued as nv/chain8.sh, which loads
+macg3_main_86.mgl first when the Menu core is up (the same load run_main.sh does). Seen in cs/run_main.sh: clean-shutdown
+already stops scripted Shut Downs saving the NVRAM (SDNVSAVE=0) because of this 110 s effect.
+2026-11-29 nvram86-slow chain8 (MiSTer2, kit fw b4c8e730, pristine 8.6 image, under qgate): template 84/83/85 s, saved
+86/87 s: the gap is down to ~2 s (area 0x1000-0x11BF, OF ok +2 s). Variants with NuMc valid but xPRAM 0x77 = 0 never
+boot (no startup disk, flashing "?" floppy); with 0x77 = 01 the guest restarts once, then Finder. All 8.6 boots, mine
+and other sessions', went 68 -> ~84 s after 12:20, when qgate.sh started. One qgate scan forks a tr|grep|head|grep
+pipeline per PID: 13 s wall, 4.8 s CPU on MiSTer2's one Linux core, every 5 s while jobs are live. That core is the one
+Main_MiSTer uses to serve guest disk sectors. Reported to the coordinator; asked for the gate to be paused or fixed
+before more timing runs. Board timings taken since 12:20 aren't comparable with earlier ones.
+2026-11-29 nvram86-slow chain9 (MiSTer2, qgate v2, clean Shut Down each): template vT Finder 67/68 s on kit fw b4c8e730
+and 68/68 s on pinned 59cedabd -> gate v2 restored the 68 s baseline (v1 gate cost ~16 s). Saved vS: 74/75 s kit,
+85/86 s 59cedabd. NVRAM gap is real and fw-dependent: +7 s on jt3 (b4c8e730), +17 s on 59cedabd. OF ok +2 s with saved
+(0x1000-0x11BF area). Next: byte-level bisect of xPRAM 0x20-0xFF (keep 0x77=01, 0x78-7B) on pinned 59cedabd (bigger signal).
+2026-11-29 nvram86-slow: queued MiSTer2 nv/chain10.sh (pinned 59cedabd): vT, vS, then vS with one xPRAM group reverted to
+template per run (0x4E-4F, 0x80-87, 0x8A, 0xB1, 0xB8-BE, 0xE3; 0x77/0x78-7B kept since removing them breaks boot).
+Group whose removal brings Finder 85 -> 68 s holds the slow setting.
+2026-11-29 nvram86-slow chain10 (59cedabd): vT 68 s, vS 90 s; saved with one xPRAM group reverted: 0x4E-4F 85, 0x80-87 85,
+0x8A 85 (plus one restart), 0xB8-BE 85, 0xE3 85, 0xB1 70 s. xPRAM 0xB1 (saved 0x70, template 0x00) carries the slowdown;
+the remaining +2 s is OF time from the 0x1000-0x11BF area. Next: bit test of 0xB1 (0x10/0x20/0x40) and vRb1 repeat.
+2026-11-29 nvram86-slow hypothesis: xPRAM 0xB1 holds the virtual-memory setting (Mac OS 8.5+ turns VM on after a boot,
+written to PRAM, so it only applies from the next boot; template has it zero = VM off). The slow part (Welcome +12 s,
+stall before first extension icon, no extra DMA, CPU-bound and fw-dependent) fits VMInit. Queued chain11 (0xB1 bits
+0x10/0x20/0x40, vRb1 repeat) and chain12 (vS and vT with Command held from OF ok to +60 s, which skips VMInit).
+2026-11-29 nvram86-slow chain11/12 (59cedabd): saved NVRAM with xPRAM 0xB1 = 0x10 -> Finder 166 s, 0x20 -> 106 s, 0x40 -> 85 s,
+0x70 (saved) 85-90 s, 0x00 -> 70 s (repeat). Not a flag: a value where smaller nonzero = slower. Command held from OF ok
+to +60 s: vS 85 s, vT 67 s (no change, so not VMInit, or the hold didn't register). Screens for 0x10: "Starting Up..."
+bar crawls 49-160 s before the first extension icon (same phase as the original slowdown). xPRAM 0xB1 is not in public
+xPRAM maps found. Queued chain13: guest-PC sampler profile (jitromprof_0159, --cfg 0x9c=2000, profdrain) vT vs 0xB1=0x10.
+2026-11-29 nvram86-slow chain13 profile (jitromprof_0159, 2 kHz, template vs xPRAM 0xB1=0x10): 79 vs 6.6 MIPS, C 13 vs
+74 %, smc_data 3.4k vs 21k/s, page create/destroy 28 vs 1.1k/s, xlate_insns 4.8k vs 51k/s, emit_words 94k vs 1.08M/s.
+Hot guest code EA 0x69010000-0x6901E000 (guest-written; same region as the 9.2.2 Starting Up churn in jit_j5.md)
+plus 0x68070000/0x68077000. Decision: legit guest behaviour (likely 68k DR emulator code cache sized by 0xB1); root fix
+is JIT SMC retranslation (open jit_j5 item), not run_main. run_main unchanged (cs's SDNVSAVE=0 already keeps scripted
+8.6 boots on the template). Documented in boards.md and jit_j5.md. Workaround if ever needed: zero NVRAM 0x13B1 (70 s).
