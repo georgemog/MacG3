@@ -2188,3 +2188,8 @@ Timings 12:20-18:49 are inflated in absolute terms; same-set A/B ratios still ho
 2026-11-29 coordinator: nvram86-slow control under qgate v2 (chain9 MiSTer2): template NVRAM 67-68 s on both fw, so the
 gate v1 cost (~16 s) is confirmed gone. Saved NVRAM: b4c8e730 +7 s, 59cedabd +17 s (jt3 shrinks gap). Next: byte
 bisect of xPRAM 0x20-0xFF on 59cedabd.
+2026-11-29 leftover-notes (claude/leftover-notes-b8da07): folding in unmerged leftovers. Entry below is from
+claude/osx-boot-speed2-cc20db 97d6ac5, original date kept. Dropped l2hwf-fix 41d9a7f (2026-11-28, DMA_ERR 9 =
+sound-out LOAD_QUAD from F3014050): same facts on main in docs/phase2.md §11 and boards.md (dbdma-hregs), and its
+"dbdma.v sends every m_* access to the memory master" no longer holds since 8a9ce29.
+2026-11-29 osx-boot-speed2: user said "install" s2f, but fw-s2f-install already installed it (main 81244d3) and MiSTer2 kit main/jitrom.bin is now 59cedabd (newer, likely 0163+0164 via fw-0164-install). Installed nothing: s2f would be a downgrade. Branch docs abe8d27 left unmerged (main has s2f docs).
