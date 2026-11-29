@@ -1927,3 +1927,13 @@ MiSTer1 run_main.sh old.
 
 2026-11-29 coordinator: user picked step 1: install s2f fw (jit/0160-0162) as kit fw on both boards + smoke tests,
 copy new run_main.sh to MiSTer1. Started fw-s2f-install session.
+2026-11-29 jit-mtmsr (claude/jit-mtmsr-6cfa57): s2f profile (run_s7prof, 460 s) has mtmsr 70.9 M fallbacks but only
+4.71 M MSR context changes (tlbf_msr, mtmsr + rfi 1.15 M): >= 93 % of mtmsr keep IR/DR/PR. mtmsr was interpreter +
+flowEndBlock; ppc_set_msr never checked pending interrupts (taken at the next dispatcher visit). jit/0163: mtmsr inline
+store when IR/DR/PR unchanged and no SE/POW/unsupported bit; EE 0->1 with exception_pending or a changed bus IRQ word
+-> interpreter path, which then leaves via the dispatcher at pc+4 if EE=1 and an interrupt waits (taken right after the
+mtmsr). mfmsr inline (privilege check + ld/st), mftb/mftbu direct one-word helper calls. Box ~/Development/MacG3-mtmsr
+(mtmsr_box.sh): 84 patches zero fuzz, check_series last 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, synth PASS,
+warnings unchanged. Fw be8 jitrom_m3 0ecf4455, ls 2a2a819d, prof 0662cbad. Queued under board.lock: MiSTer2
+puma/m2chain.sh (OS X new/base/base/new 720 s, base = kit s2f 025bf5f6; 8.6 Finder; 8.6 lock-step; OS X profile),
+MiSTer1 main/m3/m1chain.sh (JIT synth Linux, 9.2.2 new + base, 9.2.2 lock-step).
