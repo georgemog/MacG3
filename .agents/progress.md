@@ -1954,3 +1954,21 @@ Dock 17-33 s earlier, checks clean. disk922-speed done: 9.2.2 not disk-bound (21
 alert after unclean test stops idles ~104 s (test-harness artifact) + jitcIbFlush 23 % of core1. run_main.sh DFA=1
 (auto-dismiss) + jit/0164 (per-page IB drop): 487 -> 293-298 s; jit/0164 alone 400 s; 8.6 73 -> 68 s. Branches
 3928b75/da2cd08. 0163+0164 never tested together; both touch docs/jit_j5.md. Not merged; asked user.
+2026-11-29 jit-mtmsr (claude/jit-mtmsr-6cfa57): s2f profile (run_s7prof, 460 s) has mtmsr 70.9 M fallbacks but only
+4.71 M MSR context changes (tlbf_msr, mtmsr + rfi 1.15 M): >= 93 % of mtmsr keep IR/DR/PR. mtmsr was interpreter +
+flowEndBlock; ppc_set_msr never checked pending interrupts (taken at the next dispatcher visit). jit/0163: mtmsr inline
+store when IR/DR/PR unchanged and no SE/POW/unsupported bit; EE 0->1 with exception_pending or a changed bus IRQ word
+-> interpreter path, which then leaves via the dispatcher at pc+4 if EE=1 and an interrupt waits (taken right after the
+mtmsr). mfmsr inline (privilege check + ld/st), mftb/mftbu direct one-word helper calls. Box ~/Development/MacG3-mtmsr
+(mtmsr_box.sh): 84 patches zero fuzz, check_series last 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, synth PASS,
+warnings unchanged. Fw be8 jitrom_m3 0ecf4455, ls 2a2a819d, prof 0662cbad. Queued under board.lock: MiSTer2
+puma/m2chain.sh (OS X new/base/base/new 720 s, base = kit s2f 025bf5f6; 8.6 Finder; 8.6 lock-step; OS X profile),
+MiSTer1 main/m3/m1chain.sh (JIT synth Linux, 9.2.2 new + base, 9.2.2 lock-step).
+2026-11-29 jit-mtmsr MiSTer1 (core 8b78b09d): JIT synth ROM Linux process (ppc_jit_m3) PASS; 9.2.2 Finder jitrom_m3 486 s
+vs kit s2f 486 s back to back (8.76 G vs 8.69 G instr in 600 s); 9.2.2 lock-step jitromls_m3 100 M instr, 32.36 M blocks,
+clean. 9.2.2 boot time is not CPU-bound at this point. MiSTer2 chain pending.
+2026-11-29 jit-mtmsr MiSTer2 (MacG3_osx1): OS X back to back, 0163 vs kit s2f: slow mode menu bar 490/490 s, Dock
+523/556 s; fast mode menu bar 374/374 s, Dock 407/424 s (screenshots 17-33 s apart). 8.6 Finder 72 s, 8.6 lock-step
+100 M clean. Profile 460 s: interp 249 M -> 159 M (mtmsr 71 -> 31 M, mfmsr/mftb 0), guest instr +2 %. Gain small:
+fallbacks were cheap. 31 M mtmsr still slow-path vs 4.8 M ctx changes, likely EE rise with stale gBusIrqSeen; count
+reasons before more work. Docs jit_j5.md section 7. Not installed.

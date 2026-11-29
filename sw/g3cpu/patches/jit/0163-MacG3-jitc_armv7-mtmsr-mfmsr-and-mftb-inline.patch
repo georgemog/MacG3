@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000163 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 29 Nov 2026 02:01:01 +0000
+Subject: [PATCH 0163] MacG3: jitc_armv7: mtmsr, mfmsr and mftb inline
+
+In the Mac OS X 10.1 boot profile (460 s, jit/0160-0162) the top
+interpreter fallbacks were mtmsr 71 M, mfmsr 27 M and mftb 25 M. Fewer
+than 5 M MSR writes (mtmsr and rfi together) changed IR, DR or PR: xnu
+and Mac OS toggle EE (and FP/VEC) with mfmsr/mtmsr pairs.
+
+mtmsr: the new MSR is stored inline when IR, DR and PR stay the same and
+the new value has none of the bits ppc_set_msr() acts on (SE, POW,
+unsupported bits). Otherwise the interpreter runs it as before (context
+switch, r10 reload). When EE goes 0 -> 1 with an interrupt waiting
+(exception_pending, or a bus IRQ word the dispatcher has not seen yet),
+it also takes the interpreter path, and that path leaves the block
+through the dispatcher at pc + 4 whenever MSR[EE] is then 1 and an
+interrupt is waiting, so the interrupt is taken right after the mtmsr
+(before it waited for the next dispatcher visit). Still flowEndBlock:
+FP/VEC enables may change.
+
+mfmsr: privilege check + load/store. mftb/mftbu: a direct call of a
+one-word timebase helper, without the interpreter prologue, npc check
+and r10 reload.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 102 +++++++++++++++++++++++++++++-
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  28 ++++++--
+ 2 files changed, 122 insertions(+), 8 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index d6333d2..a8f899f 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3909,7 +3909,107 @@ int ppc_opc_twi(PPC_CPU_State &aCPU)
+  *  ========================================================
+  */
+ 
+-GEN_INTERPRET(mfmsr)
++/*
++ * jit/0163: mfmsr and mtmsr inline. In the Mac OS X 10.1 boot mtmsr was the
++ * top interpreter fallback (71 M in 460 s with jit/0162, mfmsr 27 M): xnu's
++ * ml_set_interrupts_enabled and the FP/vector save paths toggle MSR[EE],
++ * [FP] and [VEC] with mfmsr/mtmsr pairs, and Mac OS does the same around
++ * its critical sections. Fewer than 5 M of all MSR writes (mtmsr and rfi)
++ * changed IR, DR or PR.
++ *
++ * mtmsr stores the new MSR inline when IR, DR and PR stay the same and no
++ * bit that ppc_set_msr() acts on is set (SE, POW, unsupported bits).
++ * Otherwise, and when EE goes 0 -> 1 while an interrupt is waiting
++ * (exception_pending, seen while EE was 0, or a changed bus IRQ word that
++ * the dispatcher has not looked at yet), the interpreter runs it as before
++ * (context switch, r10 reload) and the block then leaves through the
++ * dispatcher at the next instruction if MSR[EE] is 1 and an interrupt is
++ * waiting, so it is taken right after the mtmsr, as on the 750 (before,
++ * it was taken at the next dispatcher visit, usually the isync after).
++ * flowEndBlock as before: an FP or vector enable bit may have changed
++ * (checkedFloat/checkedVector), and pc + 4 gets an entry point.
++ */
++extern "C" uint32 gBusIrqSeen;
++extern volatile uint32 *gBusIrqWord;
++
++#define MSR_INLINE_CTX  (MSR_IR | MSR_DR | MSR_PR)
++#define MSR_INLINE_SLOW (MSR_SE | MSR_POW | PPC_CPU_UNSUPPORTED_MSR_BITS)
++
++JITCFlow ppc_opc_gen_mfmsr(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    (void)rA; (void)rB;
++    ppc_opc_gen_check_privilege(jitc);
++    jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, msr));
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    return flowContinue;
++}
++
++/* Z = 0 when the bus IRQ word changed since the dispatcher last polled it.
++ * Clobbers r0, r1. */
++static void gen_irq_word_changed(JITC &jitc)
++{
++    jitc.asmMOV(REG_r1, (uint32)(uintptr_t)&gBusIrqWord);
++    jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r1, 0));   /* gBusIrqWord */
++    jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r1, 0));   /* *gBusIrqWord */
++    jitc.asmMOV(REG_r0, (uint32)(uintptr_t)&gBusIrqSeen);
++    jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r0, REG_r0, 0));
++    jitc.emit32(arm_cmp_reg(ARM_CC_AL, REG_r1, REG_r0, ARM_SHIFT_LSL, 0));
++}
++
++JITCFlow ppc_opc_gen_mtmsr(JITC &jitc)
++{
++    int rS, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, rA, rB);
++    (void)rA; (void)rB;
++    ppc_opc_gen_check_privilege(jitc);
++    jitc.clobberAll();
++    /* fixups below record their address before emit32() could move on to
++     * the next fragment: keep the fast path in one fragment */
++    jitc.emitAssure(40 * 4);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rS));                      /* r3 = new */
++    jitc.asmLDRw_cpu(W17, offsetof(PPC_CPU_State, msr));     /* r2 = old */
++    jitc.emit32(arm_eor_reg(ARM_CC_AL, 0, W1, W16, W17, ARM_SHIFT_LSL, 0));
++    jitc.asmTSTw_val(W1, MSR_INLINE_CTX);
++    NativeAddress slow1 = jitc.asmBccFixup(CC_NE);
++    jitc.asmTSTw_val(W16, MSR_INLINE_SLOW);
++    NativeAddress slow2 = jitc.asmBccFixup(CC_NE);
++    jitc.emit32(arm_bic_reg(ARM_CC_AL, 0, W1, W16, W17));    /* new & ~old */
++    jitc.asmTSTw_val(W1, MSR_EE);
++    NativeAddress store = jitc.asmBccFixup(CC_EQ);
++    /* EE 0 -> 1: an interrupt waiting? */
++    jitc.emit32(arm_ldrb_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, exception_pending)));
++    jitc.emit32(arm_cmp_imm(ARM_CC_AL, REG_r1, 0));
++    NativeAddress slow3 = jitc.asmBccFixup(CC_NE);
++    gen_irq_word_changed(jitc);
++    NativeAddress slow4 = jitc.asmBccFixup(CC_NE);
++    jitc.asmResolveFixup(store);
++    jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, msr));
++    NativeAddress done1 = jitc.asmBFixup();
++
++    jitc.asmResolveFixup(slow1);
++    jitc.asmResolveFixup(slow2);
++    jitc.asmResolveFixup(slow3);
++    jitc.asmResolveFixup(slow4);
++    ppc_opc_gen_interpret(jitc, ppc_opc_mtmsr);   /* reloads r10 (jit/0162) */
++    jitc.emitAssure(24 * 4);
++    jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, msr));
++    jitc.asmTSTw_val(REG_r0, MSR_EE);
++    NativeAddress done2 = jitc.asmBccFixup(CC_EQ);
++    jitc.emit32(arm_ldrb_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, exception_pending)));
++    jitc.emit32(arm_cmp_imm(ARM_CC_AL, REG_r1, 0));
++    NativeAddress take = jitc.asmBccFixup(CC_NE);
++    gen_irq_word_changed(jitc);
++    NativeAddress done3 = jitc.asmBccFixup(CC_EQ);
++    jitc.asmResolveFixup(take);
++    ppc_opc_gen_dispatch_npc(jitc);   /* the dispatcher takes it */
++
++    jitc.asmResolveFixup(done1);
++    jitc.asmResolveFixup(done2);
++    jitc.asmResolveFixup(done3);
++    return flowEndBlock;
++}
+ 
+ GEN_INTERPRET(mfsr)
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 1b2c691..ed30159 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -120,15 +120,29 @@ static JITCFlow ppc_opc_gen_invalid(JITC &jitc)
+ /* mcrxr — native codegen in ppc_alu.cc */
+ 
+ /* SPR — mfspr/mtspr native gen_ for LR/CTR in ppc_alu.cc */
+-GEN_INTERPRET(mftb)
+-/* mfmsr has native gen_ in ppc_alu.cc */
+-/* jit/0160: mtmsr may switch the soft-TLB (MSR[DR|PR]): the rest of the
+- * block and a following isync/blr hash hit use the new one */
+-JITCFlow ppc_opc_gen_mtmsr(JITC &jitc)
++/*
++ * jit/0163: mftb / mftbu call the timebase read directly (25 M interpreter
++ * fallbacks in the 460 s Mac OS X boot profile): no pc/npc/opcode stores,
++ * npc check or r10 reload. ppc_tb_read() needs none of them; helpers
++ * return one word each (a uint64 return in r0:r1 is word-swapped on BE8).
++ */
++static uint32 jitc_mftb_lo() { return (uint32)ppc_tb_read(); }
++static uint32 jitc_mftb_hi() { return (uint32)(ppc_tb_read() >> 32); }
++
++JITCFlow ppc_opc_gen_mftb(JITC &jitc)
+ {
+-    ppc_opc_gen_interpret(jitc, ppc_opc_mtmsr);   /* reloads r10 (jit/0162) */
+-    return flowEndBlock;
++    int rD, spr1, spr2;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, spr1, spr2);
++    if (spr2 != 8 || (spr1 != 12 && spr1 != 13)) {
++        ppc_opc_gen_interpret(jitc, ppc_opc_mftb);
++        return flowContinue;
++    }
++    jitc.clobberAll();
++    jitc.asmCALL((NativeAddress)(spr1 == 12 ? jitc_mftb_lo : jitc_mftb_hi));
++    jitc.asmSTRw_cpu(REG_r0, offsetof(PPC_CPU_State, gpr) + 4 * rD);
++    return flowContinue;
+ }
++/* mfmsr, mtmsr have native gen_ in ppc_alu.cc (jit/0163) */
+ 
+ /* SR — native gen_ in ppc_alu.cc */
+ /* mfsr, mtsr, mfsrin, mtsrin have native gen_ in ppc_alu.cc */
+-- 
+2.54.0 (Apple Git-157)
+
