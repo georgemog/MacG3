@@ -1992,3 +1992,19 @@ copies + logs in macg3/main/dsk/ on both boards; both boards idle, lock free.
 progress.md union; jit_j5.md both added §7 -> mtmsr stays §7, disk922 renumbered §8 (refs in jit_j5.md and
 boards.md updated). Combined series 85 patches applies. 0163+0164 together not built/lock-stepped/board-tested yet.
 Not pushed.
+
+2026-11-29 fw-0164-install: combined fw from main 70ad086 (85 patches, zero offset/fuzz; box ~/Development/MacG3-fw0164,
+fixed work path ~/w/fw0164, ~/Development/fw0164_box.sh): be8 jitrom 59cedabd, ls 9075e115, prof 62bfcf62.
+check_series last 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, synth PASS, 79 JIT warnings (unchanged). MiSTer1
+(main/f64/m1chain.sh, repo run_main.sh DFA=1, fresh core load): 9.2.2 Finder 293 s dirty (DFA dismissed 132 s;
+disk922-speed 0164+DFA 293-298 s), 242 s on a clean boot (another session had shut the guest down first), DMA_ERR 0;
+9.2.2 lock-step 100 M clean. MiSTer2 chain (8.6, OS X new + s2f baseline, 8.6 lock-step) running.
+2026-11-29 fw-0164-install: MiSTer2 passed (8.6 Finder 68 s derr 0; OS X -v new fw menu bar <=368 / Dock <=422 s vs s2f
+back to back <=368 / <=439 s, derr 0; 8.6 lock-step 100 M clean), so installed (main/f64/fw_install4.sh under board.lock):
+kit jitrom 59cedabd + jitromls_f64 9075e115 + run_main.sh 1c9bec42 + dfa_alert.py + boot_timeline.sh; backups
+jitrom_025bf5f6.bin, run_main.sh.043352b3. MiSTer1 installed + md5 OK; MiSTer2 install waiting on board.lock behind
+another session's cs/pkeyx.sh. Post-install checks (default FW) pending.
+2026-11-29 fw-0164-install DONE: MiSTer2 installed too (md5 both ends: jitrom 59cedabd, ls 9075e115, run_main.sh 1c9bec42,
+dfa_alert.py a4fc8a0d, boot_timeline.sh 3d31c8cd; backups 025bf5f6 + run_main.sh.043352b3). Post-install, default FW:
+MiSTer1 9.2.2 Finder 248 s (clean boot, no DFA alert) derr 0; MiSTer2 8.6 Finder 68 s derr 0. docs/boards.md kit
+table + dated entry updated. Guests left running; lock free.
