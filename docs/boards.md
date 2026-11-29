@@ -436,6 +436,16 @@ edge sources only through their events) and what granny-smith PR 331 models. Edg
   end, as in the 0157 `hang2` run); `boot_lockstep.sh` (now takes `KIT`/`MGL`/`NVRAM`/`G3CORE`/`CMD`) clean on 8.6
   and 9.2.2 (100 M instructions, 32.35 M blocks checked each, 900 s). Fw be8 md5: `jitrom_0159` `794b4479`,
   `jitromls_0159` `4a0c5539`, `jitromprof_0159` `6019e573` (in `puma/`; the first two also in MiSTer1 `main/`).
+- **jit/0160–0162 (s2f, 2026-11-28, branch `claude/osx-boot-speed2-cc20db`, not installed).** `isync` leaves through
+  the inline IB hash, r10 reloaded after every interpreter fallback, TC eviction in 1 MB batches; also fixes the
+  byte-swapped r10 reload of jit/0159 on BE8 (still in kit fw `43e2112c`). Details: docs/jit_j5.md §6. Same core
+  `4a24ac6a`, image from `.pristine`, kit fw `../main/jitrom_comb.bin` (`43e2112c`) as base. OS X takes one of two
+  boot paths whatever the firmware (`DMA_CNT` at 206 s ~0x3F0000 "fast" or ~0x1C00000 "slow"); within each, s2f is
+  ahead: fast mode menu bar / Dock **374 / 425 s** vs 407 / 457–458 s (base 3 runs); slow mode **491 / 556 s** vs
+  524 / 575 s. Profile (460 s): C dispatches 128 M → 31 M, fallbacks 426 M → 249 M, TLB fills 132 M → 87 M.
+  Regression: MiSTer2 8.6 Finder 77 s (kit 72–73, one run), MiSTer1 9.2.2 Finder 486 s (kit 481–493),
+  `boot_lockstep.sh` clean on 8.6 and 9.2.2 (100 M instructions). Fw be8 md5 (MiSTer2 `puma/`): `jitrom_s2f`
+  `025bf5f6`, `jitromls_s2f` `377e316e`, `jitromprof_s2f` `31de816f`. Scripts `puma/s2chain7.sh`, `s2chain8.sh`.
 
 **Standard Mac OS X kit (MiSTer2, `/media/fat/macg3/puma`)**: core `MacG3_osx1.rbf` (`4a24ac6a`) via
 `macg3_puma2_osx1.mgl` (`MacOSPuma2.img` on IDE0), fw `jitrom_0157.bin` (`0af5d3a8`; profiling `jitromprof_0157.bin`

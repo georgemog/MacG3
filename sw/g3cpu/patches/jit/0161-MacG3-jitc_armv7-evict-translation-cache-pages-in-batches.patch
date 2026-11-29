@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000161 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 28 Nov 2026 10:12:27 +0000
+Subject: [PATCH 0161] MacG3: jitc_armv7: evict translation-cache pages in
+ batches, one IB flush
+
+In the OS X 10.1 boot the 16 MB translation cache fills in ~15 s and from
+then on every new fragment evicted the least recently dispatched page:
+77 evictions a second, each one clearing the whole IB hash of the current
+context and the untranslated one and invalidating the others
+(jitcIbFlush: 2 % of core #1), so 43,000 indirect branches a second found
+an empty slot and went to the C dispatcher.
+
+When the cache is full, free JITC_EVICT_FRAGS (2048 of 32768) fragments
+of the least recently dispatched pages at once and flush the IB hash once
+for the batch. The page being translated is the most recently used one
+(jitcNewPC touches it) and is never evicted; if no other page is left,
+the old one-page eviction runs. The client-page limit path (five pages
+at once) also flushes once. Explicit destroys (SMC, icbi, DBDMA snoop)
+flush per page as before.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 58 ++++++++++++++++++++++++++++------
+ 1 file changed, 49 insertions(+), 9 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 5724e1c..1328e70 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -433,9 +433,11 @@ static void jitcTlbPurgeWrites(uint32 pa_page)
+ uint64 gJitcSmcInvalidations = 0;
+ uint64 gJitcSmcDataStores = 0;   /* jit/0143: stores into code pages that missed the code */
+ 
+-static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp)
++/* jit/0161: ibflush = false when the caller destroys a batch of pages
++ * and flushes the IB hash once, before translated code runs again */
++static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp, bool ibflush = true)
+ {
+-	jitcIbFlush();   /* jit/0127: hash entries may point into this page */
++	if (ibflush) jitcIbFlush();   /* jit/0127: hash entries may point into this page */
+ 	JPROF(JP_PAGE_DESTROY);
+ 	if (cp->baseaddress < gMemorySize) gJitcCodePage[cp->baseaddress >> 12] = 0;
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+@@ -467,13 +469,18 @@ static void jitcFreeClientPage(JITC &jitc, ClientPage *cp)
+ 	jitc.freeClientPages = cp;
+ }
+ 
+-extern "C" void jitcDestroyAndFreeClientPage(JITC &jitc, ClientPage *cp)
++static void jitcEvictClientPage(JITC &jitc, ClientPage *cp, bool ibflush)
+ {
+ 	jitc.destroy_write++;
+-	jitcDestroyClientPage(jitc, cp);
++	jitcDestroyClientPage(jitc, cp, ibflush);
+ 	jitcFreeClientPage(jitc, cp);
+ }
+ 
++extern "C" void jitcDestroyAndFreeClientPage(JITC &jitc, ClientPage *cp)
++{
++	jitcEvictClientPage(jitc, cp, true);
++}
++
+ static void jitcDestroyAndTouchClientPage(JITC &jitc, ClientPage *cp);
+ 
+ extern "C" void jitcInvalidatePA(uint32 pa)
+@@ -537,13 +544,45 @@ static TranslationCacheFragment *jitcGetFragment(JITC &jitc)
+ 	return tcf;
+ }
+ 
++/*
++ * jit/0161: the translation cache is full: free JITC_EVICT_FRAGS
++ * fragments (1/16 of it) of the least recently dispatched pages at once,
++ * with one IB hash flush. The OS X boot filled the 16 MB cache every ~15 s
++ * and then evicted one page per new fragment, 77 times a second, each
++ * clearing the whole IB hash (jitcIbFlush: 2 % of core #1, and 43,000
++ * empty-slot misses a second into the C dispatcher). The page being
++ * translated is the most recently used one (jitcNewPC) and is never in
++ * the batch.
++ */
++#define JITC_EVICT_FRAGS 2048
++
++static uint32 jitcPageFragments(ClientPage *cp)
++{
++	uint32 n = 0;
++	for (TranslationCacheFragment *f = cp->tcf_current; f; f = f->prev) n++;
++	return n;
++}
++
+ static TranslationCacheFragment *jitcAllocFragment(JITC &jitc)
+ {
+ 	if (!jitc.freeFragmentsList) {
+-		jitc.destroy_write--;
+-		jitc.destroy_ootc++;
+-		JPROF(JP_EVICT);
+-		jitcDestroyAndFreeClientPage(jitc, jitc.LRUpage);
++		uint32 freed = 0;
++		while (freed < JITC_EVICT_FRAGS && jitc.LRUpage && jitc.LRUpage != jitc.MRUpage) {
++			jitc.destroy_write--;
++			jitc.destroy_ootc++;
++			JPROF(JP_EVICT);
++			ClientPage *cp = jitc.LRUpage;
++			freed += jitcPageFragments(cp);
++			jitcEvictClientPage(jitc, cp, false);
++		}
++		if (freed) {
++			jitcIbFlush();
++		} else {   /* one page holds every fragment: as before */
++			jitc.destroy_write--;
++			jitc.destroy_ootc++;
++			JPROF(JP_EVICT);
++			jitcEvictClientPage(jitc, jitc.LRUpage, true);
++		}
+ 	}
+ 	return jitcGetFragment(jitc);
+ }
+@@ -569,7 +608,7 @@ static ClientPage *jitcTouchClientPage(JITC &jitc, ClientPage *cp)
+ static void jitcDestroyAndTouchClientPage(JITC &jitc, ClientPage *cp)
+ {
+ 	jitc.destroy_oopages++;
+-	jitcDestroyClientPage(jitc, cp);
++	jitcDestroyClientPage(jitc, cp, false);   /* jit/0161: caller flushes */
+ 	jitcTouchClientPage(jitc, cp);
+ }
+ 
+@@ -596,6 +635,7 @@ static ClientPage *jitcCreateClientPage(JITC &jitc, uint32 baseaddr)
+ 		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+ 		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+ 		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
++		jitcIbFlush();   /* jit/0161: once for the five */
+ 	}
+ 	jitc.clientPages[jitcPageIndex(baseaddr)] = cp;
+ 	JPROF(JP_PAGE_CREATE);
+-- 
+2.54.0 (Apple Git-157)
+

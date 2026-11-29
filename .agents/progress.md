@@ -1834,3 +1834,75 @@ before run_osx's 4 GB restore). Note: ssh + nohup ... & to MiSTer2 hangs and the
 md5 at both ends). Smoke on kit fw 43e2112c: MiSTer1 922 Finder 487 s, DMA_ERR 0 to 928 s; MiSTer2 86 Finder 73 s;
 MiSTer2 OS X (run_osx.sh, puma/macg3_puma2_core0a009f2.mgl, restore with guest stopped): menu bar <= 437 s, Dock <= 486 s,
 no T/L timeouts, DMA_ERR 0 to 911 s. MiSTer2 survived the 4 GB restore (guest stopped first). boards.md §1/§1a updated.
+2026-11-28 osx-boot-speed2 (claude/osx-boot-speed2-cc20db, from jit0159-merge 5231675): the 0159 asprof 1080 s average
+is dominated by the post-Dock idle loop (0x910d4, 1.9 M dispatches/s from ~560 s); boot window 0-420 s: 18.8 MIPS,
+212 k C-dispatcher calls/s of which 165 k/s were hash hits (isync/rfi always went to the dispatcher), 77 single-page
+TC evictions/s (16 MB cache full, each flushing the whole IB hash -> 43 k empty misses/s), 739 k fallbacks/s.
+jit/0160: isync + rfi leave through the IB hash (r10 reloaded; dispatcher if exception_pending), mtmsr reloads r10.
+jit/0161: batch eviction (2048 fragments, one IB flush). First fw (9db3f483, no exception_pending check on isync):
+9.2.2 hung early on MiSTer1 (lock-step clean: lock-step has no hash path, so it cannot check 0160) -> fixed, fw s2b
+jitrom 6b7b51de / ls 7e57e2e7 / prof 536e700a. check_series last + synth ROM (generic and JIT Linux process) pass.
+My first MiSTer2 flock waiter vanished unexplained; requeued with setsid. Chains queued on both boards.
+2026-11-28 osx-boot-speed2: fw s2b (6b7b51de, with the exception_pending check) still hangs 9.2.2 on MiSTer1 (no
+Finder, DMA flat after `bye`; guest loops in the ROM DEC handler mfspr/mtspr DEC at fff12b44/50, so interrupts are
+taken), while the kit fw (comb 43e2112c) reached the Finder in 487 s on the same core minutes earlier. Bisecting on
+MiSTer1: bis_0160only fc4cfcf4, bis_0161only 55e2aec6 (box ~/Development/MacG3-speed2a/-b, bisect_box.sh).
+2026-11-28 osx-boot-speed2 bisect (MiSTer1, 9.2.2): 0161 alone Finder 481 s (= baseline); 0160 alone hangs after `bye`;
+0160 without its rfi part (isync via hash, mtmsr r10 reload) boots normally; rfi via hash alone hangs (also with the
+exception_pending check). Cause not found; rfi back on the dispatcher in 0160 (isync is the bulk of the dispatches).
+MiSTer2's s2b 8.6 run also hung; puma/jitrom_s2b.bin swapped for the 0161-only fw (55e2aec6) before its OS X "new" run
+(the 0160+rfi fw kept as puma/jitrom_s2b_6b7b51de.bin). Rebuilding the series fw (s2c) on the box.
+2026-11-28 osx-boot-speed2 s2c (0160 isync-only + 0161; jitrom 55343451, ls 4be7ba43, prof 11b17d91): check_series last + synth ROM pass on the box; MiSTer1 9.2.2 Finder 493 s (kit comb 481-487 s), 9.2.2 lock-step clean (100 M instr), JIT synth ROM (Linux process) PASS. MiSTer2 OS X A/B + 8.6 pending.
+2026-11-28 osx-boot-speed2 OS X A/B (MiSTer2, osx1 core, pristine image, SHOT=30, same day): base jitrom_comb
+(43e2112c) menu bar 407 s / Dock 457 s, 12.54 G instr in 900 s; s2c (55343451) Dock 489 s, menu-bar strip first
+classified at 705 s (classifier may have missed it; check shots), 13.49 G instr. NO measured speed-up: s2c is not
+faster to the Dock (+32 s, within one-run noise?). 8.6 lock-step s2c clean (100 M instr). 8.6 Finder rerun with
+s2c queued (puma/s2chain2.sh). Profile run s2prof (jitromprof_s2c) data in puma/run_s2prof (not analysed yet).
+Not done: analyse s2prof (fwlog fallback ops, dispatch counters), repeat A/B, docs/jit_j5.md + boards.md 4a.
+Do not install s2c. Screenshots copied to the session scratchpad shots/.
+2026-11-28 osx-boot-speed2: MiSTer2 8.6 with s2c (osx1 core) Finder 78 s (0159: 72 s, kit 73 s). Board chains finished; boards free of my jobs.
+2026-11-28 osx-boot-speed2: screenshots checked by eye: s2c was ~300 s SLOWER (still verbose SystemStarter at 457 s,
+menu bar 705 s; base menu bar 407 s, Dock 457 s; the classifier's s2c "Dock 489 s" was the gray WindowServer frame).
+s2prof (0-420 s): dispatches 212 k -> 43 k/s, IB flushes 276 -> 51/s as intended, but 13.4 MIPS (was 18.8),
+fallbacks 1.31 M/s (was 0.74 M), external interrupts taken 11/s (was 31/s): the old isync -> dispatcher path also
+polled the bus IRQ word, so interrupts were noticed late and the guest spun waiting for I/O. Fix in 0160: the isync
+fast path also leaves for the dispatcher when *gBusIrqWord != gBusIrqSeen (now extern). Fw s2d jitrom 8067359b,
+jitromprof a324b246 (ls unchanged 4be7ba43). Queued: MiSTer2 s2chain3 (OS X 0160-old-only / 0161-only / base bisect),
+s2chain4 (OS X s2d, 8.6, s2d profile); MiSTer1 9.2.2 s2d.
+2026-11-28 osx-boot-speed2 interim: MiSTer1 9.2.2 with s2d (8067359b) Finder 416 s (base 481-493 s). MiSTer2 OS X
+bisect (screenshots, fixed classifier excludes gray/text frames): 0160 without IRQ check (d9bee463) menu bar 607 s /
+Dock 673 s; 0161 only (55e2aec6) 491 / 524 s; base earlier today 407 / 457 s. 0161 alone may cost time on OS X (LRU
+counts only dispatcher visits, batch evicts hot hash-only pages?) or noise: base re-run s3base in progress, then s2d.
+2026-11-28 osx-boot-speed2 OS X results (MiSTer2, pristine image each): base re-run 407/458 s (menu bar/Dock, matches
+407/457), 0161-only 491/524, 0160-old-only 607/673, s2d (8067359b) 706/790: the IRQ-word check did not help; both
+patches are net slower on OS X (9.2.2 s2d was faster, 416 s). s2c profile fallbacks dominated by lwz 238 M, stw 85 M,
+stwu 43 M (soft-TLB miss slow paths), mtmsr 45 M, mfmsr 22 M in 460 s. Hypothesis: r10 left on the null table after
+mtsr longer. Queued: s2d profile (s4prof) + base profile jitromprof_0159 with the same 460 s dump (s5baseprof).
+Decision pending on the comparison: reload r10 after load/store slow paths, or drop 0160 and rework 0161.
+2026-11-28 osx-boot-speed2: s2d profile confirms the cause: tlb_fill 614 M ~= interp 612 M in 460 s (1.33 M fills/s vs
+225 k/s on 0159): after mtsr r10 sits on the null soft-TLB; a slow-path fill resolves the context (and the IB hash),
+hash hits resume, r10 stays null -> every inline access misses until a dispatcher visit (isync used to provide one).
+jit/0162: ppc_opc_gen_interpret reloads r10 after every fallback/slow path. s2e (0160+0161+0162) jitrom a5297bdd,
+ls 4d1838a4, prof 3fdffbeb; 83 patches zero fuzz. s2d 8.6 Finder 72 s. Queued: MiSTer2 s2chain6 (OS X s2e, base,
+8.6, 8.6 lock-step, s2e profile), MiSTer1 9.2.2 s2e + lock-step.
+2026-11-28 osx-boot-speed2 ROOT CAUSE: s2e 9.2.2 FAULTed after `bye` and the 9.2.2 lock-step reported a register
+mismatch (gpr28) whose dumped A32 showed the r10 reload word byte-swapped. ppc_opc_gen_reload_tlb (from jit/0159's
+mtsr path) emitted the raw word 0xe59aa000; emit32 wants INSN_TO_LE words, so on the BE8 firmware it ran as
+"adceq r9, r0, r5, ror #21": r10 kept &gJitcTlb (garbage TLB -> every inline access missed and refilled) and r9 (J5
+cache) was clobbered. Latent in 0159 after every changed mtsr (cache empty there); 0160 put it after isync/mtmsr
+(the 1.33 M fills/s and +300 s on OS X), 0162 into load slow paths with a live r9 (register corruption). Fixed in
+0160 (arm_ldr_imm); commit messages corrected (the IRQ-word check was not the cure). rfi-via-hash hang was bisected
+with the broken reload too (not retried). s2e firmware broken: my queued MiSTer2 s2chain6 waiter killed (own job).
+Rebuilding as s2f.
+2026-11-28 osx-boot-speed2 s2f (025bf5f6): check_series last + synth pass; MiSTer1 9.2.2 Finder 486 s (base 481-493; the s2d 416 s was an outlier), 9.2.2 lock-step clean 100 M. OS X pending on MiSTer2.
+2026-11-28 osx-boot-speed2 base profile (jitromprof_0159, 460 s, DUMP at end): 8.53 G instr; fallbacks mtmsr 112 M, isync 101 M, mfmsr 28 M, mftb 23 M, lwarx 16 M, stwcx. 15 M, lwz 14 M; tlb_fill 132 M; dispatch 128 M (ib_hit 108 M). Next target after 0160: mtmsr (244 k/s).
+2026-11-28 osx-boot-speed2 OS X s2f (025bf5f6) vs base, same chain (MiSTer2, osx1 core 4a24ac6a, pristine image): s2f menu bar 374 s / Dock 425 s, 24.45 G instr in 900 s; base 524 / 575 s, 13.65 G (earlier base runs today 407/457, 407/458: base spread large). s2f beats the best base by 33 s. Second pair (s2chain8, base then s2f) queued.
+2026-11-28 osx-boot-speed2 FINAL: second pair (s2chain8) kit 43e2112c 407/458 s, s2f 491/556 s. Explained by two
+guest boot paths on the pristine image (DMA_CNT at 206 s ~0x3F0000 fast vs ~0x1C00000 slow, independent of fw): kit
+fast 407/457-458 x3, slow 524/575; s2f fast 374/425, slow 491/556 -> s2f ~33 s earlier to the menu bar in both modes
+(one screenshot interval; 19-33 s to the Dock). Corrects the coordinator's "no OS X gain" (that was the broken-reload
+s2c/s2d). s2f 8.6 Finder 77 s (kit 72-73, one run), 8.6 lock-step clean 100 M. s2f profile (460 s) vs kit: C dispatch
+128 M -> 31 M, interp 426 M -> 249 M (isync gone), tlb_fill 132 M -> 87 M, IB flush 118 k -> 49 k, but pages evicted
+32 k -> 83 k and retranslation 2x (batch too big?). Next: mtmsr 71 M / mfmsr 27 M / mftb 25 M inline, eviction batch
+size, rfi via hash retry. Docs: jit_j5.md §6, boards.md §4a. Kit fw 43e2112c has the byte-swapped 0159 r10 reload.
+Not installed/pushed/merged.

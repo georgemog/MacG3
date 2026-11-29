@@ -171,3 +171,91 @@ Next steps, in order of expected gain:
 Board kit (MiSTer1, `/media/fat/macg3/p922/bs/`): `prof922.sh TAG FW [HZ] [SECS]` (env `MGL`, `IMG`, `AFTER`,
 `MID`, `G3X`), `lowmem`, `profdrain`, `c1/c1check.sh` (core1_check.sh for this board), `macg3_86.mgl` +
 `macos86_scsi.img(.pristine)`, `final.sh`, runs `p2`–`p9`, `f86_*`, `f922_*`.
+
+## 6. Mac OS X 10.1 follow-up: jit/0160–0162 (2026-11-28)
+
+Goal: shorten the Mac OS X 10.1 boot on MiSTer2 below the jit/0159 kit firmware (`43e2112c`, menu bar ~407 s,
+Dock ~457 s). Board: MiSTer2, core `MacG3_osx1` (`4a24ac6a`), `macg3_puma2_osx1.mgl`, image restored from
+`.pristine` before each run, `run_osx.sh` with a firmware override (kit firmware untouched). Times are from guest
+start to the first screenshot with a menu bar / Dock (screenshots ~17–33 s apart; `osxtimes.py` skips gray
+WindowServer and text frames), each checked by eye.
+
+### Profile before (kit firmware 0159, `jitromprof_0159`, 460 s, `--cfg 0x9c=2000`)
+
+8.53 G guest instructions. C dispatcher entries 128 M (IB hash hit inside them 108 M), interpreter fallbacks 426 M:
+`mtmsr` 112 M, `isync` 101 M, `mfmsr` 28 M, `mftb` 23 M, `lwarx` 16 M, `stwcx.` 15 M, `lwz` 14 M; soft-TLB fills
+132 M; 118 k IB flushes (each TC eviction of one page flushed the whole IB hash). xnu runs `isync` after every
+`mtmsr`/`mtsr`, and each one fell back to the interpreter and then took the full C dispatcher.
+
+### Changes
+
+| Patch | Change |
+|---|---|
+| `jit/0160` | `isync` ends the block and leaves through the inline IB hash (`asmDispatchHash`) after checking `exception_pending` and the bus IRQ word (`gBusIrqWord` vs `gBusIrqSeen`), instead of interpreter + C dispatcher. `mtmsr` reloads r10 (the current soft-TLB) after its interpreter call. `ppc_opc_gen_reload_tlb` fixed (below). `rfi` stays on the interpreter: an `rfi`-via-hash variant hung 8.6/9.2.2 after `bye` (bisected; tested only with the broken reload, not retried). |
+| `jit/0161` | Translation-cache eviction in batches: when the 16 MB TC is full, evict LRU client pages until 2,048 fragments (1 MB) are free, then one IB flush; the 5-page client-page limit also flushes once. |
+| `jit/0162` | `ppc_opc_gen_interpret` reloads r10 after every interpreter fallback / slow path (an `mtsr`, `mtsrin` or `mtmsr` inside can switch the address-space context); the three ops drop their own reloads. |
+
+**BE8 bug in jit/0159 found on the way.** `ppc_opc_gen_reload_tlb` emitted the raw word `0xe59aa000`
+(`ldr r10,[r10]`), but `emit32` takes `INSN_TO_LE` words, so on the BE8 firmware it executed as
+`adceq r9, r0, r5, ror #21`: r10 kept `&gJitcTlb` (a garbage soft-TLB base, every inline access missed and
+refilled) and r9 (a J5 GPR cache register) could be clobbered. In 0159 it only ran after a changed `mtsr`, where the
+J5 cache is empty, so it cost time but nothing visible. 0160's first version put it after every `isync`/`mtmsr`
+(1.33 M TLB fills/s, OS X +300 s), and 0162 put it into load slow paths with a live r9 (9.2.2 FAULT after `bye`,
+lock-step mismatch in gpr28). Fixed with `arm_ldr_imm`. **The kit firmware `43e2112c` still has the byte-swapped
+reload** (harmless there as far as seen, but wrong).
+
+### Two boot paths on the same image
+
+OS X takes one of two paths on the pristine image, whatever the firmware: in the "fast" one the seam `DMA_CNT` is
+~0x3F0000 at 206 s, in the "slow" one ~0x1C00000 (much more disk DMA early on) and the desktop comes ~117 s later.
+The kit firmware hit the same times in each mode every time, so firmwares have to be compared within a mode.
+
+| Firmware | Mode | Menu bar | Dock | Runs |
+|---|---|---|---|---|
+| kit `43e2112c` (0158+0159) | fast | 407 s | 457–458 s | 3 (s2base, s3base, s8base) |
+| **s2f `025bf5f6` (0160+0161+0162)** | fast | **374 s** | **425 s** | 1 (s7new) |
+| kit `43e2112c` | slow | 524 s | 575 s | 1 (s7base) |
+| **s2f `025bf5f6`** | slow | **491 s** | **556 s** | 1 (s8new) |
+| 0161 only (`55e2aec6`, correct reload) | slow | 491 s | 524 s | 1 |
+| 0160 first version only (`d9bee463`, broken reload) | fast | 607 s | 673 s | 1 |
+| s2c / s2d (broken reload) | slow | 705–706 s | 789–790 s | 2 |
+
+s2f is one screenshot earlier (~33 s) to the menu bar in both modes, and 19–33 s earlier to the Dock: about 7–8 %.
+With one s2f run per mode and ~17–33 s between screenshots, the true gain is somewhere around 10–60 s. (The guest
+instruction counts in `info.txt` include the idle loop after the desktop and are not a speed measure.)
+
+### Profile after (s2f, `jitromprof_s2f` `31de816f`, 460 s, fast mode)
+
+| Counter (460 s) | 0159 kit | s2f |
+|---|---|---|
+| guest instructions | 8.53 G | 8.44 G |
+| C dispatcher entries | 128 M | **31 M** |
+| interpreter fallbacks | 426 M | **249 M** (`isync` 101 M → 0) |
+| soft-TLB fills | 132 M | **87 M** |
+| IB flushes | 118 k | **49 k** |
+| client pages evicted | 32 k | 83 k |
+| instructions translated | 6.5 M | 13.5 M |
+
+Top fallbacks now: `mtmsr` 71 M, `mfmsr` 27 M, `mftb` 25 M, `lwarx` 16 M, `lbz` 15 M, `stwcx.` 14 M. The batch
+eviction throws away hot pages too (2.6x pages evicted, 2x retranslation); a smaller batch or an LRU that also counts
+IB-hash entries may help.
+
+Next steps: translate `mtmsr`/`mfmsr` (EE/PR/IR/DR changes inline, context switch only when IR/DR/PR change), `mftb`
+inline, tune the eviction batch size, retry `rfi` through the IB hash now that the reload is fixed.
+
+### Correctness (s2f)
+
+| Check | Result |
+|---|---|
+| `mk_patched_tree.sh` | 83 patches, no offset/fuzz |
+| `check_series.sh last` (box) | native 11/11, bcl, div, smc, J1-U 364/364, fpu_ieee 60000/0, 79 warnings |
+| `mk_synth_rom.py` checks incl. L2HWF (generic + JIT) | PASS |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1), `jitromls_s2f` `377e316e` | 100 M instructions, clean |
+| `boot_lockstep.sh` 8.6 (MiSTer2), `jitromls_s2f` | 100 M instructions, 32.37 M blocks checked, clean |
+| MiSTer2 8.6 to the Finder | 77 s (kit 72–73 s; one run) |
+| MiSTer1 9.2.2 to the Finder | 486 s (kit 481–493 s) |
+| MiSTer2 OS X 10.1 | menu bar + Dock, no fault, both modes |
+
+Encoder untouched (no golden changes). Firmware be8 md5: `jitrom_s2f` `025bf5f6`, `jitromls_s2f` `377e316e`,
+`jitromprof_s2f` `31de816f` (MiSTer2 `puma/`; built on the box from `claude/osx-boot-speed2-cc20db`). Not installed
+as the kit firmware.
