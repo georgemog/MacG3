@@ -23,7 +23,21 @@
 # RESTORE copy); the script logs a hint, RESTORE=1 fixes it.
 # Old logs (tty.N.log, run.N.log, progress.txt) move to logs/<date>/ at the start. Killing the script kills its
 # background readers (EXIT/INT/TERM trap), so none keeps holding board.lock.
-# After SECS the guest keeps running, but nothing watches for Shut Down any more.
+# Clean Shut Down (SHUTDOWN=1, default): every run ends with the guest shut down the way a user would, so the next
+# boot does not run Disk First Aid. At the end (SECS expired, MAXBOOTS) and in the EXIT/INT/TERM trap, and at the start
+# when the guest an earlier run_main.sh booted is still running (/tmp/macg3_guest: its OS and NVRAM file; gone after
+# a Shut Down, a stop or a Linux reboot): ADB power key (Talk R0 = 7F 7F, which `g3core adb down 0x7f 0x7f` queues;
+# `adb tap 0x7f` sends 7F FF, which Mac OS ignores) -> "Are you sure you want to shut down your computer now?" (8.6,
+# 9.2.2, OS X 10.1; Shut Down is the default button) -> Return every 5 s (the dialog took 4-45 s to appear on 9.2.2,
+# busy with start-up items; a Return before it only toggles a Finder rename), the power key again every 60 s. OS X
+# drops some power keys (one only wakes a sleeping display; the dialog comes 4-6 s after one it takes), and a power key
+# during its logout opens a second dialog with no default button that stalls the Shut Down: power key every 120 s,
+# Return only 10 and 15 s after each.
+# Done when g3core powerwatch sees Cuda POWER_DOWN (chipset held in reset, PRAM + RTC saved; the NVRAM only with
+# SDNVSAVE=1: a saved nvram_86.bin makes the next 8.6 boot 110 s instead of 68 s, so scripted runs keep booting from
+# the file they found, as before; a Shut Down chosen in the guest still saves it). After SDSECS (default 180 s;
+# OS X 600 s, its shut down takes minutes) with none: g3core stop (unclean, as before), "shutdown failed" logged.
+# SHUTDOWN=0: the old behaviour (after SECS the guest keeps running; the next run stops it).
 # Disk First Aid (OS 8/9): a boot after an unclean stop (any run that did not end in Shut Down) checks the disk behind
 # "Your computer did not shut down properly"; when the check is done, Mac OS 9.2.2's alert waits ~100 s with nothing
 # else happening before it closes itself (2026-11-29: ~100 of the 487 s to the Finder). DFA=1 (default) watches for that
@@ -32,7 +46,7 @@
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
 RAM=${RAM:-0x8000000}; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
-DFAPY=${DFAPY:-./dfa_alert.py}
+DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
 case $OS in
   922) IMG=/media/usb0/games/MacG3/macos922.img;      NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
   86)  IMG=/media/usb0/games/MacG3/macos86_scsi.img;  NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
@@ -44,6 +58,36 @@ NVF=nvram_$OS.bin
 [ -e $IMG ] || { echo "image $IMG missing"; exit 1; }
 [ -e $NVT ] || { echo "NVRAM template $NVT missing"; exit 1; }
 grep -q "path=\"$IMG\"" $MGL || { echo "$MGL does not mount $IMG"; exit 1; }
+PW=; [ -n "$PRAM" ] && PW="--pram $PRAM"
+T0=$(date +%s); UP=
+log() { echo "$(( $(date +%s) - T0 ))s $*" | tee -a progress.txt; }
+nvsave() { [ -n "$1" ] && [ "$1" != - ] && $G3CORE nvram save $1 > /dev/null && log "NVRAM saved to $1"; }
+
+guest_off() {   # clean guest Shut Down (header); 0 = Cuda POWER_DOWN, else the guest is stopped (unclean)
+  UP=; [ "$SHUTDOWN" = 1 ] && [ -e $GSTATE ] || return 1; set -- $(cat $GSTATE); rm -f $GSTATE
+  sds=180; kn=12; [ "$1" = osx ] && { sds=600; kn=24; }; sds=${SDSECS:-$sds}   # by the guest's OS
+  [ "$(cat /tmp/CORENAME)" = MacG3 ] || return 1   # a core change unmaps the seam: no LW access then
+  $G3CORE status | head -1 | grep -q RUNNING || return 1
+  ts=$(date +%s); log "shutdown: OS $1 guest, ADB power key + Return"
+  $G3CORE powerwatch $sds $PW > /dev/null & pw=$!; n=0
+  while sleep 5; kill -0 $pw 2>/dev/null; do
+    case $(( n % kn )) in
+      0) $G3CORE adb down 0x7f 0x7f; sleep 0.1; $G3CORE adb up 0x7f 0x7f ;;   # n=0 is at 5 s
+      2|3) $G3CORE adb tap 0x24 ;;   # Return 10 and 15 s after the power key
+      *) [ $kn = 24 ] || $G3CORE adb tap 0x24 ;;   # OS 8/9: every 5 s (9.2.2's dialog can take 45 s)
+    esac; n=$((n + 1))
+  done
+  wait $pw; rc=$?
+  if [ $rc = 10 ]; then
+    log "shutdown: guest Shut Down (Cuda POWER_DOWN) after $(( $(date +%s) - ts ))s"
+    [ "$SDNVSAVE" = 1 ] && { nvsave $2; devmem 0xFF200008 32 1; }   # nvram save took the chipset out of reset
+    return 0
+  fi
+  log "shutdown failed: powerwatch exit $rc after $(( $(date +%s) - ts ))s, g3core stop (unclean)"
+  $G3CORE stop > /dev/null 2>&1; return 1
+}
+
+guest_off   # the guest an earlier run booted, if still up
 $G3CORE stop >/dev/null 2>&1   # no guest running during a 4 GB restore (MiSTer2 once died at the end of one)
 if [ -n "$RESTORE" ]; then
   [ -e $IMG.pristine ] || { echo "no $IMG.pristine"; exit 1; }
@@ -60,17 +104,15 @@ V=$(devmem 0xFF200004 32); echo "core $(cat /tmp/CORENAME) seam $V OS $OS"
 [ $((V)) -ge $((0x00030006)) ] || { echo "need the seam v3.6 core"; exit 1; }
 [ "$(cat /sys/devices/system/cpu/cpu1/online)" = 0 ] || echo 0 > /sys/devices/system/cpu/cpu1/online
 lsmod | grep -q g3mem || insmod ./g3mem.ko || exit 1     # this board's own build (vermagic must match)
-PW=; [ -n "$PRAM" ] && PW="--pram $PRAM"
 stty -F /dev/ttyS1 115200 raw -echo -crtscts
 if ls tty.*.log run.*.log progress.txt >/dev/null 2>&1; then   # keep the previous run's logs
   L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt $L/ 2>/dev/null
 fi
-T0=$(date +%s); CAT=; LW=; DW=; boots=0
-trap 'kill $CAT $LW $DW 2>/dev/null' EXIT               # background children inherit the flock fd: never leave them
+T0=$(date +%s); CAT=; LW=; DW=; boots=0; NVS=-; [ "$NVSAVE" = 1 ] && NVS=$NVF
+# background children inherit the flock fd: never leave them; then the clean Shut Down of a guest still up
+trap 'kill $CAT $LW $DW 2>/dev/null; [ -n "$UP" ] && guest_off' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM
 : > progress.txt
-log() { echo "$(( $(date +%s) - T0 ))s $*" | tee -a progress.txt; }
-nvsave() { [ "$NVSAVE" = 1 ] && $G3CORE nvram save $NVF > /dev/null && log "NVRAM saved to $NVF"; }
 
 lowwatch() {   # OS 8/9: first "app=Finder mbar=20" after the menu bar has been away (old guest RAM survives reloads)
   seen=; while :; do sleep 5; L=$(./lowmem 2>/dev/null)
@@ -108,6 +150,7 @@ boot() {
     [ "$DFA" = 1 ] && [ -e $DFAPY ] && { dfawatch & DW=$!; }
   fi
   log "boot $boots: $CMD sent"
+  echo "$OS $NVS" > $GSTATE; UP=1
   if [ "$OS" = osx ]; then sleep 10; grep -aq "can't OPEN" tty.$boots.log && \
     log "OF can't OPEN the boot disk: image damaged (e.g. by a crash during a RESTORE copy)? rerun with RESTORE=1"; fi
 }
@@ -118,13 +161,15 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
   case $rc in
     0)  [ -n "$PW" ] && $G3CORE pram save "$PRAM" > /dev/null
         log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)" ;;
-    10) log "guest Shut Down: Cuda POWER_DOWN, board idle"; nvsave
+    10) UP=; rm -f $GSTATE; log "guest Shut Down: Cuda POWER_DOWN, board idle"; nvsave $NVS
         devmem 0xFF200008 32 1; break ;;   # nvram save took the chipset out of reset
-    11) log "guest Restart: Cuda RESTART_SYSTEM"; nvsave
+    11) UP=; rm -f $GSTATE; log "guest Restart: Cuda RESTART_SYSTEM"; nvsave $NVS
         [ $boots -ge $MAXBOOTS ] && { log "MAXBOOTS $MAXBOOTS reached, stopping"; break; }
         boot ;;
-    *)  log "powerwatch exit $rc"; break ;;
+    *)  UP=; rm -f $GSTATE; log "powerwatch exit $rc"; break ;;
   esac
 done
-kill $CAT $LW $DW 2>/dev/null; $G3CORE status | head -4; tail -3 progress.txt; sync
+kill $CAT $LW $DW 2>/dev/null; CAT=; LW=; DW=
+[ -n "$UP" ] && guest_off   # SHUTDOWN=0: no-op, the guest keeps running
+$G3CORE status | head -4; tail -3 progress.txt; sync
 exit 0

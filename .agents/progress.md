@@ -1992,3 +1992,44 @@ copies + logs in macg3/main/dsk/ on both boards; both boards idle, lock free.
 progress.md union; jit_j5.md both added §7 -> mtmsr stays §7, disk922 renumbered §8 (refs in jit_j5.md and
 boards.md updated). Combined series 85 patches applies. 0163+0164 together not built/lock-stepped/board-tested yet.
 Not pushed.
+2026-11-29 clean-shutdown (claude/clean-shutdown-a9ccdf): run_main.sh SHUTDOWN=1 (uncommitted, WIP): guest_off() =
+ADB power key (`g3core adb down 0x7f 0x7f` / `up`, Talk R0 7F 7F; `adb tap 0x7f` = 7F FF, ignored) + Return, waits for
+Cuda POWER_DOWN via powerwatch (SDSECS 150), else g3core stop; at end, EXIT trap, and run start (/tmp/macg3_guest).
+By hand on MiSTer1 (9.2.2 Finder, after an earlier `adb tap 0x7f`) the dialog came up and Return shut down in 29 s.
+Scripted (cs/chain922.sh v922a/b, kit fw 025bf5f6): no dialog, both timed out -> unclean. Testing key variants
+(cs/pkey.sh, queued behind fw-0164-install's f64 chain); MiSTer2 8.6/OS X chain (cs/chain2.sh) queued.
+2026-11-29 clean-shutdown: scripted failure explained: 9.2.2 shows the power-key dialog 4-45 s after the key (busy with
+start-up items after the Finder), OS X ~50 s; Returns at 10/15 s came before it. Now Return every 5 s, power key every
+60 s (OS X 180 s), SDSECS 180 (OS X 600). MiSTer1 kit fw: v922c dirty -> Shut Down after 141 s; v922d clean boot, no
+DFA/alert, Finder 329 s, Shut Down 93 s. MiSTer2 8.6 Shut Down 15 s x2, but the clean v86b Finder 110 s vs 73 s
+(boot from the saved nvram_86.bin, not the template: testing NVSAVE=0). Queued: OS X x2 + 8.6 x3 (MiSTer2), 9.2.2
+f64-fw (0163+0164) timing x3 + profile (MiSTer1, cs/time922.sh).
+2026-11-29 clean-shutdown: MiSTer1 clean 9.2.2 boots, f64 fw (0163+0164, 59cedabd), cs/run_main.sh: Finder 248, 242,
+248 s (no sampler); Shut Down 31-32 s each; derr 0. Profile run p1 (jitromprof_f64 62bfcf62, 2 kHz + dsamp): Finder
+274 s; disk 7.2 k req, 31.8 MB, 10.3 s HPS service (3.8 %). t 0-120 s ~22 MIPS (JIT code 70 %); extension loading
+t 120-257 s 7-8 MIPS: translate 26.5 %, page destroy/icache 8.3 %, dispatch/IB 13 % (jitcNewPC 9.9 %, IB hit 46 %),
+JIT code 43.5 %; 6-8 k translations/s, 600-700 SMC drops/s. Interp fallbacks 133 k/s (lwbrx, stwu, stw, lbz top).
+MiSTer2 OS X: vosxc Shut Down 235 s (Cuda POWER_DOWN) with the new timeouts; vosxd + 8.6 x3 pending.
+2026-11-29 clean-shutdown MiSTer2: 8.6 Shut Down 16 s x3; 8.6 Finder 68 s from the template NVRAM (NVSAVE=0) vs 110-111 s
+from the nvram_86.bin saved at Shut Down (128 bytes of Mac OS xPRAM differ; clean/dirty irrelevant). Moved the
+nvram_86.bin my runs created to main/cs/nvram_86_saved.bin so kit 8.6 runs keep the template. OS X: power key
+unreliable (vosxc: dialog only after the 2nd key at 185 s, then Shut Down in ~25 s; vosxd: 4 keys, no dialog, failed
+at 602 s). Testing key variants on the OS X guest (cs/pkeyx.sh), queued behind fw-0164-install's osxb.
+2026-11-29 clean-shutdown: first OS X key test (cs/pkeyx.sh) wasted: my waiter fired between fw-0164-install's chain
+steps and the guest was just booting (all-black shots). Now cs/osxkey.sh boots its own OS X (SHUTDOWN=0) and tries the
+power key alone x4, with no Returns, to see whether the Returns interfere; queued behind another session's nv/chain1.sh.
+Drafted docs/jit_j5.md §9 (SHUTDOWN, 9.2.2 clean times, breakdown, top 3 costs); OS X part pending.
+2026-11-29 clean-shutdown OS X key test (cs/osxkey.sh, own boot, power key alone x4): key 1 only woke the sleeping
+display (black frames), key 2 dialog in <= 6 s (Esc cancels on OS X, not on 9.2.2), key 3 dialog then a guest panic
+("double panic", 0x700 Program chain, kit fw 025bf5f6) with no input: a JIT/guest bug, not the script. Seam/Cuda path
+checked: one queued event per ADB_KEY write, 16 deep, so 7F 7F is intact; the drops are OS X side. run_main.sh OS X:
+power key every 20 s, Return 10/15 s after each (9.2.2/8.6 unchanged). Verifying vosxe/vosxf (cs/chain4.sh).
+2026-11-29 clean-shutdown: decided the scripted Shut Down does not save NVRAM (SDNVSAVE=1 to save): a saved
+nvram_86.bin costs 8.6 ~42 s per boot, and scripted runs never saved it before; guest-chosen Shut Down still does.
+Final script on MiSTer1 (f64 fw): v922e/v922f Finder 247/248 s, Shut Down 32/31 s. User: commit once the OS X runs
+(vosxe/vosxf, cs/chain4.sh, MiSTer2) pass. Docs boards.md + jit_j5.md §9 drafted.
+2026-11-29 clean-shutdown: vosxe/vosxf both failed (600 s): dialog came, Return started the logout, then the 20 s
+power key opened a second shut-down dialog mid-logout with no default button, so Return could not answer it and the
+Shut Down stalled (vosxc had worked with keys 180 s apart). OS X now: power key every 120 s, Return only 10/15 s after
+each. 8/9 unchanged. Re-verifying vosxg/vosxh (cs/chain5.sh).
+2026-11-29 clean-shutdown: OS X 120 s key cycle PASSES on MiSTer2 (chain5): vosxg (after the unclean vosxf) Cuda POWER_DOWN after 66 s; vosxh (boot after vosxg's clean Shut Down, -v: "Checking disk", no fsck errors, Finder + Dock) POWER_DOWN after 172 s (first key dropped, second at +120 s taken). OS X results added to docs/jit_j5.md §9 and docs/boards.md; committing run_main.sh + docs (no install/merge/push). qgate priority noted (cs/ first); no action needed.
