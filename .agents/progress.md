@@ -1945,3 +1945,12 @@ as is (test kit, already has jitrom_s2f.bin). Smoke (fresh core load, core 8b78b
 to 928 s; MiSTer2 86 Finder 73 s; MiSTer2 OS=osx RESTORE=1 BARGS=-v menu bar <= 365 s, Dock <= 427 s (fast path,
 DMA_CNT 0x3E7D91 at 202 s), derr 0 to 928 s, no can't-OPEN/T-L (43e2112c: 437/486 s run_osx, <= 506 s run_main).
 boards.md §1 table + §1a item. Not merged/pushed.
+
+2026-11-29 coordinator: pushed 2ab6b9a..81244d3 (user OK). User picked step 4: started disk922-speed (measure 9.2.2
+boot CPU vs disk, fix dominant cost; 110 s disk figure unverified).
+
+2026-11-29 coordinator: jit-mtmsr done: jit/0163 (mtmsr/mfmsr/mftb inline) b3739ad+c2313d5, OS X menu bar same,
+Dock 17-33 s earlier, checks clean. disk922-speed done: 9.2.2 not disk-bound (21.8 s HPS of 487 s); Disk First Aid
+alert after unclean test stops idles ~104 s (test-harness artifact) + jitcIbFlush 23 % of core1. run_main.sh DFA=1
+(auto-dismiss) + jit/0164 (per-page IB drop): 487 -> 293-298 s; jit/0164 alone 400 s; 8.6 73 -> 68 s. Branches
+3928b75/da2cd08. 0163+0164 never tested together; both touch docs/jit_j5.md. Not merged; asked user.
