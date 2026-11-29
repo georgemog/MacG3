@@ -2169,3 +2169,10 @@ kit jitrom.bin as baseline). docs/boards.md kit table + entry. Branch not merged
 2026-11-29 coordinator: user rebooted MiSTer2 ~16:22: all queued jobs lost (nv chain1 x2 incl. t_vQ8a mid-run with 8.6
 guest up -> 8.6 image likely dirty; cow chain not started). qgate.sh now idles when the queue is empty instead of
 exiting (36 h cap); restarted on MiSTer2 (MiSTer1 still on the older copy). nvram86-slow and disk-cow told to requeue.
+2026-11-29 coordinator: MiSTer1 gate had exited at 16:19 (old copy); idling copy started 16:37. MiSTer1 idle since
+~16:19. jit-ldst-fallback: I/O-cache did not change tlb_fill, so the slot-eviction cause is unconfirmed; new suspect is
+I/O polling flooding the HPS-FPGA bus (bus_rd +26 %); rebased, jit/0167 (p4) + variants F/N/C for 9.2.2 A/B vs b4c8e730.
+2026-11-29 coordinator: started ab922 (MiSTer1 kit run_main.sh 5f053ef2 + 9.2.2 A/B b4c8e730 vs 59cedabd) and
+leftover-branches (fold l2hwf-fix 41d9a7f / osx-boot-speed2 97d6ac5, verdicts on 6 kept worktrees). Gate order now
+cs jt ab ls nv cow kit. MiSTer2 kit run_main.sh install queued as kit/install_runmain.sh (runs last, when queue empties).
+Archived clean-shutdown, jit-translate, housekeeping; 5 older sessions still refuse archive (live work) -> sidebar.

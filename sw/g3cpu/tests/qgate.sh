@@ -1,12 +1,12 @@
 #!/bin/sh
 # qgate.sh: enforce session priority on board.lock waiters (coordinator, 2026-11-29).
-# Priority order (first = highest): cs (clean-shutdown), jt (jit-translate), ls (jit-ldst-fallback), nv (nvram86-slow),
-# cow (disk-cow).
+# Priority order (first = highest): cs (clean-shutdown), jt (jit-translate), ab (ab922), ls (jit-ldst-fallback), nv (nvram86-slow),
+# cow (disk-cow), kit (coordinator kit installs, last).
 # Owner of a process = first "<tag>/" path token (tag from ORDER) in its cmdline (cwd /media/fat/macg3/main).
 # A waiting flock (a flock process with no children = not holding the lock) is SIGSTOPped while any
 # higher-priority owner still has live processes, and SIGCONTed once none do. Lock holders are never touched.
 # Nothing is killed. Idles while no owner has processes; exits after 36 h. Log: /media/fat/macg3/qgate.log
-ORDER="cs jt ls nv cow"
+ORDER="cs jt ab ls nv cow kit"
 ALT=$(echo $ORDER | tr " " "|")
 LOG=/media/fat/macg3/qgate.log
 END=$(( $(date +%s) + 129600 ))
