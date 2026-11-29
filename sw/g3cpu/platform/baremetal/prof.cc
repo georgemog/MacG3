@@ -120,6 +120,7 @@ static const char *const gJpNames[JP_NUM_EVENTS] = {
 	"evict", "bus_rd", "bus_wr", "bus_ticks", "mmu_code", "tlbie", "mtsr", "mtsr_same",
 	"bat_sdr1", "ib_hit", "ib_conflict", "ib_empty", "tlb_fill", "tlb_conflict",
 	"tlbie_page", "emit_words", "emit_gpr_ld", "emit_gpr_st", "emit_rc_mov",
+	"as_hit", "sr_change", "icbi_same", "smc_same", "xlate_re", "drop_words",
 };
 
 /* doorbell DUMP_STATE in this build: counters + top fallbacks/dispatch EAs to the log */
