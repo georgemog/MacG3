@@ -1927,3 +1927,13 @@ MiSTer1 run_main.sh old.
 
 2026-11-29 coordinator: user picked step 1: install s2f fw (jit/0160-0162) as kit fw on both boards + smoke tests,
 copy new run_main.sh to MiSTer1. Started fw-s2f-install session.
+2026-11-29 fw-s2f-install (claude/fw-s2f-install-d258da): kit fw -> s2f 025bf5f6 (jit/0160-0162) on both boards
+(43e2112c -> macg3/backup/jitrom_43e2112c.bin, README line, md5 both ends, under board.lock; jitromls_s2f 377e316e in
+main/). Box build from main c5dbe97 (~/Development/MacG3-s2finst, s2finst_box.sh; 83 patches zero fuzz) gave 2abe0f70:
+only __FILE__ paths differ; rebuilt in osx-boot-speed2's work path ~/w/speed2 (moved aside, restored) = 025bf5f6 /
+377e316e byte-identical. Lesson: git archive omits the pearpc submodule (archive it from the submodule at 2e27a1f), and
+fw md5 depends on the box work dir. MiSTer1 run_main.sh -> 043352b3 (old backup/run_main.sh.77bb11b2). puma kit left
+as is (test kit, already has jitrom_s2f.bin). Smoke (fresh core load, core 8b78b09d): MiSTer1 922 Finder 487 s derr 0
+to 928 s; MiSTer2 86 Finder 73 s; MiSTer2 OS=osx RESTORE=1 BARGS=-v menu bar <= 365 s, Dock <= 427 s (fast path,
+DMA_CNT 0x3E7D91 at 202 s), derr 0 to 928 s, no can't-OPEN/T-L (43e2112c: 437/486 s run_osx, <= 506 s run_main).
+boards.md §1 table + §1a item. Not merged/pushed.

@@ -18,7 +18,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `43e2112c` (L2HWF jit/0158 + address-space contexts jit/0159, 2026-11-28); previous `91f6db19` in `macg3/backup/jitrom_91f6db19.bin`, before that `a45f4354` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `025bf5f6` (s2f: jit/0160–0162 on top of 0158/0159, main c5dbe97, 2026-11-29, §1a); previous `43e2112c` in `macg3/backup/jitrom_43e2112c.bin`, before that `91f6db19`, `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -170,6 +170,27 @@ One core and one firmware, both from main `5da8355`, on both boards.
   the start (screenshot 20:38:40; `0 bootr -v` at 40 s), DMA_ERR 0, clock right, still there at 1,525 s; (E) `OS=86`:
   **Finder 73 s**. MiSTer2 copy updated (old one in `macg3/backup/run_main.sh.77bb11b2`, line in `backup/README.txt`);
   MiSTer1 copy not yet (`OS=922` not run with it).
+- **2026-11-29: kit firmware updated to `025bf5f6` (s2f, jit/0160–0162)** on both boards, as `macg3/main/jitrom.bin`;
+  `43e2112c` kept as `macg3/backup/jitrom_43e2112c.bin` (md5 checked at both ends, line in `backup/README.txt`;
+  script `main/fw_install3.sh`, under `board.lock`); lock-step build `main/jitromls_s2f.bin` `377e316e` next to it.
+  Build: box `~/Development/MacG3-s2finst` (`git archive` of main c5dbe97 `sw` + pristine PearPC `2e27a1f` from the
+  submodule; `~/Development/s2finst_box.sh`): 83 patches, zero offset/fuzz, 213 warning lines in the jitc_armv7 rom
+  build. Its BE8 `g3cpu_fw_jitrom.bin` first came out `2abe0f70`: only the `__FILE__` assert paths differ
+  (`~/w/s2finst/...` vs `~/w/speed2/...`); rebuilt in the same work path (`~/w/speed2`, osx-boot-speed2's dir moved
+  aside and restored) it is **byte-identical to the tested s2f: jitrom `025bf5f6`, jitromls `377e316e`**. The
+  firmware md5 depends on the box work directory, so build in a fixed path when comparing. The puma kit
+  (`puma/run_osx.sh`, default `FW=jitrom_0157.bin`) is a test kit and was left as is; it already has
+  `puma/jitrom_s2f.bin` (same md5), and `FW=../main/jitrom.bin` picks up the kit fw. MiSTer1 `main/run_main.sh` updated
+  to the runmain-osx version `043352b3` (= repo, same as MiSTer2's; old `77bb11b2` in `macg3/backup/run_main.sh.77bb11b2`,
+  line in `backup/README.txt`). Core unchanged (`8b78b09d`). Smoke tests, `run_main.sh` with a fresh core load and the
+  default FW (logs `macg3/main/s2fi/` on each board, scripts `main/s2fi_m1.sh` / `s2fi_m2.sh`): MiSTer1 `OS=922`
+  **Finder 487 s**, `DMA_ERR` 0 through 928 s (43e2112c: 487 s, 0); MiSTer2 `OS=86` **Finder 73 s**, derr 0 (43e2112c:
+  73 s); MiSTer2 `OS=osx RESTORE=1 BARGS=-v SECS=900` (guest stopped before the restore by the script; MiSTer2 survived
+  it): OF `ok` 35 s, `0 bootr -v` at 40 s, no "can't OPEN" or `Timeout: T/L` lines, **menu bar ≤ 365 s** (none at
+  334 s), **Dock ≤ 427 s** (none at 396 s), clock in the menu bar by 458 s (screenshots every ~30 s from 304 s, times
+  from boot start; `docs/phase5a/board-osx101-fw-s2f.png` = 458 s), `DMA_ERR` 0 through 928 s; `DMA_CNT` 0x3E7D91 at
+  202 s, so the "fast" boot path (s2f fast path 374 / 425 s with `run_osx.sh`). 43e2112c on the same core: menu bar
+  ≤ 437 s, Dock ≤ 486 s (run_osx.sh), Finder + Dock ≤ 506 s (run_main.sh).
 
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
@@ -458,7 +479,7 @@ edge sources only through their events) and what granny-smith PR 331 models. Edg
   end, as in the 0157 `hang2` run); `boot_lockstep.sh` (now takes `KIT`/`MGL`/`NVRAM`/`G3CORE`/`CMD`) clean on 8.6
   and 9.2.2 (100 M instructions, 32.35 M blocks checked each, 900 s). Fw be8 md5: `jitrom_0159` `794b4479`,
   `jitromls_0159` `4a0c5539`, `jitromprof_0159` `6019e573` (in `puma/`; the first two also in MiSTer1 `main/`).
-- **jit/0160–0162 (s2f, 2026-11-28, branch `claude/osx-boot-speed2-cc20db`, not installed).** `isync` leaves through
+- **jit/0160–0162 (s2f, 2026-11-28, branch `claude/osx-boot-speed2-cc20db`; kit fw on both boards since 2026-11-29, §1a).** `isync` leaves through
   the inline IB hash, r10 reloaded after every interpreter fallback, TC eviction in 1 MB batches; also fixes the
   byte-swapped r10 reload of jit/0159 on BE8 (still in kit fw `43e2112c`). Details: docs/jit_j5.md §6. Same core
   `4a24ac6a`, image from `.pristine`, kit fw `../main/jitrom_comb.bin` (`43e2112c`) as base. OS X takes one of two
