@@ -1992,3 +1992,37 @@ copies + logs in macg3/main/dsk/ on both boards; both boards idle, lock free.
 progress.md union; jit_j5.md both added §7 -> mtmsr stays §7, disk922 renumbered §8 (refs in jit_j5.md and
 boards.md updated). Combined series 85 patches applies. 0163+0164 together not built/lock-stepped/board-tested yet.
 Not pushed.
+
+2026-11-29 coordinator: pushed 81244d3..70ad086 (user OK). User picked step 1: started fw-0164-install (build fw from
+70ad086 = 0163+0164, lock-step, smoke, install on both boards with DFA=1 run_main.sh).
+
+2026-11-29 coordinator: user picked step 2: started clean-shutdown (run_main.sh clean guest Shut Down at end of runs,
+re-time clean 9.2.2 boot + breakdown). Runs its own script copy on boards; shares boards with fw-0164-install.
+
+2026-11-29 coordinator: interim relays only. fw-0164-install: combined fw be8 59cedabd box checks clean, MiSTer1 9.2.2
+293 s dirty / 242 s clean, lock-step 9.2.2 clean; MiSTer2 chain pending, no install yet. clean-shutdown: power key +
+Return loop until powerwatch off (fallback g3core stop at 180 s / 600 s OS X) works on 9.2.2 and 8.6; OS X + timings
+pending. Nothing merged.
+
+2026-11-29 coordinator: clean-shutdown: clean 9.2.2 boot (fw 59cedabd) Finder 248/242/248 s, no DFA, clean Shut Down
+31-32 s, DMA_ERR 0. Shutdown works on 9.2.2 + OS X; last OS X check + 8.6 on MiSTer2 pending.
+
+2026-11-29 coordinator: clean-shutdown: 8.6 clean Shut Down 16 s (x3). 8.6 boot time depends on NVRAM: template ->
+Finder 68 s, nvram_86.bin saved at Shut Down -> 110-111 s. Not committed yet.
+
+2026-11-29 coordinator: user picked step 2: started nvram86-slow (8.6 Finder 68 s template NVRAM vs 110 s saved
+nvram_86.bin, 128 xPRAM bytes differ; bisect, fix emulation or run_main NVRAM policy). Told it not to edit run_main.sh
+(clean-shutdown owns it) unless needed.
+
+2026-11-29 coordinator: fw-0164-install: MiSTer2 tests passed; fw 59cedabd installed + md5-checked on MiSTer1, MiSTer2
+install waiting on board.lock; post-install checks pending. nvram86-slow queued behind clean-shutdown's pkeyx.sh.
+
+2026-11-29 coordinator: clean-shutdown OS X power-key test wasted (guest still booting, black shots); retest (4 keys,
+no Returns) queued on MiSTer2.
+
+2026-11-29 coordinator: fw-0164-install done: kit fw 59cedabd (jit/0160-0164) + DFA=1 run_main.sh on both boards, all
+checks pass; docs 49510ee on claude/fw-0164-install-5fdb00, not merged (asked user).
+
+2026-11-29 coordinator: nvram86-slow interim: diff = Mac OS area 0x1040-0x1252, xPRAM 0x1300-0x13FF (template zero),
+0x1400-0x1412; bisect: 0x1000 area alone 75 s, xPRAM alone 82 s, 0x1400 alone 68 s; not additive, A+B queued.
+fw-0164-install merge question still open.
