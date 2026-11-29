@@ -2125,3 +2125,6 @@ warm-up boot to chain d. Lesson: SECS must leave room after Finder for clean Shu
 2026-11-29 coordinator: started disk-cow (claude/disk-cow, copy-on-write OS X disk to replace the 13-min RESTORE=1
 copy). qgate.sh order now "cs jt ls nv cow" (owner regex built from ORDER); gate restarted on both boards 13:00,
 stopped/running flock states carried over.
+2026-11-29 coordinator: new backlog item in HANDOFF §6.00: disk data path through DDR. Guest disk ~3.5 MB/s is set by
+the hps_io sd_* link (256 16-bit words per sector, ~0.55 us/word, Main_MiSTer busy-looping); a RAM cache would not help.
+Idea: handshake stays on hps_io, sector data via reserved DDR + f2sdram. 9.2.2 gain <= ~22 s; measure OS X disk share first.

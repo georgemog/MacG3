@@ -256,6 +256,17 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   not understood.
 - BMac is unmodelled (reads 0): OS X brings `en0` up and may wait on DHCP/DNS. Needs a network stub and an A/B boot.
 - The pointer is lost after Shut Down (powertest: lost over the menu bar, Special menu stayed open; finished by hand).
+- **Disk data path through DDR (added 2026-11-29).** Guest disk I/O tops out at ~3.5 MB/s: every request costs
+  ~0.15 ms + 0.14 ms/sector (`docs/jit_j5.md` §8), set by the `hps_io` `sd_*` link: Main_MiSTer moves each 512 B
+  sector as 256 16-bit words over the HPS bus, one register access per word (~0.55 µs/word), busy-looping on the only
+  Linux CPU (97 % in `top` on MiSTer2). The LW block server (`g3disk` / `macg3_blk.v`) is ~2× slower (`docs/phase3.md`
+  §6). A plain RAM cache would not help: the boot's 62 MB is likely in the Linux page cache already, and the cost is
+  the word-by-word transfer. Idea: keep the request/ack handshake on the slow link, but put the sector data in a
+  reserved DDR buffer (written by `g3disk` or a Main_MiSTer-side helper) that `macg3_hpsdisk` / `macg3_blk` reads and
+  writes through an f2sdram port (hundreds of MB/s). Possible gain: up to ~22 s of the 9.2.2 boot (21.8 s disk time,
+  ~9 %), and it frees the Linux CPU. OS X's disk share on IDE0 is unmeasured; measure it first (per-request count,
+  sectors/request and service time, e.g. in disk-cow's `g3disk` runs) to size the gain. Cost: RTL in
+  `macg3_hpsdisk`/`macg3_blk`, a DDR buffer protocol, a core build and board tests (days).
 
 ### 6.0 Housekeeping
 
