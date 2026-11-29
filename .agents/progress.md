@@ -2041,3 +2041,17 @@ another session's cs/pkeyx.sh. Post-install checks (default FW) pending.
 dfa_alert.py a4fc8a0d, boot_timeline.sh 3d31c8cd; backups 025bf5f6 + run_main.sh.043352b3). Post-install, default FW:
 MiSTer1 9.2.2 Finder 248 s (clean boot, no DFA alert) derr 0; MiSTer2 8.6 Finder 68 s derr 0. docs/boards.md kit
 table + dated entry updated. Guests left running; lock free.
+
+2026-11-29 coordinator: pushed 70ad086..106ba49 (user OK). User picked step 2: started jit-translate (9.2.2 extension
+loading 7-8 MIPS: translate 26.5 %, 600-700 SMC drops/s; target jit/0165). osx-boot-speed2 could not self-archive
+(user to archive from sidebar).
+
+2026-11-29 coordinator: user picked step 3: started jit-ldst-fallback (lwbrx/stwu/stw/lbz fallbacks 133 k/s, patch
+jit/0166 to avoid clash with jit-translate's 0165). clean-shutdown: OS X power key 1 wakes display, 2nd brings
+dialog; Escape cancels on OS X; fix + 2 verify runs queued.
+2026-11-29 coordinator: patch-number clash. jit-translate (claude/jit-translate-2345c3) used jit/0165 + jit/0166;
+jit-ldst-fallback (claude/jit-ldst-fallback-9baa7a) was also given jit/0166. Renumber one before merge (likely
+ldst -> 0167). All four sessions (nvram86-slow, clean-shutdown, jit-translate, jit-ldst-fallback) waiting on board runs.
+2026-11-29 coordinator: clean-shutdown OS X verify runs failed: power key re-sent every 20 s opened a second
+no-default dialog mid-logout, stalled to 600 s timeout. Fix + 2 new OS X runs queued on MiSTer2. nvram86-slow:
+xPRAM range bisect (4 runs) pending.
