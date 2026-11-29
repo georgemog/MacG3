@@ -1920,3 +1920,10 @@ RESTORE, RESTORE ignores NOLOAD, chipset reset pulse per boot, PRAM/rtc per boot
 OS X can't-OPEN hint): OS=osx RESTORE=1 BARGS=-v Finder + Dock <= 506 s (DMA_ERR 0), OS=86 Finder 73 s, core 0a009f2.
 Deployed to MiSTer2 macg3/main (old in backup/run_main.sh.77bb11b2, README line); TERM test: script, cat and watcher
 gone within 16 s (trap waits for powerwatch 30). MiSTer1 copy not updated (OS=922 untested with the new script).
+
+2026-11-29 coordinator: merged core-main, osx-boot-speed2 (jit/0160-0162), runmain-osx into main (progress.md +
+boards.md conflicts kept both sides; 83 patches apply), pushed 0a009f2..2ab6b9a with user OK. s2f not on boards;
+MiSTer1 run_main.sh old.
+
+2026-11-29 coordinator: user picked step 1: install s2f fw (jit/0160-0162) as kit fw on both boards + smoke tests,
+copy new run_main.sh to MiSTer1. Started fw-s2f-install session.
