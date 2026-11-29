@@ -1,16 +1,18 @@
 #!/bin/sh
 # qgate.sh: enforce session priority on board.lock waiters (coordinator, 2026-11-29).
-# Priority order (first = highest): cs (clean-shutdown), jt (jit-translate), ls (jit-ldst-fallback), nv (nvram86-slow).
-# Owner of a process = first "cs/|jt/|ls/|nv/" path token in its cmdline (cwd /media/fat/macg3/main).
+# Priority order (first = highest): cs (clean-shutdown), jt (jit-translate), ls (jit-ldst-fallback), nv (nvram86-slow),
+# cow (disk-cow).
+# Owner of a process = first "<tag>/" path token (tag from ORDER) in its cmdline (cwd /media/fat/macg3/main).
 # A waiting flock (a flock process with no children = not holding the lock) is SIGSTOPped while any
 # higher-priority owner still has live processes, and SIGCONTed once none do. Lock holders are never touched.
 # Nothing is killed. Exits when no owner processes remain (or after 36 h). Log: /media/fat/macg3/qgate.log
-ORDER="cs jt ls nv"
+ORDER="cs jt ls nv cow"
+ALT=$(echo $ORDER | tr " " "|")
 LOG=/media/fat/macg3/qgate.log
 END=$(( $(date +%s) + 129600 ))
 
 owner() { # $1 = pid -> owner tag or empty
-	{ tr '\0' ' ' < /proc/$1/cmdline; } 2>/dev/null | grep -oE '(^| |=|/main/)(cs|jt|ls|nv)/' | head -1 | grep -oE '(cs|jt|ls|nv)'
+	{ tr '\0' ' ' < /proc/$1/cmdline; } 2>/dev/null | grep -oE "(^| |=|/main/)($ALT)/" | head -1 | grep -oE "($ALT)"
 }
 haschild() { grep -lqs "^PPid:[[:space:]]*$1\$" /proc/[0-9]*/status; }
 

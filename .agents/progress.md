@@ -2118,3 +2118,10 @@ power key opened a second shut-down dialog mid-logout with no default button, so
 Shut Down stalled (vosxc had worked with keys 180 s apart). OS X now: power key every 120 s, Return only 10/15 s after
 each. 8/9 unchanged. Re-verifying vosxg/vosxh (cs/chain5.sh).
 2026-11-29 clean-shutdown: OS X 120 s key cycle PASSES on MiSTer2 (chain5): vosxg (after the unclean vosxf) Cuda POWER_DOWN after 66 s; vosxh (boot after vosxg's clean Shut Down, -v: "Checking disk", no fsck errors, Finder + Dock) POWER_DOWN after 172 s (first key dropped, second at +120 s taken). OS X results added to docs/jit_j5.md §9 and docs/boards.md; committing run_main.sh + docs (no install/merge/push). qgate priority noted (cs/ first); no action needed.
+2026-11-29 coordinator: merged claude/clean-shutdown-a9ccdf (e722073) as 3bb7400, pushed. boards.md/progress.md
+conflicts union-resolved. New run_main.sh (SHUTDOWN=1) not yet installed in board kits. jit-ldst-fallback's MiSTer1
+p3 runs u1n/u1b/u2b/u2n invalid: SECS=300 shut down before Finder -> unclean stop poisons next boot; jt added a kit
+warm-up boot to chain d. Lesson: SECS must leave room after Finder for clean Shut Down.
+2026-11-29 coordinator: started disk-cow (claude/disk-cow, copy-on-write OS X disk to replace the 13-min RESTORE=1
+copy). qgate.sh order now "cs jt ls nv cow" (owner regex built from ORDER); gate restarted on both boards 13:00,
+stopped/running flock states carried over.
