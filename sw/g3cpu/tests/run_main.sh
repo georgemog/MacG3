@@ -14,7 +14,14 @@
 # progress.txt: one line per 30 s, one per power event, "FINDER at Ns" once low memory shows the Finder (OS 8/9).
 # env: OS (default 922), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
-#      from <img>.pristine first), BARGS (osx: extra boot args, e.g. -v), G3X (more g3core run args), RAM (default 128 MB).
+#      from <img>.pristine first; stops the guest first and always reloads the core), BARGS (osx: extra boot args, e.g.
+#      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC).
+# Each boot pulses the chipset reset (seam CTRL bit 0) first, as a core load does: g3core run alone resets only the CPU,
+# so a Restart or NOLOAD=1 run starts from the same chipset state as the first boot.
+# OS=osx: OF "can't OPEN:" + Mac ROM floppy "?" means a damaged image (2026-11-28: left by a crash at the end of a
+# RESTORE copy); the script logs a hint, RESTORE=1 fixes it.
+# Old logs (tty.N.log, run.N.log, progress.txt) move to logs/<date>/ at the start. Killing the script kills its
+# background readers (EXIT/INT/TERM trap), so none keeps holding board.lock.
 # After SECS the guest keeps running, but nothing watches for Shut Down any more.
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
@@ -30,8 +37,12 @@ NVF=nvram_$OS.bin
 [ -e $IMG ] || { echo "image $IMG missing"; exit 1; }
 [ -e $NVT ] || { echo "NVRAM template $NVT missing"; exit 1; }
 grep -q "path=\"$IMG\"" $MGL || { echo "$MGL does not mount $IMG"; exit 1; }
-if [ -n "$RESTORE" ]; then [ -e $IMG.pristine ] || { echo "no $IMG.pristine"; exit 1; }; cp $IMG.pristine $IMG || exit 1; sync; fi
-$G3CORE stop >/dev/null 2>&1
+$G3CORE stop >/dev/null 2>&1   # no guest running during a 4 GB restore (MiSTer2 once died at the end of one)
+if [ -n "$RESTORE" ]; then
+  [ -e $IMG.pristine ] || { echo "no $IMG.pristine"; exit 1; }
+  [ -n "$NOLOAD" ] && { echo "RESTORE=1: NOLOAD ignored, the core is reloaded after the copy"; NOLOAD=; }
+  cp $IMG.pristine $IMG || exit 1; sync
+fi
 if [ -z "$NOLOAD" ]; then
   echo "load_core /media/fat/macg3/main/$MGL" > /dev/MiSTer_cmd
   sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
@@ -42,14 +53,14 @@ V=$(devmem 0xFF200004 32); echo "core $(cat /tmp/CORENAME) seam $V OS $OS"
 [ $((V)) -ge $((0x00030006)) ] || { echo "need the seam v3.6 core"; exit 1; }
 [ "$(cat /sys/devices/system/cpu/cpu1/online)" = 0 ] || echo 0 > /sys/devices/system/cpu/cpu1/online
 lsmod | grep -q g3mem || insmod ./g3mem.ko || exit 1     # this board's own build (vermagic must match)
-PW=
-if [ -n "$PRAM" ]; then
-  [ -e "$PRAM" ] && $G3CORE pram load "$PRAM"
-  $G3CORE rtc set
-  PW="--pram $PRAM"
-fi
+PW=; [ -n "$PRAM" ] && PW="--pram $PRAM"
 stty -F /dev/ttyS1 115200 raw -echo -crtscts
+if ls tty.*.log run.*.log progress.txt >/dev/null 2>&1; then   # keep the previous run's logs
+  L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt $L/ 2>/dev/null
+fi
 T0=$(date +%s); CAT=; LW=; boots=0
+trap 'kill $CAT $LW 2>/dev/null' EXIT                   # background children inherit the flock fd: never leave them
+trap 'exit 130' INT; trap 'exit 143' TERM
 : > progress.txt
 log() { echo "$(( $(date +%s) - T0 ))s $*" | tee -a progress.txt; }
 nvsave() { [ "$NVSAVE" = 1 ] && $G3CORE nvram save $NVF > /dev/null && log "NVRAM saved to $NVF"; }
@@ -64,6 +75,12 @@ boot() {
   boots=$((boots + 1)); TB=$(date +%s)
   NV=$NVT; [ "$NVSAVE" = 1 ] && [ -e $NVF ] && NV=$NVF
   [ -n "$CAT" ] && kill $CAT 2>/dev/null; [ -n "$LW" ] && kill $LW 2>/dev/null
+  C=$(devmem 0xFF200008 32)   # chipset reset pulse (core #1 is stopped): IDE/SCSI/DBDMA/VIA as after a core load
+  devmem 0xFF200008 32 $(( (C | 1) )); sleep 0.1; devmem 0xFF200008 32 $(( C & ~1 )); sleep 0.1
+  if [ -n "$PRAM" ]; then     # after the pulse: Cuda PRAM + RTC as left by the last save
+    [ -e "$PRAM" ] && $G3CORE pram load "$PRAM"
+    $G3CORE rtc set
+  fi
   cat /dev/ttyS1 > tty.$boots.log & CAT=$!
   $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM ${G3X} \
       --nvram $NV --timebase host > run.$boots.log 2>&1
@@ -76,6 +93,8 @@ boot() {
     lowwatch & LW=$!
   fi
   log "boot $boots: $CMD sent"
+  if [ "$OS" = osx ]; then sleep 10; grep -aq "can't OPEN" tty.$boots.log && \
+    log "OF can't OPEN the boot disk: image damaged (e.g. by a crash during a RESTORE copy)? rerun with RESTORE=1"; fi
 }
 
 boot
