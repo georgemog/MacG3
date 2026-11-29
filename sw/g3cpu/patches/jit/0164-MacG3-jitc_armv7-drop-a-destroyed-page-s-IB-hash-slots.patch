@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000164 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 29 Nov 2026 04:10:00 +0000
+Subject: [PATCH 0164] MacG3: jitc_armv7: drop a destroyed page's IB hash slots, not
+ the whole hash
+
+Every client-page destroy outside the batch evictions (SMC drops, icbi,
+DBDMA snoop, single evictions) called jitcIbFlush: clear the untranslated
+IB hash and the current context's (2 x 16K entries) and bump the
+generation, so every other context cleared its table too when it next
+became current. In the Mac OS 9.2.2 start-up (extensions loading, ~250 s
+at 4-6 MIPS on MiSTer1) pages went ~500 times a second, mostly SMC drops,
+and jitcIbFlush took 23 % of core #1 (profiling fw, 2 kHz sampler).
+
+A client page now remembers the EA pages its code was entered through
+when jitcIbFill put it in the hash (up to JITC_CP_IBEA_N = 4; more marks
+it unknown). Destroying it drops only the slots of those EA pages: one
+aligned group of 1024 slots per EA page (jitcIbIndex), checked in the
+untranslated table and in every live context whose table is current
+(stale ones are cleared before use anyway). A page entered through more
+EA pages still flushes everything, and the batch evictions (jit/0161)
+still flush once per batch. The generation is only bumped by a full
+flush. Lock-step builds never fill the hash (unchanged).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 56 +++++++++++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.h     |  8 ++++-
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc |  2 +-
+ 3 files changed, 61 insertions(+), 5 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index b50864b..c201ffc 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -311,18 +311,66 @@ extern "C" void jitcSrCheck()
+ 	if (gJitcAsCur && memcmp(gJitcAsCur->sr, gCPU->sr, sizeof gJitcAsCur->sr)) jitcSrChanged();
+ }
+ 
+-void jitcIbFill(uint32 ea, NativeAddress code)
++/*
++ * jit/0164: a client page remembers the EA pages its code entered the IB
++ * hash through (usually one), so destroying it drops only those slots
++ * instead of clearing both 128 KB tables and invalidating every other
++ * context's (jitcIbFlush). In the Mac OS 9.2.2 start-up (extensions
++ * loading) pages were dropped ~500 times a second, mostly by SMC, and
++ * jitcIbFlush took 23 % of core #1.
++ */
++static inline void jitcCpNoteIbEa(ClientPage *cp, uint32 ea)
++{
++	uint32 pg = ea & 0xfffff000, n = cp->ibn;
++	if (n > JITC_CP_IBEA_N) return;   /* already too many: full flush */
++	for (uint32 i = 0; i < n; i++)
++		if (cp->ibea[i] == pg) return;
++	if (n < JITC_CP_IBEA_N) cp->ibea[n] = pg;
++	cp->ibn = n + 1;
++}
++
++void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ {
+ #ifndef MACG3_JIT_LOCKSTEP
+ 	if (gJitcIbHash == gJitcIbNull) return;   /* jit/0159: unresolved */
+ 	JitcIbEntry &e = gJitcIbHash[jitcIbIndex(ea)];
+ 	e.ea = ea;
+ 	e.code = code;
++	ClientPage *cp = gCPU->jitc->clientPages[jitcPageIndex(pa & 0xfffff000)];
++	if (cp) jitcCpNoteIbEa(cp, ea);
+ #else
+-	(void)ea; (void)code;
++	(void)ea; (void)pa; (void)code;
+ #endif
+ }
+ 
++/* jit/0164: the slots of EA page pg sit in one aligned group of 1024
++ * (jitcIbIndex: the low 10 bits come from the page offset) */
++static void jitcIbDropGroup(JitcIbEntry *t, uint32 pg)
++{
++	if (!t) return;
++	uint32 g = jitcIbIndex(pg) & ~0x3ffu;
++	for (uint32 k = g; k < g + 1024; k++)
++		if ((t[k].ea & 0xfffff000) == pg) t[k].ea = JITC_IB_INVALID;
++}
++
++/* jit/0164: a client page goes away: its IB hash slots in the untranslated
++ * table and in every context that is not due for a full clear anyway */
++static void jitcIbDropPage(ClientPage *cp)
++{
++	if (cp->ibn > JITC_CP_IBEA_N) {
++		jitcIbFlush();
++		return;
++	}
++	for (uint32 i = 0; i < cp->ibn; i++) {
++		uint32 pg = cp->ibea[i];
++		jitcIbDropGroup(gJitcIbReal, pg);
++		for (int n = 0; n < JITC_AS_N; n++) {
++			JitcAs &a = gJitcAs[n];
++			if (a.used && a.ibgen == gJitcIbGen) jitcIbDropGroup(a.ib, pg);
++		}
++	}
++}
++
+ static void jitcTlbClear(JitcTlbEntry *t)
+ {
+ 	for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+@@ -437,7 +485,8 @@ uint64 gJitcSmcDataStores = 0;   /* jit/0143: stores into code pages that missed
+  * and flushes the IB hash once, before translated code runs again */
+ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp, bool ibflush = true)
+ {
+-	if (ibflush) jitcIbFlush();   /* jit/0127: hash entries may point into this page */
++	if (ibflush) jitcIbDropPage(cp);   /* jit/0127: hash entries may point into this page; jit/0164 */
++	cp->ibn = 0;
+ 	JPROF(JP_PAGE_DESTROY);
+ 	if (cp->baseaddress < gMemorySize) gJitcCodePage[cp->baseaddress >> 12] = 0;
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+@@ -640,6 +689,7 @@ static ClientPage *jitcCreateClientPage(JITC &jitc, uint32 baseaddr)
+ 	jitc.clientPages[jitcPageIndex(baseaddr)] = cp;
+ 	JPROF(JP_PAGE_CREATE);
+ 	cp->baseaddress = baseaddr;
++	cp->ibn = 0;                            /* jit/0164 */
+ 	if (baseaddr < gMemorySize) {           /* jit/0128: ROM is never written */
+ 		gJitcCodePage[baseaddr >> 12] = 1;
+ 		jitcTlbPurgeWrites(baseaddr);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 7597a30..6a91ec7 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -101,6 +101,10 @@ struct TranslationCacheFragment {
+ 	TranslationCacheFragment *prev;
+ };
+ 
++/* jit/0164: EA pages through which a client page's code went into the
++ * IB hash; one more than this many = unknown, flush the whole hash */
++#define JITC_CP_IBEA_N 4
++
+ struct ClientPage {
+ 	NativeAddress entrypoints[1024];
+ 	/* jit/0143: one bit per guest instruction word of the page that some
+@@ -112,6 +116,8 @@ struct ClientPage {
+ 	NativeAddress tcp;
+ 	ClientPage *moreRU;
+ 	ClientPage *lessRU;
++	uint32 ibea[JITC_CP_IBEA_N];   /* jit/0164: jitcIbFill EA pages */
++	uint32 ibn;                    /* how many; > JITC_CP_IBEA_N: too many */
+ };
+ 
+ struct NativeRegType {
+@@ -512,7 +518,7 @@ struct JitcIbEntry {
+ #define JITC_IB_INVALID 1u     /* never matches: probed EAs are word-aligned */
+ extern "C" JitcIbEntry *gJitcIbHash;
+ extern "C" void jitcIbFlush();
+-void jitcIbFill(uint32 ea, NativeAddress code);
++void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code);   /* jit/0164: + pa */
+ static inline uint32 jitcIbIndex(uint32 ea) { return ((ea ^ (ea >> 12)) >> 2) & (JITC_IB_ENTRIES - 1); }
+ 
+ #include "jitc_prof.h"   /* jit/0145 */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 2bd2c7b..c5336c4 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -531,7 +531,7 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 				JPROF(old == ea ? JP_IB_HIT : old == JITC_IB_INVALID ? JP_IB_EMPTY : JP_IB_CONFLICT);
+ 			}
+ #endif
+-			jitcIbFill(ea, code);   /* jit/0127 */
++			jitcIbFill(ea, pa, code);   /* jit/0127, jit/0164 */
+ 			gJitcEntryOfs = ea & 0xfff;
+ 			gJitcInBlock = true;
+ 			ppc_jitc_set_link_limit();
+-- 
+2.17.1
+

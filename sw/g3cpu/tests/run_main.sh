@@ -15,7 +15,8 @@
 # env: OS (default 922), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
 #      from <img>.pristine first; stops the guest first and always reloads the core), BARGS (osx: extra boot args, e.g.
-#      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC).
+#      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
+#      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py).
 # Each boot pulses the chipset reset (seam CTRL bit 0) first, as a core load does: g3core run alone resets only the CPU,
 # so a Restart or NOLOAD=1 run starts from the same chipset state as the first boot.
 # OS=osx: OF "can't OPEN:" + Mac ROM floppy "?" means a damaged image (2026-11-28: left by a crash at the end of a
@@ -23,9 +24,15 @@
 # Old logs (tty.N.log, run.N.log, progress.txt) move to logs/<date>/ at the start. Killing the script kills its
 # background readers (EXIT/INT/TERM trap), so none keeps holding board.lock.
 # After SECS the guest keeps running, but nothing watches for Shut Down any more.
+# Disk First Aid (OS 8/9): a boot after an unclean stop (any run that did not end in Shut Down) checks the disk behind
+# "Your computer did not shut down properly"; when the check is done, Mac OS 9.2.2's alert waits ~100 s with nothing
+# else happening before it closes itself (2026-11-29: ~100 of the 487 s to the Finder). DFA=1 (default) watches for that
+# finished alert (dfa_alert.py reads the frame buffer from VRAM, only while the disk is idle and before the menu bar)
+# and presses Return; progress.txt logs "DFA alert dismissed". DFA=0: leave it.
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
-RAM=${RAM:-0x8000000}; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}
+RAM=${RAM:-0x8000000}; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
+DFAPY=${DFAPY:-./dfa_alert.py}
 case $OS in
   922) IMG=/media/usb0/games/MacG3/macos922.img;      NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
   86)  IMG=/media/usb0/games/MacG3/macos86_scsi.img;  NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
@@ -58,8 +65,8 @@ stty -F /dev/ttyS1 115200 raw -echo -crtscts
 if ls tty.*.log run.*.log progress.txt >/dev/null 2>&1; then   # keep the previous run's logs
   L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt $L/ 2>/dev/null
 fi
-T0=$(date +%s); CAT=; LW=; boots=0
-trap 'kill $CAT $LW 2>/dev/null' EXIT                   # background children inherit the flock fd: never leave them
+T0=$(date +%s); CAT=; LW=; DW=; boots=0
+trap 'kill $CAT $LW $DW 2>/dev/null' EXIT               # background children inherit the flock fd: never leave them
 trap 'exit 130' INT; trap 'exit 143' TERM
 : > progress.txt
 log() { echo "$(( $(date +%s) - T0 ))s $*" | tee -a progress.txt; }
@@ -71,10 +78,17 @@ lowwatch() {   # OS 8/9: first "app=Finder mbar=20" after the menu bar has been 
     if [ -n "$seen" ] && echo "$L" | grep -q 'app=Finder mbar=20'; then log "FINDER at $(( $(date +%s) - TB ))s after boot $boots start"; break; fi
   done; }
 
+dfawatch() {   # OS 8/9: press Return on the finished Disk First Aid alert (dfa_alert.py), once, before the menu bar
+  d0=; seen=; while [ $(( $(date +%s) - TB )) -lt 900 ]; do sleep 3; L=$(./lowmem 2>/dev/null)
+    if echo "$L" | grep -q 'mbar=20'; then [ -n "$seen" ] && break; else seen=1; fi   # old RAM: as lowwatch
+    d=$(devmem 0xFF20002C 32); [ "$d" = "$d0" ] || { d0=$d; continue; }   # the alert waits with the disk idle
+    if python3 $DFAPY; then $G3CORE adb tap 0x24; log "DFA alert dismissed (Return) at $(( $(date +%s) - TB ))s after boot $boots start"; break; fi
+  done; }
+
 boot() {
   boots=$((boots + 1)); TB=$(date +%s)
   NV=$NVT; [ "$NVSAVE" = 1 ] && [ -e $NVF ] && NV=$NVF
-  [ -n "$CAT" ] && kill $CAT 2>/dev/null; [ -n "$LW" ] && kill $LW 2>/dev/null
+  [ -n "$CAT" ] && kill $CAT 2>/dev/null; [ -n "$LW" ] && kill $LW 2>/dev/null; [ -n "$DW" ] && kill $DW 2>/dev/null
   C=$(devmem 0xFF200008 32)   # chipset reset pulse (core #1 is stopped): IDE/SCSI/DBDMA/VIA as after a core load
   devmem 0xFF200008 32 $(( (C | 1) )); sleep 0.1; devmem 0xFF200008 32 $(( C & ~1 )); sleep 0.1
   if [ -n "$PRAM" ]; then     # after the pulse: Cuda PRAM + RTC as left by the last save
@@ -91,6 +105,7 @@ boot() {
   if [ "$CMD" = bye ]; then
     sleep 8; D=$(devmem 0xFF20002C 32); [ $((D)) -gt $((0x30000)) ] || { log "retry-cr"; printf "\r" > /dev/ttyS1; }
     lowwatch & LW=$!
+    [ "$DFA" = 1 ] && [ -e $DFAPY ] && { dfawatch & DW=$!; }
   fi
   log "boot $boots: $CMD sent"
   if [ "$OS" = osx ]; then sleep 10; grep -aq "can't OPEN" tty.$boots.log && \
@@ -111,5 +126,5 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
     *)  log "powerwatch exit $rc"; break ;;
   esac
 done
-kill $CAT $LW 2>/dev/null; $G3CORE status | head -4; tail -3 progress.txt; sync
+kill $CAT $LW $DW 2>/dev/null; $G3CORE status | head -4; tail -3 progress.txt; sync
 exit 0
