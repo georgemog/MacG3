@@ -2352,3 +2352,9 @@ evict 9 -> 288/s and xlate 66 k -> 84 k insns/s: the 255-run whole-page drop is 
 reuse let it fill the TC. 0169 v2 without reuse; 0170 (emit32 inline, rcPrepare over set bits, imm12 fast path, same
 code). rt3 = 0168+0169(reuse)+0170; rt4 = 0168+0169v2+0170 (jitrom 2b02a058, ls 073755b3, prof 9c63a576).
 Lock-step: 8.6 rt1, rt2 clean (100 M); 9.2.2 on rt3 running (MiSTer1). check_series rt2, rt3 pass.
+2026-11-30 jit-smc-retrans: diag counters (8.6 vB1_10): 4.4 k whole-run kills/s, all single-block runs (multi-block
+0/s), changed word = run start 62 %, mean offset 2.5 words -> the run cut never fires; dropped it. Series now on main:
+jit/0168 partial-drop bookkeeping (IB slots of dropped words, ranged xlated; no slot reuse), jit/0169 cheaper
+translation (emit32 inline, rcPrepare over set bits, imm12 fast path; same code). rt5 = final (jitrom a7f58657, ls
+88bebab8, prof c5387f9d). Queued unlocked masters: MiSTer2 rt/m2final.sh (8.6 lock-step rt5 + profile, then ABBA
+x2 vs kit, one lock per boot), MiSTer1 rt/m1final.sh (9.2.2 lock-step rt5 + warm-up, then ABBA x2).
