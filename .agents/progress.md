@@ -2457,3 +2457,9 @@ Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s.
 2026-11-30 coordinator: jit-smc follow-ups done (branch claude/jit-smc-followups 19624a7, unmerged): 0170+0171 rt8 c120a8c7: 8.6 0xB1 95 vs 100 s (3/4), 9.2.2 unchanged 181-182 s; guest ops 12.5 -> 13.5 M/s. Next 8.6 gap cost: retranslation 28 % (needs interpret-first or cheap translator; jit_j5 §13).
 2026-11-30 coordinator: disk-ddr phase 1 (53ed0a6, docs/disk_ddr.md): disk service 11-12 s of 9.2.2 ~189 s, 26 s of OS X 462 s to Dock; DDR path saves <= ~8.5 s / ~21 s (~5 %); session recommends defer, waits on user. swim3: RTL + slot-3 HPS glue + run_main FLOPPY= on claude/swim3-950b70 a2dc0c7, sim probe passes, Quartus fit running.
 2026-11-30 coordinator: user deferred disk-ddr phase 2 (gain <= ~5 %); HANDOFF item marked DEFERRED with the numbers.
+2026-11-30 jit-smc-retrans follow-ups (claude/jit-smc-followups on main bbf286b): jit/0170 (imm12 without loop),
+jit/0171 (IB drops only in the tables a page filled). rt8 = both (jitrom c120a8c7, ls ec554342): check_series pass,
+lock-step 9.2.2 + 8.6 clean 100 M. A/B vs kit e509014c (all clean, derr 0, no DFA): 8.6 vB1_10 kit 100x4, rt7
+100x2, rt8 101/95/95/95 (Finder polled every 5 s); 9.2.2 kit 182/181, rt7 181/181, rt8 181/182. 0170 alone: no
+measurable change; pair: one poll step on 8.6 0xB1 only. Next 8.6 cost: translation 28 % (rewritten emulator
+blocks), no small fix; written up in jit_j5.md §13. No rt/ processes left. Not merged/installed.

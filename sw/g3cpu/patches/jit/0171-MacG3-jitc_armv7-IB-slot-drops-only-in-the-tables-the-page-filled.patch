@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000171 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 30 Nov 2026 03:10:00 +0000
+Subject: [PATCH 0171] MacG3: jitc_armv7: IB slot drops only in the tables the
+ page filled
+
+jitcIbDropWords (jit/0168) and jitcIbDropPage probe the untranslated IB
+table and the table of every address-space context (9) for each dropped
+word. A client page now remembers which tables jitcIbFill put its code
+in (ibctx: bit n = gJitcAs[n], bit JITC_AS_N = untranslated; all when
+the current table is not known), and the drops probe only those.
+---
+  src/cpu/cpu_jitc_armv7/jitc.cc | 32 ++++++++++++++++++++++++--------
+  src/cpu/cpu_jitc_armv7/jitc.h  |  1 +
+  2 files changed, 25 insertions(+), 8 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 63fa50a..a66a7bc 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -329,6 +329,8 @@ static inline void jitcCpNoteIbEa(ClientPage *cp, uint32 ea)
+ 	cp->ibn = n + 1;
+ }
+ 
++#define JITC_IBCTX_ALL ((1u << (JITC_AS_N + 1)) - 1)   /* jit/0171 */
++
+ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ {
+ #ifndef MACG3_JIT_LOCKSTEP
+@@ -337,7 +339,14 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ 	e.ea = ea;
+ 	e.code = code;
+ 	ClientPage *cp = gCPU->jitc->clientPages[jitcPageIndex(pa & 0xfffff000)];
+-	if (cp) jitcCpNoteIbEa(cp, ea);
++	if (cp) {
++		jitcCpNoteIbEa(cp, ea);
++		/* jit/0171: which table: the untranslated one (bit JITC_AS_N) or
++		 * the current context's; unknown: all */
++		if (gJitcIbHash == gJitcIbReal) cp->ibctx |= 1u << JITC_AS_N;
++		else if (gJitcAsCur && gJitcIbHash == gJitcAsCur->ib) cp->ibctx |= 1u << (gJitcAsCur - gJitcAs);
++		else cp->ibctx = JITC_IBCTX_ALL;
++	}
+ #else
+ 	(void)ea; (void)pa; (void)code;
+ #endif
+@@ -364,14 +373,19 @@ static void jitcIbDropWords(ClientPage *cp, uint32 w0, uint32 w1)
+ 		jitcIbFlush();
+ 		return;
+ 	}
++	/* jit/0171: only the tables this page's code went into (cp->ibctx) */
++	JitcIbEntry *t[JITC_AS_N + 1];
++	int nt = 0;
++	if (gJitcIbReal && (cp->ibctx & (1u << JITC_AS_N))) t[nt++] = gJitcIbReal;
++	for (int n = 0; n < JITC_AS_N; n++) {
++		JitcAs &a = gJitcAs[n];
++		if ((cp->ibctx & (1u << n)) && a.used && a.ibgen == gJitcIbGen) t[nt++] = a.ib;
++	}
+ 	for (uint32 i = 0; i < cp->ibn; i++) {
+ 		for (uint32 w = w0; w <= w1; w++) {
+ 			uint32 ea = cp->ibea[i] + 4 * w, k = jitcIbIndex(ea);
+-			if (gJitcIbReal && gJitcIbReal[k].ea == ea) gJitcIbReal[k].ea = JITC_IB_INVALID;
+-			for (int n = 0; n < JITC_AS_N; n++) {
+-				JitcAs &a = gJitcAs[n];
+-				if (a.used && a.ibgen == gJitcIbGen && a.ib[k].ea == ea) a.ib[k].ea = JITC_IB_INVALID;
+-			}
++			for (int j = 0; j < nt; j++)
++				if (t[j][k].ea == ea) t[j][k].ea = JITC_IB_INVALID;
+ 		}
+ 	}
+ }
+@@ -386,10 +400,10 @@ static void jitcIbDropPage(ClientPage *cp)
+ 	}
+ 	for (uint32 i = 0; i < cp->ibn; i++) {
+ 		uint32 pg = cp->ibea[i];
+-		jitcIbDropGroup(gJitcIbReal, pg);
++		if (cp->ibctx & (1u << JITC_AS_N)) jitcIbDropGroup(gJitcIbReal, pg);   /* jit/0171 */
+ 		for (int n = 0; n < JITC_AS_N; n++) {
+ 			JitcAs &a = gJitcAs[n];
+-			if (a.used && a.ibgen == gJitcIbGen) jitcIbDropGroup(a.ib, pg);
++			if ((cp->ibctx & (1u << n)) && a.used && a.ibgen == gJitcIbGen) jitcIbDropGroup(a.ib, pg);
+ 		}
+ 	}
+ }
+@@ -715,6 +729,7 @@ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp, bool ibflush = tru
+ {
+ 	if (ibflush) jitcIbDropPage(cp);   /* jit/0127: hash entries may point into this page; jit/0164 */
+ 	cp->ibn = 0;
++	cp->ibctx = 0;                     /* jit/0171 */
+ 	cp->nruns = cp->nlinks = 0;        /* jit/0165 */
+ 	JPROF(JP_PAGE_DESTROY);
+ 	if (cp->baseaddress < gMemorySize) gJitcCodePage[cp->baseaddress >> 12] = 0;
+@@ -1059,6 +1074,7 @@ static ClientPage *jitcCreateClientPage(JITC &jitc, uint32 baseaddr)
+ 	JPROF(JP_PAGE_CREATE);
+ 	cp->baseaddress = baseaddr;
+ 	cp->ibn = 0;                            /* jit/0164 */
++	cp->ibctx = 0;                          /* jit/0171 */
+ 	if (baseaddr < gMemorySize) {           /* jit/0128: ROM is never written */
+ 		gJitcCodePage[baseaddr >> 12] = 1;
+ 		jitcTlbPurgeWrites(baseaddr);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index e5e851d..ad9d4f2 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -127,6 +127,7 @@ struct ClientPage {
+ 	ClientPage *lessRU;
+ 	uint32 ibea[JITC_CP_IBEA_N];   /* jit/0164: jitcIbFill EA pages */
+ 	uint32 ibn;                    /* how many; > JITC_CP_IBEA_N: too many */
++	uint32 ibctx;                  /* jit/0171: IB tables filled: bit n = gJitcAs[n], bit JITC_AS_N = untranslated */
+ 	/* jit/0165: a run = one jitcNewEntrypoint() translation, words
+ 	 * runStart..runEnd (straight on to an unconditional branch or the
+ 	 * page end; its entry points are the start and each word after a
+-- 
+2.17.1
+
