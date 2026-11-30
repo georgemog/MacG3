@@ -2417,3 +2417,4 @@ boot ~30 s slower, compare cow with cow"; FUSE-for-Main_MiSTer left as the optio
 not run. Not installed into main/ kit (needs the user's OK); board copies in macg3/main/cow/.
 2026-11-30 coordinator: merged disk-cow (a4b0b57) as opt-in RESTORE=cow (user OK); RESTORE unset / =1 unchanged; not in kit.
 2026-11-30 coordinator: qgate: flock owner now prefers 'sh <tag>/' in its cmdline over the first <tag>/ anywhere (osx-shutdown n2 flock had G3DISK=cow/g3disk first and was gated as cow). Deployed both boards.
+2026-11-30 coordinator: osx-shutdown root cause (n2): OS X display sleep ~295 s after last mouse input; first power key only wakes the display, second key 120 s later shuts down (162 s). Fix: mouse wiggle 10 s before each key; f1/f2 (hps_io) + f3 (cow) running MiSTer2.
