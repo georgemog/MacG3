@@ -1123,3 +1123,29 @@ Encoder untouched (no golden changes); the patch changes no emitted code. **Inst
 4. Disk: hps_io service 21–22 s warm (cold +5 s); IDE changes ≤ 0.2 s (bigger buffer) or ≤ 2–4 s (BootX read-ahead
    RTL). Not worth it alone.
 5. `mtmsr` slow path (53 M fallbacks), `lwarx`/`stwcx.`, `dcbt`, `divwu` fallbacks: ~2–3 %, a few seconds.
+
+## 16. OS X path: OF `ok` 35 s → 6 s (empty IDE1 bus, 2026-11-30)
+
+Cause (MiSTer2, OF-only boots `jr/ide1/of.sh`, kit fw `e27ef4e0`): not the nvramrc. `nvram_ab_false.bin` with only
+`boot-device ide0/disk@0:3` (or `ide1/…`) reaches `ok` after 35.7 s; with `/AAPL,ROM` 5.6 s; `nvram_osx.bin` with
+`use-nvramrc? false` 35.7 s. Profiling fw: ~455 k reads/s of IDE1 `+0x30` from OF primitive `xb@` (`ff80af58`). OF
+code (virtual `ff800000` = guest phys `0x400000`, bl-threaded) disassembled from a RAM dump: the ROM's heathrow-ata
+FCode, per bus, `probe-bus` = `0 set-drive-select reset-ata-bus` (device control 0x0E, 30 ms, 0x02, 30 ms), then,
+only when the boot path starts with `ide`, `identify-bus`: `7530 set-timeout begin` error = 1, sector count = 1,
+sector number ≤ 1, (drive/head & 0x0F) = 0 `… or timeout? until`. Only the 30 000 ms timeout gives "no device", so an
+empty bus costs 30 s (a real Beige G3 has its CD-ROM on ide1). After the loop: cylinder 0x14/0xEB → ATAPI, else ATA,
+and a `disk` node is made; no further I/O. `probe-bus` runs before nvramrc (an nvramrc patch of ide1's
+`identify-bus` literal had no effect). `--cfg 0xa4=1` (status 0x7F) cannot help: status is not tested.
+
+Fix (firmware, `bus_bm.cc` `ide1_snoop`): after a device control write with SRST to IDE1, error / sector count /
+sector number read 1 until the next task-file write (device-like reset signature); `--cfg 0xac=1` turns it off.
+Drivers that select a unit, write test patterns or issue a command write the task file first and still see an empty
+bus. fw `id1` (box `~/w/id1`, ox1 tree + fix): jitrom `87572361`, ls `e8a3be4f`, prof `a8616549`.
+
+| OF-only, `nvram_osx.bin` | OF `ok` |
+|---|---|
+| id1 | **5.88 s** |
+| id1 `--cfg 0xac=1` | 36.04 s |
+
+8.6 / 9.2.2 / OS X Dock checks: chain `jr/ide1/c3.sh` (results in `jr/ide1/chain.log`, `jr/ox/{id1a,kc,id1b}`),
+pending at the time of writing.

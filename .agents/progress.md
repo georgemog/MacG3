@@ -2560,3 +2560,5 @@ with --cfg 0xa4=1 (empty-IDE status 0x7F): OF ok still 35 s (Dock 446) -> the OS
 the status value; open lead (~27 s). jit_j5.md section 15 complete; jit/0175 + osx_prof.sh + osx_mbdock.py committed
 on claude/suspicious-proskuriakova-7ce0c4. Not merged/pushed/installed (ox1 fw on MiSTer2/MiSTer1 under jr/ only).
 2026-11-30 osx-rg6-prof: user OK -> ox1 e27ef4e0 installed as kit fw on MiSTer1 + MiSTer2 (main/jr/fw_install_ox1.sh under board.lock, md5 checked; old backup/jitrom_c60f9084.bin + README line; lock-step main/jitromls_ox1.bin 92d3a801). boards.md kit table + entry. Merged into main (not pushed).
+
+2026-11-30 ide1-gap: OS X OF ok 35 s cause = OF heathrow-ata identify-bus 30 000 ms timeout on the empty IDE1 bus (runs when boot-device starts with "ide"; waits for the post-reset signature). Fix in bus_bm.cc: IDE1 err/seccnt/secnum read 1 after SRST until next task-file write (cfg 0xac=1 off). fw id1 87572361: OF ok 5.88 s vs 36.04 s. 8.6/9.2.2/OS X Dock chain jr/ide1/c3.sh queued on MiSTer2, results not yet read. Not installed.
