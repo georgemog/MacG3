@@ -2447,3 +2447,9 @@ Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s.
 +5 s vs before (first key at 10 s). Docs: jit_j5.md §9 table, boards.md bullet.
 2026-11-30 coordinator: osx-shutdown verified (9.2.2 Finder 182/181 s, Shut Down 26/26 s; 8.6 66/67 s, 21/21 s; all clean) and merged per user (test, then merge); pushed. Not in kits (kit run_main.sh still 5f053ef2).
 2026-11-30 coordinator: kit run_main.sh 4bf8db3a (display-wake shutdown fix + RESTORE=cow opt-in) installed both boards 08:04 under board.lock (user OK), md5 verified, backups 5f053ef2; boards.md kit table updated.
+2026-11-30 jit-smc-retrans follow-ups (claude/jit-smc-followups on main bbf286b): jit/0170 (imm12 without loop),
+jit/0171 (IB drops only in the tables a page filled). rt8 = both (jitrom c120a8c7, ls ec554342): check_series pass,
+lock-step 9.2.2 + 8.6 clean 100 M. A/B vs kit e509014c (all clean, derr 0, no DFA): 8.6 vB1_10 kit 100x4, rt7
+100x2, rt8 101/95/95/95 (Finder polled every 5 s); 9.2.2 kit 182/181, rt7 181/181, rt8 181/182. 0170 alone: no
+measurable change; pair: one poll step on 8.6 0xB1 only. Next 8.6 cost: translation 28 % (rewritten emulator
+blocks), no small fix; written up in jit_j5.md §13. No rt/ processes left. Not merged/installed.

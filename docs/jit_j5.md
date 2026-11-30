@@ -865,3 +865,52 @@ lock-step `19f0fa40`, profile `f72bf213`. `check_series` pass; lock-step clean, 
   `ppc_effective_to_physical`: jit/0167's code-page store path should cover it.
 - The rest is the 68k emulator writing new blocks (4,900 runs a second, 11 words each, executed few times): only a
   cheaper translation or interpreting a block for its first executions helps there.
+
+## 13. jit/0170–0171 follow-ups and the remaining 8.6 0xB1 gap (2026-11-30)
+
+Branch `claude/jit-smc-followups` (on main bbf286b). Base for comparison: kit `e509014c` (jit/0165–0169).
+
+- **jit/0170**: `arm_try_encode_imm12` without the rotation loop (a fitting value is `imm8 << tz`, tz even; only
+  windows that wrap round bit 31 still loop). Same result as the loop for all 2^32 values (host check), so the same
+  emitted code.
+- **jit/0171**: a client page remembers which IB tables `jitcIbFill` put its code in (`ibctx`), and
+  `jitcIbDropWords` / `jitcIbDropPage` probe only those (were: the untranslated table and all 8 contexts).
+
+Builds: rt7 = + 0170 (jitrom `93111f82`, prof `69e84496`); rt8 = + 0170 + 0171 (jitrom `c120a8c7`, lock-step
+`ec554342`, prof `c2dd96d2`). `check_series` rt8 pass (91 patches, 79 warnings). `boot_lockstep.sh` rt8 clean, 100 M
+each, 9.2.2 (MiSTer1) and 8.6 (MiSTer2).
+
+### Profiles (8.6 `nv/vB1_10.bin`, MiSTer2, 2 kHz, t 20–100 s after OF `ok`)
+
+| | kit (p6) | rt7 (p7) | rt8 (p8) |
+|---|---|---|---|
+| guest ops/s | 12.5 M | 13.3 M | 13.5 M |
+| `asmMOV` | 7.9 % | 3.3 % | 3.4 % |
+| `jitcPartialDrop` (with the IB probes) | 4.5 % | 4.6 % | 4.2 % |
+| Finder, profile build | 116 s | 111 s | 111 s |
+
+### Results (product builds, one board.lock per boot, all clean Shut Down, derr 0, no Disk First Aid alert)
+
+The Finder time comes from `lowmem` polled every 5 s, so 95 / 100 s are neighbouring poll steps.
+
+| Boot | kit `e509014c` | rt7 (0170) | rt8 (0170 + 0171) |
+|---|---|---|---|
+| 8.6 `nv/vB1_10.bin`, MiSTer2 (chains d, e; warm-up 101 not counted) | 100, 100, 100, 100 | 100, 100 | 101, 95, 95, 95 |
+| 9.2.2, MiSTer1 (chain d; warm-up 182 not counted) | 182, 181 | 181, 181 | 181, 182 |
+
+0170 alone: no measurable change on either boot (the profile build's gain is mostly the profiling counters' share
+of the translator). 0170 + 0171: one poll step (≤ 5 s) earlier in 3 of 4 8.6 0xB1 boots, nothing on 9.2.2. A small
+gain on the SMC-heavy boot only; both patches are cheap and emit the same code.
+
+### What is left of the 8.6 0xB1 gap (100 s vs ~70 s with the template NVRAM)
+
+rt8 profile, t 20–100 s, by kind (share of core #1): **translation 28 %** (emitters, `rcPrepare`, `gen_*`,
+`platform_sync_icache` 3.5 %), stores into code pages through the slow path + MMU 5.8 %, SMC/partial-drop
+bookkeeping 5.7 %, dispatch 4.6 %, interpreter fallbacks 1.1 %, profiling-only 2.5 %; translated code ~50 %.
+77 k guest instructions are translated a second, nearly all of them again after the 68k emulator rewrote the block
+(4.8 k single-block runs a second, ~11 words each). So the next cost is translating the emulator's freshly written
+blocks, and there is no small fix for it: it needs either a much cheaper translator for short-lived code or
+interpreting a block for its first few executions before translating it (§9). Not attempted here.
+
+Seen on the way, not changed: `jitcDebugLogNewInstruction` and `jitcDebugLogAdd` are called for every translated
+instruction although logging is off (0.5 %; an early return on `gDebugLog` would remove it).
