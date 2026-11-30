@@ -2333,3 +2333,4 @@ patch message updated (dropped 4 % claim). 8.6/OS X not redone under v2.
 2026-11-30 coordinator: user OK merge + install. Merged jit-ldst-fallback (824a9d1, jit/0167, jit_j5 §11), pushed. Sent smc-retrans: rebase on 824a9d1, refresh 0168-0169, §12, combined build + check_series + lockstep + MiSTer1 9.2.2 ABBA, then install in both kits (backup b4c8e730).
 2026-11-30 coordinator: review 02:50. Combined fw e509014c (0165-0169) installed MiSTer1 (backup b4c8e730); MiSTer2 install queued behind cow c5, kit run_main install after. smc-retrans branch 3281246 (refreshed on 0167, §12) unmerged.
 2026-11-30 coordinator: qgate v3 (owner = argv element starting tag/, or flock cmdline anywhere) so leftover watchers (bash -c until grep .../rt/...) no longer count as live; deployed both boards 02:55.
+2026-11-30 coordinator: started osx-shutdown (OS X Shut Down fails after RESTORE=1, clean on cow); gate ORDER cs jt ab ls rt sd nv cow kit, redeployed 02:58.
