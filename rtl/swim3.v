@@ -45,6 +45,11 @@
  * data address mark (A1 FB) are the sector, written to the host; $99 $08 ends the sector. FORMAT
  * + GO parses a whole track the same way, taking the sector number from each ID field (A1 FE).
  *
+ * Trace (debug, seam TRACE): after trc_arm, the first 8192 register accesses go into a ring buffer (an access
+ * equal to the previous one is not stored again), plus one entry per host request:
+ *   access: [31] 0, [30] write, [29:26] reg, [25:18] data, [17:0] time in 16 us units (wraps every 4.2 s)
+ *   request: [31] 1, [30] write, [29:18] LBA, [17:0] time
+ *
  * Media: img_mounted (pulse) with img_sectors 2880 / 1440 inserts the disk; any other size, or
  * 0, removes it. ctl_eject / ctl_insert (seam) eject / re-insert the mounted image.
  */
@@ -80,6 +85,11 @@ module swim3 #(
     input  wire [7:0]  ctl_speed,
     output wire [31:0] dbg,
     output wire [31:0] dbg_cnt,
+    /* access trace (debug): arm clears and starts it; pop steps the read pointer */
+    input  wire        trc_arm,
+    input  wire        trc_pop,
+    output reg  [31:0] trc_q,
+    output wire [13:0] trc_n,
 
     /* block-device port, one sector per request */
     output reg         blk_req,
@@ -198,6 +208,55 @@ reg         fmt;
 reg  [15:0] c_rd, c_wr;
 assign dbg     = {mode, csect, 1'b0, cyl, st, wp, hd, motor, disk_in};
 assign dbg_cnt = {c_wr, c_rd};
+
+/* ---------------- access trace ---------------- */
+reg  [31:0] tmem [0:8191];
+reg  [13:0] t_wp;
+reg  [12:0] t_rp;
+reg  [17:0] t_time;
+reg  [3:0]  t_div;
+reg  [12:0] t_last;
+reg         t_pw, t_pr, t_breq;
+reg  [3:0]  t_reg;
+reg  [7:0]  t_wd;
+reg  [31:0] t_e;
+reg         t_we;
+reg  [12:0] t_wa;
+assign trc_n = t_wp;
+always @(posedge clk) begin
+    if (t_we) tmem[t_wa] <= t_e;
+    trc_q <= tmem[t_rp];
+end
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        t_wp <= 14'h2000; t_rp <= 13'h0; t_time <= 18'h0; t_div <= 4'h0; t_last <= 13'h1FFF;
+        t_pw <= 1'b0; t_pr <= 1'b0; t_breq <= 1'b0; t_reg <= 4'h0; t_wd <= 8'h0; t_e <= 32'h0; t_we <= 1'b0; t_wa <= 13'h0;
+    end else begin
+        t_we <= 1'b0;
+        if (us_tick) begin
+            t_div <= t_div + 4'h1;
+            if (t_div == 4'hF) t_time <= t_time + 18'h1;
+        end
+        if (we || re) begin t_pw <= we; t_pr <= re; t_reg <= reg_ix; t_wd <= wdata[7:0]; end
+        t_breq <= blk_req;
+        if (trc_arm) begin
+            t_wp <= 14'h0; t_rp <= 13'h0; t_last <= 13'h1FFF;
+        end else if (trc_pop)
+            t_rp <= t_rp + 13'h1;
+        if (!trc_arm && !t_wp[13]) begin
+            if (blk_req && !t_breq) begin
+                t_e <= {1'b1, blk_write, blk_lba[11:0], t_time}; t_we <= 1'b1; t_wa <= t_wp[12:0]; t_wp <= t_wp + 14'h1;
+            end else if (ack && (t_pw || t_pr)) begin
+                if ({t_pw, t_reg, (t_pw ? t_wd : rdata[7:0])} != t_last[12:0]) begin
+                    t_e  <= {1'b0, t_pw, t_reg, (t_pw ? t_wd : rdata[7:0]), t_time};
+                    t_we <= 1'b1; t_wa <= t_wp[12:0]; t_wp <= t_wp + 14'h1;
+                    t_last <= {t_pw, t_reg, (t_pw ? t_wd : rdata[7:0])};
+                end
+            end
+        end
+        if (ack) begin t_pw <= 1'b0; t_pr <= 1'b0; end
+    end
+end
 assign irq     = |(intr & imask);
 
 wire [3:0]  reg_ix = addr[7:4];

@@ -279,6 +279,16 @@ int main(int argc, char **argv)
     wr(MODE_CLR, 0x08); wr(IMASK, 0);
     CHECK(maxs == 9, "DD: highest sector %d", maxs);
 
+    // access trace: arm, three accesses (one repeated), read back
+    m->trc_arm = 1; tick(); m->trc_arm = 0;
+    wr(SECT1, 0x05); wr(SECT1, 0x05); rd(XFER); tick(); tick();
+    CHECK(m->trc_n == 2, "trace: %d entries", m->trc_n);
+    uint32_t e0 = m->trc_q;
+    CHECK((e0 >> 30) == 1 && ((e0 >> 26) & 15) == SECT1 && ((e0 >> 18) & 0xff) == 5, "trace entry 0 %08x", e0);
+    m->trc_pop = 1; tick(); m->trc_pop = 0; tick();
+    uint32_t e1 = m->trc_q;
+    CHECK((e1 >> 30) == 0 && ((e1 >> 26) & 15) == XFER, "trace entry 1 %08x", e1);
+
     printf("tb_swim3: %s (%d failures, %llu clocks)\n", fails ? "FAIL" : "PASS", fails, (unsigned long long)cyc);
     delete m;
     return fails ? 1 : 0;

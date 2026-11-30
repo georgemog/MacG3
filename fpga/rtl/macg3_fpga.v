@@ -248,6 +248,9 @@ wire        s_adb_kbd_stb, s_adb_mouse_btn, s_adb_mouse_stb;
 wire        fd_mounted, fd_wp, fd_eject, fd_insert, fd_req, fd_write, fd_ack, fd_bwe;
 wire [31:0] fd_sectors, fd_lba, fd_dbg, fd_dbg_cnt;
 wire [7:0]  fd_speed;
+wire        fd_trc_arm, fd_trc_pop;
+wire [31:0] fd_trc_q;
+wire [13:0] fd_trc_n;
 wire [11:0] fd_baddr;
 wire [15:0] fd_bwdata, fd_brdata;
 
@@ -296,6 +299,7 @@ macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
     .cd_buf_rdata(dv_rdata[47:32]),
     .fd_mounted(fd_mounted), .fd_sectors(fd_sectors), .fd_wp(fd_wp), .fd_eject(fd_eject),
     .fd_insert(fd_insert), .fd_speed(fd_speed), .fd_dbg(fd_dbg), .fd_dbg_cnt(fd_dbg_cnt),
+    .fd_trc_arm(fd_trc_arm), .fd_trc_pop(fd_trc_pop), .fd_trc_q(fd_trc_q), .fd_trc_n(fd_trc_n),
     .fd_req(fd_req), .fd_write(fd_write), .fd_lba(fd_lba), .fd_ack(fd_ack),
     .fd_buf_addr(fd_baddr), .fd_buf_wdata(fd_bwdata), .fd_buf_we(fd_bwe), .fd_buf_rdata(fd_brdata),
     .audio_l(audio_l), .audio_r(audio_r), .audio_stb(audio_stb), .audio_rate(audio_rate),
@@ -367,7 +371,8 @@ macg3_seam u_seam (
     .bk_req(sb_req), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
     .bk_ack(sb_ack), .bk_rdata(sb_rdata),
     .fd_eject(fd_eject), .fd_insert(fd_insert), .fd_speed(fd_speed),
-    .fd_dbg(fd_dbg), .fd_dbg_cnt(fd_dbg_cnt)
+    .fd_dbg(fd_dbg), .fd_dbg_cnt(fd_dbg_cnt),
+    .fd_trc_arm(fd_trc_arm), .fd_trc_pop(fd_trc_pop), .fd_trc_q(fd_trc_q), .fd_trc_n(fd_trc_n)
 );
 
 /* ------------------------------------------------------------------ */

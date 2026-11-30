@@ -76,7 +76,8 @@ macg3_seam u_seam (
     .adb_mouse_stb(s_mouse_stb),
     .bk_req(), .bk_we(), .bk_addr(), .bk_wdata(),
     .bk_ack(1'b0), .bk_rdata(32'h0),
-    .fd_eject(), .fd_insert(), .fd_speed(), .fd_dbg(32'h0), .fd_dbg_cnt(32'h0)
+    .fd_eject(), .fd_insert(), .fd_speed(), .fd_dbg(32'h0), .fd_dbg_cnt(32'h0),
+    .fd_trc_arm(), .fd_trc_pop(), .fd_trc_q(32'h0), .fd_trc_n(14'h0)
 );
 
 macg3_ps2adb u_ps2adb (
