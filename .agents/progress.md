@@ -2564,3 +2564,47 @@ on claude/suspicious-proskuriakova-7ce0c4. Not merged/pushed/installed (ox1 fw o
 2026-11-30 coordinator (2nd): merged claude/suspicious-proskuriakova-7ce0c4 (jit/0175) as 71f02b2 after verifying in the
 osx-profile transcript that the user said "Install and merge" there; kit fw e27ef4e0 on both boards (md5 checked, backup
 jitrom_c60f9084.bin). Told the OF-ok session kit = e27ef4e0 for A/B. Main 9 ahead of origin, unpushed.
+2026-11-30 swim3 (claude/swim3-950b70): SWIM3 floppy. rtl/swim3.v replaces swim3_stub.v: sector-level SWIM3 (register
+names/bits per MAME swim3.cpp + Linux swim3.c) + Apple 3.5" drive register file, rotation model (ID per 1 ms, 18 spt),
+DO_SEEK, reads to DBDMA ch 1 (+0x8100; HANDOFF said ch 2 but Heathrow floppy DMA is ch 1, PIC wiring already said so),
+escape-coded write/format stream parser ($99 A1/C2/04/08/0F), PIC source 19. Unit bench sim/tb/tb_swim3 PASS.
+Full sim (PearPC + ROM, MACG3_SIM_FLOPPY): the Mac ROM probe after `bye` checks the controller (phases/setup
+readback), drive 1 present / drive 2 absent, motor on, HD media, recalibrates (DO_SEEK 79), reads IDs, reads LBA 4-8
+then 0-1 ONE SECTOR PER GO (sect1 1-based, xfer 1), finds no boot blocks on a blank image, seeks to 39, EJECTs.
+OF itself never touches SWIM3. Board glue: hps_io slot 3 (OSD "SC3") via new fpga/rtl/macg3_hpsfd.v (disk-ddr's
+macg3_hpsdisk.v untouched), image re-inserted after every chipset reset; seam v3.7 0x84 FLOPPY / 0x88 FLOPPY_CNT.
+Box build ~/Development/MacG3-swim3 started. Note: a build waiter using `pgrep -f "quartus_sh --flow compile"` also
+matches the ssh `bash -c` that launched it; launch with a script file, not an inline heredoc.
+2026-11-30 swim3: first fit (rbf 44898ced) met timing (setup +0.460, hold +0.232) but 34,121 ALMs (main 26,233):
+swim3 = 7,611 ALMs, its 256x16 sector buffer not inferred ("asynchronous read logic") with two write ports. Fixed:
+host and controller never use the buffer at once, so one muxed write port + one muxed registered read port (simple
+dual-port M10K); tb_swim3 PASS; re-fit running. Board: fd added to qgate ORDER (after dd) by the coordinator.
+fdtest.sh bug: stale progress.txt matched FINDER before run_main moved it (MiSTer1 run 1 = boot with floppy only);
+fixed with progress.txt -nt the run's log; MiSTer1 queued fd/fdtest2.sh, MiSTer2 8.6 queued behind dd. Kit fw now
+c120a8c7 (9.2.2 ~181 s, 8.6 ~66 s baselines). Box/board ssh: launching nohup jobs with plain ssh hangs the client;
+use ssh -n -f.
+2026-11-30 swim3: re-fit with the M10K buffer: 26,798 ALMs (64 %, main 26,233: +565; swim3 690 + 1 M10K, hpsfd 19,
+hps_io VDNUM 4), setup +0.237 ns, hold +0.219 ns. rbf 47adf507 staged as fd/MacG3_swim3.rbf (old 44898ced ran
+MiSTer1 runs 1-3). Board: the ROM reads LBA 0-1 at startup and EJECTS an image without boot blocks (real Mac
+behaviour), so fdtest inserts it again after the Finder (seam FLOPPY bit 1). 9.2.2 on the swim3 core: Finder
+187 / 186 s (kit ~181), derr 0, clean Shut Down 26 s.
+2026-11-30 swim3 board: 9.2.2 and 8.6 both mount the inserted floppy but say "This disk is unreadable ... initialize?"
+offering only "Mac OS Standard 800K" (default Eject, nothing written: image md5 unchanged). 9.2.2 read 55 sectors,
+8.6 17. Found with a new tb_blocks floppy section (real DBDMA ch 1): a read into an unaligned buffer deadlocks (a
+3-byte DBDMA chunk left 3 bytes in the 4-byte read queue; 2-byte refills only ran at <= 2). Queue now 6 bytes
+(refill at <= 4); tb_blocks 348/348, tb_swim3 PASS. Likely the Mac OS failure (driver timeout -> retries -> unreadable
+-> 800K default); to confirm on the board with the new core, which also has the SWIM3 access trace (seam 0x8C/0x90,
+fd/fdtrc.sh, trace_swim3.py --seam).
+2026-11-30 swim3: core with the 6-byte read queue + access trace: 26,935 ALMs, setup +0.351 ns, hold +0.217 ns,
+rbf 12915dcb staged as fd/MacG3_swim3.rbf on both boards; fdtest.sh (traces the insert) queued: MiSTer1 9.2.2
+running, MiSTer2 8.6 behind jr/. Box waiters: pgrep patterns must not match the ssh command line ([q]uartus).
+2026-11-30 swim3: board trace (seam FLOPPY_TRC, 3440 entries) showed Mac OS reading tracks with 9 sectors (wrap after
+s9; LBA 2036 = c56 h1 s3 ...): drive reg 15 is the DD-media sense (MAME SuperDrive is_2m() true for DD), I had it
+as HD. Fixed; fit 27,121 ALMs, setup +0.420 ns, hold +0.175 ns, rbf 5587a268 staged; fdtest re-queued on both boards.
+2026-11-30 swim3 results (rbf 5587a268, DD-sense fix): 8.6 MiSTer2 PASS - insert after Finder, mount FDTEST, open,
+Duplicate random.bin (852 read / 740 written), Cmd-E eject; image fsck_hfs OK, copy md5 = original. 9.2.2 MiSTer1
+mounts + writes Desktop DB (fsck OK) but the script's keys came before the Finder was ready: Cmd-D hit the selected
+HD and started "Copy to the Desktop" of the whole volume (stopped by the clean Shut Down) -> partial copy on
+macos922.img (no .pristine). Coordinator: hold all MiSTer1 9.2.2 runs, don't touch macos922.img until the user
+decides cleanup. fdtest.sh now waits SETTLE (90 s on 9.2.2). MiSTer2 chain queued: 8.6 MODE=plain, then MODE=mount
+with a copy of a DOS 6.22 1.44 MB floppy (dos1.img).
