@@ -2477,3 +2477,10 @@ hps_io VDNUM 4), setup +0.237 ns, hold +0.219 ns. rbf 47adf507 staged as fd/MacG
 MiSTer1 runs 1-3). Board: the ROM reads LBA 0-1 at startup and EJECTS an image without boot blocks (real Mac
 behaviour), so fdtest inserts it again after the Finder (seam FLOPPY bit 1). 9.2.2 on the swim3 core: Finder
 187 / 186 s (kit ~181), derr 0, clean Shut Down 26 s.
+2026-11-30 swim3 board: 9.2.2 and 8.6 both mount the inserted floppy but say "This disk is unreadable ... initialize?"
+offering only "Mac OS Standard 800K" (default Eject, nothing written: image md5 unchanged). 9.2.2 read 55 sectors,
+8.6 17. Found with a new tb_blocks floppy section (real DBDMA ch 1): a read into an unaligned buffer deadlocks (a
+3-byte DBDMA chunk left 3 bytes in the 4-byte read queue; 2-byte refills only ran at <= 2). Queue now 6 bytes
+(refill at <= 4); tb_blocks 348/348, tb_swim3 PASS. Likely the Mac OS failure (driver timeout -> retries -> unreadable
+-> 800K default); to confirm on the board with the new core, which also has the SWIM3 access trace (seam 0x8C/0x90,
+fd/fdtrc.sh, trace_swim3.py --seam).
