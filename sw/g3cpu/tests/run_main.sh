@@ -14,13 +14,24 @@
 # progress.txt: one line per 30 s, one per power event, "FINDER at Ns" once low memory shows the Finder (OS 8/9).
 # env: OS (default 922), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
-#      from <img>.pristine first; stops the guest first and always reloads the core), BARGS (osx: extra boot args, e.g.
+#      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
 #      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
 #      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py).
 # Each boot pulses the chipset reset (seam CTRL bit 0) first, as a core load does: g3core run alone resets only the CPU,
 # so a Restart or NOLOAD=1 run starts from the same chipset state as the first boot.
 # OS=osx: OF "can't OPEN:" + Mac ROM floppy "?" means a damaged image (2026-11-28: left by a crash at the end of a
 # RESTORE copy); the script logs a hint, RESTORE=1 fixes it.
+# RESTORE=cow: copy-on-write disk instead of the 4 GB copy (2026-11-29). g3disk (LW block server override, G3DISK,
+# default ./g3disk) serves the unit (osx: ATA IDE0, 86/922: SCSI ID 0) from <img>.pristine opened read only; guest
+# writes stay in g3disk's RAM (512-byte sectors in a hash, ~0.5 KB each), so every run starts from the identical
+# pristine disk in seconds and <img> itself is not touched (the MGL's hps_io mount of it is shadowed while g3disk
+# runs). At the end, and in the EXIT/INT/TERM trap, the guest is shut down (SHUTDOWN=1) or stopped, then g3disk exits
+# and the overlay is gone; a guest never outlives its g3disk (the unit would fall back to the hps_io image under it).
+# disk.log: g3disk's counters (requests, overlay sectors) every 30 s and at exit. MiSTer2 kernel 6.18 has no device
+# mapper (no dm-snapshot) and no overlayfs, hence the user-space overlay; docs/boards.md "Copy-on-write disk".
+# Cost (MiSTer2 OS X -v, 2026-11-29): ~12 min less per run (restore 682-724 s -> 9-11 s), but the boot is ~30 s
+# slower (menu bar ~400 s vs ~370 s): g3disk polls from Linux next to Main_MiSTer on one CPU. G3DNICE (default -10,
+# nice, never real time) won 10-18 s of the 35-50 s. Compare cow runs with cow runs, not with hps_io (RESTORE=1) runs.
 # Old logs (tty.N.log, run.N.log, progress.txt) move to logs/<date>/ at the start. Killing the script kills its
 # background readers (EXIT/INT/TERM trap), so none keeps holding board.lock.
 # Clean Shut Down (SHUTDOWN=1, default): every run ends with the guest shut down the way a user would, so the next
@@ -47,6 +58,7 @@ cd /media/fat/macg3/main || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
 RAM=${RAM:-0x8000000}; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
 DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
+G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=
 case $OS in
   922) IMG=/media/usb0/games/MacG3/macos922.img;      NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
   86)  IMG=/media/usb0/games/MacG3/macos86_scsi.img;  NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
@@ -89,8 +101,11 @@ guest_off() {   # clean guest Shut Down (header); 0 = Cuda POWER_DOWN, else the 
 
 guest_off   # the guest an earlier run booted, if still up
 $G3CORE stop >/dev/null 2>&1   # no guest running during a 4 GB restore (MiSTer2 once died at the end of one)
-if [ -n "$RESTORE" ]; then
-  [ -e $IMG.pristine ] || { echo "no $IMG.pristine"; exit 1; }
+[ -n "$RESTORE" ] && { [ -e $IMG.pristine ] || { echo "no $IMG.pristine"; exit 1; }; }
+if [ "$RESTORE" = cow ]; then
+  [ -x $G3DISK ] || { echo "RESTORE=cow: no $G3DISK"; exit 1; }
+  GDU=-s; [ "$OS" = osx ] && GDU=-a   # osx: ATA IDE0; 86/922: SCSI ID 0
+elif [ -n "$RESTORE" ]; then
   [ -n "$NOLOAD" ] && { echo "RESTORE=1: NOLOAD ignored, the core is reloaded after the copy"; NOLOAD=; }
   cp $IMG.pristine $IMG || exit 1; sync
 fi
@@ -106,13 +121,26 @@ V=$(devmem 0xFF200004 32); echo "core $(cat /tmp/CORENAME) seam $V OS $OS"
 lsmod | grep -q g3mem || insmod ./g3mem.ko || exit 1     # this board's own build (vermagic must match)
 stty -F /dev/ttyS1 115200 raw -echo -crtscts
 if ls tty.*.log run.*.log progress.txt >/dev/null 2>&1; then   # keep the previous run's logs
-  L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt $L/ 2>/dev/null
+  L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt disk.log $L/ 2>/dev/null
 fi
 T0=$(date +%s); CAT=; LW=; DW=; boots=0; NVS=-; [ "$NVSAVE" = 1 ] && NVS=$NVF
 # background children inherit the flock fd: never leave them; then the clean Shut Down of a guest still up
-trap 'kill $CAT $LW $DW 2>/dev/null; [ -n "$UP" ] && guest_off' EXIT
+trap 'kill $CAT $LW $DW 2>/dev/null; [ -n "$UP" ] && guest_off; cow_off' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM
 : > progress.txt
+
+cow_off() {   # RESTORE=cow: no guest without its g3disk, then g3disk exits (overlay discarded, counters to disk.log)
+  [ -n "$GD" ] || return 0
+  $G3CORE status | head -1 | grep -q RUNNING && { log "cow: guest still running, g3core stop"; $G3CORE stop > /dev/null 2>&1; }
+  kill $GD 2>/dev/null; wait $GD 2>/dev/null; GD=
+  log "cow: g3disk done, overlay discarded: $(grep -o 'W [0-9]* req / [0-9]* sect, overlay [0-9]*' disk.log | tail -1)"
+}
+if [ "$RESTORE" = cow ]; then   # before the first boot: the ROM probes the drives at reset
+  nice -n $G3DNICE $G3DISK $GDU $IMG.pristine --stats 30 > disk.log 2>&1 & GD=$!
+  i=0; while ! $G3DISK --status | grep -q 'present \[LW/g3disk\]' && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
+  $G3DISK --status | grep -q 'present \[LW/g3disk\]' || { echo "RESTORE=cow: g3disk did not take the unit"; cat disk.log; exit 1; }
+  log "cow: $IMG.pristine (read only) on $([ $GDU = -a ] && echo IDE0 || echo SCSI 0) through g3disk, writes to RAM"
+fi
 
 lowwatch() {   # OS 8/9: first "app=Finder mbar=20" after the menu bar has been away (old guest RAM survives reloads)
   seen=; while :; do sleep 5; L=$(./lowmem 2>/dev/null)
@@ -160,7 +188,10 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
   $G3CORE powerwatch 30 $PW; rc=$?
   case $rc in
     0)  [ -n "$PW" ] && $G3CORE pram save "$PRAM" > /dev/null
-        log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)" ;;
+        log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)${GD:+ $(grep -o 'overlay [0-9]*' disk.log | tail -1)}"
+        if [ -n "$GD" ] && ! kill -0 $GD 2>/dev/null; then   # the unit would fall back to the hps_io image
+          GD=; UP=; rm -f $GSTATE; log "cow: g3disk exited, g3core stop"; $G3CORE stop > /dev/null 2>&1; tail -3 disk.log; break
+        fi ;;
     10) UP=; rm -f $GSTATE; log "guest Shut Down: Cuda POWER_DOWN, board idle"; nvsave $NVS
         devmem 0xFF200008 32 1; break ;;   # nvram save took the chipset out of reset
     11) UP=; rm -f $GSTATE; log "guest Restart: Cuda RESTART_SYSTEM"; nvsave $NVS
@@ -170,6 +201,7 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
   esac
 done
 kill $CAT $LW $DW 2>/dev/null; CAT=; LW=; DW=
-[ -n "$UP" ] && guest_off   # SHUTDOWN=0: no-op, the guest keeps running
+[ -n "$UP" ] && guest_off   # SHUTDOWN=0: no-op, the guest keeps running (RESTORE=cow: stopped by cow_off)
+cow_off
 $G3CORE status | head -4; tail -3 progress.txt; sync
 exit 0

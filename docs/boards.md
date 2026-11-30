@@ -240,6 +240,31 @@ One core and one firmware, both from main `5da8355`, on both boards.
   makes the next 8.6 boot reach the Finder at 110 s instead of 68 s; MiSTer2's copy from these tests is parked as
   `main/cs/nvram_86_saved.bin`, so kit 8.6 runs boot from the template until that is understood.
 
+- **2026-11-29: Copy-on-write disk, `run_main.sh RESTORE=cow` (branch `claude/disk-cow-6f98fa`).** `RESTORE=1`
+  copies the 4 GB `MacOSPuma2.img.pristine` over `MacOSPuma2.img` on the same USB drive: 682–724 s per OS X run.
+  `RESTORE=cow` serves the boot unit (osx: ATA IDE0; 86/922: SCSI ID 0) from `<img>.pristine` through **`g3disk`**
+  (the LW block-server override, `docs/phase3.md` §6, which already keeps guest writes in RAM and opens the image
+  read only). Every run starts from the same disk; `<img>` is not touched (the MGL's `hps_io` mount is shadowed while
+  `g3disk` runs); at the end the guest is shut down or stopped *before* `g3disk` exits (also in the EXIT trap, and if
+  `g3disk` dies mid-run), so a guest never falls through to the `hps_io` image. `G3DISK` (default `./g3disk`),
+  `G3DNICE` (default −10, `nice` only: real-time polling once took MiSTer2 off the network), `disk.log` (counters).
+  - **Why `g3disk`:** MiSTer2's 6.18 kernel has **no device mapper** (no dm-snapshot, no `dmsetup`) and **no
+    overlayfs**; only loop and FUSE. A FUSE file served to Main_MiSTer (keeps the `hps_io` path) is the alternative
+    if the boot-time cost below matters; it needs a new daemon. Patching Main_MiSTer was not considered.
+  - **MiSTer2 OS X 10.1 `BARGS=-v`, kit fw `jitrom.bin`, gate v2 (times from boot start, screenshots ~14 s apart,
+    upper bounds):**
+
+    | Run | before boot | desktop | menu bar | Dock | overlay | Shut Down |
+    |---|---|---|---|---|---|---|
+    | r1, r2 `RESTORE=1` | 724, 682 s | 243, 244 s | 369, 371 s | 439, 441 s | – | failed (600 s), both |
+    | c1–c3 `cow`, nice 0 | 9–10 s | 276–278 s | 405–407 s | 491–493 s | 7864–7865 sect (3.9 MB) | 45–46 s |
+    | c4, c5 `cow`, nice −10 | 11, 10 s | 266, 267 s | 399, 400 s | 473, 474 s | 7823, 7865 sect | failed, 46 s |
+
+    `.pristine` md5 `2730464bbff1d86b0730e9bb77e57456` before and after c1–c3 (235–249 s to read). Every `-v`
+    console shows "Checking disk" → "Automatic reboot in progress" → mount, no fsck repair, as on the restored image.
+    So: **~12 min saved per run, boot ~30 s slower** (`g3disk` polls from Linux beside Main_MiSTer's busy loop on
+    the one CPU; ~21.5 k requests per boot). Compare cow runs with cow runs. 8.6 / 9.2.2 on SCSI (`-s`) not run yet.
+
 The modules are **not** interchangeable: `insmod` refuses a module whose vermagic does not match the running kernel.
 
 Both kernels: Arm GNU 10.2-2020.11 toolchain, `CONFIG_MODVERSIONS` off, no module signing, `CONFIG_DEVMEM=y`
