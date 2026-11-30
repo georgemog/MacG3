@@ -2464,3 +2464,4 @@ lock-step 9.2.2 + 8.6 clean 100 M. A/B vs kit e509014c (all clean, derr 0, no DF
 measurable change; pair: one poll step on 8.6 0xB1 only. Next 8.6 cost: translation 28 % (rewritten emulator
 blocks), no small fix; written up in jit_j5.md §13. No rt/ processes left. Not merged/installed.
 2026-11-30 coordinator: merged jit-smc-followups (bc0573c, user OK) and installed kit fw c120a8c7 (rt8, jit/0165-0171) on both boards 10:00 under board.lock; md5 verified, backups jitrom_e509014c.bin; boards.md kit table updated.
+2026-11-30 coordinator: review 10:04. Kits c120a8c7 + run_main 4bf8db3a both boards; boards idle; swim3 Quartus fit running on box; disk-ddr docs branch (53ed0a6, 76d683e) unmerged.
