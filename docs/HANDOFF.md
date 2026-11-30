@@ -267,6 +267,10 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   ~9 %), and it frees the Linux CPU. OS X's disk share on IDE0 is unmeasured; measure it first (per-request count,
   sectors/request and service time, e.g. in disk-cow's `g3disk` runs) to size the gain. Cost: RTL in
   `macg3_hpsdisk`/`macg3_blk`, a DDR buffer protocol, a core build and board tests (days).
+  **Measured 2026-11-30, deferred by the user (`docs/disk_ddr.md`):** on kit fw `e509014c` disk service is 11–12 s of
+  9.2.2's ~189 s and 26 s of OS X's 462 s to the Dock; the DDR path would save at most ~8.5 s / ~21 s (~5 %), would not
+  free the Linux CPU (Main_MiSTer spins 85–89 % with the disk idle), and needs the already-used DDRAM port. Cheaper
+  lead: IDE0 costs 0.215 ms/sector vs SCSI 0.133 ms on the same link (up to ~8 s on OS X).
 
 ### 6.0 Housekeeping
 
