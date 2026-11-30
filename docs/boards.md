@@ -46,6 +46,13 @@ One core and one firmware, both from main `5da8355`, on both boards.
   to `nvram_$OS.bin` (not for osx); `RESTORE=1` copies the image back from `.pristine`; `progress.txt` logs
   `FINDER at Ns` (OS 8/9, from low memory). `macg3_mouse.py --kit /media/fat/macg3/main --g3core ./g3core powertest`
   works against it (its "NVRAM saved and rebooted from it: NO" line is a false negative there: it looks for `nvram.bin`).
+- **MiSTer1 9.2.2 image restore (2026-11-30):** a swim3 floppy test left a partial Finder "copy volume to Desktop" in
+  `/media/usb0/games/MacG3/macos922.img`; restored from the Mac copy `sw/disks/macos922.img` (2026-11-20, md5
+  **`87fe468e2681bd9af864775ef5e71038`**, gzip stream over ssh at 7.9 MB/s). Next to it: `macos922.img.pristine`
+  (same md5, verified on the board), `macos922.img.damaged-20261130` (the partial copy, delete when no longer wanted).
+  The Mac copy was not cleanly shut down, so a boot from the image or `.pristine` shows a Disk First Aid alert once;
+  that is expected. Scripts doing risky 9.2.2 tests: `RESTORE=1` (copy back from `.pristine`) first. Do not refresh
+  `.pristine` without the user's OK.
 - **MiSTer1 9.2.2** (2026-11-25): Finder 174 s (first boot) / 357 s (after the hang below, disk check) / 327 s after a
   Restart; window drag OK (`rp2d/wdrag.sh` 3 reps + one with a screenshot at the drop, no H2F timeouts); `powertest`:
   Restart → reboot after 25 s, PRAM + RTC kept, boot 2 from `nvram_922.bin`, Finder 389 s after Restart; Shut Down: pointer

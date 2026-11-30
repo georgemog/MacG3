@@ -2517,3 +2517,4 @@ claude/epic-northcutt-3e4b70 (unmerged). osx-scsi: AppleMesh sends MsgOut/Comman
 DMA only for data -> fix 159e1ae, tb 347/347, core built, s2 queued on MiSTer2. qemu-puma-scsi: QEMU g3beige has no MESH and
 Puma has no driver for QEMU PCI SCSI -> qemu/puma_scsi.img = puma.img + SCSI/ATA driver partitions (untested). Started three
 sessions (restore-922, osx-scsi, qemu-puma-scsi) + rg6-install, all with Remote Control on (user rule).
+2026-11-30 restore-922: MiSTer1 macos922.img restored from Mac copy (md5 87fe468e...), macos922.img.pristine same md5, damaged copy kept as .damaged-20261130 (lock acquired 14:28, done 14:55, 7.9 MB/s). Image boots with a one-time Disk First Aid alert (Mac copy not cleanly shut down). 9.2.2 runs may resume; use RESTORE=1 before risky tests; .pristine not to be refreshed without user OK.
