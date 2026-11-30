@@ -34,13 +34,19 @@
  *                  RTC (big-endian seconds since 1904)                   (v3.6)
  *   0x80 PRAM_DATA read: [7:0] byte at PRAM_ADDR; write: [7:0] to it (ignored
  *                  while the chipset is in reset); both PRAM_ADDR += 1
+ *   0x84 FLOPPY    read: swim3 state {mode, csect, cyl, seq state, wp, hd, motor, disk in}
+ *                  (rtl/swim3.v dbg); write: bit0 eject, bit1 insert the mounted image
+ *                  again, bit8 set the speed from [23:16] (sector period in 100 us
+ *                  units, 0 = 1 ms)                                     (v3.7)
+ *   0x88 FLOPPY_CNT read: [31:16] sectors written, [15:0] sectors read since the
+ *                  chipset reset
  *   0x10000-0x1FFFF block-device server (macg3_blk.v, bk_* port)  (v3.3)
  * Counters clear on any write. Seam registers: single beats, bursts
  * answered beat for beat; block window: INCR bursts, one word per beat.
  * The seam registers alias in LW 0x00000-0x0FFFF (address bits 7:2).
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h00030006
+    parameter [31:0] VERSION = 32'h00030007
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -128,7 +134,14 @@ module macg3_seam #(
     output wire [15:0] bk_addr,
     output reg  [31:0] bk_wdata,
     input  wire        bk_ack,
-    input  wire [31:0] bk_rdata
+    input  wire [31:0] bk_rdata,
+
+    /* SWIM3 floppy (FLOPPY / FLOPPY_CNT) */
+    output reg         fd_eject,
+    output reg         fd_insert,
+    output reg  [7:0]  fd_speed,
+    input  wire [31:0] fd_dbg,
+    input  wire [31:0] fd_dbg_cnt
 );
 
 assign bresp = 2'b00;
@@ -197,6 +210,8 @@ function [31:0] rd(input [5:0] a);
         6'h1E: rd = {30'h0, pwr_restart, pwr_off};
         6'h1F: rd = {23'h0, bd_addr};
         6'h20: rd = {24'h0, bd_rdata};
+        6'h21: rd = fd_dbg;
+        6'h22: rd = fd_dbg_cnt;
         default: rd = 32'h0;
     endcase
 endfunction
@@ -240,12 +255,17 @@ always @(posedge clk or negedge rst_n) begin
         bd_addr    <= 9'h0;
         bd_we      <= 1'b0;
         bd_wdata   <= 8'h0;
+        fd_eject   <= 1'b0;
+        fd_insert  <= 1'b0;
+        fd_speed   <= 8'h0;
     end else begin
         awready <= 1'b0;
         arready <= 1'b0;
         bk_req  <= 1'b0;
         adb_kbd_stb   <= 1'b0;
         adb_mouse_stb <= 1'b0;
+        fd_eject  <= 1'b0;
+        fd_insert <= 1'b0;
         con_pop <= 1'b0;
         clr     <= 1'b0;
         /* PRAM window: the address moves on the clock after the write strobe */
@@ -303,6 +323,11 @@ always @(posedge clk or negedge rst_n) begin
                     6'h11: if (!rx_stb) begin rx_char <= wdata[7:0]; rx_stb <= 1'b1; end
                     6'h13: scratch <= wdata;
                     6'h1F: bd_addr <= wdata[8:0];
+                    6'h21: begin
+                        fd_eject  <= wdata[0];
+                        fd_insert <= wdata[1];
+                        if (wdata[8]) fd_speed <= wdata[23:16];
+                    end
                     6'h20: begin bd_wdata <= wdata[7:0]; bd_we <= 1'b1; end
                     6'h1B: begin adb_kbd_code <= wdata[7:0]; adb_kbd_stb <= 1'b1; end
                     6'h1C: begin
