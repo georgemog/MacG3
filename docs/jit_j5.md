@@ -914,3 +914,66 @@ interpreting a block for its first few executions before translating it (§9). N
 
 Seen on the way, not changed: `jitcDebugLogNewInstruction` and `jitcDebugLogAdd` are called for every translated
 instruction although logging is off (0.5 %; an early return on `gDebugLog` would remove it).
+
+## 14. jit/0172–0174: interpret new code on SMC-hit pages first (2026-11-30)
+
+Branch `claude/jit-retrans-gap-ae3d3c` (work), merged through `claude/epic-proskuriakova-d2c4e9`. Base for
+comparison: kit `c120a8c7` (jit/0165–0171, §13).
+
+- **jit/0172**: `jitcDebugLogNewInstruction` / `jitcDebugLogAdd` are skipped when logging is off (§13, 0.5 %).
+- **jit/0173** (profiling builds only): entries per translated run (`ClientPage::runExec`); killed runs are filed by
+  entry count and by content hash (`[PROF] runkill`, `[PROF] recur`). On the 8.6 `nv/vB1_10.bin` boot to the Finder
+  the words of killed runs were in runs entered once 40 %, 2–3 times 28 %, 4–7 11 %, 8–15 8 %, 16+ 13 %; only 7 % of
+  retranslated runs matched a killed run's words (0.4 % at the same address), so a content-hash cache was dropped.
+- **jit/0174**: on a RAM page an SMC or icbi drop has hit (`gJitcSmcPage`), the dispatcher interprets an entry with
+  no translation for its first `gJitcHeatN` (default **8**) arrivals and translates it at the next
+  (`ppc_jitc_interp_block`: straight on until npc or MSR changes, an instruction the dispatcher must see, the page
+  end or 64 instructions; it refetches every word, so stores into the block are seen; instructions retire like a
+  block's). Arrivals are counted per word in `ClientPage::heat[1024]`; a partial drop, a store into untranslated
+  words and a page destroy reset the counts, so rewritten code starts cold again. Not in lock-step builds.
+  Tuning: mailbox cfg word **`0xA8`** = N + 1 (`g3core run … --cfg 0xa8=9`), bit 31 = every RAM page counts as
+  SMC-hit (test), N ≥ 255 interprets for ever; on the Linux build `MACG3_JIT_HEAT` takes the same value.
+
+Development builds (box `~/w/rg*`): rg2 counted arrivals in a 4096-slot direct-mapped table; rg4 refused a slot held
+by a recently seen cold entry (to stop two cold entries resetting each other) and gave most of the gain back (Finder
+117 s prof vs rg2 96 s); rg5 = per-word counts in the client page; rg5b/rg6 = 0174 also retires the instructions of an
+interpreted block before the testelf exit host-call (testelf-only path; the diff set's instruction counts were short
+by 1–63 before).
+
+Builds: **rg6** = 0172–0174, jitrom **`c60f9084`**, lock-step `ce361cb7`, prof `ed52b58b`. Rebuilt from the merge
+branch on pristine PearPC 2e27a1f (box `~/Development/MacG3-mg`, `~/w/mg1`): `a5da5ef8` / `c6cdf2bc` / `f88572f8`,
+which differ from rg6 only in the `__FILE__` strings (`/home/nshearman/w/mg1/` vs `w/rg6/`, 8 bytes); with that path
+substituted all three md5s equal rg6's. `check_series.sh last` (mg1): 0 offset/fuzz, 11/11, test_bcl/div/smc PASS,
+J1-U 364 cases match GNU as, fpu_ieee 60000 vectors 0 failures, 79 `-Wall` warnings (as before).
+Linux JIT (mg1 armhf `jitc_armv7` testelf, MiSTer2 `jr/diffi.sh`, REGS and instruction count vs the generic core):
+jitrc diff set **60/60** and the SMC ELF (`test_smc.cfg`) rc 0 with `MACG3_JIT_HEAT` unset-equivalent 0 (default
+N = 8 on SMC-hit pages), `0x80000009` (interpret first on every page) and `0xffffffff` (interpret for ever).
+
+### Results (kit `c120a8c7` vs rg6, ABBA `K K rg6 rg6 K K rg6 rg6 K`, one board.lock per boot, all clean Shut Down)
+
+| Boot | kit `c120a8c7` | rg6 `c60f9084` |
+|---|---|---|
+| 8.6 `nv/vB1_10.bin`, MiSTer2 (chain f2) | 100, 101, 100, 100, 100 | **80, 80, 80, 80** |
+| 9.2.2, MiSTer1 (chain f1; kit boot 1 had a Disk First Aid alert, 232 s, not counted) | 182, 182, 182, 181 | **171, 176, 171, 171** |
+| Mac OS X 10.1, MiSTer2 (`osx.sh`, `-v`) | — | 906 s run, Shut Down after 51 s (the rg3 586 s Shut Down did not recur) |
+| Lock-step (`jitromls`), 100 M | — | 8.6 (MiSTer2) and 9.2.2 (MiSTer1) clean |
+
+Heat (rg2, 8.6 vB1_10 single boots): kit 101, N = 3 86, N = 8 80, N = 16 80 s; 9.2.2 N = 8 and N = 16 both 176 s.
+Profile (8.6 vB1_10, prof fw, to the Finder): 116 → 96 s; translated instructions 6.40 M → 1.51 M; 1.60 M blocks /
+13.3 M instructions interpreted (8.3 per block); C share 45 → 37 %.
+
+### Interpret-all (cfg bit 31) and a harness gotcha
+
+The rg3/rg4 "interpret-all" boots that seemed to take 120 s to OF `ok` and then freeze (`c2.sh`, `c3.sh`, and
+`f2.sh`'s `f2_all_rg6`) never ran: they passed `--cfg 0x80000009` without the `OFF=` part, g3core printed
+`g3core: --cfg OFF=VAL` (in `run.1.log`) and did not start core #1; 120 s is `run_main.sh`'s OF wait, and the
+STOPPED state / guest pc in the log were left from the previous boot. (The rg4 collision-refusal change was a
+response to that and was itself backed out in rg5.) Scripts fixed on MiSTer2 (`jr/f2.sh`, `c2.sh`, `c3.sh`;
+originals `*.orig`); no repo script used the bad form.
+
+With `--cfg 0xa8=0x80000009` bit 31 is honoured: the firmware prints `[MacG3] JIT: new code on every RAM page
+interpreted 8 times first`, and the rg6 prof fw (8.6 vB1_10, MiSTer2, `jr/p6all`) shows interp_first 1.78 M blocks /
+14.0 M insns and `xlate_entry` 119 k, against 1.60 M / 13.3 M and 154 k without it (rg5 prof `jr/p5`; rg6 differs
+only on the testelf path). Finder 101 s prof (96 s without), product fw 79 s (`f2_all_rg6b`, 80 s without), clean
+Shut Down. The difference is small because code on pages without SMC mostly runs far more than 8 times, so
+interpreting its first 8 arrivals costs little; entries reached fewer than 9 times are never translated.

@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 30 Nov 2026 11:11:24 +0000
+Subject: [PATCH 172/174] MacG3: jitc_armv7: no debug-log calls per translated
+ instruction when logging is off
+
+jitcNewEntrypoint called jitcDebugLogNewInstruction (a disassembly into a
+stack buffer, then jitcDebugLogAdd) for every guest instruction it
+translated, and jitcDebugLogAdd once per run, although both return at
+once with logging off: 0.5 % of core #1 on the 8.6 boot from the slow
+NVRAM (jit_j5.md section 13). The flag is now global (gJitcDebugLog) and
+the translator tests it before the calls. Same emitted code.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc       |  4 ++--
+ src/cpu/cpu_jitc_armv7/jitc_debug.cc | 10 +++++-----
+ src/cpu/cpu_jitc_armv7/jitc_debug.h  |  4 ++++
+ 3 files changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index a66a7bc..722da7a 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1134,7 +1134,7 @@ static bool jitcEmitNextFragment(JITC &jitc)
+ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+                                        uint32 baseaddr, uint32 ofs)
+ {
+-	jitcDebugLogAdd("=== jitcNewEntrypoint: %08x ===\n", baseaddr + ofs);
++	if (gJitcDebugLog) jitcDebugLogAdd("=== jitcNewEntrypoint: %08x ===\n", baseaddr + ofs);   /* jit/0172 */
+ 	jitc.currentPage = cp;
+ 	jitc.currentCFG = NULL;
+ 	jitc.currentCFGBlockIdx = 0;
+@@ -1177,7 +1177,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 		if (baseaddr < gMemorySize && gJitProfDropped[baseaddr >> 12]) JPROF(JP_XLATE_RE);
+ #endif
+ 		jitc.current_opc = ppc_word_from_BE(raw);
+-		jitcDebugLogNewInstruction(jitc);
++		if (gJitcDebugLog) jitcDebugLogNewInstruction(jitc);   /* jit/0172: was a call per instruction */
+ 
+ 		JITCFlow flow = ppc_gen_opc(jitc);
+ 		if (flow == flowContinue) {
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_debug.cc b/src/cpu/cpu_jitc_armv7/jitc_debug.cc
+index 8c201bf..a3332d6 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_debug.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_debug.cc
+@@ -40,7 +40,7 @@
+ extern PPC_CPU_State *gCPU;
+ 
+ bool gJitcDebugLogOn = false;
+-static bool  gDebugLog          = false;
++bool  gJitcDebugLog      = false;   /* jit/0172: tested inline by the translator */
+ static bool  gJitcDebugEnabled  = false;
+ 
+ struct IOReadEntry { uint32 addr; uint32 val; int size; };
+@@ -108,7 +108,7 @@ void jitcDebugIOReplayReset()
+  */
+ void jitcDebugCompareAndReport(JITC &jitc, const PPC_CPU_State &ref)
+ {
+-	if (!gDebugLog || !gJitcDebugEnabled) return;
++	if (!gJitcDebugLog || !gJitcDebugEnabled) return;
+ 
+ 	bool mismatch = false;
+ 	for (int i = 0; i < 32; i++) {
+@@ -158,7 +158,7 @@ static void disasmPPC(uint32 code, uint32 ea, char *result, uint32 len)
+ 
+ void jitcDebugLogAdd(const char *fmt, ...)
+ {
+-	if (!gDebugLog) return;
++	if (!gJitcDebugLog) return;
+ 	va_list ap;
+ 	va_start(ap, fmt);
+ 	cpu_vlog(CPU_LOG_TRACE, fmt, ap);
+@@ -184,7 +184,7 @@ void jitcDebugLogEmit(JITC &jitc, const byte *insn, int size)
+ 
+ void jitcDebugInit()
+ {
+-	gDebugLog = gJitcDebugLogOn;
++	gJitcDebugLog = gJitcDebugLogOn;
+ 	gJitcDebugEnabled = false;
+ 	gIOReplayHead     = 0;
+ 	gIOReplayCount    = 0;
+@@ -192,5 +192,5 @@ void jitcDebugInit()
+ 
+ void jitcDebugDone()
+ {
+-	gDebugLog = false;
++	gJitcDebugLog = false;
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_debug.h b/src/cpu/cpu_jitc_armv7/jitc_debug.h
+index 0d5c2cd..902527c 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_debug.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_debug.h
+@@ -41,6 +41,9 @@ struct PPC_CPU_State;
+ 
+ /* translation/validator log via cpu_log(CPU_LOG_TRACE); set before jitcDebugInit() */
+ extern bool gJitcDebugLogOn;
++/* jit/0172: logging on (jitcDebugInit); callers in the translator test it
++ * before the call, which was made for every translated instruction */
++extern bool gJitcDebugLog;
+ 
+ void jitcDebugLogNewInstruction(JITC &jitc);
+ void jitcDebugLogEmit(JITC &jitc, const byte *insn, int size);
+@@ -59,6 +62,7 @@ void jitcDebugIOReplayReset();
+ 
+ #else
+ 
++static const bool gJitcDebugLog = false;
+ static inline UNUSED void jitcDebugLogNewInstruction(JITC &jitc) { (void)jitc; }
+ static inline UNUSED void jitcDebugLogEmit(JITC &jitc, const byte *insn, int size) { (void)jitc; (void)insn; (void)size; }
+ static inline UNUSED void jitcDebugLogAdd(const char *fmt, ...) { (void)fmt; }
