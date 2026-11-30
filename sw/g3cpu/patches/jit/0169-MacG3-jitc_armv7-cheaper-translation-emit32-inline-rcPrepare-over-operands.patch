@@ -39,10 +39,10 @@ index db43a9f..85833ab 100644
  		if ((unrot & 0xffu) == unrot) {
  			*out = ((uint32)rot << 8) | unrot;
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 1d7dfe8..92d0732 100644
+index 86b0f59..63fa50a 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -1298,16 +1298,7 @@ void JITC::flushCarry()                           {}
+@@ -1500,16 +1500,7 @@ void JITC::flushCarry()                           {}
   * Code-stream emitters — patch 0104
   * ========================================================================== */
  
@@ -60,7 +60,7 @@ index 1d7dfe8..92d0732 100644
  
  /* jit/0116: a data word in the code stream, read with LDR: host byte
   * order (when a BE8 build swaps instruction words in emit32(), this one
-@@ -1421,8 +1412,10 @@ void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
+@@ -1623,8 +1614,10 @@ void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
  	/* keep every operand of this op: never evict one for another */
  	for (int i = 0; i < RC_SLOTS; i++)
  		if (rcGuest[i] >= 0 && (gprMask & (1u << rcGuest[i]))) rcStamp[i] = ++rcClock;
@@ -74,10 +74,10 @@ index 1d7dfe8..92d0732 100644
  		for (int i = 0; i < RC_SLOTS; i++) if (rcGuest[i] < 0) { v = i; break; }
  		if (v < 0) {
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
-index a2733a3..9f75b15 100644
+index b525f99..e5e851d 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc.h
-@@ -552,4 +552,18 @@ static inline uint32 jitcIbIndex(uint32 ea) { return ((ea ^ (ea >> 12)) >> 2) &
+@@ -574,4 +574,18 @@ static inline uint32 jitcIbIndex(uint32 ea) { return ((ea ^ (ea >> 12)) >> 2) &
  
  #include "jitc_prof.h"   /* jit/0145 */
  

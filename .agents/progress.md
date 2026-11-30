@@ -2365,3 +2365,8 @@ new 187/181/181/186 s (-16.5 s, -8 %). Lock-step rt5 clean on 8.6 and 9.2.2 (100
 patches, no offset/fuzz; on top of ldst's 0167: offsets only. Profile rt5 8.6 t 20-90: 14.0 M ops/s vs kit 12.4 M.
 docs/jit_j5.md section 11. Follow-ups: O(1) imm12 encoder (patch in notes folder), IB probe context mask.
 Boards idle after my chains; guests shut down. rt/ dirs left on both boards (fw bins, logs).
+2026-11-30 jit-smc-retrans: combined install (user OK via coordinator). Rebased onto main a1c1c12 (has 0167 824a9d1);
+0168/0169 refreshed onto 0167 (90 patches, no offset/fuzz); jit_j5.md mine -> §12. Combined fw rt6 (0165-0169):
+jitrom e509014c, ls 19f0fa40, prof f72bf213 (box ~/w/rt6); check_series pass (79 warnings). Queued MiSTer1 rt/m1c.sh
+(9.2.2 lock-step + ABBA warm-up+2+2), MiSTer2 rt/m2c.sh (8.6 lock-step + vB1_10 warm-up + pair). Masters exit by
+themselves; local waits use cd + relative path (no rt/ token in their cmdline).

@@ -699,10 +699,11 @@ explanation in the first version's notes was never confirmed.
 | `boot_lockstep.sh` 8.6 (MiSTer2, p3) | 100 M instructions, clean |
 
 Not redone under gate v2: 8.6 and OS X 10.1 timings (MiSTer2). Next: divwu (9.3 M OS X fallbacks) inline.
-## 11. jit/0168–0169: cheaper partial drops and cheaper translation (2026-11-29/30)
 
-Branch `claude/jit-smc-retrans-191565`, on main (jit-ldst-fallback's `jit/0167` is not on main yet; these start at
-0168 and apply with or without it: on top of its 0167 only with line offsets, no fuzz, so refresh them at merge). Test case: Mac OS 8.6 on MiSTer2 booted from `nv/vB1_10.bin` (saved NVRAM with
+## 12. jit/0168–0169: cheaper partial drops and cheaper translation (2026-11-29/30)
+
+Branch `claude/jit-smc-retrans-191565`. Measured on main without `jit/0167` (§11; the A/B below is 0165–0166 +
+0168–0169); the patches were then refreshed onto 0167 and the combined build checked again (end of this section). Test case: Mac OS 8.6 on MiSTer2 booted from `nv/vB1_10.bin` (saved NVRAM with
 xPRAM `0x13B1` = 0x10, §10 "8.6 saved-NVRAM slowdown"): the 68k emulator's small code cache at EA `0x69010000`+ is
 rewritten all through Starting Up. Board files in `macg3/main/rt/` on both boards (`rt/run_main.sh` = kit
 `run_main.sh` with `NVF` overridable; `rt/bt.sh`, `rt/step86.sh`, `rt/step922.sh`, `rt/ab86.sh`, `rt/ab922.sh`).

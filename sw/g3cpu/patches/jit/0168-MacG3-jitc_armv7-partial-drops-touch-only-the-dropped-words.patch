@@ -27,7 +27,7 @@ instead of 66,000).
   1 file changed, 41 insertions(+), 8 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index ad56372..1d7dfe8 100644
+index bcf8eea..86b0f59 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
 @@ -353,6 +353,29 @@ static void jitcIbDropGroup(JitcIbEntry *t, uint32 pg)
@@ -60,7 +60,7 @@ index ad56372..1d7dfe8 100644
  /* jit/0164: a client page goes away: its IB hash slots in the untranslated
   * table and in every context that is not due for a full clear anyway */
  static void jitcIbDropPage(ClientPage *cp)
-@@ -585,12 +608,18 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+@@ -787,12 +810,18 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
  			if (cp->runStart[r] <= w && w <= cp->runEnd[r]) { kill[r >> 5] |= 1u << (r & 31); any = true; }
  	}
  	if (!any) return false;   /* cannot happen: be safe */
@@ -82,7 +82,7 @@ index ad56372..1d7dfe8 100644
  		cp->runStart[r] = JITC_RUN_DEAD;
  		cp->runEnd[r] = 0;
  	}
-@@ -607,11 +636,15 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+@@ -809,11 +838,15 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
  			i++;
  		}
  	}
