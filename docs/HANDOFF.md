@@ -267,6 +267,15 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   ~9 %), and it frees the Linux CPU. OS X's disk share on IDE0 is unmeasured; measure it first (per-request count,
   sectors/request and service time, e.g. in disk-cow's `g3disk` runs) to size the gain. Cost: RTL in
   `macg3_hpsdisk`/`macg3_blk`, a DDR buffer protocol, a core build and board tests (days).
+- **SWIM3 floppy (added 2026-11-30).** The real Beige G3 has a 1.44 MB SuperDrive on a SWIM3 controller in Heathrow
+  (+0x15000, DBDMA channel 2, interrupt from the floppy). The core has only `rtl/swim3_stub.v`: every read returns 0,
+  so the ROM and Mac OS see no drive. Goal: a working SWIM3 with a disk image (`.img`/`.dsk`, 1.44 MB MFM; 800 K GCR
+  optional) served from the HPS like the other drives (MiSTer `sd_*` slot or `g3disk`). Lets the guest read and write
+  floppy images (and boot a floppy: Disk Tools, OF/ROM floppy boot). Steps: SWIM3 register model (mode, status,
+  phase/select, track/sector ID, DMA via DBDMA ch 2) at sector level rather than raw flux; drive ID/media sense so
+  the ROM and the Mac OS floppy driver see a 1.44 MB drive; insert/eject via the MiSTer OSD; tests: ROM probe,
+  Mac OS 8.6/9.2.2 mount + read/write + eject, OS X if supported. Cost: RTL + HPS image glue + core build + board
+  tests (days). Refs: MAME `swim3.cpp`/`mac.cpp` and the Heathrow notes in `docs/phase2.md`.
 
 ### 6.0 Housekeeping
 

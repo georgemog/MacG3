@@ -2452,3 +2452,4 @@ Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s.
 2026-11-30 coordinator: review 08:39. smc-followups a18d3fd (0170+0171) committed, A/B chains (rt/abx.sh) running on both boards. Main clean, pushed.
 2026-11-30 coordinator: started disk-ddr (user: step 5, DDR/f2sdram disk data path; phase 1 measure + go/no-go first). Gate ORDER adds dd after sd.
 2026-11-30 coordinator: gate race seen: rt chain takes board.lock per boot; dd's waiting flock grabbed the lock in the gap before the 15 s scan (MiSTer2 09:1x, dd/m.sh vosxa ran ahead of rt). Gate never touches holders; cost ~11 min to rt, runs valid. Fix if it matters: chains hold one lock, or gate keeps lower flocks STOPped while a higher chain script lives (already counted live; race is only the scan interval).
+2026-11-30 coordinator: user asked to add SWIM3 floppy to next steps; HANDOFF §6.00 backlog item added (stub today: all reads 0).
