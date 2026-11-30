@@ -181,7 +181,7 @@ end
 wire sense = drv1 ? sense_v : 1'b1;
 
 /* read stream queue (bytes left-justified) and write input queue */
-reg  [31:0] q;
+reg  [47:0] q;                      /* up to 6 bytes: a 2-byte refill must fit on top of 3 */
 reg  [2:0]  qn;
 reg  [8:0]  rd_words;               /* buffer words still to move into q */
 reg         rd_pend;
@@ -191,7 +191,7 @@ reg  [3:0]  iqn;
 
 wire rd_go  = (st == ST_RSTREAM) || (st == ST_RFETCH) || (st == ST_RDRAIN);
 assign b_side = (st == ST_RSTREAM);
-assign dma_rdata = q;
+assign dma_rdata = q[47:16];
 assign dma_ready = !dma_stb &&
     ((rd_go && (qn >= 3'd4 || (qn != 3'd0 && {15'h0, qn} == in_left))) ||
      (st == ST_WPARSE && iqn <= 4'd4));
@@ -282,7 +282,7 @@ wire [7:0] hshake = fifo_bits | (err != 8'h0 ? 8'h20 : 8'h0) | ((mode & 8'h06) !
 
 reg  [7:0]  mode_n, iset, xfer_n, b;
 reg         iclr;
-reg  [31:0] q_n;
+reg  [47:0] q_n;
 reg  [2:0]  qn_n;
 reg  [63:0] iq_n;
 reg  [3:0]  iqn_n;
@@ -299,7 +299,7 @@ always @(posedge clk or negedge rst_n) begin
         mounted <= 1'b0; hd <= 1'b1; wp <= 1'b0;
         us_cnt <= 7'd0; rot_us <= 16'd0; pos <= 5'd0; sec_tick <= 1'b0; tach_us <= 11'd0; tach <= 1'b0;
         wait_us <= 8'd0;
-        q <= 32'h0; qn <= 3'd0; rd_words <= 9'd0; rd_pend <= 1'b0; in_left <= 18'd0;
+        q <= 48'h0; qn <= 3'd0; rd_words <= 9'd0; rd_pend <= 1'b0; in_left <= 18'd0;
         iq <= 64'h0; iqn <= 4'd0;
         esc_pend <= 1'b0; last_mark <= 1'b0; id_mode <= 1'b0; data_mode <= 1'b0; esc_off <= 10'd0;
         id_cnt <= 2'd0; dcnt <= 10'd0; hold <= 8'h0; id_sec <= 6'd1; wr_sec <= 6'd1; rd_sec <= 6'd1;
@@ -364,7 +364,7 @@ always @(posedge clk or negedge rst_n) begin
             if (re) begin
                 case (reg_ix)
                     4'h0: begin
-                        rdata <= {24'h0, q_n[31:24]};
+                        rdata <= {24'h0, q_n[47:40]};
                         if (qn_n != 3'd0 && rd_go) begin
                             q_n = q_n << 8; qn_n = qn_n - 3'd1; in_left <= in_left - 18'd1;
                         end
@@ -427,12 +427,12 @@ always @(posedge clk or negedge rst_n) begin
         /* ---- read queue refill from the buffer (port B, one word per two clocks) ---- */
         if (st == ST_RSTREAM) begin
             if (rd_pend) begin
-                q_n  = q_n | ({b_rd, 16'h0} >> (8 * qn_n));
+                q_n  = q_n | ({b_rd, 32'h0} >> (8 * qn_n));
                 qn_n = qn_n + 3'd2;
                 rd_pend  <= 1'b0;
                 rd_words <= rd_words - 9'd1;
                 b_addr   <= b_addr + 8'd1;
-            end else if (rd_words != 9'd0 && qn_n <= 3'd2)
+            end else if (rd_words != 9'd0 && qn_n <= 3'd4)
                 rd_pend <= 1'b1;
         end
 
@@ -506,7 +506,7 @@ always @(posedge clk or negedge rst_n) begin
             end else if (mode_n[3]) begin
                 fmt <= mode_n[6];
                 esc_pend <= 1'b0; esc_off <= 10'd0; last_mark <= 1'b0; id_mode <= 1'b0; data_mode <= 1'b0;
-                iq_n = 64'h0; iqn_n = 4'd0; q_n = 32'h0; qn_n = 3'd0;
+                iq_n = 64'h0; iqn_n = 4'd0; q_n = 48'h0; qn_n = 3'd0;
                 in_left <= {xfer_n == 8'h0, xfer_n, 9'h0};
                 st <= mode_n[6] ? ST_WPARSE : ST_IDW;
             end
@@ -573,7 +573,7 @@ always @(posedge clk or negedge rst_n) begin
         ST_RDRAIN: if (qn_n == 3'd0 || wait_us == 8'd0) begin
             iset = iset | 8'h08;
             mode_n[3] = 1'b0;
-            q_n = 32'h0; qn_n = 3'd0;
+            q_n = 48'h0; qn_n = 3'd0;
             st <= ST_IDLE;
         end
 
@@ -617,7 +617,7 @@ always @(posedge clk or negedge rst_n) begin
         /* GO and DO_SEEK both off: stop whatever runs (the host request, if any, completes first) */
         if (!mode_n[7] && !mode_n[3] && st != ST_IDLE && st != ST_ABORT && st != ST_STEP) begin
             csect <= csect & 8'h7F;
-            iq_n = 64'h0; iqn_n = 4'd0; q_n = 32'h0; qn_n = 3'd0;
+            iq_n = 64'h0; iqn_n = 4'd0; q_n = 48'h0; qn_n = 3'd0;
             rd_pend <= 1'b0;
             st <= (blk_req && !blk_ack) ? ST_ABORT : ST_IDLE;
             if (blk_ack) blk_req <= 1'b0;

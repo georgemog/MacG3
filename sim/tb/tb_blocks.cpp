@@ -1363,6 +1363,108 @@ int main()
               "PRAM kept over the chipset reset: %s", hex(r).c_str());
     }
 
+    /* ---- SWIM3 floppy (+0x15000), DBDMA channel 1, PIC 19 / DMA 1 (docs/swim3.md) ---- */
+    {
+        const uint32_t F = 0xF3015000, D1 = 0xF3008100;
+        auto freg = [&](int r) { return F + (uint32_t)r * 0x10; };
+        bool ok = false;
+        auto pat = [](uint32_t lba, uint32_t j) { return (uint8_t)(lba * 11 + j * 5 + (j >> 7)); };
+        std::string fpath = std::string(getenv("TB_DISK_FILE") ? getenv("TB_DISK_FILE") : "tb_disk.img") + ".fd";
+        {
+            FILE *f = fopen(fpath.c_str(), "wb");
+            for (uint32_t l = 0; l < 2880; ++l) for (uint32_t j = 0; j < 512; ++j) fputc(pat(l, j), f);
+            fclose(f);
+        }
+        CHECK(sim_top_drive_open(3, fpath.c_str(), 0) == 0, "floppy image opened");
+        clocks(400);
+        auto sense = [&](int r) {               /* {SEL, CA2..0} -> status bit 3 */
+            wr(freg(4), 3, 1); wr(freg(r & 8 ? 7 : 6), 0x20, 1); wr(freg(4), r & 7, 1);
+            return (rd(freg(7), 1) >> 3) & 1;
+        };
+        auto strobe = [&](int r) {
+            wr(freg(4), 3, 1); wr(freg(r & 8 ? 7 : 6), 0x20, 1);
+            wr(freg(4), r & 7, 1); wr(freg(4), (r & 7) | 8, 1); wr(freg(4), r & 7, 1);
+        };
+        wr(freg(7), 0x02, 1);                   /* drive 1 */
+        CHECK(sense(7) == 0 && sense(8) == 0 && sense(15) == 1, "floppy: drive present, disk in, HD");
+        strobe(2); strobe(9);                   /* motor on, MFM */
+        wr(freg(6), 0x20, 1);                   /* head 0 */
+        /* cylinder 2 */
+        strobe(0); wr(freg(4), 1, 1); wr(freg(9), 2, 1); rd(freg(8), 1); wr(freg(15), 0x02, 1); wr(freg(7), 0x80, 1);
+        ok = false;
+        for (int k = 0; k < 200 && !ok; ++k) { clocks(2000); ok = (rd(freg(8), 1) & 0x02) != 0; }
+        CHECK(ok, "floppy: seek done");
+        /* read c2 h1 s5..s7 (3 sectors): INPUT_MORE 0x400 @0x6000, INPUT_LAST 0x200 @0x7001, STOP */
+        memset(tb_ram + 0x6000, 0, 0x2000);
+        desc(0x1400, 0x2000, 0x400, 0x6000, 0);
+        desc(0x1410, 0x3030, 0x200, 0x7001, 0);
+        desc(0x1420, 0x7000, 0, 0, 0);
+        wr(D1 + 0x0C, bswap(0x1400), 4);
+        wr(D1, bswap(0x80008000), 4);
+        wr(0xF3000024, bswap((1u << 19) | (1u << 1)), 4);
+        wr(freg(7), 0x20, 1);
+        wr(freg(13), 5, 1); wr(freg(14), 3, 1); rd(freg(8), 1); wr(freg(15), 0x08, 1); wr(freg(7), 0x08, 1);
+        ok = false;
+        bool irq19 = false;
+        for (int k = 0; k < 2000 && !ok; ++k) {
+            clocks(2000);
+            irq19 = (bswap(rd(0xF300002C, 4)) >> 19) & 1;
+            ok = irq19 && (rd(freg(8), 1) & 0x08);
+        }
+        CHECK(ok, "floppy: read done, irq (PIC 19)");
+        wr(freg(15), 0, 1); wr(freg(6), 0x08, 1);
+        {
+            uint32_t lba = (2 * 2 + 1) * 18 + 4;
+            bool m = true;
+            for (uint32_t j = 0; j < 0x400; ++j) m = m && tb_ram[0x6000 + j] == pat(lba + j / 512, j % 512);
+            for (uint32_t j = 0; j < 0x200; ++j) m = m && tb_ram[0x7001 + j] == pat(lba + 2, j);
+            CHECK(m && tb_ram[0x7000] == 0 && tb_ram[0x7201] == 0, "floppy: DBDMA read data in RAM (lba %u..)", lba);
+            if (!m) for (uint32_t j = 0; j < 0x600; ++j) {
+                uint32_t a = j < 0x400 ? 0x6000 + j : 0x7001 + j - 0x400;
+                if (tb_ram[a] != pat(lba + j / 512, j % 512)) { printf("  first mismatch at byte %u: %02x want %02x, intr %02x\n", j, tb_ram[a], pat(lba + j / 512, j % 512), rd(freg(8),1)); break; }
+            }
+        }
+        CHECK(rd(D1 + 4, 4) == 0x00800000, "floppy: ch 1 stopped (%08x)", rd(D1 + 4, 4));
+        /* write c2 h1 s9: OUTPUT_MORE preamble, OUTPUT_MORE data, OUTPUT_LAST postamble (Linux swim3.c stream) */
+        static const uint8_t pre[] = { 0x4e,0x4e,0x4e,0x4e,0x4e,0x4e,0x4e,0x4e,0x4e,0x4e, 0,0,0,0,0,0,0,0,0,0,0,0,
+                                       0x99,0xa1,0x99,0xa1,0x99,0xa1,0x99,0xfb,0x99,0x0f };
+        static const uint8_t post[] = { 0x99,0x04,0x4e,0x4e,0x4e,0x4e,0x99,0x08,0,0,0,0,0,0,0,0,0,0,0,0 };
+        memcpy(tb_ram + 0x5000, pre, sizeof pre);
+        for (int j = 0; j < 512; ++j) tb_ram[0x5100 + j] = (uint8_t)(0x99 ^ j);
+        memcpy(tb_ram + 0x5400, post, sizeof post);
+        desc(0x1500, 0x0000, sizeof pre, 0x5000, 0);
+        desc(0x1510, 0x0000, 512, 0x5100, 0);
+        desc(0x1520, 0x1000, sizeof post, 0x5400, 0);
+        desc(0x1530, 0x7000, 0, 0, 0);
+        wr(D1, bswap(0x80000000), 4);
+        wr(D1 + 0x0C, bswap(0x1500), 4);
+        wr(D1, bswap(0x80008000), 4);
+        wr(freg(13), 9, 1); wr(freg(14), 1, 1); rd(freg(8), 1); wr(freg(15), 0x08, 1); wr(freg(7), 0x18, 1);
+        ok = false;
+        for (int k = 0; k < 2000 && !ok; ++k) { clocks(2000); ok = (rd(freg(8), 1) & 0x08) != 0; }
+        CHECK(ok, "floppy: write done");
+        wr(freg(15), 0, 1); wr(freg(6), 0x18, 1);
+        /* read it back */
+        memset(tb_ram + 0x6000, 0, 0x400);
+        desc(0x1400, 0x3000, 0x200, 0x6000, 0);
+        desc(0x1410, 0x7000, 0, 0, 0);
+        wr(D1, bswap(0x80000000), 4);
+        wr(D1 + 0x0C, bswap(0x1400), 4);
+        wr(D1, bswap(0x80008000), 4);
+        wr(freg(13), 9, 1); wr(freg(14), 1, 1); rd(freg(8), 1); wr(freg(15), 0x08, 1); wr(freg(7), 0x08, 1);
+        ok = false;
+        for (int k = 0; k < 2000 && !ok; ++k) { clocks(2000); ok = (rd(freg(8), 1) & 0x08) != 0; }
+        wr(freg(15), 0, 1); wr(freg(6), 0x08, 1);
+        {
+            bool m = ok;
+            for (int j = 0; j < 512; ++j) m = m && tb_ram[0x6000 + j] == (uint8_t)(0x99 ^ j);
+            CHECK(m, "floppy: written sector reads back through DBDMA");
+        }
+        strobe(7);
+        CHECK(sense(8) == 1, "floppy: ejected");
+        wr(0xF3000028, bswap((1u << 19) | (1u << 1)), 4);
+    }
+
     sim_top_done();
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
