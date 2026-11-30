@@ -89,7 +89,7 @@ module swim3 #(
     input  wire [11:0] blk_buf_addr,
     input  wire [15:0] blk_buf_wdata,
     input  wire        blk_buf_we,
-    output reg  [15:0] blk_buf_rdata
+    output wire [15:0] blk_buf_rdata
 );
 
 localparam integer US_DIV = CLK_HZ / 1000000;        /* clocks per microsecond */
@@ -101,25 +101,24 @@ localparam [3:0] ST_IDLE = 4'd0, ST_STEP = 4'd1, ST_IDW = 4'd2, ST_RFETCH = 4'd3
                  ST_RSTREAM = 4'd4, ST_RDRAIN = 4'd5, ST_WPARSE = 4'd6, ST_WCOMMIT = 4'd7,
                  ST_ABORT = 4'd8;
 
-/* ---------------- sector buffer: port A host, port B controller ---------------- */
+/* ---------------- sector buffer ----------------
+   The host (blk_buf_*, while a request is out) and the controller (b_*, while streaming or parsing)
+   never use it at the same time, so one write port and one registered read port, each muxed, make
+   a plain simple dual-port M10K (two write ports did not infer: 7.6 k ALMs of flip-flops). */
 reg  [15:0] sbuf [0:255];
 reg  [7:0]  b_addr;
 reg         b_we;
 reg  [15:0] b_wd;
-reg  [15:0] b_rd;
+reg  [15:0] buf_q;
+wire        b_side;                 /* the controller owns the read port (defined below) */
+wire [15:0] b_rd = buf_q;
+assign blk_buf_rdata = buf_q;
+wire [7:0]  w_addr = b_we ? b_addr : blk_buf_addr[7:0];
+wire [15:0] w_data = b_we ? b_wd : blk_buf_wdata;
+wire [7:0]  r_addr = b_side ? b_addr : blk_buf_addr[7:0];
 always @(posedge clk) begin
-    if (blk_buf_we) begin
-        sbuf[blk_buf_addr[7:0]] <= blk_buf_wdata;
-        blk_buf_rdata <= blk_buf_wdata;
-    end else
-        blk_buf_rdata <= sbuf[blk_buf_addr[7:0]];
-end
-always @(posedge clk) begin
-    if (b_we) begin
-        sbuf[b_addr] <= b_wd;
-        b_rd <= b_wd;
-    end else
-        b_rd <= sbuf[b_addr];
+    if (b_we || blk_buf_we) sbuf[w_addr] <= w_data;
+    buf_q <= sbuf[r_addr];
 end
 
 /* ---------------- controller registers ---------------- */
@@ -181,6 +180,7 @@ reg  [63:0] iq;
 reg  [3:0]  iqn;
 
 wire rd_go  = (st == ST_RSTREAM) || (st == ST_RFETCH) || (st == ST_RDRAIN);
+assign b_side = (st == ST_RSTREAM);
 assign dma_rdata = q;
 assign dma_ready = !dma_stb &&
     ((rd_go && (qn >= 3'd4 || (qn != 3'd0 && {15'h0, qn} == in_left))) ||
