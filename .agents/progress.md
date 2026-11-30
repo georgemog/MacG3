@@ -2490,3 +2490,10 @@ running, MiSTer2 8.6 behind jr/. Box waiters: pgrep patterns must not match the 
 2026-11-30 swim3: board trace (seam FLOPPY_TRC, 3440 entries) showed Mac OS reading tracks with 9 sectors (wrap after
 s9; LBA 2036 = c56 h1 s3 ...): drive reg 15 is the DD-media sense (MAME SuperDrive is_2m() true for DD), I had it
 as HD. Fixed; fit 27,121 ALMs, setup +0.420 ns, hold +0.175 ns, rbf 5587a268 staged; fdtest re-queued on both boards.
+2026-11-30 swim3 results (rbf 5587a268, DD-sense fix): 8.6 MiSTer2 PASS - insert after Finder, mount FDTEST, open,
+Duplicate random.bin (852 read / 740 written), Cmd-E eject; image fsck_hfs OK, copy md5 = original. 9.2.2 MiSTer1
+mounts + writes Desktop DB (fsck OK) but the script's keys came before the Finder was ready: Cmd-D hit the selected
+HD and started "Copy to the Desktop" of the whole volume (stopped by the clean Shut Down) -> partial copy on
+macos922.img (no .pristine). Coordinator: hold all MiSTer1 9.2.2 runs, don't touch macos922.img until the user
+decides cleanup. fdtest.sh now waits SETTLE (90 s on 9.2.2). MiSTer2 chain queued: 8.6 MODE=plain, then MODE=mount
+with a copy of a DOS 6.22 1.44 MB floppy (dos1.img).
