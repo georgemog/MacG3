@@ -977,3 +977,149 @@ interpreted 8 times first`, and the rg6 prof fw (8.6 vB1_10, MiSTer2, `jr/p6all`
 only on the testelf path). Finder 101 s prof (96 s without), product fw 79 s (`f2_all_rg6b`, 80 s without), clean
 Shut Down. The difference is small because code on pages without SMC mostly runs far more than 8 times, so
 interpreting its first 8 arrivals costs little; entries reached fewer than 9 times are never translated.
+
+## 15. Mac OS X 10.1 on rg6: profile, IDE/DMA, and jit/0175 (2026-11-30)
+
+Request: profile Mac OS X on rg6 (kit `c60f9084`, jit/0165–0174), look at CPU and IDE, and answer whether the IDE
+supports DMA. Board MiSTer2, kit core and `run_main.sh` (`4bf8db3a`), `OS=osx BARGS=-v`, hps_io IDE0 (not `g3disk`).
+Script `jr/oxp.sh` (board; repo copy `sw/g3cpu/tests/osx_prof.sh`): one boot under `board.lock`, `tools/dsamp` from OF `ok`, `wake_shot.sh` every ~15 s from
+150 s, with `PROF=1` the 2 kHz sampler + `profdrain` + doorbell-5 reports at 60/150/300/450/560 s. Menu bar / Dock
+times are **seconds after OF `ok`** (the guest reaches OF `ok` 35 s after start on this path), first screenshot
+showing it (~15 s apart; `sw/g3cpu/tools/osx_mbdock.py`, checked by eye). Every run took the fast path (`DMA_CNT` ≈ 0x37xxxx at 202 s)
+and ended in a clean Shut Down (41–57 s).
+
+### Kit rg6 on OS X
+
+| Run | Disk cache | Menu bar | Dock | Disk service (to the Dock) |
+|---|---|---|---|---|
+| k1 (`RESTORE=1`) | cold | 386 s | 463 s | 26.6 s (5.8 %) |
+| k2, k3, k4 (no restore, after a boot) | warm | 370, 371, 372 s | 433, 434, 434 s | 21.1–21.9 s (4.8–5.0 %) |
+| (disk_ddr vosxa, kit `e509014c`, `RESTORE=1`) | cold | 382 s | 462 s | 26.4 s |
+
+rg6 changed nothing on OS X (its interpret-first only acts on SMC-hit pages; OS X has few SMC drops, 8/s). The
+second boot of a restored image is ~30 s faster to the Dock, only ~5 s of it disk service, so A/B runs below use warm
+boots without a restore.
+
+### Where the time goes (p1: profiling fw `ed52b58b`, 2 kHz, dsamp; menu bar 458 s, Dock 551 s)
+
+Phases by guest activity (dsamp t after OF `ok`; rates from `p.cnt`):
+
+| t (s) | What | Guest ops/s | Core #1 | Bus (MMIO) | Disk |
+|---|---|---|---|---|---|
+| 0–3 | OF, `0 bootr -v` | 27 M | | 1.1 % | — |
+| 3–20 | BootX loads the kernel + kext cache through OF: **PIO**, 10.3 k one-sector reads in 11 s | 43 M | JIT 76 %, `bm_mister_read` 5.6 % | **6.8 %** (235 k accesses/s, IDE0) | 3.7 s service (33 % of 11 s) |
+| 20–120 | xnu start, kexts, `-v` text | 25–30 M | JIT 73 % | 0.7–1.5 % | 4.0 s |
+| 120–300 | SystemStarter, WindowServer | 8–12 M | **C 46 %**: `jitcGetOrCreateClientPage` 7.5 % | 2.9 % (Rage Pro) | 12.2 s |
+| 300–458 | loginwindow, Finder (menu bar at 458) | 8.0 M | **C 50 %: `jitcGetOrCreateClientPage` 14.3 %**, `jitcMmuContext` 3.4 % | 0.3 % | 6 s |
+| 458–551 | Dock | 5.5 M | C 61 % | 0.1 % | |
+
+Whole run to the Dock (551 s, 619 s capture): 8.14 G instructions; translated code 54.7 %, C 45.3 %.
+
+- **Translation churn** is the late-boot cost: 35 k guest instructions translated per second (43–57 k/s after
+  300 s), 222 page creates/s and as many client-page evictions (the 16 MB translation cache is full from ~120 s;
+  `evict` 137 k over the run, `smc_drop` only 5 k). Emitters (`asmMOV`, `rcPrepare`, `asmLDRw_cpu`, `gen_ls`,
+  `ppc_gen_opc`, …) + `platform_sync_icache` ≈ 10–12 % of core #1.
+- **`jitcGetOrCreateClientPage` 10.2 % overall, 14–16 % after 300 s.** The lookup itself is one load; the time is
+  `jitcTlbPurgeWrites`, inlined into page creation: every new client page scans all 17 soft-TLBs × 1024 entries
+  (272 KB, far beyond L1) for write entries of the page. ~0.4 ms per create × 220–430 creates/s. Fixed by jit/0175.
+- MMU / privileged ops (rates over the run): `mtsr` 6.8 k/s (2.6 k unchanged), address-space switches (`sr_change`)
+  4.3 k/s, `tlbie` 119/s, MSR context switches (`tlbf_msr`) 7.8 k/s, exception table switches 1.2 k/s, soft-TLB fills
+  128 k/s; `jitcMmuContext` 2.7 %, `ppc_effective_to_physical` 2.4 %, `jitcTlbInvalidatePage` 1.6 %.
+- Exceptions (per second over the run): system call 0xC00 708, decrementer 0x900 298, DSI 0x300 110, external
+  0x500 51, ISI 0x400 30, FP unavailable 13. Small.
+- Interpreter fallbacks 564 k/s (349 M): `mtmsr` slow path 53 M, `lwarx` 16.5 M, `stwcx.` 14.6 M, `dcbt` 11.1 M,
+  `divwu` 10.1 M, `icbi` 6.1 M, `mfspr` 4.2 M, `dcbst` 4.1 M, `mtsrin` 4.1 M; cheap per call (§7), `ppc_set_msr` +
+  `ppc_opc_mtmsr` + `jprof_interp` ≈ 2–3 %.
+- **MMIO**: 12.0 M bus accesses, 8.1 s of bus time (1.3 % of the run, 0.68 µs average). By device (doorbell
+  reports): IDE0 PIO data/status in BootX (3.45 M), Rage Pro registers during WindowServer (4.4 M in 150–300 s, the
+  "other" block), Heathrow interrupt controller (~0.4 M), IDE0 DBDMA channel 11 programming (~13 k per 150 s), Cuda
+  VIA, BMAC. Not a cost after 300 s (0.1–0.3 %).
+- Before OF `ok` (not in the profile window): **12.7 M accesses to IDE1** (`F3021xxx`, the empty channel) and 3.8 M
+  to the audio-out DBDMA channel. The 8.6/9.2.2 path makes 142 IDE1 accesses and reaches OF `ok` after 8 s; the
+  OS X path (`nvram_osx.bin`, Apple's OF 2.0f1 patch in nvramrc, `boot-device ide0`) takes 35 s. Below.
+- Disk wait: 17.7 k requests, 100 k sectors (49 MB, 1 k writes) to the Dock; 21–22 s service warm, 26.6 s cold.
+
+### IDE: does it use DMA?
+
+**Yes, Mac OS X uses DMA; only the boot loader reads by PIO.**
+
+| Phase | Mode | Evidence (k2, dsamp + seam counters) |
+|---|---|---|
+| BootX (3–14 s after `0 bootr`) | PIO, READ SECTORS, **1 sector per command** | 10,318 requests, all 1 sector; ~365 IDE register accesses per sector (256 data reads + task file + status polls); `DMA_CNT` does not move |
+| xnu, HeathrowATA (from ~20 s) | **multiword DMA** (READ/WRITE DMA through DBDMA channel 11) | DBDMA bytes = sector bytes (48.0 MB vs 48.8 MB); ~9 IDE register accesses per request; ch-11 registers programmed; IDE0 timing register `0x25102100` after boot (DMA timing field set) |
+
+xnu's commands (requests merged where the drive split a command at its 16-sector buffer): ~5,800 to the Dock, 887
+writes; 2,210 × 16 sectors, 1,811 × 8, 471 × 32, 390 × 1, 213 × 64 — mostly 4–8 KB pages and clusters, a median
+5.8 ms of guest time between requests (the guest is not waiting back-to-back on the disk).
+
+Would IDE changes help?
+
+- **UDMA**: no. The Heathrow ATA cell (and Darwin's HeathrowATA / Linux's pmac driver for it) only does PIO and
+  multiword DMA; UDMA came with KeyLargo. And `ata.v` moves DMA data at DBDMA speed whatever mode is selected: the
+  timing register is stored and ignored.
+- **Larger transfers / bigger drive buffer** (`BUF_SECTORS` 16 → 64): merges ~1,540 split requests, saving their
+  fixed handshake (~0.1–0.15 ms each): **~0.2 s**.
+- **The limit is hps_io**: ~0.26 ms + 0.18–0.22 ms per sector on MiSTer2 (docs/disk_ddr.md), the same for IDE0 and
+  SCSI, 21–27 s of service to the Dock (≤ 5–6 %, an upper bound since the guest overlaps much of it). No IDE-side
+  change touches that; only a faster host path (deferred DDR path) or a warm page cache does.
+- **Multi-sector PIO for BootX**: BootX reads through OF's ata-disk package, one READ SECTORS per sector; IDENTIFY
+  already offers READ MULTIPLE (word 47 = 16) but OF does not use it, and OF/BootX are not ours to change. An RTL
+  read-ahead (fetch the next sectors into the buffer while the guest drains the current one) could hide part of
+  BootX's 3.7 s of service: **≤ 2–3.7 s**, needs an `ata.v` change and a core build.
+
+### jit/0175: purge write entries only from the soft-TLBs that hold one
+
+`jitcTlbFillW` (the only place a write entry is made) sets the current table's bit in a per-RAM-page mask
+(`gJitcTlbWMask`, 4 bytes per page, 128 KB for 128 MB); `jitcTlbPurgeWrites` scans only the tables whose bit is set
+and clears the mask. A stale bit (entry overwritten, table cleared or reused) only costs a scan. Lock-step builds
+make no write entries, so their mask stays empty, as their purge found nothing before.
+
+Build ox1 = rg6 + jit/0175 (box `~/w/ox1`, repo copy `~/Development/MacG3-ox` = main a871d46 + the patch): jitrom
+**`e27ef4e0`**, lock-step `92d3a801`, prof `21a1f7b2`.
+
+Profile after (p2, prof `21a1f7b2`, same script): menu bar **423 s** (p1 458), Dock **488 s** (p1 551).
+`jitcGetOrCreateClientPage` is gone from the top; t 300–458 C 44 % (p1 50 %), guest 8.9 M ops/s (8.0 M); page
+creates 454/s (317/s: more guest work done). Top C now: `jitcMmuContext` 4.1 %, `ppc_new_pc_common` 3.2 %,
+`platform_sync_icache` 2.5 %, `ppc_effective_to_physical` 2.3 %, emitters.
+
+### Results (product fw, MiSTer2, warm boots, no restore, order k2 · n1 k3 k4 n2, one board.lock per boot)
+
+| Boot | kit `c60f9084` | ox1 `e27ef4e0` |
+|---|---|---|
+| OS X 10.1 menu bar (s after OF `ok`) | 370, 371, 372 | **340, 340** |
+| OS X 10.1 Dock | 433, 434, 434 | **386, 386–401** (n2: Dock strip drawn at 386, icons at 401) |
+| OS X disk service to 440 s | 21.1–21.9 s | 21.9–22.5 s |
+| 9.2.2, MiSTer1 (K ox1 ox1 K) | 171, 172 | 171, 171 |
+| 8.6 `nv/vB1_10.bin`, MiSTer2 (K ox1 ox1 K) | 80, 80 | 80, 80 |
+
+OS X: **−31 s to the menu bar (−8 %), −33 to −48 s to the Dock (−8 to −11 %)**. Nothing measurable on 9.2.2 (its
+boot creates few pages once the extensions are in).
+
+### Correctness (ox1)
+
+| Check | Result |
+|---|---|
+| `check_series.sh last` (box, `~/w/ox1/cs`) | 0 offset/fuzz, native 11/11, test_bcl/div/smc PASS, J1-U 364 cases match GNU as, fpu_ieee 60000 vectors 0 failures, 79 `-Wall` warnings (unchanged) |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1), `jitromls_ox1` | 100 M instructions, 32.37 M blocks checked, clean |
+| `boot_lockstep.sh` 8.6 (MiSTer2), `jitromls_ox1` | 100 M instructions, 32.36 M blocks checked, clean |
+| OS X / 8.6 / 9.2.2 boots | all clean Shut Down (Cuda POWER_DOWN), no fault, `derr` 0 |
+
+Encoder untouched (no golden changes); the patch changes no emitted code. Not installed as the kit firmware.
+
+### Ranked list of what is left on OS X (estimates against the ~386 s ox1 Dock)
+
+1. **OF `ok` on the OS X path: 35 s vs 8 s** on 8.6/9.2.2, with 12.7 M IDE1 accesses in between (OF polling the
+   empty channel). Not the status value: one OS X boot with `--cfg 0xa4=1` (firmware turns an IDE status read of
+   0 into 0x7F, an empty bus with the DD7 pull-down; e1, kit fw) still reached OF `ok` after 35 s (Dock 446 s).
+   What OF waits for there is open: a device-access trace of IDE1 before `ok` (the ring firmware does not log ATA;
+   a profiling capture started at core load would show the loop). Up to ~27 s per OS X boot (~7 %) if it is a
+   timeout the model can satisfy.
+2. **Translation-cache capacity**: 220–450 client-page evictions/s and 43–57 k instructions translated/s after
+   120 s with only 8 SMC drops/s, i.e. working set > 16 MB of translations. A larger TC (e.g. a second region in the
+   unused guest-RAM tail at `0x30000000` when RAM = 128 MB, which needs an executable mapping) or smaller
+   translations: translation + icache sync ≈ 12–15 % of core #1 late in the boot; maybe −20 to −40 s.
+3. `jitcMmuContext` + `ppc_effective_to_physical` + `jitcTlbInvalidatePage` ≈ 8 %: address-space switches 4.3 k/s
+   and soft-TLB fills 128 k/s; a per-context fill cache or cheaper context lookup, −10 to −20 s.
+4. Disk: hps_io service 21–22 s warm (cold +5 s); IDE changes ≤ 0.2 s (bigger buffer) or ≤ 2–4 s (BootX read-ahead
+   RTL). Not worth it alone.
+5. `mtmsr` slow path (53 M fallbacks), `lwarx`/`stwcx.`, `dcbt`, `divwu` fallbacks: ~2–3 %, a few seconds.

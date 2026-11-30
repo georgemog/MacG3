@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000175 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 30 Nov 2026 19:30:00 +0000
+Subject: [PATCH 0175] MacG3: jitc_armv7: purge write entries only from the
+ soft-TLBs that hold one
+
+A new client page (a RAM page gets translated code) must lose every
+soft-TLB write entry for it, so its stores take the SMC-checking path.
+jitcTlbPurgeWrites scanned all 17 tables x 1024 entries (272 KB) for
+that on every page create: in the Mac OS X 10.1 boot (220 creates/s
+once the 16 MB translation cache is full) that was ~10 % of core #1
+(jitcGetOrCreateClientPage, into which it is inlined).
+
+jitcTlbFillW, the only place a write entry is made, now sets the
+table's bit in a per-RAM-page mask (gJitcTlbWMask, 4 bytes per page),
+and the purge scans only the tables whose bit is set, then clears the
+mask. A stale bit (entry overwritten, table cleared) only costs a scan.
+---
+  src/cpu/cpu_jitc_armv7/jitc.cc | 25 +++++++++++++++++++++++--
+  1 file changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index a4d1c68..4c79cd3 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -125,6 +125,11 @@ static void jitcDestroyFragments(JITC &jitc, TranslationCacheFragment *tcf)
+ }
+ 
+ byte *gJitcCodePage = NULL;
++/* jit/0175: per RAM page, the soft-TLBs that may hold a write entry for
++ * it (bit 0 = gJitcTlbReal, 1 + 2n + p = gJitcAs[n].tlb[p]); set by
++ * jitcTlbFillW, read and cleared by jitcTlbPurgeWrites. A stale bit (the
++ * entry was overwritten or the table cleared since) only costs a scan. */
++static uint32 *gJitcTlbWMask = NULL;
+ 
+ /*
+  * jit/0174: interpret first. Mac OS 8/9's 68k emulator writes the PowerPC
+@@ -611,6 +616,14 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ 	if (e->addend != addend) e->tag_x = JITC_TLB_INVALID;
+ 	e->addend = addend;
+ 	e->tag_w = ea & 0xfffff000;
++	/* jit/0175: remember which table holds a write entry for the page */
++	uint32 bit = 0x1ffffu;   /* not found (cannot happen): every table */
++	if (gJitcTlb == gJitcTlbReal) bit = 1;
++	else for (int n = 0; n < JITC_AS_N; n++) {
++		if (gJitcTlb == gJitcAs[n].tlb[0]) { bit = 2u << (2 * n); break; }
++		if (gJitcTlb == gJitcAs[n].tlb[1]) { bit = 4u << (2 * n); break; }
++	}
++	gJitcTlbWMask[pa >> 12] |= bit;
+ #else
+ 	(void)ea; (void)pa;
+ #endif
+@@ -743,11 +756,17 @@ uint32 jprof_ls(uint32 ea, void *slot, uint32 info)
+ }
+ #endif
+ 
+-/* a page got translated code: its stores must take the slow path (SMC) */
++/* a page got translated code: its stores must take the slow path (SMC).
++ * jit/0175: only the tables jitcTlbFillW gave a write entry for the page
++ * (gJitcTlbWMask); scanning all 17 x 1024 entries (272 KB) for every new
++ * client page was ~10 % of core #1 in the Mac OS X boot (220 pages/s). */
+ static void jitcTlbPurgeWrites(uint32 pa_page)
+ {
+ 	uint32 host = (uint32)(uintptr_t)(gMemory + pa_page);
+-	for (int t = 0; t < 1 + 2 * JITC_AS_N; t++) {   /* jit/0146: every context */
++	uint32 mask = gJitcTlbWMask[pa_page >> 12];
++	gJitcTlbWMask[pa_page >> 12] = 0;
++	for (int t = 0; mask; t++, mask >>= 1) {   /* jit/0146: every context */
++		if (!(mask & 1)) continue;
+ 		JitcTlbEntry *tbl = t == 0 ? gJitcTlbReal : gJitcAs[(t - 1) >> 1].tlb[(t - 1) & 1];
+ 		if (t && !gJitcAs[(t - 1) >> 1].used) continue;   /* jit/0159: cleared before use */
+ 		for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+@@ -1384,6 +1403,8 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	memset(gJitcCodePage, 0, maxPages + 1);
+ 	gJitcSmcPage = (byte *)jitcAlloc(maxPages + 1);   /* jit/0174 */
+ 	memset(gJitcSmcPage, 0, maxPages + 1);
++	gJitcTlbWMask = (uint32 *)jitcAlloc((maxPages + 1) * 4);   /* jit/0175 */
++	memset(gJitcTlbWMask, 0, (maxPages + 1) * 4);
+ 	/* jit/0146: a soft-TLB per data context, an IB hash per MSR[IR];
+ 	 * jit/0159: the translated ones per address-space context */
+ 	{
+-- 
+2.34.1

@@ -2518,3 +2518,26 @@ DMA only for data -> fix 159e1ae, tb 347/347, core built, s2 queued on MiSTer2. 
 Puma has no driver for QEMU PCI SCSI -> qemu/puma_scsi.img = puma.img + SCSI/ATA driver partitions (untested). Started three
 sessions (restore-922, osx-scsi, qemu-puma-scsi) + rg6-install, all with Remote Control on (user rule).
 2026-11-30 restore-922: MiSTer1 macos922.img restored from Mac copy (md5 87fe468e...), macos922.img.pristine same md5, damaged copy kept as .damaged-20261130 (lock acquired 14:28, done 14:55, 7.9 MB/s). Image boots with a one-time Disk First Aid alert (Mac copy not cleanly shut down). 9.2.2 runs may resume; use RESTORE=1 before risky tests; .pristine not to be refreshed without user OK.
+2026-11-30 osx-rg6-prof: OS X 10.1 profile on rg6 (MiSTer2, jr/ox/, profiling fw ed52b58b, 2 kHz). Kit c60f9084: cold
+(RESTORE=1) menu bar 386 s / Dock 463 s from OF ok (= e509014c's vosxa 382/462: rg6 no OS X change); warm (no restore)
+370/433. Disk service 26.6 s cold / 21.8 s warm. IDE: OF/BootX reads PIO, 1 sector/command, ~360 IDE accesses/sector
+(3-14 s after bootr); xnu HeathrowATA uses DMA (DBDMA ch 11, DMA bytes = sector bytes, ~9 IDE accesses/request,
+mostly 4-8 KB commands); Heathrow has no UDMA. Late boot (menu bar->Dock) is translation-bound: 16 % of core #1 in
+jitcGetOrCreateClientPage = inlined jitcTlbPurgeWrites scanning 17 soft-TLBs x 1024 entries per page create (~370/s,
+TC-full evictions). New jit/0175: per-RAM-page mask of tables holding a write entry (set in jitcTlbFillW), purge scans
+only those. ox1 build (box ~/w/ox1, repo copy ~/Development/MacG3-ox): jitrom e27ef4e0, ls 92d3a801, prof 21a1f7b2;
+check_series pass (0 offset/fuzz, 79 warnings). Queued MiSTer2 jr/oxc2.sh (p2 prof, ABBA n1 k3 k4 n2) and MiSTer1
+9.2.2 lock-step (jr/lsc.sh ox1 922).
+2026-11-30 osx-rg6-prof: p2 (prof fw with jit/0175) menu bar 423 / Dock 488 s vs p1 458 / 551 s; page-create purge gone
+from the profile. 9.2.2 lock-step ox1 (MiSTer1) 100 M clean. IDE0 timing reg after OS X boot 0x25102100 (DMA field
+set; ata.v ignores timings). Waiting: OS X ABBA n1 k3 k4 n2 (MiSTer2), 9.2.2 K ox1 ox1 K (MiSTer1), then 8.6 lock-step
++ K ox1 ox1 K (MiSTer2 jr/oxc3.sh).
+2026-11-30 osx-rg6-prof: OS X A/B (MiSTer2 warm, no restore): kit menu bar 370-372 / Dock 433-434 s, ox1 (jit/0175)
+340/340 and 386/386-401 s (-8 to -11 %); 9.2.2 K/ox1 171-172 vs 171 (no change). Found: OS X path reaches OF ok after
+35 s vs 8 s on 8.6/9.2.2, with 12.7 M accesses to the empty IDE1 channel before ok; the old --cfg 0xa4=1 IDE-empty
+experiment ("no effect") was only tried on the 9.2.2 path. Queued one OS X boot with it (jr/oxc4.sh, e1). jit_j5.md
+section 15 drafted (placeholders for 8.6 + IDE1 result).
+2026-11-30 osx-rg6-prof: done. 8.6 lock-step ox1 (MiSTer2) 100 M clean; 8.6 vB1_10 K/ox1/ox1/K 80/80/80/80 s. OS X boot
+with --cfg 0xa4=1 (empty-IDE status 0x7F): OF ok still 35 s (Dock 446) -> the OS X path's 35 s vs 8 s to OF ok is not
+the status value; open lead (~27 s). jit_j5.md section 15 complete; jit/0175 + osx_prof.sh + osx_mbdock.py committed
+on claude/suspicious-proskuriakova-7ce0c4. Not merged/pushed/installed (ox1 fw on MiSTer2/MiSTer1 under jr/ only).
