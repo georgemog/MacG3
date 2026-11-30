@@ -2560,3 +2560,7 @@ with --cfg 0xa4=1 (empty-IDE status 0x7F): OF ok still 35 s (Dock 446) -> the OS
 the status value; open lead (~27 s). jit_j5.md section 15 complete; jit/0175 + osx_prof.sh + osx_mbdock.py committed
 on claude/suspicious-proskuriakova-7ce0c4. Not merged/pushed/installed (ox1 fw on MiSTer2/MiSTer1 under jr/ only).
 2026-11-30 osx-rg6-prof: user OK -> ox1 e27ef4e0 installed as kit fw on MiSTer1 + MiSTer2 (main/jr/fw_install_ox1.sh under board.lock, md5 checked; old backup/jitrom_c60f9084.bin + README line; lock-step main/jitromls_ox1.bin 92d3a801). boards.md kit table + entry. Merged into main (not pushed).
+
+2026-11-30 coordinator (2nd): merged claude/suspicious-proskuriakova-7ce0c4 (jit/0175) as 71f02b2 after verifying in the
+osx-profile transcript that the user said "Install and merge" there; kit fw e27ef4e0 on both boards (md5 checked, backup
+jitrom_c60f9084.bin). Told the OF-ok session kit = e27ef4e0 for A/B. Main 9 ahead of origin, unpushed.
