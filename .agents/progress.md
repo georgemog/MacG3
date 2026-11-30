@@ -2450,3 +2450,9 @@ Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s.
 2026-11-30 coordinator: resumed jit-smc-retrans follow-ups (0170 imm12, 0171 IB-table mask, 8.6 gap profile; A/B vs e509014c). Queued kit/sanity86.sh on MiSTer2 (8.6 boot with installed kit run_main.sh 4bf8db3a).
 2026-11-30 coordinator: kit sanity (MiSTer2, installed run_main 4bf8db3a, fw e509014c): 8.6 Finder 66 s, derr 0, mouse wiggle + power key -> Cuda POWER_DOWN in 21 s. Kit OK.
 2026-11-30 coordinator: review 08:39. smc-followups a18d3fd (0170+0171) committed, A/B chains (rt/abx.sh) running on both boards. Main clean, pushed.
+2026-11-30 disk-ddr (phase 1 start, branch claude/disk-ddr-27a512): measuring before any RTL. g3disk (LW path) moves
+sector data as single 32-bit strongly-ordered LW stores (`serve()` loop over `win[k]`), which is why it is ~2x slower
+than hps_io; the LW DATA window is not a shortcut, so the DDR + f2sdram idea stands. Board jobs (tag dd, queued
+behind rt): MiSTer1 dd/c1.sh = 2x 9.2.2 kit boots + dsamp (dd/m.sh: dsamp 200 us, Main_MiSTer utime/stime every 5 s,
+shots); MiSTer2 dd/c2.sh = OS X RESTORE=1 BARGS=-v + dsamp. First OS X number from disk-cow log 20261130_074031
+(cow, g3disk): ~21.3 k requests / ~110 k sectors to the Dock (13.4 k one-sector reads in the first 60 s).
