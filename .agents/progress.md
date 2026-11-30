@@ -2465,3 +2465,16 @@ measurable change; pair: one poll step on 8.6 0xB1 only. Next 8.6 cost: translat
 blocks), no small fix; written up in jit_j5.md §13. No rt/ processes left. Not merged/installed.
 2026-11-30 coordinator: merged jit-smc-followups (bc0573c, user OK) and installed kit fw c120a8c7 (rt8, jit/0165-0171) on both boards 10:00 under board.lock; md5 verified, backups jitrom_e509014c.bin; boards.md kit table updated.
 2026-11-30 coordinator: review 10:04. Kits c120a8c7 + run_main 4bf8db3a both boards; boards idle; swim3 Quartus fit running on box; disk-ddr docs branch (53ed0a6, 76d683e) unmerged.
+2026-11-30 disk-ddr (phase 1 start, branch claude/disk-ddr-27a512): measuring before any RTL. g3disk (LW path) moves
+sector data as single 32-bit strongly-ordered LW stores (`serve()` loop over `win[k]`), which is why it is ~2x slower
+than hps_io; the LW DATA window is not a shortcut, so the DDR + f2sdram idea stands. Board jobs (tag dd, queued
+behind rt): MiSTer1 dd/c1.sh = 2x 9.2.2 kit boots + dsamp (dd/m.sh: dsamp 200 us, Main_MiSTer utime/stime every 5 s,
+shots); MiSTer2 dd/c2.sh = OS X RESTORE=1 BARGS=-v + dsamp. First OS X number from disk-cow log 20261130_074031
+(cow, g3disk): ~21.3 k requests / ~110 k sectors to the Dock (13.4 k one-sector reads in the first 60 s).
+2026-11-30 disk-ddr (phase 1 done): docs/disk_ddr.md. Kit fw e509014c, hps_io, dsamp from OF ok. 9.2.2 (MiSTer1 x2):
+Finder 188-189 s, ~7.45 k req, 33.5 MB, service 11.1-12.4 s (6 %), per-sector part 8.5-8.8 s. OS X (MiSTer2,
+RESTORE=1 -v): Dock 462 s, 17.9 k req (10.9 k one-sector), 51.9 MB, service 26.4 s (5.7 %), per-sector 21.8 s.
+IDE0 0.215 ms/sector vs SCSI 0.133. Main_MiSTer spins 85-89 % of the Linux CPU even with the disk idle, so a DDR
+path would not free the CPU. Only DDRAM port is taken by macg3_fpga. Recommendation to coordinator: no-go/defer
+(<= ~5 % upper bound); cheaper follow-up = why IDE0 costs 60 % more per sector. Boards: dd/ dirs left, no jobs.
+2026-11-30 disk-ddr: user chose to defer the DDR data path (phase 2 not started). HANDOFF §6.00 item updated with the numbers and the IDE0 per-sector lead.

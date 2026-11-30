@@ -256,10 +256,7 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   not understood.
 - BMac is unmodelled (reads 0): OS X brings `en0` up and may wait on DHCP/DNS. Needs a network stub and an A/B boot.
 - The pointer is lost after Shut Down (powertest: lost over the menu bar, Special menu stayed open; finished by hand).
-- **Disk data path through DDR (added 2026-11-29; DEFERRED 2026-11-30).** Measured on kit fw e509014c (disk-ddr
-  session, branch `claude/disk-ddr-27a512` 53ed0a6, `docs/disk_ddr.md`): disk service 11-12 s of the ~189 s 9.2.2 boot
-  and 26 s of the 462 s OS X boot to the Dock; a DDR path saves at most ~8.5 s / ~21 s (~5 %), not worth days of RTL
-  now. Original note: Guest disk I/O tops out at ~3.5 MB/s: every request costs
+- **Disk data path through DDR (added 2026-11-29; DEFERRED 2026-11-30, see the end of this item).** Guest disk I/O tops out at ~3.5 MB/s: every request costs
   ~0.15 ms + 0.14 ms/sector (`docs/jit_j5.md` §8), set by the `hps_io` `sd_*` link: Main_MiSTer moves each 512 B
   sector as 256 16-bit words over the HPS bus, one register access per word (~0.55 µs/word), busy-looping on the only
   Linux CPU (97 % in `top` on MiSTer2). The LW block server (`g3disk` / `macg3_blk.v`) is ~2× slower (`docs/phase3.md`
@@ -270,6 +267,10 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   ~9 %), and it frees the Linux CPU. OS X's disk share on IDE0 is unmeasured; measure it first (per-request count,
   sectors/request and service time, e.g. in disk-cow's `g3disk` runs) to size the gain. Cost: RTL in
   `macg3_hpsdisk`/`macg3_blk`, a DDR buffer protocol, a core build and board tests (days).
+  **Measured 2026-11-30, deferred by the user (`docs/disk_ddr.md`):** on kit fw `e509014c` disk service is 11–12 s of
+  9.2.2's ~189 s and 26 s of OS X's 462 s to the Dock; the DDR path would save at most ~8.5 s / ~21 s (~5 %), would not
+  free the Linux CPU (Main_MiSTer spins 85–89 % with the disk idle), and needs the already-used DDRAM port. Cheaper
+  lead: IDE0 costs 0.215 ms/sector vs SCSI 0.133 ms on the same link (up to ~8 s on OS X).
 - **SWIM3 floppy (added 2026-11-30).** The real Beige G3 has a 1.44 MB SuperDrive on a SWIM3 controller in Heathrow
   (+0x15000, DBDMA channel 2, interrupt from the floppy). The core has only `rtl/swim3_stub.v`: every read returns 0,
   so the ROM and Mac OS see no drive. Goal: a working SWIM3 with a disk image (`.img`/`.dsk`, 1.44 MB MFM; 800 K GCR
