@@ -282,6 +282,16 @@ loaded uncompressed with `insmod`.
   `backup/jitrom_59cedabd.bin` with a `backup/README.txt` line. `run_main.sh` unchanged (`1c9bec42`). Post-install
   check, default FW (`main/jt/post/`): MiSTer1 `OS=922` **Finder 245 s**, clean Shut Down, derr 0; MiSTer2 `OS=86`
   **Finder 84 s**, derr 0.
+- **2026-11-30: OS X Shut Down fix: wake the display first (branch `claude/osx-shutdown-6fc7d8`, docs/jit_j5.md §9
+  "display sleep").** OS X 10.1 sleeps the display after ~5 min without input; a power key then only wakes it, so the
+  Shut Down waited a whole 120 s key cycle (162–172 s) or never came (600 s timeout: disk-cow r1, r2 on hps_io and c4
+  on cow; not a disk-path effect). `guest_off` now wiggles the ADB mouse (`g3core adb mouse 8 0` / `-8 0`) 10 s
+  before every power key. MiSTer2: f1, f2 (hps_io, display asleep) clean in 46, 52 s; f3 (`RESTORE=cow`) 51 s.
+  8.6/9.2.2 check (×2 back to back each, all Cuda POWER_DOWN, derr 0, no DFA alert): MiSTer1 9.2.2 Finder 182, 181 s,
+  Shut Down 26, 26 s (21 s with the old script); MiSTer2 8.6 template Finder 66, 67 s, Shut Down 21, 21 s (was
+  15–16 s): +5 s from the first key now at 10 s.
+  Kit `run_main.sh` on the boards not updated (both still `5f053ef2`). Gotcha found on the way:
+  qgate tagged a flock by its first `<tag>/`, so `G3DISK=cow/g3disk … sh sd/…` counted as cow (fixed in main 993cb28).
 - **2026-11-29: MiSTer1 kit `run_main.sh` updated to `5f053ef2` (main b46abe5, SHUTDOWN=1 + DFA=1; branch
   `claude/ab922-305d8c`).** `main/ab/install.sh` under `board.lock`, guest stopped first; old `1c9bec42` in
   `backup/run_main.sh.1c9bec42` with a `backup/README.txt` line; md5 checked on the Mac and the board. MiSTer2 kit

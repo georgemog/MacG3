@@ -2420,3 +2420,28 @@ not run. Not installed into main/ kit (needs the user's OK); board copies in mac
 2026-11-30 coordinator: osx-shutdown root cause (n2): OS X display sleep ~295 s after last mouse input; first power key only wakes the display, second key 120 s later shuts down (162 s). Fix: mouse wiggle 10 s before each key; f1/f2 (hps_io) + f3 (cow) running MiSTer2.
 2026-11-30 coordinator: osx-shutdown done (c49611f, unmerged): guest_off mouse wiggle before each power key; OS X clean 46/52/51 s (f1-f3). Wiggle also runs on 8.6/9.2.2, untested there.
 2026-11-30 coordinator: user chose test-then-merge for osx-shutdown; asked it for 2x 9.2.2 (MiSTer1) + 2x 8.6 (MiSTer2) Shut Down runs with c49611f before merge.
+2026-11-30 osx-shutdown (claude/osx-shutdown-6fc7d8): OS X Shut Down fails on the hps_io path (disk-cow r1, r2) but
+not cow c1-c3, c5. c4 (cow, g3disk nice -10) also failed, so not the disk path itself. Idle before the first power key
+(last wake_shot mouse wiggle ~610-620 s, key at shutdown+5 s): fails at 314, 325, 295 s; clean at 290, 290, 302, 294 s.
+r1 and r2 show an ATA burst + heartbeat drop between 899 and 929 s (guest busy, after ~280 s idle). Hypothesis: an
+idle-time guest event (screen saver / display sleep) at ~5 min idle eats the power key schedule. Repro sd/n1 on MiSTer2.
+2026-11-30 osx-shutdown: n1 (MiSTer2, hps_io, old guest_off, plain shots every 20 s after 620 s): screen black at 931 s
+(OS X display sleep ~300 s after the last mouse wiggle, ATA burst just before), first power key only woke the display,
+second (+120 s) taken: clean but 167 s. Drafted fix: guest_off wiggles the ADB mouse (g3core adb mouse) 10 s before
+every power key. Gotcha: qgate tags a flock by its FIRST "<tag>/" in the cmdline; G3DISK=cow/g3disk before sd/ made my
+n2 flock count as cow and get STOPped behind rt; sd/run.sh now starts the flock command with ": sd/<name>;". n2 (dense
+shots from 880 s) running.
+2026-11-30 osx-shutdown: root cause seen in n2 (dense shots every ~4.5 s): display black from 912 s (~295 s after the
+last mouse input; ATA burst 903-921 s), power key at 934 s only woke it (desktop at 948, no dialog, Returns at 944/949
+did nothing), second key at 1054 s -> dialog at 1066 -> Return -> Cuda POWER_DOWN at 1091 (162 s). The c runs that
+passed in 45 s started their keys just before display sleep. Fix in run_main.sh guest_off: ADB mouse wiggle 10 s
+before every power key. Testing f1, f2 (hps_io) + f3 (RESTORE=cow, cow/run_main.sh + same patch) via sd/chain.sh.
+2026-11-30 osx-shutdown: f1 (fixed guest_off, hps_io, MiSTer2): display asleep 913-928 s, wiggle at 930 woke it, key
+at 940, dialog by 949, Cuda POWER_DOWN at 976 s: clean in 46 s (vs 162/167 s n1/n2, failed r1/r2). f2, f3 queued.
+2026-11-30 osx-shutdown: done. f2 (hps_io, display asleep) clean 52 s; f3 (RESTORE=cow, run_main_cow.sh = cow/run_main.sh
++ fix) clean 51 s. Docs: jit_j5.md §9 "display sleep" subsection, boards.md 2026-11-30 bullet. Kit install not done
+(needs the user's OK via the coordinator); MiSTer2's kit run_main.sh still predates SHUTDOWN=1.
+2026-11-30 osx-shutdown: rebased onto main 7fb0e5a (ad86a05; progress.md conflict = both sides kept). 8.6/9.2.2 check
+of the fix (coordinator ask), run_main.sh 4bf8db3a, kit fw e509014c, sd/b.sh: MiSTer1 9.2.2 g1/g2 Finder 182/181 s,
+Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s. All Cuda POWER_DOWN, derr 0, no DFA.
++5 s vs before (first key at 10 s). Docs: jit_j5.md §9 table, boards.md bullet.

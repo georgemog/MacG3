@@ -487,13 +487,67 @@ boot after an unclean stop (crash, power cut, failed shutdown).
 | **OS X vosxg** (key every 120 s) | unclean stop (vosxf) | desktop; Cuda POWER_DOWN | **66 s** |
 | **OS X vosxh** (key every 120 s) | **Shut Down** (vosxg) | `-v`: "Checking disk", no fsck errors; Finder + Dock | **172 s** (first key dropped, second at +120 s taken) |
 
-OS X Shut Down takes 66–172 s because loginwindow drops some power keys; the 120 s cycle is slow, not wrong. One
+OS X Shut Down takes 66–172 s because loginwindow drops some power keys; the 120 s cycle is slow, not wrong. (Later
+found: the "dropped" keys are display sleep, next subsection.) One
 earlier probe (osxkey, kit fw) panicked ("double panic", 0x700) with the dialog up and no input: a guest/JIT bug,
 not the script; not seen in vosxg/vosxh.
 
 `DMA_ERR` 0 in every run. So with jit/0164 the clean boot is **~246 s**: −47 s against `DFA=1` (the Disk First Aid
 verify, ~1,700 fewer requests), −241 s (−49 %) against the 487 s kit boot of §8. The Shut Down itself is 31–32 s after
 a settled Finder, longer when it follows start-up items (93–141 s).
+
+### OS X: display sleep eats the first power key (2026-11-30, branch `claude/osx-shutdown-6fc7d8`)
+
+disk-cow saw OS X Shut Down fail (600 s timeout, `g3core stop`) in both `RESTORE=1` runs (r1, r2: hps_io disk) and
+pass in 45–46 s in `RESTORE=cow` runs (c1–c3, c5), and took it for a disk-path effect. It is not: c4 (cow, g3disk at
+nice −10) failed too. What decides it is **how long the guest has had no input** when the first power key arrives.
+Those runs wiggled the mouse (`wake_shot.sh`) until ~610–620 s and started the Shut Down at 903–929 s (`SECS=900`, the
+30 s powerwatch loop decides which), so the first key came 290–325 s after the last input; OS X 10.1 puts the display
+to sleep after ~5 min idle (a burst of ATA requests and a heartbeat dip a few seconds before the screen goes black).
+
+| Run (MiSTer2, kit fw, `SECS=900`) | Disk | Idle at first key | Result |
+|---|---|---|---|
+| c1, c2, c5 | cow | 290–294 s | clean 45–46 s |
+| c3 | cow | 302 s | clean 46 s |
+| c4 | cow (nice −10) | 295 s | **failed** (600 s) |
+| r1, r2 | hps_io | 314, 325 s | **failed** (600 s) |
+| n1 (old `guest_off`, shots every 20 s) | hps_io | ~315 s | clean but **167 s**; black at 931 s |
+| n2 (old, shots every ~4.5 s) | hps_io | ~317 s | clean but **162 s** |
+
+n2 frame by frame: desktop at 908 s, **black from 912 s** (display sleep); power key at 934 s only wakes the display
+(desktop back at 948 s, **no dialog**; the Returns at 944 and 949 s do nothing); the next key at 1054 s (+120 s) opens
+"Are you sure you want to shut down your computer now?" by 1066 s, Return, Cuda POWER_DOWN at 1091 s. So a power key
+during display sleep is used up waking the display, and the shut down waits a whole 120 s cycle (n1, n2, and vosxh's
+172 s above). r1, r2 and c4 never got the dialog in 600 s (five keys); with no frames from those runs the exact path
+is unknown (likely the late key's dialog landing outside the Return window and a later key opening the default-less
+second dialog), but each one starts from a key spent on a sleeping display.
+
+**Fix (`run_main.sh` `guest_off`)**: an ADB mouse wiggle (`g3core adb mouse 8 0`, then `-8 0`: net 0, no click) at the
+start and 10 s before every later power key; the first key now comes at 10 s (was 5 s). A mouse move wakes the display
+and resets the idle timer, so every key reaches loginwindow awake. Harmless on 8.6/9.2.2 (pointer back where it was).
+
+| Run (MiSTer2, kit fw, fixed `guest_off`) | Disk | Display at the wiggle | Shut Down |
+|---|---|---|---|
+| f1 | hps_io | asleep (black 913–926 s) | **clean, 46 s** (awake 931 s, key 940 s, dialog 949 s, off 976 s) |
+| f2 | hps_io | asleep (black 913–927 s) | **clean, 52 s** |
+| f3 | `RESTORE=cow` | awake (wiggle at 905 s, just before sleep) | **clean, 51 s** |
+
+Mac OS 8.6 / 9.2.2 with the fix (rebased on main 7fb0e5a, `run_main.sh` `4bf8db3a`, kit fw `e509014c`, fresh core
+load each run, `sd/b.sh`, two runs back to back so the second boot follows the first's Shut Down):
+
+| Run | Board, OS | Finder | Shut Down | derr | DFA alert |
+|---|---|---|---|---|---|
+| g1 | MiSTer1 9.2.2 (`SECS=480`, `nvram_922.bin`) | 182 s | Cuda POWER_DOWN, **26 s** | 0 | none |
+| g2 | MiSTer1 9.2.2 | 181 s | Cuda POWER_DOWN, **26 s** | 0 | none |
+| e1 | MiSTer2 8.6 (`SECS=300`, template NVRAM) | 66 s | Cuda POWER_DOWN, **21 s** | 0 | none |
+| e2 | MiSTer2 8.6 | 67 s | Cuda POWER_DOWN, **21 s** | 0 | none |
+
+Before the fix: 9.2.2 31–32 s (f64 fw), and 21 s in the MiSTer1 run just before g1 (same fw `e509014c`, old
+script); 8.6 15–16 s. The +5 s is the wiggle's head start (first power key at 10 s instead of 5 s); nothing else
+changed for 8.6/9.2.2 (dialog, Returns every 5 s, power key every 60 s).
+
+Test copies: `macg3/main/sd/` on MiSTer2 (`run.sh`: one observed run, plain screenshots from 880 s with no input;
+`chain.sh`; `run_main_cow.sh` = disk-cow's `cow/run_main.sh` + this fix).
 
 ### Where the ~246 s go (p1: profiling fw, 2 kHz, dsamp; dsamp t: Finder at 274 s; profile windows 2–110 / 110–257 s)
 
