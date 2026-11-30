@@ -877,7 +877,7 @@ Branch `claude/jit-smc-followups` (on main bbf286b). Base for comparison: kit `e
   `jitcIbDropWords` / `jitcIbDropPage` probe only those (were: the untranslated table and all 8 contexts).
 
 Builds: rt7 = + 0170 (jitrom `93111f82`, prof `69e84496`); rt8 = + 0170 + 0171 (jitrom `c120a8c7`, lock-step
-`ec554342`, prof `c2dd96d2`). `check_series` rt8 pass (91 patches, 79 warnings). `boot_lockstep.sh` rt8 clean, 100 M
+`ec554342`, prof `c2dd96d2`). `check_series` rt8 pass (92 patches, 79 warnings). `boot_lockstep.sh` rt8 clean, 100 M
 each, 9.2.2 (MiSTer1) and 8.6 (MiSTer2).
 
 ### Profiles (8.6 `nv/vB1_10.bin`, MiSTer2, 2 kHz, t 20–100 s after OF `ok`)
