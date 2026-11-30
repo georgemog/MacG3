@@ -2450,3 +2450,4 @@ Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s.
 2026-11-30 coordinator: resumed jit-smc-retrans follow-ups (0170 imm12, 0171 IB-table mask, 8.6 gap profile; A/B vs e509014c). Queued kit/sanity86.sh on MiSTer2 (8.6 boot with installed kit run_main.sh 4bf8db3a).
 2026-11-30 coordinator: kit sanity (MiSTer2, installed run_main 4bf8db3a, fw e509014c): 8.6 Finder 66 s, derr 0, mouse wiggle + power key -> Cuda POWER_DOWN in 21 s. Kit OK.
 2026-11-30 coordinator: review 08:39. smc-followups a18d3fd (0170+0171) committed, A/B chains (rt/abx.sh) running on both boards. Main clean, pushed.
+2026-11-30 coordinator: started disk-ddr (user: step 5, DDR/f2sdram disk data path; phase 1 measure + go/no-go first). Gate ORDER adds dd after sd.
