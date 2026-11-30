@@ -2463,3 +2463,4 @@ lock-step 9.2.2 + 8.6 clean 100 M. A/B vs kit e509014c (all clean, derr 0, no DF
 100x2, rt8 101/95/95/95 (Finder polled every 5 s); 9.2.2 kit 182/181, rt7 181/181, rt8 181/182. 0170 alone: no
 measurable change; pair: one poll step on 8.6 0xB1 only. Next 8.6 cost: translation 28 % (rewritten emulator
 blocks), no small fix; written up in jit_j5.md §13. No rt/ processes left. Not merged/installed.
+2026-11-30 coordinator: merged jit-smc-followups (bc0573c, user OK) and installed kit fw c120a8c7 (rt8, jit/0165-0171) on both boards 10:00 under board.lock; md5 verified, backups jitrom_e509014c.bin; boards.md kit table updated.
