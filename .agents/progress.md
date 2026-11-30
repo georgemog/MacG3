@@ -2518,3 +2518,15 @@ DMA only for data -> fix 159e1ae, tb 347/347, core built, s2 queued on MiSTer2. 
 Puma has no driver for QEMU PCI SCSI -> qemu/puma_scsi.img = puma.img + SCSI/ATA driver partitions (untested). Started three
 sessions (restore-922, osx-scsi, qemu-puma-scsi) + rg6-install, all with Remote Control on (user rule).
 2026-11-30 restore-922: MiSTer1 macos922.img restored from Mac copy (md5 87fe468e...), macos922.img.pristine same md5, damaged copy kept as .damaged-20261130 (lock acquired 14:28, done 14:55, 7.9 MB/s). Image boots with a one-time Disk First Aid alert (Mac copy not cleanly shut down). 9.2.2 runs may resume; use RESTORE=1 before risky tests; .pristine not to be refreshed without user OK.
+
+2026-11-30 coordinator (2nd): user said the SCSI idea does not work -> "stop, drop all": osx-scsi and qemu-puma-scsi stopped,
+nothing merged (branches claude/interesting-lewin-3ca074 = MESH DMA-all-phases + LUN-from-IDENTIFY fixes, tb 350/350;
+claude/elegant-boyd-bc5e62 = make_scsi_ready.py + docs), MacOSPuma_scsi.img deleted from MiSTer2; QEMU leftovers on the Mac
+and MiSTer2 USB (Puma ISO, scsi_blank/inst 4 GB each) left for the user. Started osx-profile (local_05a52393, Remote Control
+on): profile OS X on rg6 c60f9084, CPU vs IDE. IDE answer: ata.v does READ/WRITE DMA (C8-CB) via DBDMA ch 11, MW DMA 0-2;
+Heathrow has no UDMA (KeyLargo onward), so MW DMA 2 is the ceiling; the disk limit is the hps_io link, not guest DMA.
+
+2026-11-30 coordinator (2nd): NOTE FOR swim3 (user asked to relay; swim3 not reachable from this session): MiSTer1 9.2.2 image is
+restored (macos922.img + .pristine md5 87fe468e = Mac copy; damaged copy kept as macos922.img.damaged-20261130). swim3 may resume
+9.2.2 runs on MiSTer1. Boots show a one-time Disk First Aid alert (DFA=1 handles it). Use RESTORE=1 before risky tests; do not
+refresh .pristine without the user OK. Details docs/boards.md (merged a871d46).
