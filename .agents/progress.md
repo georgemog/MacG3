@@ -2358,3 +2358,10 @@ jit/0168 partial-drop bookkeeping (IB slots of dropped words, ranged xlated; no 
 translation (emit32 inline, rcPrepare over set bits, imm12 fast path; same code). rt5 = final (jitrom a7f58657, ls
 88bebab8, prof c5387f9d). Queued unlocked masters: MiSTer2 rt/m2final.sh (8.6 lock-step rt5 + profile, then ABBA
 x2 vs kit, one lock per boot), MiSTer1 rt/m1final.sh (9.2.2 lock-step rt5 + warm-up, then ABBA x2).
+2026-11-30 jit-smc-retrans: DONE (not merged, not installed). A/B kit b4c8e730 vs rt5 (0168+0169, jitrom a7f58657),
+ABBA x2 after a kit warm-up, one lock per boot, all clean Shut Down, derr 0, no DFA: 8.6 nv/vB1_10 (MiSTer2) kit
+116/115/116/116 vs new 100/101/100/100 s (-15.5 s, -13 %); 9.2.2 (MiSTer1, kit run_main.sh) kit 196/202/202/201 vs
+new 187/181/181/186 s (-16.5 s, -8 %). Lock-step rt5 clean on 8.6 and 9.2.2 (100 M); check_series rt5 pass, 89
+patches, no offset/fuzz; on top of ldst's 0167: offsets only. Profile rt5 8.6 t 20-90: 14.0 M ops/s vs kit 12.4 M.
+docs/jit_j5.md section 11. Follow-ups: O(1) imm12 encoder (patch in notes folder), IB probe context mask.
+Boards idle after my chains; guests shut down. rt/ dirs left on both boards (fw bins, logs).
