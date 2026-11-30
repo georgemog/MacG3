@@ -2280,3 +2280,53 @@ is JIT SMC retranslation (open jit_j5 item), not run_main. run_main unchanged (c
 2026-11-29 coordinator: started jit-smc-retrans (user OK; cheaper SMC retranslation, jit/0168+, 8.6 0xB1 A/B then 9.2.2). qgate ORDER now cs jt ab ls rt nv cow kit; restarted both boards 22:09 (no pgrep on boards: old gates killed by /proc scan).
 2026-11-30 coordinator: results in. ldst 012271e (jit/0167): 9.2.2 196-197 vs kit 201-202 s. smc-retrans (jit/0168-0169, branch on main, needs refresh over 0167): 8.6 0xB1 115.8 -> 100.3 s, 9.2.2 200.3 -> 183.8 s. disk-cow r2 baseline 371/441 s menu/Dock after 682 s restore; OS X shutdown failed on normal path x2, clean on cow x3. Gate stall: stale rt watcher (MiSTer2 pid 11886) kept cow c4 + kit stopped 22:32-01:44; asked smc-retrans to kill it. Lesson: gate counts any process naming a tag path, so watchers must exit.
 2026-11-30 coordinator: smc-retrans reported watcher 11886 killed but it was alive; coordinator killed it 01:46 (owner had agreed); gate CONTed cow c4. Verify peer claims on boards.
+2026-11-29 jit-ldst-fallback: PROF slow-path reason counters (jprof_ls) on the clean 9.2.2 boot (MiSTer1, kit fw +
+counters, Finder+20 s): of 45 M fallbacks ~22 M are gen_ls slow paths: I/O ~8.9 M (lwbrx 3.8 M = Heathrow IRQ regs,
+lbz 2.0, stb 1.2, stw 0.8), stores into code pages ~7.4 M (stwu 3.3, stw 2.2, sth 1.8 = smc_data), TLB slot VALID
+~5.5 M (lwz 4.0, lbzu 0.8: asmBccFixup took the address before emit32 moved to the next fragment -> the old jump
+became "b slow"), RAM TLB misses ~2.5 M. lwbrx etc. were already native (jit/0124). Writing jit/0166: emitAssure in
+the fixup helpers + tag_x (I/O R/W, code-page W) + jitcLsFast before the interpreter. Box ~/Development/MacG3-ldst,
+fixed work path ~/w/ldst; check_series clean on p2 (a8afc98a / ls 78fdbb84 / prof 4f06aad2). Board dir main/ls/.
+2026-11-29 jit-ldst-fallback (interim 2): p2 (a8afc98a) is SLOWER on the board despite halving interp (45.2 M -> 23.6 M):
+9.2.2 clean boot ABBA 252/252 vs kit 243/242 (+fix 247), 8.6 73/73 vs kit 68/67. 9.2.2 lock-step clean 100 M (p2).
+Cause (from the profile): the I/O tag_x lived in the soft-TLB slot and evicted the RAM page of the same index
+(F3000000 Heathrow IRQ regs -> slot 0 = low-memory globals page); tlb_fill fell only 5.6 M while 9.7 M I/O fills
+vanished, so ~4 M extra RAM refills. p3 (2e33ee79): I/O pages in a separate 256-entry cache keyed by table,
+index EA 12-19 ^ 18-25; CODE_W stays in tag_x (same page, same addend). Board ABBA + profiles + lock-step on both
+boards queued (ls/m1p3.sh, ls/m2p3.sh); p2 OS X steps cancelled (mine, were still waiting for the lock).
+2026-11-29 jit-ldst-fallback (correction, from jit-translate's note): the m1p3 9.2.2 timing runs (time.sh SECS=300)
+pressed the power key at ~324 s, before or at the Finder, so no Shut Down dialog: unclean, and each next boot ran
+DFA. u1n 296 s / u1b (DFA) etc. are invalid. The p2 ABBA (t1n..t2n) all shut down cleanly, so the p2 regression stands.
+MiSTer1 ls/time.sh now forces SECS >= 420 and ls/prof.sh >= 450 (9.2.2); redo set ls/m1p3b.sh (kit warm-up w0, then
+v1n/v1b/v2b/v2n) is queued as its own flock after m1p3.
+2026-11-29 jit-ldst-fallback (baseline pin): jit-translate is installing kit fw b4c8e730 as main/jitrom.bin on both
+boards, so my kit baseline is pinned to ls/jitrom_kit.bin (copy of 59cedabd, md5 checked; /media/fat/macg3/backup/
+had no copy yet). MiSTer1 ls/time.sh and MiSTer2 ls/m2fn.sh map "jitrom.bin" to it (swapped in by mv, no flock
+touched). MiSTer2 8.6 p3 set: c86n 89 / c86b 83 / d86b 84 / d86n 83 s. Every run ~15 s slower than this morning
+(nvram_ab_false.bin now loaded), but p3 = kit within the set: p2's 8.6 regression is gone.
+2026-11-29 jit-ldst-fallback (p3 board results; rebased): p3 (2e33ee79, separate I/O cache) is still slower. 9.2.2
+redo set (clean shutdowns, SECS 420): p3 296/296 s vs kit 59cedabd 290(warm-up)/291/286 s. The board's 9.2.2 baseline
+moved to ~290 s since the morning (243 s); the workload changed too (tlb_flush, bat_sdr1 2x in the profile). 8.6:
+p3 89/83 vs kit 83/84 (all ~15 s slower than this morning, nvram_ab_false.bin). OS X (one run each): p3 menu bar 467 /
+Dock 543 s vs kit 430 / 522 s. Lock-step p3 clean on 9.2.2 and 8.6 (100 M each). The profiles at 460 s: interp 33.6 M
+-> 10.7 M, tlb_fill 9.3 M -> 27 k, guest ops +27 %, bus_rd +22 %, milestones still later. Same on 9.2.2 (ops +27 %,
+bus_rd +26 %). New suspicion: the faster I/O polling floods the HPS-FPGA bus and slows the disk side; the separate
+I/O cache made no difference to tlb_fill, so the slot-eviction story is not confirmed. Rebased onto main e814478 (jt 0165/0166):
+patch renumbered jit/0167 (event enum after JP_PART_WORDS; prof.cc/profreport.py had no part_drop/part_words
+names, added). p4 = jit/0167 on the new series; bisect variants F (no jitcLsFast call), N (stub only, always 1),
+C (no I/O path) for a 9.2.2 A/B against b4c8e730.
+2026-11-29 jit-ldst: gate order now cs jt ab ls nv cow. ab922 runs b4c8e730 vs 59cedabd 9.2.2 A/B on MiSTer1
+first (also installs main run_main.sh with SHUTDOWN=1); its result doubles as baseline for ls p4/F/N/C vs b4c8e730.
+ls chains queue behind it.
+2026-11-29 jit-ldst: p4 check_series clean (11/11, bcl/div/smc, J1-U 364, fpu 0 fail, 79 warn). Old wait loop hung
+(pgrep -f matched itself), killed. ab922 shows gate v1 inflated 9.2.2 Finder times (~290 s kit vs 201 s under v2), so
+the p2/p3 "slower" board numbers were taken under v1 noise and must be redone. Queued MiSTer1 chain ls/c4.sh (flock per
+step, ls/run.sh = copy of ab/run.sh, main run_main.sh SHUTDOWN=1, SECS 480): warm-up + ABBA x2 kit b4c8e730 vs p4
+8eb732fa -> ls/time2.log. Variants F/N/C building on box. Branch rebased onto main 2939fd1 (52cdd8e, WIP msg).
+2026-11-29 jit-ldst: variants built (F fe3ea007 fixup only, N 6a34f700 jitcLsFast stub, C 2681b12a no I/O fill; vC
+jitromls == p4's, as LOCKSTEP skips the I/O cache). MiSTer1 chain ls/c5.sh waits for ls/c4.done, then k F N C C N F k
+(9.2.2, SECS 480, flock per step) -> ls/time2.log.
+2026-11-29 jit-ldst: MiSTer1 9.2.2 A/B under gate v2 done (all clean Shut Down, derr 0): kit b4c8e730 201-202 s
+(6/6), 0167 196-197 s (4/4); F fixup-only 196/197, N stub 202/202, C no-I/O 196/202. Finder poll is 5 s, so gain
+0-10 s, likely a few s, from the fixup fix. Earlier "0167 slower" runs were gate v1 noise (void). docs/jit_j5.md §11,
+patch message updated (dropped 4 % claim). 8.6/OS X not redone under v2.

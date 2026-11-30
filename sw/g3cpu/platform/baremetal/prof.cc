@@ -121,7 +121,58 @@ static const char *const gJpNames[JP_NUM_EVENTS] = {
 	"bat_sdr1", "ib_hit", "ib_conflict", "ib_empty", "tlb_fill", "tlb_conflict",
 	"tlbie_page", "emit_words", "emit_gpr_ld", "emit_gpr_st", "emit_rc_mov",
 	"as_hit", "sr_change", "icbi_same", "smc_same", "xlate_re", "drop_words",
+	"part_drop", "part_words",   /* jit/0166 (names were missing) */
+#ifdef JP_LS_OPS
+	"ls_fast_io", "ls_fast_code",
+#endif
 };
+
+#ifdef JP_LS_OPS
+/* jit/0167: gen_ls slow-path reasons. Cumulative (not cleared): per
+ * opcode every non-zero pre/out pair, the top 40 guest PCs (with the last
+ * EA and reason), the top 16 non-RAM PA MBs */
+static void prof_report_ls()
+{
+	static const char *const pre[JP_LSPRE_N] = { "xpage", "nulltab", "stale", "empty", "other", "same" };
+	static const char *const out[JP_LSOUT_N] = { "none", "ram", "rom", "io", "codew", "fio", "fcode" };
+	jprof_ls_finish();
+	for (int k = 0; k < JP_LS_OPS; k++) {
+		uint32 key = gJitProfLsKey[k];
+		if (!key) break;
+		key--;
+		for (int r = 0; r < JP_LSPRE_N * JP_LSOUT_N; r++)
+			if (gJitProfLs[k][r])
+				fw_printf("[PROF] ls op %2u xo %4u %s/%s: %u\n", key >> 10, key & 0x3ff,
+					  pre[r / JP_LSOUT_N], out[r % JP_LSOUT_N], gJitProfLs[k][r]);
+	}
+	static uint32 used[40];
+	for (int k = 0; k < 40; k++) {
+		uint32 best = 0, bi = 0;
+		for (uint32 i = 0; i < JP_LS_PCS; i++) {
+			bool taken = false;
+			for (int j = 0; j < k; j++) if (used[j] == i) taken = true;
+			if (!taken && gJitProfLsPc[4 * i + 1] > best) { best = gJitProfLsPc[4 * i + 1]; bi = i; }
+		}
+		if (!best) break;
+		used[k] = bi;
+		const uint32 *s = &gJitProfLsPc[4 * bi];
+		fw_printf("[PROF] ls pc %08x: %u ea %08x %s/%s\n", s[0], best, s[2],
+			  pre[(s[3] >> 4) % JP_LSPRE_N], out[(s[3] & 15) % JP_LSOUT_N]);
+	}
+	static uint32 iused[16];
+	for (int k = 0; k < 16; k++) {
+		uint32 best = 0, bi = 0;
+		for (uint32 i = 0; i < JP_LS_IO; i++) {
+			bool taken = false;
+			for (int j = 0; j < k; j++) if (iused[j] == i) taken = true;
+			if (!taken && gJitProfLsIo[i] > best) { best = gJitProfLsIo[i]; bi = i; }
+		}
+		if (!best) break;
+		iused[k] = bi;
+		fw_printf("[PROF] ls io %08x: %u\n", bi << 20, best);
+	}
+}
+#endif
 
 /* doorbell DUMP_STATE in this build: counters + top fallbacks/dispatch EAs to the log */
 void prof_report()
@@ -143,6 +194,9 @@ void prof_report()
 		used[k] = bi;
 		fw_printf("[PROF] interp op %2u xo %4u: %u\n", bi >> 10, bi & 0x3ff, best);
 	}
+#ifdef JP_LS_OPS
+	prof_report_ls();
+#endif
 	for (int k = 0; k < 24; k++) {
 		uint32 best = 0, bi = 0;
 		for (uint32 i = 0; i < JP_PRG_SLOTS; i++)
