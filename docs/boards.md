@@ -17,7 +17,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
-| Kit `macg3/main/run_main.sh` | `5f053ef2` (main b46abe5: SHUTDOWN=1 clean Shut Down + DFA=1, 2026-11-29); previous `1c9bec42` in `macg3/backup/run_main.sh.1c9bec42` | same (installed 2026-11-30 02:57 by coordinator `kit/install_runmain.sh`; previous `1c9bec42` in `macg3/backup/`) |
+| Kit `macg3/main/run_main.sh` | `4bf8db3a` (main 74503be: + guest_off mouse wiggle before each power key, wakes a sleeping OS X display; + RESTORE=cow opt-in; 2026-11-30 08:04, coordinator `kit/install_rm2.sh`); previous `5f053ef2`, `1c9bec42` in `macg3/backup/` | same (2026-11-30 08:04; previous `5f053ef2`, `1c9bec42` in `macg3/backup/`) |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
 | Kit firmware `macg3/main/jitrom.bin` | `e509014c` (jit/0165–0169: b4c8e730 + 0167 load/store slow path + 0168 partial-drop bookkeeping + 0169 cheaper translation, branch claude/jit-smc-retrans-191565 on main a1c1c12, 2026-11-30, §1a); previous `b4c8e730` in `macg3/backup/jitrom_b4c8e730.bin`, before that `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
