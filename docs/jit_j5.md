@@ -532,6 +532,20 @@ and resets the idle timer, so every key reaches loginwindow awake. Harmless on 8
 | f2 | hps_io | asleep (black 913–927 s) | **clean, 52 s** |
 | f3 | `RESTORE=cow` | awake (wiggle at 905 s, just before sleep) | **clean, 51 s** |
 
+Mac OS 8.6 / 9.2.2 with the fix (rebased on main 7fb0e5a, `run_main.sh` `4bf8db3a`, kit fw `e509014c`, fresh core
+load each run, `sd/b.sh`, two runs back to back so the second boot follows the first's Shut Down):
+
+| Run | Board, OS | Finder | Shut Down | derr | DFA alert |
+|---|---|---|---|---|---|
+| g1 | MiSTer1 9.2.2 (`SECS=480`, `nvram_922.bin`) | 182 s | Cuda POWER_DOWN, **26 s** | 0 | none |
+| g2 | MiSTer1 9.2.2 | 181 s | Cuda POWER_DOWN, **26 s** | 0 | none |
+| e1 | MiSTer2 8.6 (`SECS=300`, template NVRAM) | 66 s | Cuda POWER_DOWN, **21 s** | 0 | none |
+| e2 | MiSTer2 8.6 | 67 s | Cuda POWER_DOWN, **21 s** | 0 | none |
+
+Before the fix: 9.2.2 31–32 s (f64 fw), and 21 s in the MiSTer1 run just before g1 (same fw `e509014c`, old
+script); 8.6 15–16 s. The +5 s is the wiggle's head start (first power key at 10 s instead of 5 s); nothing else
+changed for 8.6/9.2.2 (dialog, Returns every 5 s, power key every 60 s).
+
 Test copies: `macg3/main/sd/` on MiSTer2 (`run.sh`: one observed run, plain screenshots from 880 s with no input;
 `chain.sh`; `run_main_cow.sh` = disk-cow's `cow/run_main.sh` + this fix).
 

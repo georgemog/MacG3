@@ -2440,3 +2440,7 @@ at 940, dialog by 949, Cuda POWER_DOWN at 976 s: clean in 46 s (vs 162/167 s n1/
 2026-11-30 osx-shutdown: done. f2 (hps_io, display asleep) clean 52 s; f3 (RESTORE=cow, run_main_cow.sh = cow/run_main.sh
 + fix) clean 51 s. Docs: jit_j5.md §9 "display sleep" subsection, boards.md 2026-11-30 bullet. Kit install not done
 (needs the user's OK via the coordinator); MiSTer2's kit run_main.sh still predates SHUTDOWN=1.
+2026-11-30 osx-shutdown: rebased onto main 7fb0e5a (ad86a05; progress.md conflict = both sides kept). 8.6/9.2.2 check
+of the fix (coordinator ask), run_main.sh 4bf8db3a, kit fw e509014c, sd/b.sh: MiSTer1 9.2.2 g1/g2 Finder 182/181 s,
+Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s. All Cuda POWER_DOWN, derr 0, no DFA.
++5 s vs before (first key at 10 s). Docs: jit_j5.md §9 table, boards.md bullet.

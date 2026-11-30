@@ -287,7 +287,10 @@ loaded uncompressed with `insmod`.
   Shut Down waited a whole 120 s key cycle (162–172 s) or never came (600 s timeout: disk-cow r1, r2 on hps_io and c4
   on cow; not a disk-path effect). `guest_off` now wiggles the ADB mouse (`g3core adb mouse 8 0` / `-8 0`) 10 s
   before every power key. MiSTer2: f1, f2 (hps_io, display asleep) clean in 46, 52 s; f3 (`RESTORE=cow`) 51 s.
-  Kit `run_main.sh` on the boards not updated (MiSTer2's kit copy predates `SHUTDOWN=1`). Gotcha found on the way:
+  8.6/9.2.2 check (×2 back to back each, all Cuda POWER_DOWN, derr 0, no DFA alert): MiSTer1 9.2.2 Finder 182, 181 s,
+  Shut Down 26, 26 s (21 s with the old script); MiSTer2 8.6 template Finder 66, 67 s, Shut Down 21, 21 s (was
+  15–16 s): +5 s from the first key now at 10 s.
+  Kit `run_main.sh` on the boards not updated (both still `5f053ef2`). Gotcha found on the way:
   qgate tagged a flock by its first `<tag>/`, so `G3DISK=cow/g3disk … sh sd/…` counted as cow (fixed in main 993cb28).
 - **2026-11-29: MiSTer1 kit `run_main.sh` updated to `5f053ef2` (main b46abe5, SHUTDOWN=1 + DFA=1; branch
   `claude/ab922-305d8c`).** `main/ab/install.sh` under `board.lock`, guest stopped first; old `1c9bec42` in
