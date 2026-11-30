@@ -269,7 +269,13 @@ int main(int argc, char **argv)
 
     // 720 KB image: DD media sense, 9 sectors per track
     img.resize(1440 * 512);
+    // mounted while the 1.44 MB disk is in (OSD swap): out for SWAP_US (200 us here, -G), switched, then in
     m->img_sectors = 1440; m->img_mounted = 1; tick();
+    CHECK(sense(8) == 1, "swap: old disk out first");
+    CHECK(sense(3) == 1, "swap: disk switched");
+    action(12);
+    run_us(250);
+    CHECK(sense(8) == 0, "swap: new disk in after SWAP_US");
     CHECK(sense(15) == 1, "DD media (DD sense high)");
     action(2);
     wr(PHASES, 4); rd(INTR); wr(SECT1, 0x80); wr(IMASK, 0x04);

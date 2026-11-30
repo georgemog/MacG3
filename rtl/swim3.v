@@ -52,11 +52,13 @@
  *   request: [31] 1, [30] write, [29:18] LBA, [17:0] time
  *
  * Media: img_mounted (pulse) with img_sectors 2880 / 1440 inserts the disk; any other size, or
- * 0, removes it. ctl_eject / ctl_insert (seam) eject / re-insert the mounted image.
+ * 0, removes it. Mounted while a disk is in (an OSD swap): the old disk is out for SWAP_US (2 s)
+ * before the new one goes in. ctl_eject / ctl_insert (seam) eject / re-insert the mounted image.
  */
 `include "macg3_bus.vh"
 
 module swim3 #(
+    parameter integer SWAP_US = 2000000,      /* OSD swap: disk out this long before the new one is in */
     parameter integer CLK_HZ = 66666667
 ) (
     input  wire        clk,
@@ -140,6 +142,8 @@ reg  [3:0]  st;
 /* drive */
 reg  [6:0]  cyl;
 reg         dir, motor, disk_in, dskchg_n, mfm, mounted, hd, wp;
+localparam [20:0] SWAP_N = SWAP_US;
+reg  [20:0] swap_us;                 /* > 0: an OSD swap is pending, insert when it reaches 1 */
 wire        drv1 = mode[1];
 wire        head = mode[5];
 wire [4:0]  spt  = hd ? 5'd18 : 5'd9;
@@ -297,7 +301,7 @@ always @(posedge clk or negedge rst_n) begin
         ctrack <= 8'h0; csect <= 8'h0; gap <= 8'h0; sect1 <= 8'hFF; xfer <= 8'h0; err <= 8'h0;
         timer <= 8'h0; phases <= 4'h0; st <= ST_IDLE;
         cyl <= 7'd0; dir <= 1'b0; motor <= 1'b0; disk_in <= 1'b0; dskchg_n <= 1'b1; mfm <= 1'b0;
-        mounted <= 1'b0; hd <= 1'b1; wp <= 1'b0;
+        mounted <= 1'b0; hd <= 1'b1; wp <= 1'b0; swap_us <= 21'd0;
         us_cnt <= 7'd0; rot_us <= 16'd0; pos <= 5'd0; sec_tick <= 1'b0; tach_us <= 11'd0; tach <= 1'b0;
         wait_us <= 8'd0;
         q <= 48'h0; qn <= 3'd0; rd_words <= 9'd0; rd_pend <= 1'b0; in_left <= 18'd0;
@@ -336,16 +340,27 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         /* ---- media ---- */
+        /* An image mounted while a disk is in (OSD swap): take the old disk out for SWAP_US first, so
+         * the guest's disk-in-place poll sees it go (like a manual eject), then insert the new one. */
         if (img_mounted) begin
             mounted  <= (img_sectors == 32'd2880) || (img_sectors == 32'd1440);
             hd       <= (img_sectors != 32'd1440);
             wp       <= img_wp;
-            disk_in  <= (img_sectors == 32'd2880) || (img_sectors == 32'd1440);
-            dskchg_n <= !disk_in;          /* an eject first, if one was in */
+            if (disk_in) begin
+                disk_in  <= 1'b0;
+                dskchg_n <= 1'b0;
+                swap_us  <= ((img_sectors == 32'd2880) || (img_sectors == 32'd1440)) ? SWAP_N : 21'd0;
+            end else begin
+                disk_in  <= (img_sectors == 32'd2880) || (img_sectors == 32'd1440);
+                swap_us  <= 21'd0;
+            end
         end else if (ctl_eject) begin
-            disk_in <= 1'b0; dskchg_n <= 1'b0;
+            disk_in <= 1'b0; dskchg_n <= 1'b0; swap_us <= 21'd0;
         end else if (ctl_insert && mounted) begin
-            disk_in <= 1'b1;
+            disk_in <= 1'b1; swap_us <= 21'd0;
+        end else if (us_tick && swap_us != 21'd0) begin
+            swap_us <= swap_us - 21'd1;
+            if (swap_us == 21'd1 && mounted) disk_in <= 1'b1;
         end
 
         /* ---- DBDMA side of the queues ---- */

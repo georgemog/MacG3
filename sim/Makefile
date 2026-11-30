@@ -150,7 +150,7 @@ tb_pcix: $(PCIX_DIR)/Vtb_pcix
 SW3_DIR := $(VOBJ_DIR)/swim3
 $(SW3_DIR)/Vswim3: tb/tb_swim3.cpp $(RTL_DIR)/swim3.v
 	@mkdir -p $(SW3_DIR)
-	$(VERILATOR) --cc --exe --build -O3 --Mdir $(SW3_DIR) --top-module swim3 -I$(RTL_DIR) -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND \
+	$(VERILATOR) --cc --exe --build -O3 --Mdir $(SW3_DIR) --top-module swim3 -GSWAP_US=200 -I$(RTL_DIR) -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND \
 		-o Vswim3 $(RTL_DIR)/swim3.v $(CURDIR)/tb/tb_swim3.cpp
 
 tb_swim3: $(SW3_DIR)/Vswim3
