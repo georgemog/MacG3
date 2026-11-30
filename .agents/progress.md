@@ -2382,3 +2382,4 @@ board. docs: boards.md kit table + entry, jit_j5.md §12 combined subsection. No
 2026-11-30 coordinator: verified both boards jitrom e509014c + run_main 5f053ef2 (kit/install.log 02:57 MiSTer2); merged jit-smc-retrans (9.2.2 183.5 vs 202 s, 8.6 0xB1 100 vs 115 s), pushed.
 2026-11-30 coordinator: boards.md kit table: MiSTer2 run_main.sh now 5f053ef2.
 2026-11-30 coordinator: smc-retrans given JIT follow-ups (0170 imm12, narrower IB clears, 8.6 vB1_10 30 s gap) from main 9ec4faf.
+2026-11-30 coordinator: disk-cow final (a4b0b57, unmerged): cow restore 10 s vs 682-724 s, OS X menu bar/Dock +30 s even at nice -10 (399/473 vs 370/440 s); pristine md5 ok; user said Not yet to kit install. FUSE daemon = way to drop the 30 s. osx-shutdown: n1 repro running.
