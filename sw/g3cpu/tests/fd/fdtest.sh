@@ -10,6 +10,9 @@
 # The image is left in $FIMG for checking on Linux / the Mac (md5 + "random.bin copy").
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-86}; SECS=${SECS:-420}; MODE=${MODE:-floppy}
+# seconds after run_main's FINDER mark before any key: 9.2.2's Finder is still loading start-up items at the mark
+# (2026-11-30: a Cmd-D then hit the selected hard disk and copied the whole volume to its desktop)
+SETTLE=${SETTLE:-$([ "$OS" = 922 ] && echo 90 || echo 20)}
 FIMG=${FIMG:-/media/usb0/games/MacG3/fd/fdtest.img}
 OUT=fd/out_${OS}_${MODE}_$(date +%H%M%S); mkdir -p $OUT
 LOG=$OUT/fdtest.log
@@ -53,9 +56,14 @@ fl "at Finder"
 if [ "$MODE" = floppy ] && [ $FOK = 1 ]; then
   # The ROM ejects a floppy without boot blocks at startup (as a real Mac): insert it again now, as re-selecting
   # it in the OSD would (seam FLOPPY bit 1), and give the Finder time to mount it.
+  sleep $SETTLE; shot 0_settled
   sh fd/fdtrc.sh start; fl "before insert"; devmem 0xFF200084 32 2; sleep 25; fl "inserted + 25 s"; shot 1_desktop
+  c0=$(( $(devmem 0xFF200088 32) & 0xFFFF ))
   typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
-  typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
+  c1=$(( $(devmem 0xFF200088 32) & 0xFFFF ))
+  # duplicate only when opening the floppy read it (the floppy window is front): never Cmd-D another selection
+  if [ $c1 -gt $c0 ]; then typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
+  else log "floppy window not confirmed (reads $c0 -> $c1): no duplicate"; fi
   cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "ejected"; shot 4_eject
   log "$(sh fd/fdtrc.sh dump $OUT/swim3.trc)"
 fi
