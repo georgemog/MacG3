@@ -19,7 +19,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
 | Kit `macg3/main/run_main.sh` | `4bf8db3a` (main 74503be: + guest_off mouse wiggle before each power key, wakes a sleeping OS X display; + RESTORE=cow opt-in; 2026-11-30 08:04, coordinator `kit/install_rm2.sh`); previous `5f053ef2`, `1c9bec42` in `macg3/backup/` | same (2026-11-30 08:04; previous `5f053ef2`, `1c9bec42` in `macg3/backup/`) |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `c60f9084` (rg6, jit/0165–0174: c120a8c7 + 0172 no debug-log calls, 0173 profiling counters, 0174 interpret new code on SMC-hit pages for its first 8 arrivals (mailbox `--cfg 0xa8=N+1`); branch claude/jit-retrans-gap via claude/epic-proskuriakova-d2c4e9, merged into main, 2026-11-30 16:18, `main/jr/inst.sh`; lock-step `main/jitromls_rg6.bin` ce361cb7; 8.6 0xB1 100 → 80 s, 9.2.2 181–182 → 171–176 s, jit_j5.md §14); previous `c120a8c7` in `macg3/backup/jitrom_c120a8c7.bin`, before that `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `e27ef4e0` (ox1, jit/0165–0175: c60f9084 + 0175 soft-TLB write purge only in the tables that hold an entry; branch claude/suspicious-proskuriakova-7ce0c4, merged into main, 2026-11-30, `main/jr/fw_install_ox1.sh`; lock-step `main/jitromls_ox1.bin` 92d3a801; OS X 10.1 Dock 433–434 → 386–401 s after OF ok, 8.6 80 s and 9.2.2 171 s unchanged, jit_j5.md §15); previous `c60f9084` in `macg3/backup/jitrom_c60f9084.bin`, before that `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -323,6 +323,15 @@ loaded uncompressed with `insmod`.
   `main/rt/fw_install_rt6.sh` under `board.lock`, md5 checked against the box build: `main/jitrom.bin` `e509014c`,
   `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
   `run_main.sh` unchanged.
+- **2026-11-30: kit firmware updated to `e27ef4e0` (ox1 = rg6 + jit/0175, branch `claude/suspicious-proskuriakova-7ce0c4`)**
+  on both boards: page creation purges soft-TLB write entries only from the tables `jitcTlbFillW` gave one for that
+  page (was a 272 KB scan of all 17 tables per new client page, 14–16 % of core #1 late in the OS X boot;
+  docs/jit_j5.md §15). `check_series` 0 offset/fuzz, 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, 79 JIT warnings;
+  lock-step clean 100 M on 9.2.2 (MiSTer1) and 8.6 (MiSTer2). A/B vs kit c60f9084 (warm OS X boots, no restore,
+  `main/jr/ox/chain.log`): **OS X menu bar 370–372 → 340 s, Dock 433–434 → 386–401 s** (s after OF `ok`); MiSTer1 9.2.2
+  171–172 vs 171 s, MiSTer2 8.6 `nv/vB1_10.bin` 80 vs 80 s; all clean Shut Down. Install `main/jr/fw_install_ox1.sh`
+  under `board.lock`, md5 checked: `main/jitrom.bin` `e27ef4e0`, `main/jitromls_ox1.bin` `92d3a801`; old fw
+  `backup/jitrom_c60f9084.bin` with a `backup/README.txt` line. `run_main.sh` unchanged.
 - **2026-11-30: kit firmware updated to `c60f9084` (rg6 = jit/0165–0174, branch `claude/jit-retrans-gap-ae3d3c`, merged
   through `claude/epic-proskuriakova-d2c4e9`)** on both boards: + jit/0172 (no debug-log calls with logging off), 0173
   (profiling counters only), 0174 (on a page an SMC/icbi drop has hit, an untranslated entry is interpreted for its

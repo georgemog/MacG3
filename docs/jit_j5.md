@@ -1104,7 +1104,7 @@ boot creates few pages once the extensions are in).
 | `boot_lockstep.sh` 8.6 (MiSTer2), `jitromls_ox1` | 100 M instructions, 32.36 M blocks checked, clean |
 | OS X / 8.6 / 9.2.2 boots | all clean Shut Down (Cuda POWER_DOWN), no fault, `derr` 0 |
 
-Encoder untouched (no golden changes); the patch changes no emitted code. Not installed as the kit firmware.
+Encoder untouched (no golden changes); the patch changes no emitted code. **Installed as the kit firmware on both boards (2026-11-30, `main/jr/fw_install_ox1.sh`, old fw `backup/jitrom_c60f9084.bin`).**
 
 ### Ranked list of what is left on OS X (estimates against the ~386 s ox1 Dock)
 

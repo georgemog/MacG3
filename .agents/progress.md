@@ -2541,3 +2541,4 @@ section 15 drafted (placeholders for 8.6 + IDE1 result).
 with --cfg 0xa4=1 (empty-IDE status 0x7F): OF ok still 35 s (Dock 446) -> the OS X path's 35 s vs 8 s to OF ok is not
 the status value; open lead (~27 s). jit_j5.md section 15 complete; jit/0175 + osx_prof.sh + osx_mbdock.py committed
 on claude/suspicious-proskuriakova-7ce0c4. Not merged/pushed/installed (ox1 fw on MiSTer2/MiSTer1 under jr/ only).
+2026-11-30 osx-rg6-prof: user OK -> ox1 e27ef4e0 installed as kit fw on MiSTer1 + MiSTer2 (main/jr/fw_install_ox1.sh under board.lock, md5 checked; old backup/jitrom_c60f9084.bin + README line; lock-step main/jitromls_ox1.bin 92d3a801). boards.md kit table + entry. Merged into main (not pushed).
