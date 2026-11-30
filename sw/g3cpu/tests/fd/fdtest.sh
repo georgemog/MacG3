@@ -8,6 +8,11 @@
 # Screenshots after each step (Main_MiSTer `screenshot`, copied to fd/shots/), seam FLOPPY / FLOPPY_CNT (0x84/0x88)
 # logged, then run_main's clean Shut Down at SECS. MODE=plain: no floppy (hard-disk regression run only).
 # MODE=mount: insert $FIMG after the Finder, screenshots, then eject it from the seam (FLOPPY bit 0); no Finder keys.
+# MODE=osd: boot with no floppy; after the Finder mount $FIMG the way the OSD does (Main_MiSTer `load_core` of an MGL
+#   naming the already-loaded rbf + a slot-3 file: no reprogram, only the image mount), then the floppy mode's Finder
+#   steps (open, duplicate, Cmd-E), then OSD-mount $FIMG2 (empty drive), then OSD-swap back to $FIMG while $FIMG2 is
+#   in (swim3 takes the old disk out for 2 s first). FDDIR (default fd): job dir with run_main.sh + fdtrc.sh;
+#   RBF (default $FDDIR/MacG3_swim3): the core.
 # The image is left in $FIMG for checking on Linux / the Mac (md5 + "random.bin copy").
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-86}; SECS=${SECS:-420}; MODE=${MODE:-floppy}
@@ -15,7 +20,9 @@ OS=${OS:-86}; SECS=${SECS:-420}; MODE=${MODE:-floppy}
 # (2026-11-30: a Cmd-D then hit the selected hard disk and copied the whole volume to its desktop)
 SETTLE=${SETTLE:-$([ "$OS" = 922 ] && echo 90 || echo 20)}
 FIMG=${FIMG:-/media/usb0/games/MacG3/fd/fdtest.img}
-OUT=fd/out_${OS}_${MODE}_$(date +%H%M%S); mkdir -p $OUT
+FIMG2=${FIMG2:-/media/usb0/games/MacG3/fd/fdtwo.img}
+FDDIR=${FDDIR:-fd}; RBF=${RBF:-$FDDIR/MacG3_swim3}
+OUT=$FDDIR/out_${OS}_${MODE}_$(date +%H%M%S); mkdir -p $OUT
 LOG=$OUT/fdtest.log
 log() { echo "$(date +%T) $*" | tee -a $LOG; }
 fl() { log "FLOPPY $(devmem 0xFF200084 32) CNT $(devmem 0xFF200088 32) $*"; }
@@ -35,15 +42,25 @@ typeit() {   # lower-case letters only
   done
 }
 
-sed "s#<rbf>.*</rbf>#<rbf>macg3/main/fd/MacG3_swim3</rbf>#" macg3_main_$OS.mgl > fd/macg3_fd_$OS.mgl
+sed "s#<rbf>.*</rbf>#<rbf>macg3/main/$RBF</rbf>#" macg3_main_$OS.mgl > $FDDIR/macg3_fd_$OS.mgl
 FL=
 if [ "$MODE" != plain ]; then
   cp $FIMG.pristine $FIMG && sync || exit 1
   log "floppy $FIMG md5 $(md5sum < $FIMG | cut -c1-32)"
   FL=$FIMG
 fi
+if [ "$MODE" = osd ]; then
+  FL=; cp $FIMG2.pristine $FIMG2 && sync || exit 1
+  log "floppy 2 $FIMG2 md5 $(md5sum < $FIMG2 | cut -c1-32)"
+fi
+# the OSD's mount: an MGL with the loaded rbf (Main_MiSTer does not reprogram) and only the slot-3 file
+osdmount() {
+  printf '<mistergamedescription>\n\t<rbf>macg3/main/%s</rbf>\n\t<file delay="1" type="s" index="3" path="%s"/>\n</mistergamedescription>\n' \
+    $RBF "$1" > $FDDIR/osd_mount.mgl
+  echo "load_core /media/fat/macg3/main/$FDDIR/osd_mount.mgl" > /dev/MiSTer_cmd; log "OSD mount $1"
+}
 log "start OS=$OS MODE=$MODE SECS=$SECS"
-OS=$OS SECS=$SECS MGL=fd/macg3_fd_$OS.mgl FLOPPY=$FL sh fd/run_main.sh > $OUT/run_main.out 2>&1 & RM=$!
+OS=$OS SECS=$SECS MGL=$FDDIR/macg3_fd_$OS.mgl FLOPPY=$FL sh $FDDIR/run_main.sh > $OUT/run_main.out 2>&1 & RM=$!
 
 # wait for the Finder (run_main's progress.txt, newer than this run's log: the old one is moved away by run_main)
 fresh() { [ progress.txt -nt $LOG ] && grep -q FINDER progress.txt; }
@@ -58,18 +75,30 @@ if [ "$MODE" = floppy ] && [ $FOK = 1 ]; then
   # The ROM ejects a floppy without boot blocks at startup (as a real Mac): insert it again now, as re-selecting
   # it in the OSD would (seam FLOPPY bit 1), and give the Finder time to mount it.
   sleep $SETTLE; shot 0_settled
-  sh fd/fdtrc.sh start; fl "before insert"; devmem 0xFF200084 32 2; sleep 25; fl "inserted + 25 s"; shot 1_desktop
+  sh $FDDIR/fdtrc.sh start; fl "before insert"; devmem 0xFF200084 32 2; sleep 25; fl "inserted + 25 s"; shot 1_desktop
   typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
   typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
   cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "ejected"; shot 4_eject
-  log "$(sh fd/fdtrc.sh dump $OUT/swim3.trc)"
+  log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
+fi
+if [ "$MODE" = osd ] && [ $FOK = 1 ]; then
+  sleep $SETTLE; shot 0_settled
+  sh $FDDIR/fdtrc.sh start; fl "before OSD mount"; osdmount $FIMG; sleep 30; fl "OSD mounted + 30 s"; shot 1_osd_mounted
+  typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
+  typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
+  cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "Finder ejected"; shot 4_eject
+  osdmount $FIMG2; sleep 25; fl "OSD mounted 2 + 25 s"; shot 5_osd_fdtwo
+  osdmount $FIMG; sleep 30; fl "OSD swapped back + 30 s"; shot 6_osd_swap
+  typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "Finder ejected again"; shot 7_eject
+  log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
 fi
 if [ "$MODE" = mount ] && [ $FOK = 1 ]; then
-  sleep $SETTLE; sh fd/fdtrc.sh start; fl "before insert"; devmem 0xFF200084 32 2; sleep 30; fl "inserted + 30 s"; shot 1_mounted
+  sleep $SETTLE; sh $FDDIR/fdtrc.sh start; fl "before insert"; devmem 0xFF200084 32 2; sleep 30; fl "inserted + 30 s"; shot 1_mounted
   devmem 0xFF200084 32 1; sleep 10; fl "seam eject + 10 s"; shot 2_ejected
-  log "$(sh fd/fdtrc.sh dump $OUT/swim3.trc)"
+  log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
 fi
 wait $RM; log "run_main exit $?"; cat progress.txt >> $LOG
 fl "end"
 [ "$MODE" != plain ] && log "floppy after: md5 $(md5sum < $FIMG | cut -c1-32)"
+[ "$MODE" = osd ] && log "floppy 2 after: md5 $(md5sum < $FIMG2 | cut -c1-32)"
 log "done: $OUT"
