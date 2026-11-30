@@ -2564,3 +2564,10 @@ on claude/suspicious-proskuriakova-7ce0c4. Not merged/pushed/installed (ox1 fw o
 2026-11-30 coordinator (2nd): merged claude/suspicious-proskuriakova-7ce0c4 (jit/0175) as 71f02b2 after verifying in the
 osx-profile transcript that the user said "Install and merge" there; kit fw e27ef4e0 on both boards (md5 checked, backup
 jitrom_c60f9084.bin). Told the OF-ok session kit = e27ef4e0 for A/B. Main 9 ahead of origin, unpushed.
+2026-11-30 bmac (claude/laughing-cerf-134e8d): HANDOFF §6.00 BMac item. Found: with +0x11000 reading 0, Mac OS X's
+BMacEnet (AppleBMacEthernet-1.3, read for reference) sees no MII PHY and takes the link from XCVRIF bit 8, where 0 =
+link up: en0 came up "10 Mb/s" with station address 00:00:00:00:00:00 (verbose boot: "BMacEnet: Ethernet address
+00:00:00:00:00:00"), and its tx DBDMA channel 2 never completed (no device sink). 10.1's Network startup item runs
+`ipconfig waitall`; in k2's shots (osx-rg6-prof) it returned at once (18:27:00 "Initializing network" -> SharedIP
+kextload in the 154 s shot). Note: Ethernet DBDMA is channels 2/3 (+0x8200/+0x8300), not 4/5. bmac.v (bf5e4f0):
+chip ID B0, SROM MAC 00:05:02:4D:47:33, no PHY, link down, tx sink + FrameSent, PIC 42; tb_blocks 369/369.
