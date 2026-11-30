@@ -2608,3 +2608,4 @@ HD and started "Copy to the Desktop" of the whole volume (stopped by the clean S
 macos922.img (no .pristine). Coordinator: hold all MiSTer1 9.2.2 runs, don't touch macos922.img until the user
 decides cleanup. fdtest.sh now waits SETTLE (90 s on 9.2.2). MiSTer2 chain queued: 8.6 MODE=plain, then MODE=mount
 with a copy of a DOS 6.22 1.44 MB floppy (dos1.img).
+2026-11-30 fd-merge (claude/bold-cannon-079bb3): swim3 branch idle (9 h, clean, no fd/ jobs). Merged swim3-950b70 into main-based branch (4030a9d; conflicts progress.md + HANDOFF SWIM3 item, kept both). OSD slot `SC3,IMGDSK,Floppy (1.44 MB);` already on the branch; mid-session OSD mount untested (fdtest re-inserts via seam FLOPPY bit 1). Core build MacG3-fd4030a9d started on the build box.
