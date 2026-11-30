@@ -82,7 +82,7 @@ sim/sim_top.cpp  → Vmacg3_top (rtl/macg3_top.v)
   └─ heathrow_top     512 KB at BAR0
         ├─ +0x10–0x2C PIC (LE regs), +0x34 ID, +0x38 FCR, +0x3C aux
         ├─ +0x08000 dbdma (16 channels, engine → memory master)   +0x10000 mesh (+ scsi_disk at ID 0, DBDMA ch 0, IRQ 12)
-        ├─ +0x12000/+0x13000 escc (legacy + MacRISC)   +0x14000 awacs (DBDMA ch 8 sink, paced at the sample rate)   +0x15000 swim3_stub
+        ├─ +0x12000/+0x13000 escc (legacy + MacRISC)   +0x14000 awacs (DBDMA ch 8 sink, paced at the sample rate)   +0x15000 swim3 (floppy, DBDMA ch 1, docs/swim3.md)
         ├─ +0x16000 cuda_via (VIA + Cuda MCU model, PRAM/RTC backdoor port, ADB keyboard 2 + mouse 3, autopoll)
         ├─ +0x60000 nvram (8 KB, one byte per 16)
         ├─ +0x20000 ata (one ATA disk, DBDMA ch 11, IRQ 13)

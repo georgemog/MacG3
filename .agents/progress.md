@@ -2453,3 +2453,14 @@ Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s.
 2026-11-30 coordinator: started disk-ddr (user: step 5, DDR/f2sdram disk data path; phase 1 measure + go/no-go first). Gate ORDER adds dd after sd.
 2026-11-30 coordinator: gate race seen: rt chain takes board.lock per boot; dd's waiting flock grabbed the lock in the gap before the 15 s scan (MiSTer2 09:1x, dd/m.sh vosxa ran ahead of rt). Gate never touches holders; cost ~11 min to rt, runs valid. Fix if it matters: chains hold one lock, or gate keeps lower flocks STOPped while a higher chain script lives (already counted live; race is only the scan interval).
 2026-11-30 coordinator: user asked to add SWIM3 floppy to next steps; HANDOFF §6.00 backlog item added (stub today: all reads 0).
+2026-11-30 swim3 (claude/swim3-950b70): SWIM3 floppy. rtl/swim3.v replaces swim3_stub.v: sector-level SWIM3 (register
+names/bits per MAME swim3.cpp + Linux swim3.c) + Apple 3.5" drive register file, rotation model (ID per 1 ms, 18 spt),
+DO_SEEK, reads to DBDMA ch 1 (+0x8100; HANDOFF said ch 2 but Heathrow floppy DMA is ch 1, PIC wiring already said so),
+escape-coded write/format stream parser ($99 A1/C2/04/08/0F), PIC source 19. Unit bench sim/tb/tb_swim3 PASS.
+Full sim (PearPC + ROM, MACG3_SIM_FLOPPY): the Mac ROM probe after `bye` checks the controller (phases/setup
+readback), drive 1 present / drive 2 absent, motor on, HD media, recalibrates (DO_SEEK 79), reads IDs, reads LBA 4-8
+then 0-1 ONE SECTOR PER GO (sect1 1-based, xfer 1), finds no boot blocks on a blank image, seeks to 39, EJECTs.
+OF itself never touches SWIM3. Board glue: hps_io slot 3 (OSD "SC3") via new fpga/rtl/macg3_hpsfd.v (disk-ddr's
+macg3_hpsdisk.v untouched), image re-inserted after every chipset reset; seam v3.7 0x84 FLOPPY / 0x88 FLOPPY_CNT.
+Box build ~/Development/MacG3-swim3 started. Note: a build waiter using `pgrep -f "quartus_sh --flow compile"` also
+matches the ssh `bash -c` that launched it; launch with a script file, not an inline heredoc.
