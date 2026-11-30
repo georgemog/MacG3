@@ -2484,3 +2484,6 @@ offering only "Mac OS Standard 800K" (default Eject, nothing written: image md5 
 (refill at <= 4); tb_blocks 348/348, tb_swim3 PASS. Likely the Mac OS failure (driver timeout -> retries -> unreadable
 -> 800K default); to confirm on the board with the new core, which also has the SWIM3 access trace (seam 0x8C/0x90,
 fd/fdtrc.sh, trace_swim3.py --seam).
+2026-11-30 swim3: core with the 6-byte read queue + access trace: 26,935 ALMs, setup +0.351 ns, hold +0.217 ns,
+rbf 12915dcb staged as fd/MacG3_swim3.rbf on both boards; fdtest.sh (traces the insert) queued: MiSTer1 9.2.2
+running, MiSTer2 8.6 behind jr/. Box waiters: pgrep patterns must not match the ssh command line ([q]uartus).
