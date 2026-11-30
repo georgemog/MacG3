@@ -52,6 +52,7 @@ extern "C" void fw_main(void)
 		fw_panic("guest RAM %u bytes at %08x", ram, mb_read(G3MB_CFG_RAM_BASE));
 	if (!ppc_cpu_init()) fw_panic("ppc_cpu_init");
 	fw_printf("CPU: PVR=%08x\n%u MiB RAM\n", GCPU.pvr, ram >> 20);
+	fw_printf("heap: %u KB free\n", (unsigned)(heap_free_bytes() >> 10));	/* jit/0176 */
 
 #ifdef MACG3_ROM_BOOT
 	ppc_cpu_reset_750();
