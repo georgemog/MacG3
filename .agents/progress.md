@@ -2530,3 +2530,9 @@ Heathrow has no UDMA (KeyLargo onward), so MW DMA 2 is the ceiling; the disk lim
 restored (macos922.img + .pristine md5 87fe468e = Mac copy; damaged copy kept as macos922.img.damaged-20261130). swim3 may resume
 9.2.2 runs on MiSTer1. Boots show a one-time Disk First Aid alert (DFA=1 handles it). Use RESTORE=1 before risky tests; do not
 refresh .pristine without the user OK. Details docs/boards.md (merged a871d46).
+
+2026-11-30 coordinator (2nd): osx-profile done: jit/0175 (purge-writes mask) 175952c on claude/suspicious-proskuriakova-7ce0c4,
+OS X warm menu bar 370 -> 340 s, Dock 433 -> 386-401 s (-8..-11 %), 8.6/9.2.2 unchanged, checks pass; unmerged, not installed;
+asked user merge+install. IDE: not the bottleneck (disk ~22-27 s; MW DMA in xnu; OF/BootX PIO 3.7 s; Heathrow no UDMA).
+osx-profile spawned "OS X path: why OF ok takes 35 s" (local_42a81555): 12.7 M accesses to empty IDE1 before ok on the OS X
+setup; Remote Control turned on for it.
