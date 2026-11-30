@@ -6,7 +6,7 @@ set_global_assignment -name VERILOG_FILE ../rtl/heathrow_pic.v
 set_global_assignment -name VERILOG_FILE ../rtl/dbdma.v
 set_global_assignment -name VERILOG_FILE ../rtl/escc.v
 set_global_assignment -name VERILOG_FILE ../rtl/awacs.v
-set_global_assignment -name VERILOG_FILE ../rtl/swim3_stub.v
+set_global_assignment -name VERILOG_FILE ../rtl/swim3.v
 set_global_assignment -name VERILOG_FILE ../rtl/cuda_via.v
 set_global_assignment -name VERILOG_FILE ../rtl/nvram.v
 set_global_assignment -name VERILOG_FILE ../rtl/mesh.v
