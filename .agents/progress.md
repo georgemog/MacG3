@@ -2478,3 +2478,4 @@ IDE0 0.215 ms/sector vs SCSI 0.133. Main_MiSTer spins 85-89 % of the Linux CPU e
 path would not free the CPU. Only DDRAM port is taken by macg3_fpga. Recommendation to coordinator: no-go/defer
 (<= ~5 % upper bound); cheaper follow-up = why IDE0 costs 60 % more per sector. Boards: dd/ dirs left, no jobs.
 2026-11-30 disk-ddr: user chose to defer the DDR data path (phase 2 not started). HANDOFF §6.00 item updated with the numbers and the IDE0 per-sector lead.
+2026-11-30 coordinator: merged disk-ddr (docs/disk_ddr.md, disk_measure.sh, dreq_stats.py; user OK); HANDOFF kept its fuller deferral note (adds: Main_MiSTer spins 85-89 % idle, DDRAM port used; IDE0 0.215 vs SCSI 0.133 ms/sector lead).
