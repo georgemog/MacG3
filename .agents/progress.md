@@ -2447,3 +2447,4 @@ Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s.
 +5 s vs before (first key at 10 s). Docs: jit_j5.md §9 table, boards.md bullet.
 2026-11-30 coordinator: osx-shutdown verified (9.2.2 Finder 182/181 s, Shut Down 26/26 s; 8.6 66/67 s, 21/21 s; all clean) and merged per user (test, then merge); pushed. Not in kits (kit run_main.sh still 5f053ef2).
 2026-11-30 coordinator: kit run_main.sh 4bf8db3a (display-wake shutdown fix + RESTORE=cow opt-in) installed both boards 08:04 under board.lock (user OK), md5 verified, backups 5f053ef2; boards.md kit table updated.
+2026-11-30 coordinator: resumed jit-smc-retrans follow-ups (0170 imm12, 0171 IB-table mask, 8.6 gap profile; A/B vs e509014c). Queued kit/sanity86.sh on MiSTer2 (8.6 boot with installed kit run_main.sh 4bf8db3a).
