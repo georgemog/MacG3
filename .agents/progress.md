@@ -2379,3 +2379,4 @@ board.lock; backup/jitrom_b4c8e730.bin + README line; md5 e509014c = box build).
 MiSTer2 8.6 vB1_10 warm-up 115, new 100 vs kit 115 s. All clean Shut Down, derr 0, no DFA. MiSTer2 kit
 install_runmain.sh (coordinator) ran after mine, run_main.sh now 5f053ef2 there. No rt/ processes left on either
 board. docs: boards.md kit table + entry, jit_j5.md §12 combined subsection. Not pushed.
+2026-11-30 coordinator: verified both boards jitrom e509014c + run_main 5f053ef2 (kit/install.log 02:57 MiSTer2); merged jit-smc-retrans (9.2.2 183.5 vs 202 s, 8.6 0xB1 100 vs 115 s), pushed.
