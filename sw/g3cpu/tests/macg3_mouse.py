@@ -1,27 +1,40 @@
 #!/usr/bin/env python3
 """
 macg3_mouse.py -- drive the Mac OS desktop of a MiSTer MacG3 board from the Mac:
-relative ADB mouse moves through the seam (g3core adb mouse) plus Main_MiSTer HDMI
-screenshots, with the pointer found in each screenshot (closed loop, so the Mac OS
-mouse acceleration does not matter).
+relative ADB mouse moves through the seam (g3core adb mouse), closed loop on the pointer
+position the guest itself keeps (low-memory global Mouse, 0x830, read with the kit's
+memdump through /dev/mem), so neither the Mac OS mouse acceleration nor the pointer's
+shape matters. Main_MiSTer HDMI screenshots are kept for checks and as the fallback
+locator (learnt pointer bitmap).
 
-  macg3_mouse.py [--host root@mister] [--g3core ./g3core.power] [--kit DIR] CMD ...
+Pointer "lost" (2026-11-25, powertest Shut Down on 9.2.2): the old locator only knew the
+arrow bitmap; right after the Finder appears (start-up items) the pointer is the busy
+(watch / spinning) cursor, so goto gave up with sys.exit while the button was held for
+the menu drag, which left the Special menu open. Now: position from low memory, menu
+state from TheMenu (0xA26), the item highlight checked before the release, the button
+always released (and an open menu closed with Escape) on any exit.
+
+  macg3_mouse.py [--host root@mister] [--g3core ./g3core] [--kit DIR] [--os 922|86] CMD ...
     shot OUT.png            screenshot (640x480 PNG of the scaler output)
     calibrate               learn the pointer bitmap (pointer over plain desktop needed)
                             -> macg3_cursor.json next to this script
-    where                   print the pointer hotspot (x y) or "none"
+    where                   print the pointer hotspot (x y) or "none" (low memory)
+    where-shot              the same from a screenshot (pointer bitmap match)
     goto X Y                move the pointer hotspot to X Y (+-2 px)
     click X Y               goto, button down, up
     menu TITLE_X ITEM_Y     press on a menu title (menu bar y 9), drag to (TITLE_X + 20,
                             ITEM_Y) with the button held, release
     special restart|shutdown|sleep
-                            Finder Special menu item (9.2.2, 640x480; coordinates below)
+                            Finder Special menu item (640x480; coordinates per OS below;
+                            --os default: the OS in the board's /tmp/macg3_guest, else 922)
+    lowmem                  print the pointer, TheMenu, MBState and CurApName from low memory
     blank                   exit 0 if the screen is (nearly) all black
     finder [SEC]            wait (default 1200 s) until the Finder menu bar is up and the
                             pointer can be found
-    powertest               needs run922_power.sh running: Special > Restart, wait for the
-                            reboot (progress.txt "boot N") and the Finder, Special > Shut
-                            Down, check progress.txt "Shut Down" and a blank screen.
+    powertest               needs run_main.sh (or run922_power.sh) running: Special > Restart,
+                            wait for the reboot (progress.txt "boot N") and the Finder,
+                            Special > Shut Down, check progress.txt "Shut Down" and a blank
+                            screen.
                             Screenshots in ./powertest_*.png
 Needs: ssh key access to the board (hostname, never an IP), PIL + numpy on the Mac,
 the MacG3 core loaded with the guest running (seam >= 3.3 for ADB input).
@@ -39,12 +52,17 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CURSOR_FILE = os.path.join(HERE, "macg3_cursor.json")
-KIT = "/media/fat/macg3/p922"
+KIT = "/media/fat/macg3/main"
 SHOTS = "/media/fat/screenshots/MacG3"
 
-# Finder 9.2.2 at 640x480: "Special" title x, item y of the open menu (see docs/boards.md 5a)
-SPECIAL_X = 245
-SPECIAL_Y = {"sleep": 103, "restart": 119, "shutdown": 135}
+# Finder at 640x480: "Special" title x, item y of the open menu (docs/boards.md 5a).
+# 9.2.2 has a Window menu before Special (and Burn CD... in it); 8.6 has neither.
+SPECIAL = {
+    "922": (245, {"sleep": 103, "restart": 119, "shutdown": 135}),
+    "86": (199, {"sleep": 87, "restart": 103, "shutdown": 119}),
+}
+GUEST_RAM = 0x28000000                          # guest PA 0 on the board (g3mem)
+ESC = 0x35
 
 
 class Board:
@@ -68,6 +86,36 @@ class Board:
         if not moves:
             cmds.append("%s adb mouse 0 0 %d" % (self.g3core, btn))
         self.sh("; ".join(cmds))
+
+    def lowmem(self):
+        """guest low memory (first 4 KB, big-endian) -> dict, or None if unreadable"""
+        try:
+            m = self.sh("cd %s; ./memdump %x 1000 /dev/stdout" % (KIT, GUEST_RAM), binary=True)
+        except RuntimeError:
+            return None
+        if len(m) != 4096:
+            return None
+
+        def s16(a):
+            return int.from_bytes(m[a:a + 2], "big", signed=True)
+        n = m[0x910] if m[0x910] < 32 else 0
+        return {"x": s16(0x832), "y": s16(0x830), "menu": s16(0xA26), "mbstate": m[0x172],
+                "mbar": s16(0xBAA), "app": m[0x911:0x911 + n].decode("latin-1")}
+
+    def key(self, code):
+        self.sh("cd %s; %s adb tap 0x%x" % (KIT, self.g3core, code))
+
+    def release(self):
+        """button up; an open (sticky) menu closed with Escape"""
+        try:
+            self.mouse([], btn=0)
+            time.sleep(0.3)
+            lm = self.lowmem()
+            if lm and lm["menu"]:
+                self.key(ESC)
+                time.sleep(0.5)
+        except Exception as e:                  # cleanup only: report, never mask the real error
+            print("  release: %s" % e)
 
     def shot(self, allow_none=False):
         """None (allow_none) when Main_MiSTer writes no screenshot: no video input, e.g.
@@ -151,19 +199,31 @@ def calibrate(b):
         print("".join(" #."[row.get(dx, 0)] for dx in range(min(p[1] for p in tmpl), max(p[1] for p in tmpl) + 1)))
 
 
-def where(b, tmpl):
+class Lost(Exception):
+    pass
+
+
+def where(b, tmpl, shot=False):
+    """pointer hotspot (x, y): the guest's own Mouse global; the screenshot bitmap match only
+    if low memory is unreadable or (shot=True) asked for"""
+    if not shot:
+        lm = b.lowmem()
+        if lm and 0 <= lm["x"] < 640 and 0 <= lm["y"] < 480:
+            return lm["x"], lm["y"]
     return find(b.shot(), tmpl)
 
 
-def goto(b, tmpl, tx, ty, tol=2, max_iter=25, btn=0):
+def goto(b, tmpl, tx, ty, tol=2, max_iter=40, btn=0):
     gain = 1.0                                  # pixels per count, learnt as we go
-    pos = where(b, tmpl)
-    if pos is None:
-        # pointer hidden (menu tracking, edge): nudge towards the middle and look again
-        b.mouse([(10, 10)], btn)
+    pos = None
+    for _ in range(10):                         # bitmap fallback: busy cursor, wait for the arrow
         pos = where(b, tmpl)
-        if pos is None:
-            sys.exit("goto: pointer not found")
+        if pos is not None:
+            break
+        time.sleep(3)
+    if pos is None:
+        raise Lost("goto: pointer not found")
+    stuck = 0
     for _ in range(max_iter):
         ex, ey = tx - pos[0], ty - pos[1]
         if abs(ex) <= tol and abs(ey) <= tol:
@@ -180,45 +240,80 @@ def goto(b, tmpl, tx, ty, tol=2, max_iter=25, btn=0):
             ny -= sy
         b.mouse(moves, btn)
         time.sleep(0.2)
-        new = where(b, tmpl)
+        new = None
+        for _ in range(10):
+            new = where(b, tmpl)
+            if new is not None:
+                break
+            time.sleep(3)
         if new is None:
-            sys.exit("goto: pointer lost")
+            raise Lost("goto: pointer lost")
         cx = sum(m[0] for m in moves)
         cy = sum(m[1] for m in moves)
         moved = abs(new[0] - pos[0]) + abs(new[1] - pos[1])
+        # pinned at an edge or the guest busy (Mouse not updated yet): wait, do not pile up counts
+        stuck = stuck + 1 if not moved else 0
+        if stuck >= 3:
+            time.sleep(2)
         cnt = abs(cx) + abs(cy)
         if cnt >= 4 and moved:
             gain = max(0.3, min(4.0, 0.5 * gain + 0.5 * moved / cnt))
         pos = new
-    sys.exit("goto: no convergence (at %s, want %d %d)" % (pos, tx, ty))
+    raise Lost("goto: no convergence (at %s, want %d %d)" % (pos, tx, ty))
 
 
-def menu_open(img, title_x):
-    """menu title drawn highlighted (blue), i.e. the menu is being tracked"""
-    t = img[3:16, title_x - 20:title_x + 20].astype(np.int32).mean(axis=(0, 1))
+def blue(img, y0, y1, x0, x1):
+    t = img[y0:y1, x0:x1].astype(np.int32).mean(axis=(0, 1))
     return t[2] - t[0] > 40
 
 
-def menu_pick(b, tmpl, title_x, item_y, save=None, tries=12):
-    """press on the title, drag to the item with the button held, release; a press that
-    does not open the menu (Finder busy right after start-up) is retried"""
-    for k in range(tries):
-        goto(b, tmpl, title_x, 9)
-        b.mouse([], btn=1)
-        time.sleep(0.5)
-        if not menu_open(b.shot(), title_x):
+def menu_open(b, title_x, img=None):
+    """a menu is being tracked: TheMenu != 0 in low memory (screenshot: title drawn blue)"""
+    lm = b.lowmem()
+    if lm is not None:
+        return lm["menu"] != 0
+    return blue(img if img is not None else b.shot(), 3, 16, title_x - 20, title_x + 20)
+
+
+def menu_pick(b, tmpl, title_x, item_y, save=None, tries=18):
+    """press on the title, drag to the item with the button held, check the item is drawn
+    highlighted, release, check the menu closed. Finder busy right after start-up: the
+    press is ignored or handled late (a late one opens the menu sticky after the release);
+    either way the menu is closed (Escape) and the pick retried, up to tries x ~10 s."""
+    try:
+        for k in range(tries):
+            if menu_open(b, title_x):
+                b.release()
+            goto(b, tmpl, title_x, 9)
+            b.mouse([], btn=1)
+            time.sleep(0.6)
+            if not menu_open(b, title_x):
+                b.release()
+                print("  menu did not open (Finder busy?), retry")
+                time.sleep(10)
+                continue
+            goto(b, tmpl, title_x + 20, item_y, btn=1)
+            time.sleep(0.4)
+            img = b.shot()
+            if save:
+                save(img)
+            if not blue(img, item_y - 3, item_y + 4, title_x, title_x + 60) or not menu_open(b, title_x, img):
+                b.release()
+                print("  item not highlighted (menu closed or pointer off the item), retry")
+                time.sleep(5)
+                continue
             b.mouse([], btn=0)
-            print("  menu did not open (Finder busy?), retry")
-            time.sleep(15)
-            continue
-        goto(b, tmpl, title_x + 20, item_y, btn=1)
-        time.sleep(0.3)
-        img = b.shot()
-        if save:
-            save(img)
-        b.mouse([], btn=0)
-        return True
-    return False
+            time.sleep(1.0)
+            if menu_open(b, title_x):           # release not taken: close it, try again
+                b.release()
+                print("  menu still open after the release, retry")
+                time.sleep(5)
+                continue
+            return True
+        return False
+    except BaseException:
+        b.release()                             # never leave the button down or a menu open
+        raise
 
 
 def menubar_up(img):
@@ -229,13 +324,19 @@ def menubar_up(img):
 
 def wait_finder(b, tmpl, secs):
     t0 = time.time()
+    def up():
+        img = b.shot(allow_none=True)        # no picture while the core reloads / chipset in reset
+        if img is None or not menubar_up(img):
+            return None
+        lm = b.lowmem()
+        ok = (lm["app"] == "Finder" and lm["mbar"] == 20) if lm else find(img, tmpl) is not None
+        return img if ok else None
     while time.time() - t0 < secs:
-        img = b.shot()
-        if menubar_up(img) and find(img, tmpl):
+        if up() is not None:
             # the menu bar appears before the desktop settles: give it a little longer
             time.sleep(20)
-            img = b.shot()
-            if menubar_up(img) and find(img, tmpl):
+            img = up()
+            if img is not None:
                 return img
         time.sleep(15)
     return None
@@ -248,7 +349,8 @@ def progress(b):
 def pram_dump(b):
     """260-byte Cuda PRAM + RTC image (seam >= 3.6), or None"""
     try:
-        return b.sh("cd %s; %s pram save /tmp/macg3_pram_dump.bin >/dev/null && cat /tmp/macg3_pram_dump.bin"
+        # file in the kit dir, not board /tmp (a 246 MB RAM tmpfs)
+        return b.sh("cd %s; %s pram save pram_dump.tmp >/dev/null && cat pram_dump.tmp && rm -f pram_dump.tmp"
                     % (KIT, b.g3core), binary=True)
     except RuntimeError:
         return None
@@ -258,14 +360,15 @@ def rtc_of(img):
     return int.from_bytes(img[256:260], "big") if img and len(img) == 260 else None
 
 
-def powertest(b, tmpl):
+def powertest(b, tmpl, os_):
+    title_x, items = SPECIAL[os_]
     def save(name, img):
         Image.fromarray(img).save("powertest_%s.png" % name)
         print("  screenshot powertest_%s.png" % name)
     p0 = progress(b)
     boots = p0.count(": bye sent")
-    if "powerwatch" in p0 or "Shut Down" in p0:
-        sys.exit("powertest: run922_power.sh is not watching any more")
+    if "powerwatch exit" in p0 or "Shut Down" in p0:
+        sys.exit("powertest: run_main.sh is not watching any more")
     img = b.shot()
     if not menubar_up(img):
         sys.exit("powertest: not at the Finder")
@@ -276,7 +379,7 @@ def powertest(b, tmpl):
     if pa:
         print("PRAM before Restart: %d non-zero bytes, RTC %08x" % (sum(1 for x in pa[:256] if x), rtc_of(pa)))
     print("Special > Restart")
-    if not menu_pick(b, tmpl, SPECIAL_X, SPECIAL_Y["restart"], lambda i: save("1_restart_item", i)):
+    if not menu_pick(b, tmpl, title_x, items["restart"], lambda i: save("1_restart_item", i)):
         sys.exit("powertest: Special menu would not open")
     t0 = time.time()
     while "boot %d: bye sent" % (boots + 1) not in progress(b):
@@ -295,7 +398,8 @@ def powertest(b, tmpl):
         print("Cuda PRAM + RTC kept over Restart: %s" % ("yes" if pram_ok else "NO"))
     pr = progress(b)
     nv_ok = "NVRAM saved" in pr and "boot %d: OF ok" % (boots + 1) in pr and \
-        pr.split("boot %d: OF ok" % (boots + 1))[1].split("\n")[0].find("NVRAM nvram.bin") >= 0
+        pr.split("boot %d: OF ok" % (boots + 1))[1].split("\n")[0].find("(NVRAM nvram.bin") >= 0 or \
+        pr.split("boot %d: OF ok" % (boots + 1))[1].split("\n")[0].find("(NVRAM nvram_%s.bin" % os_) >= 0
     print("guest NVRAM (xPRAM) saved and rebooted from it: %s" % ("yes" if nv_ok else "NO"))
     pram_ok = pram_ok and nv_ok
     save("2_rebooting", b.shot())
@@ -306,10 +410,10 @@ def powertest(b, tmpl):
     save("3_finder_again", img)
     time.sleep(30)                              # let start-up items finish
     print("Special > Shut Down")
-    if not menu_pick(b, tmpl, SPECIAL_X, SPECIAL_Y["shutdown"], lambda i: save("4_shutdown_item", i)):
+    if not menu_pick(b, tmpl, title_x, items["shutdown"], lambda i: save("4_shutdown_item", i)):
         sys.exit("powertest: Special menu would not open")
     t1 = time.time()
-    while "Shut Down" not in progress(b):
+    while "guest Shut Down" not in progress(b):
         if time.time() - t1 > 180:
             save("5_no_shutdown", b.shot())
             sys.exit("powertest: no power-down within 180 s")
@@ -339,7 +443,8 @@ def main():
     global KIT
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="root@mister")
-    ap.add_argument("--g3core", default="./g3core.power")
+    ap.add_argument("--g3core", default="./g3core")
+    ap.add_argument("--os", choices=sorted(SPECIAL), help="guest OS (Finder menu layout); default from the board")
     ap.add_argument("--kit", default=KIT, help="board kit dir (g3core and progress.txt), default %s" % KIT)
     ap.add_argument("cmd")
     ap.add_argument("args", nargs="*")
@@ -355,11 +460,22 @@ def main():
     if o.cmd == "blank":
         img = b.shot(allow_none=True)
         return 0 if img is None or img.mean() < 8 else 1
+    if o.cmd == "lowmem":
+        print(b.lowmem())
+        return 0
+    os_ = o.os
+    if os_ is None:
+        try:
+            os_ = b.sh("cat /tmp/macg3_guest 2>/dev/null").split()[0]
+        except (RuntimeError, IndexError):
+            os_ = "922"
+        if os_ not in SPECIAL:
+            os_ = "922"
     tmpl = load_cursor()
     if o.cmd == "finder":
         return 0 if wait_finder(b, tmpl, int(o.args[0]) if o.args else 1200) is not None else 1
     if o.cmd == "powertest":
-        return powertest(b, tmpl)
+        return powertest(b, tmpl, os_)
     if o.cmd == "where":
         p = where(b, tmpl)
         print("%d %d" % p if p else "none")
@@ -371,11 +487,15 @@ def main():
         goto(b, tmpl, int(o.args[0]), int(o.args[1]))
         click(b)
         return 0
+    if o.cmd == "where-shot":
+        p = where(b, tmpl, shot=True)
+        print("%d %d" % p if p else "none")
+        return 0 if p else 1
     if o.cmd in ("menu", "special"):
         if o.cmd == "menu":
             tx, iy = int(o.args[0]), int(o.args[1])
         else:
-            tx, iy = SPECIAL_X, SPECIAL_Y[o.args[0]]
+            tx, iy = SPECIAL[os_][0], SPECIAL[os_][1][o.args[0]]
         # classic menu tracking: press on the title, drag to the item with the button
         # held, release (a sticky click-open menu closed again during the slow goto)
         return 0 if menu_pick(b, tmpl, tx, iy) else 1
@@ -383,4 +503,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Lost as e:
+        sys.exit(str(e))
