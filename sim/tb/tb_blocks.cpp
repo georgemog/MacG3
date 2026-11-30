@@ -1363,6 +1363,108 @@ int main()
               "PRAM kept over the chipset reset: %s", hex(r).c_str());
     }
 
+    /* ---- BMac Ethernet (+0x11000), no cable: chip ID, SROM station address, no PHY, link
+       down, transmit through DBDMA channel 2 completes (FrameSent, PIC 42), receive idle ---- */
+    {
+        const uint32_t B = 0xF3011000, D2 = 0xF3008200, D3 = 0xF3008300;
+        /* the drivers' accessors: byte-reversed halfwords (lhbrx / sthbrx) */
+        auto brd = [&](uint32_t r) { uint32_t v = rd(B + r, 2); return (uint16_t)(((v & 0xFF) << 8) | ((v >> 8) & 0xFF)); };
+        auto bwr = [&](uint32_t r, uint16_t v) { wr(B + r, ((v & 0xFF) << 8) | (v >> 8), 2); };
+        CHECK(brd(0x170) == 0x00B0, "BMac CHIPID %04x (want 00B0, Heathrow)", brd(0x170));
+        CHECK(rd(B + 0x170, 4) == 0xB0000000, "BMac CHIPID word read %08x", rd(B + 0x170, 4));
+        CHECK(rd(B + 0x170, 1) == 0xB0 && rd(B + 0x171, 1) == 0, "BMac CHIPID bytes (LE)");
+        /* registers read back (MADD0, hash), byte writes merge */
+        bwr(0x680, 0x1234);
+        CHECK(brd(0x680) == 0x1234, "BMac MADD0 reads back %04x", brd(0x680));
+        wr(B + 0x681, 0xAB, 1);
+        CHECK(brd(0x680) == 0xAB34, "BMac byte write to the high byte %04x", brd(0x680));
+        bwr(0x730, 0xFFFF);
+        CHECK(brd(0x730) == 0xFFFF && brd(0x720) == 0, "BMac HASH0 %04x, HASH1 %04x", brd(0x730), brd(0x720));
+        CHECK(brd(0xE80) == 0xAB34, "BMac mirror at +0x800");
+        /* tx reset completes at once (the driver spins on bit 0) */
+        bwr(0x420, 1);
+        CHECK((brd(0x420) & 1) == 0, "BMac TXRST bit 0 self-clears");
+        /* no MII PHY: MDIO in floats high, so the preamble check passes and the turnaround
+           check fails (BMacEnet / bmac.c miiReadWord: no PHY found) */
+        bwr(0x180, 0x0004);
+        CHECK(brd(0x180) & 0x0008, "BMac MIFCSR DataIn high (no PHY) %04x", brd(0x180));
+        /* link status: XCVRIF bit 8 = 1 is link fail (no cable); the rest reads back */
+        bwr(0x160, 0x000E);
+        CHECK(brd(0x160) == 0x010E, "BMac XCVRIF %04x (want 010E: link down)", brd(0x160));
+        /* SROM: reset_and_select + read command 110, 6 address bits, 16 data bits */
+        auto srom = [&](unsigned a) {
+            bwr(0x190, 0);
+            auto in = [&](unsigned b) { bwr(0x190, (b << 3) | 1); bwr(0x190, (b << 3) | 3); bwr(0x190, (b << 3) | 1); };
+            in(1); in(1); in(0);
+            for (int i = 5; i >= 0; --i) in((a >> i) & 1);
+            unsigned d = 0;
+            for (int i = 0; i < 16; ++i) { bwr(0x190, 3); d = (d << 1) | ((brd(0x190) >> 2) & 1); bwr(0x190, 1); }
+            bwr(0x190, 0);
+            return d;
+        };
+        auto rev8 = [](unsigned b) { unsigned r = 0; for (int i = 0; i < 8; ++i) if (b & (1u << i)) r |= 0x80u >> i; return r; };
+        unsigned char ea[6];
+        for (int i = 0; i < 3; ++i) { unsigned d = srom(10 + i); ea[2 * i] = rev8(d & 0xFF); ea[2 * i + 1] = rev8(d >> 8); }
+        CHECK(ea[0] == 0x00 && ea[1] == 0x05 && ea[2] == 0x02 && ea[3] == 0x4D && ea[4] == 0x47 && ea[5] == 0x33,
+              "BMac SROM station address %02x:%02x:%02x:%02x:%02x:%02x", ea[0], ea[1], ea[2], ea[3], ea[4], ea[5]);
+        CHECK(srom(3) == 0, "BMac SROM word 3 reads 0");
+        /* STAT: nothing pending, all sources disabled after reset */
+        CHECK(brd(0x210) == 0xFFFF, "BMac INTDISABLE reset value %04x", brd(0x210));
+        CHECK(brd(0x200) == 0, "BMac STAT clear");
+
+        /* transmit as BMacEnet does: OUTPUT_LAST of the frame, LOAD_QUAD (key 6, 2 bytes) of
+           STAT, interrupts on FrameSent / TxUnderrun only (~0x0300), PIC group 2 bit 10 */
+        bwr(0x210, (uint16_t)~0x0300);
+        wr(0xF3000014, bswap(1u << 10 | 1u << 0 | 1u << 1), 4);   /* mask2: BMac, tx/rx DMA */
+        for (int k = 0; k < 64; ++k) tb_ram[0x3000 + k] = k;
+        desc(0x1600, 0x1000, 60, 0x3000, 0);           /* OUTPUT_LAST 60 bytes */
+        desc(0x1610, 0x5630, 2, B + 0x200, 0xFFFFFFFF); /* LOAD_QUAD STAT, interrupt always */
+        desc(0x1620, 0x7000, 0, 0, 0);                 /* STOP */
+        unsigned long bad0 = sim_top_dma_bad();
+        wr(D2 + 0x0C, bswap(0x1600), 4);
+        wr(D2, bswap(0xF0008000), 4);                  /* RUN */
+        clocks(400);
+        CHECK(rd(D2 + 4, 4) == bswap(0x8000), "BMac tx DMA idle on STOP %08x", bswap(rd(D2 + 4, 4)));
+        CHECK(gle16(0x160E) == 0x8400 && gle16(0x160C) == 0, "tx OUTPUT_LAST done: xferStatus %04x resCount %04x",
+              gle16(0x160E), gle16(0x160C));
+        CHECK(gle16(0x161E) == 0x8400 && gle32(0x1618) == 0, "tx LOAD_QUAD STAT done, read %08x (STAT 0 then)",
+              gle32(0x1618));
+        CHECK(bswap(rd(0xF300001C, 4)) & 1u, "PIC levels2 bit 0 (tx DMA interrupt)");
+        CHECK(sim_top_dma_bad() == bad0, "BMac tx: no DBDMA access left the RAM/register map");
+        clocks(1200);
+        CHECK(bswap(rd(0xF3000010, 4)) & (1u << 10), "BMac FrameSent -> PIC events2 bit 10");
+        CHECK(sim_top_poll_irq(4) == 1, "BMac -> PIC 42 -> irq_out");
+        CHECK(brd(0x200) == 0x0100, "BMac STAT FrameSent %04x", brd(0x200));
+        CHECK(brd(0x200) == 0, "BMac STAT cleared by the read");
+        CHECK(!(bswap(rd(0xF300001C, 4)) & (1u << 10)), "BMac interrupt line low after STAT read");
+        wr(0xF3000018, bswap(1u << 10 | 1u << 0), 4);  /* IntClear2 */
+        CHECK(sim_top_poll_irq(4) == 0, "irq_out drops after STAT read + IntClear2");
+        wr(D2, bswap(0xF0000000), 4);                  /* RUN off */
+
+        /* masked FrameSent does not interrupt */
+        bwr(0x210, 0xFFFF);
+        desc(0x1620, 0x1000, 60, 0x3000, 0);
+        desc(0x1630, 0x7000, 0, 0, 0);
+        wr(D2 + 0x0C, bswap(0x1620), 4);
+        wr(D2, bswap(0xF0008000), 4);
+        clocks(1600);
+        CHECK(brd(0x200) == 0x0100, "BMac STAT FrameSent with the source disabled");
+        CHECK(!(bswap(rd(0xF3000010, 4)) & (1u << 10)), "no PIC event while disabled");
+        wr(D2, bswap(0xF0000000), 4);
+
+        /* receive: nothing ever arrives; the INPUT descriptor stays ACTIVE, no write-back */
+        desc(0x1700, 0x3000, 1536, 0x4000, 0);         /* INPUT_LAST */
+        desc(0x1710, 0x7000, 0, 0, 0);
+        wr(D3 + 0x0C, bswap(0x1700), 4);
+        wr(D3, bswap(0xF0008000), 4);
+        clocks(20000);
+        CHECK(rd(D3 + 4, 4) == bswap(0x8400), "BMac rx DMA RUN|ACTIVE, waiting %08x", bswap(rd(D3 + 4, 4)));
+        CHECK(gle16(0x170E) == 0 && rd(D3 + 0x0C, 4) == bswap(0x1700), "rx descriptor untouched");
+        CHECK(!(bswap(rd(0xF300001C, 4)) & 2u), "no rx DMA interrupt");
+        wr(D3, bswap(0xF0000000), 4);
+        wr(0xF3000014, 0, 4);
+    }
+
     sim_top_done();
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

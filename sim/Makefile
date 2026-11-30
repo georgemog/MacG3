@@ -37,6 +37,7 @@ RTL_SRCS := \
     $(RTL_DIR)/escc.v \
     $(RTL_DIR)/awacs.v \
     $(RTL_DIR)/swim3_stub.v \
+    $(RTL_DIR)/bmac.v \
     $(RTL_DIR)/cuda_via.v \
     $(RTL_DIR)/mesh.v \
     $(RTL_DIR)/scsi_disk.v \
