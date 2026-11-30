@@ -19,7 +19,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
 | Kit `macg3/main/run_main.sh` | `4bf8db3a` (main 74503be: + guest_off mouse wiggle before each power key, wakes a sleeping OS X display; + RESTORE=cow opt-in; 2026-11-30 08:04, coordinator `kit/install_rm2.sh`); previous `5f053ef2`, `1c9bec42` in `macg3/backup/` | same (2026-11-30 08:04; previous `5f053ef2`, `1c9bec42` in `macg3/backup/`) |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `c120a8c7` (jit/0165–0171: e509014c + 0170 O(1) `arm_try_encode_imm12` + 0171 IB slot drops only in the tables the page filled; branch claude/jit-smc-followups, merged bc0573c, 2026-11-30 10:00, coordinator `kit/install_fw_rt8.sh`; lock-step `main/jitromls_rt8.bin` ec554342; 8.6 0xB1 95 vs 100 s, 9.2.2 unchanged, jit_j5.md §13); previous `e509014c` in `macg3/backup/jitrom_e509014c.bin`, before that `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `c60f9084` (rg6, jit/0165–0174: c120a8c7 + 0172 no debug-log calls, 0173 profiling counters, 0174 interpret new code on SMC-hit pages for its first 8 arrivals (mailbox `--cfg 0xa8=N+1`); branch claude/jit-retrans-gap via claude/epic-proskuriakova-d2c4e9, merged into main, 2026-11-30 16:18, `main/jr/inst.sh`; lock-step `main/jitromls_rg6.bin` ce361cb7; 8.6 0xB1 100 → 80 s, 9.2.2 181–182 → 171–176 s, jit_j5.md §14); previous `c120a8c7` in `macg3/backup/jitrom_c120a8c7.bin`, before that `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -316,6 +316,20 @@ loaded uncompressed with `insmod`.
   `main/rt/fw_install_rt6.sh` under `board.lock`, md5 checked against the box build: `main/jitrom.bin` `e509014c`,
   `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
   `run_main.sh` unchanged.
+- **2026-11-30: kit firmware updated to `c60f9084` (rg6 = jit/0165–0174, branch `claude/jit-retrans-gap-ae3d3c`, merged
+  through `claude/epic-proskuriakova-d2c4e9`)** on both boards: + jit/0172 (no debug-log calls with logging off), 0173
+  (profiling counters only), 0174 (on a page an SMC/icbi drop has hit, an untranslated entry is interpreted for its
+  first 8 arrivals, then translated; mailbox cfg `0xA8` = N + 1, bit 31 = every RAM page; docs/jit_j5.md §14). Box
+  rebuild from the merge branch (`~/Development/MacG3-mg`, `~/w/mg1`) equals the tested rg6 binaries once the
+  `__FILE__` build path is substituted; `check_series` 0 offset/fuzz, 11/11 + bcl/div/smc, J1-U 364, FPU 60000/0, 79
+  JIT warnings; Linux JIT diff set 60/60 + SMC ELF. A/B vs kit c120a8c7 (`main/jr/chain.log`, ABBA, one `board.lock`
+  per boot, clean Shut Down each): **MiSTer2 8.6 `nv/vB1_10.bin` kit 100–101 vs rg6 80 s ×4; MiSTer1 9.2.2 kit
+  181–182 vs rg6 171–176 s**; OS X rg6 906 s run + clean Shut Down; lock-step clean 100 M on 8.6 and 9.2.2. Install
+  `main/jr/inst.sh` under `board.lock`, md5 checked: `main/jitrom.bin` `c60f9084`, `main/jitromls_rg6.bin` `ce361cb7`;
+  old fw `backup/jitrom_c120a8c7.bin` (c120a8c7) with a `backup/README.txt` line. Sanity boots of the installed kit fw:
+  MiSTer1 9.2.2 (kit `run_main.sh`) Finder **171 s**, clean Shut Down; MiSTer2 8.6 vB1_10 Finder 97 s in a boot that
+  overlapped another session's unlocked SCSI image copy on the same SD card (`sc_copy.md5` written mid-boot),
+  rerun alone (16:32, `jr/kit_rg6_86b`) **80 s**, clean Shut Down. `run_main.sh` unchanged.
 
 ## 2. What core #1 needs
 
