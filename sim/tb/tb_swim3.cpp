@@ -193,7 +193,7 @@ int main(int argc, char **argv)
     // insert 1.44 MB
     m->img_sectors = 2880; m->img_wp = 0; m->img_mounted = 1; tick();
     CHECK(sense(8) == 0, "disk in");
-    CHECK(sense(15) == 1, "HD media");
+    CHECK(sense(15) == 0, "HD media (DD sense low)");
     CHECK(sense(9) == 1, "not write protected");
     CHECK(sense(10) == 0, "track 0");
     action(2);                      // motor on
@@ -270,7 +270,7 @@ int main(int argc, char **argv)
     // 720 KB image: DD media sense, 9 sectors per track
     img.resize(1440 * 512);
     m->img_sectors = 1440; m->img_mounted = 1; tick();
-    CHECK(sense(15) == 0, "DD media");
+    CHECK(sense(15) == 1, "DD media (DD sense high)");
     action(2);
     wr(PHASES, 4); rd(INTR); wr(SECT1, 0x80); wr(IMASK, 0x04);
     int maxs = 0;

@@ -15,7 +15,7 @@ REGS = ["data", "timer", "error", "param", "phases", "setup", "mode-", "mode+",
         "intr", "step", "ctrack", "csect", "gap", "sect1", "xfer", "imask"]
 RREGS = REGS[:6] + ["mode", "status", "intr", "step", "ctrack", "csect", "fmt", "sect1", "xfer", "imask"]
 SENSE = ["dir", "step-done", "motor-off", "switched", "index", "superdrive", "2-sided", "no-drive",
-         "no-disk", "not-wp", "not-trk0", "tach", "index1", "mfm", "not-ready", "hd-media"]
+         "no-disk", "not-wp", "not-trk0", "tach", "index1", "mfm", "not-ready", "dd-media"]
 CMD = {0: "dir+", 4: "dir-", 1: "step", 2: "motor-on", 6: "motor-off", 7: "EJECT", 9: "mfm-mode",
        13: "gcr-mode", 12: "clear-switched", 3: "eject-end"}
 

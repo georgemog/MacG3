@@ -24,9 +24,9 @@ on a `MACG3_SIM_TRACE` of a sim boot with a blank 1.44 MB image):
 
 1. **Controller check**: `imask = 0`, mode set `0x01`, clear GO/WRITE, writes phases `05`, `06`, `07` and reads each
    back, `param = 0x95`, `setup = 0x4C` read back. (A stub reading 0 fails this: no floppy driver.)
-2. **Drive scan**: drive 1 (`mode` bit 1) and drive 2 (bit 2) in turn, sense `hd-media`, `no-drive`, `2-sided`,
+2. **Drive scan**: drive 1 (`mode` bit 1) and drive 2 (bit 2) in turn, sense `dd-media` (reg 15), `no-drive`, `2-sided`,
    `superdrive`. Drive 1 must report present (`no-drive` = 0), drive 2 absent (sense high).
-3. **Media**: `no-disk`, `motor-off`, `mfm`; motor on (strobe 2); `hd-media`, `not-wp`; `setup = 0x28` (IBM drive,
+3. **Media**: `no-disk`, `motor-off`, `mfm`; motor on (strobe 2); `dd-media`, `not-wp`; `setup = 0x28` (IBM drive,
    FCLK/2, MFM); later the MFM-mode strobe (9) once it knows the disk is HD.
 4. **Recalibrate**: dir- (strobe 4), select `step` (CA=1), `step = 0x4F` (79), `imask = 0x02`, mode `DO_SEEK`; waits
    for intr `0x02`, clears DO_SEEK, checks `not-trk0` = 0. The driver never strobes "step" itself: the controller
@@ -87,7 +87,7 @@ enabled, otherwise high = "no drive"):
 | 11 | tachometer (60 Hz while spinning) | – |
 | 13 | MFM mode | GCR mode |
 | 14 | not ready (0 while the motor runs with a disk) | – |
-| 15 | HD media (1.44 MB image) | – |
+| 15 | **DD** media: high for a 720 KB image, low for 1.44 MB (HD) or no disk (MAME `is_2m`). Inverted, Mac OS reads a 1.44 MB disk with 9 sectors/track and calls it unreadable | – |
 
 **Rotation and IDs.** While the motor runs with a disk in, the sector under the head advances every sector period
 (1 ms by default; a real HD disk takes ~11 ms, so a track turns ~11× faster than real; seam FLOPPY can change it).

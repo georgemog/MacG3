@@ -30,7 +30,8 @@
  * Drive (Sony/Apple 3.5" drive register file, index {SEL, CA2, CA1, CA0}):
  *   sense: 0 dir, 1 step done (1), 2 motor off, 3 disk switched (eject seen), 4/12 index (low
  *   during the index pulse), 5 SuperDrive (1), 6 double sided (1), 7 no drive (0), 8 no disk,
- *   9 not write protected, 10 not track 0, 11 tachometer, 13 MFM mode, 14 not ready, 15 HD media
+ *   9 not write protected, 10 not track 0, 11 tachometer, 13 MFM mode, 14 not ready, 15 DD media (low for
+ *   HD: Mac OS reads 1.44 MB disks with 720 KB geometry if it is high)
  *   commands on LSTRB: 0 dir +, 4 dir -, 1 step, 2 motor on, 6 motor off, 7 eject, 9 MFM mode,
  *   13 GCR mode, 12 clear disk switched.
  * Only drive 1 (mode bit 1) answers; with it disabled the sense line reads high (no drive).
@@ -175,7 +176,7 @@ always @(*) begin
         4'hB: sense_v = spinning ? tach : 1'b0;
         4'hD: sense_v = mfm;
         4'hE: sense_v = !spinning;
-        default: sense_v = disk_in && hd;       /* 4'hF */
+        default: sense_v = disk_in && !hd;      /* 4'hF: high = DD (1 MB) media, low = HD or none (MAME is_2m) */
     endcase
 end
 wire sense = drv1 ? sense_v : 1'b1;

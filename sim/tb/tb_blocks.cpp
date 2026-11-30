@@ -1386,7 +1386,7 @@ int main()
             wr(freg(4), r & 7, 1); wr(freg(4), (r & 7) | 8, 1); wr(freg(4), r & 7, 1);
         };
         wr(freg(7), 0x02, 1);                   /* drive 1 */
-        CHECK(sense(7) == 0 && sense(8) == 0 && sense(15) == 1, "floppy: drive present, disk in, HD");
+        CHECK(sense(7) == 0 && sense(8) == 0 && sense(15) == 0, "floppy: drive present, disk in, HD (DD sense low)");
         strobe(2); strobe(9);                   /* motor on, MFM */
         wr(freg(6), 0x20, 1);                   /* head 0 */
         /* cylinder 2 */
