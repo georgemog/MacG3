@@ -2,8 +2,8 @@
 # qgate.sh: enforce session priority on board.lock waiters (coordinator, 2026-11-29).
 # Priority order (first = highest): cs (clean-shutdown), jt (jit-translate), ab (ab922), ls (jit-ldst-fallback), rt (jit-smc-retrans), sd (osx-shutdown),
 # nv (nvram86-slow), cow (disk-cow), kit (coordinator kit installs, last).
-# Owner of a process = tag of the first argv element starting "<tag>/" (or, for a flock, the first "<tag>/" anywhere
-# in its cmdline; tag from ORDER, not preceded by a letter).
+# Owner of a process = tag of the first argv element starting "<tag>/" (or, for a flock, the first "sh <tag>/" in its
+# cmdline, else the first "<tag>/" anywhere; tag from ORDER, not preceded by a letter).
 # A waiting flock (a flock process with no children = not holding the lock) is SIGSTOPped while any
 # higher-priority owner still has live processes, and SIGCONTed once none do. Lock holders are never touched.
 # Nothing is killed. Idles while no owner has processes; exits after 36 h. Log: /media/fat/macg3/qgate.log
@@ -32,9 +32,10 @@ while [ $(date +%s) -lt $END ]; do
 	# whose cmdline names "<tag>/" anywhere. A watcher such as bash -c "until grep ... /x/rt/chain.log"
 	# does not count, so a leftover helper cannot hold lower-priority owners stopped (v3, 2026-11-30).
 	owners=$( { grep -a -o -H -E "^($ALT)/" /proc/[0-9]*/cmdline 2>/dev/null
-		[ -n "$ffiles" ] && grep -a -o -H -E "(^|[^a-z])($ALT)/" $ffiles 2>/dev/null; } |
+		[ -n "$ffiles" ] && { grep -a -o -H -E "sh ($ALT)/" $ffiles 2>/dev/null   # a script it runs wins over
+			grep -a -o -H -E "(^|[^a-z])($ALT)/" $ffiles 2>/dev/null; }; } |     # e.g. G3DISK=cow/g3disk
 		awk -F: -v me=$$ '{ split($1, a, "/"); p = a[3]; if (p == me || (p in s)) next;
-			t = $2; gsub(/[^a-z]/, "", t); s[p] = 1; print p, t }')
+			t = $2; sub(/^sh /, "", t); gsub(/[^a-z]/, "", t); s[p] = 1; print p, t }')
 	if [ -z "$owners" ]; then sleep 30; continue; fi
 	live=" $(echo "$owners" | awk '{print $2}' | tr '\n' ' ')"
 	for fs in $flocks; do

@@ -2416,3 +2416,4 @@ pattern is weak (cow 4/5 ok, hps_io 0/2). Decision: RESTORE=cow with G3DNICE=-10
 boot ~30 s slower, compare cow with cow"; FUSE-for-Main_MiSTer left as the option if that cost matters. SCSI (86/922)
 not run. Not installed into main/ kit (needs the user's OK); board copies in macg3/main/cow/.
 2026-11-30 coordinator: merged disk-cow (a4b0b57) as opt-in RESTORE=cow (user OK); RESTORE unset / =1 unchanged; not in kit.
+2026-11-30 coordinator: qgate: flock owner now prefers 'sh <tag>/' in its cmdline over the first <tag>/ anywhere (osx-shutdown n2 flock had G3DISK=cow/g3disk first and was gated as cow). Deployed both boards.
