@@ -2455,3 +2455,4 @@ Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s.
 2026-11-30 coordinator: user asked to add SWIM3 floppy to next steps; HANDOFF §6.00 backlog item added (stub today: all reads 0).
 2026-11-30 coordinator: started swim3 (user OK; SWIM3 floppy, HPS-served 1.44 MB images). Gate ORDER adds fd after dd.
 2026-11-30 coordinator: jit-smc follow-ups done (branch claude/jit-smc-followups 19624a7, unmerged): 0170+0171 rt8 c120a8c7: 8.6 0xB1 95 vs 100 s (3/4), 9.2.2 unchanged 181-182 s; guest ops 12.5 -> 13.5 M/s. Next 8.6 gap cost: retranslation 28 % (needs interpret-first or cheap translator; jit_j5 §13).
+2026-11-30 coordinator: disk-ddr phase 1 (53ed0a6, docs/disk_ddr.md): disk service 11-12 s of 9.2.2 ~189 s, 26 s of OS X 462 s to Dock; DDR path saves <= ~8.5 s / ~21 s (~5 %); session recommends defer, waits on user. swim3: RTL + slot-3 HPS glue + run_main FLOPPY= on claude/swim3-950b70 a2dc0c7, sim probe passes, Quartus fit running.
