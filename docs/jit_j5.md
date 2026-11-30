@@ -1147,5 +1147,23 @@ bus. fw `id1` (box `~/w/id1`, ox1 tree + fix): jitrom `87572361`, ls `e8a3be4f`,
 | id1 | **5.88 s** |
 | id1 `--cfg 0xac=1` | 36.04 s |
 
-8.6 / 9.2.2 / OS X Dock checks: chain `jr/ide1/c3.sh` (results in `jr/ide1/chain.log`, `jr/ox/{id1a,kc,id1b}`),
-pending at the time of writing.
+| OF-only, `nvram_ab_false.bin` (8.6/9.2.2 path) | 5.64 s (kit 5.63 s) |
+
+Boots (kit = ox1 `e27ef4e0`):
+
+| Check | Kit | id1 |
+|---|---|---|
+| 8.6 vB1_10, MiSTer2: Finder | 80 s | 80 s |
+| 9.2.2, MiSTer1: Finder | 171 s | 171, 171 s |
+| OS X 10.1 (MiSTer2, warm, `-v`): OF `ok` after start | 35 s | 6 s |
+| OS X: menu bar / Dock, s after OF `ok` (clean pair kc2 / id1c) | 341 / 403 | 339 / 401 |
+
+So a full OS X boot is ~30 s shorter and nothing after `ok` changes (xnu does not see an IDE1 device). Earlier
+pairs (id1a 340/402, kc 339/401, id1b 404/451) ran while 257 MB of RAM dumps filled MiSTer2's `/tmp` (id1b also
+followed kc's unclean shutdown, i.e. an fsck boot); kept out of the table. check_series: 0 offset/fuzz, 11/11,
+bcl/div/smc, J1-U 364, fpu_ieee 0 failures, 79 warnings. Lock-step `jitromls` id1 `e8a3be4f`: 9.2.2 (MiSTer1) and 8.6
+(MiSTer2) 100 M instructions clean.
+
+Tools: `jr/ide1/of.sh` (board, OF-only boot to `ok` then `g3core stop`; `PROF=1` adds the 2 kHz sampler and
+doorbell-5 reports every 4 s). The ATA register reads of a whole boot can be seen per guest PC in the profiling
+firmware's `[PROF] ls pc` lines.
