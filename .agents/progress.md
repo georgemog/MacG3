@@ -2487,3 +2487,19 @@ path would not free the CPU. Only DDRAM port is taken by macg3_fpga. Recommendat
 2026-11-30 coordinator: started jit-retrans-gap (user picked JIT 8.6 retranslation gap; swim3 already covers step 1). Gate ORDER adds jr after rt.
 2026-11-30 coordinator: swim3 + jit-retrans-gap hit usage limit; resumed both after reset. Found box build lock ~/macg3-box.lock (convention since 11-19) unused by current builds; box is 4 cores / 3.9 GB RAM (+2 GB swap), not 6/7 GB; proposed qbuild.sh FIFO wrapper, awaiting user. jit-retrans-gap rg2 interpret-first N=8: 80 s vs kit 100 s on 8.6 0xB1 (single boots).
 2026-11-30 coordinator: swim3 9.2.2 floppy test (MiSTer1 13:12-13:20) started Finder 'copy volume to Desktop' (Cmd-D on selected HD before Finder ready); clean Shut Down left partial copy on macos922.img. No .pristine/backup on MiSTer1; only Mac copy sw/disks/macos922.img (2026-11-20). swim3 told to hold 9.2.2 runs; user to choose cleanup. Floppy: 8.6 PASS (mount/dup md5/eject, fsck OK); 9.2.2 mounts+writes.
+
+2026-11-30 coordinator (2nd): user asked: restore MiSTer1 macos922.img from the Mac copy + .pristine -> session restore-922
+(local_76d00dbd, Remote Control on; all spawns to be remote-controllable). Board shows damaged image aside 14:28
+(macos922.img.damaged-20261130), restored + .pristine 14:51; md5/docs pending from that session. jr ab922f_0K (182 s)
+ran on the damaged image, later boots on the restored one. MiSTer2 name does not resolve from the Mac today; user: use
+root@192.168.1.96. jr 8.6 A/B on MiSTer2: kit 100/101/100/100 s, rg6 80/80/80 s.
+
+2026-11-30 coordinator (2nd): board check 15:46. jr 9.2.2 A/B (MiSTer1): kit 182/182/182 s (+1 DFA boot, first on the
+restored image), rg6 171/176/171 s (~5 %). MiSTer2: jr f2 done (f2_all_rg6 interpret-all: core STOPPED after bye, counters 0
+= step failed; f2_osx_rg6 900 s + clean Shut Down); fd 8.6 floppy plain + mount runs exit 0 (66 s Finder). Restored
+9.2.2 image boots with a DFA alert (Mac copy not cleanly shut down): refresh .pristine after one clean boot if that matters.
+
+2026-11-30 coordinator (2nd): f2_all_rg6 failed because jr/f2.sh passed `--cfg 0x80000009` without an offset (g3core: "--cfg OFF=VAL"),
+so g3core never started. Rerun on MiSTer2 (user asked) as f2_all_rg6b with `--cfg 0xa8=0x80000009` (heat N=8 + bit 31
+interpret-first on every RAM page): OF ok 8 s, Finder 79 s, clean Shut Down, derr 0; no freeze (earlier rg3 stress froze).
+Same time as plain rg6 (80 s): check bit 31 is honoured in the rg6 build. f2.sh needs the 0xa8= fix.
