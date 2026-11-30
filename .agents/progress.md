@@ -2118,3 +2118,35 @@ power key opened a second shut-down dialog mid-logout with no default button, so
 Shut Down stalled (vosxc had worked with keys 180 s apart). OS X now: power key every 120 s, Return only 10/15 s after
 each. 8/9 unchanged. Re-verifying vosxg/vosxh (cs/chain5.sh).
 2026-11-29 clean-shutdown: OS X 120 s key cycle PASSES on MiSTer2 (chain5): vosxg (after the unclean vosxf) Cuda POWER_DOWN after 66 s; vosxh (boot after vosxg's clean Shut Down, -v: "Checking disk", no fsck errors, Finder + Dock) POWER_DOWN after 172 s (first key dropped, second at +120 s taken). OS X results added to docs/jit_j5.md §9 and docs/boards.md; committing run_main.sh + docs (no install/merge/push). qgate priority noted (cs/ first); no action needed.
+
+2026-11-29 disk-cow: RESTORE=cow design. MiSTer2 kernel 6.18 has no device mapper (no dm-snapshot, no dmsetup) and no
+overlayfs (FUSE and loop only), so option B/C are out. Chosen: option A with our existing g3disk (LW block server
+override; already keeps guest writes in RAM, image opened O_RDONLY): run_main.sh RESTORE=cow starts g3disk on
+<img>.pristine (osx -a IDE0, 86/922 -s SCSI 0) before the first boot, stops the guest before g3disk exits (trap too),
+stops the guest if g3disk dies. FUSE file for Main_MiSTer (keeps the hps_io path) is the fallback if g3disk's LW path
+is measurably slower. Board chain main/cow/chain.sh (md5, 1x RESTORE=1, 3x cow, md5) requeued after the 16:22 MiSTer2
+reboot (now root@192.168.1.96); gate order cs jt ls nv cow. Uncommitted, no results yet.
+2026-11-29 disk-cow: MacOSPuma2.img.pristine md5 2730464b... after the 16:22 reboot (intact, 249 s to read). Chain
+swapped to a version that loads the OS X MGL if the Menu core is up and counts a run only with fresh logs (nv chain7
+lost its runs that way); extra RESTORE=1 baseline r2 queued after it (coordinator's gate v1 ate MiSTer2's CPU until
+18:48; all my runs fall under v2). Gotchas: busybox has no pgrep; a gate-SIGSTOPped flock ignores SIGTERM (kill -9).
+2026-11-29 disk-cow r1 (RESTORE=1 baseline, MiSTer2, kit fw, gate v2): prep 724 s (copy + core load) before boot;
+menu bar <=369 s, Dock <=439 s (shots ~14 s apart); -v shows "Checking disk" -> mount with no fsck repair. OS X
+SHUTDOWN=1 failed (no POWER_DOWN in 600 s, g3core stop): clean-shutdown gap for osx, not this task's.
+2026-11-29 disk-cow c1 (RESTORE=cow): prep 9 s (vs 724 s), -v console identical to pristine (no fsck repair), overlay
+7864 sectors (3.9 MB RAM, 1219 write requests), clean Shut Down 45 s. Menu bar <=405 s / Dock <=491 s vs r1
+369/439: ~40-50 s slower, one sample each; LW g3disk path costs ~0.25 ms/request (~5 s over 21.5 k requests) by the
+2026-11-22 probe, so not all of it. HZ=1000 + hrtimers, so the 100 us poll sleep is not the cause. Waiting on c2/c3/r2.
+2026-11-29 disk-cow c2/c3: same as c1 (prep 9-10 s, overlay ~7865 sectors, clean Shut Down 46 s, menu bar <=405/407 s,
+Dock <=491/493 s); .pristine md5 2730464b... unchanged after c1-c3. The ~35-50 s slowdown vs r1 is real and spread over
+the whole boot (desktop already ~33 s late). Hypothesis: g3disk wake latency behind Main_MiSTer's busy loop on the one
+Linux CPU (~1.5 ms x 21.5 k requests). Added G3DNICE (run_main.sh, default 0); c4/c5 with nice -10 queued after r2.
+Fallback if that fails: FUSE file served by Main_MiSTer (keeps the hps_io path).
+2026-11-29 disk-cow r2 (RESTORE=1, gate v2): prep 682 s, desktop <=244 s, menu bar <=371 s, Dock <=441 s (= r1). OS X
+SHUTDOWN=1 failed in both hps_io runs (r1, r2: no POWER_DOWN in 600 s) but worked in all 3 g3disk runs (45-46 s):
+the OS X shut-down gap looks tied to the hps_io disk path, worth telling clean-shutdown.
+2026-11-30 disk-cow done: c4/c5 (g3disk nice -10): desktop 266/267, menu bar 399/400, Dock 473/474 s (10-18 s better
+than nice 0, still ~30 s behind RESTORE=1's 370/440); c4's Shut Down failed too, so the hps_io-vs-g3disk shut-down
+pattern is weak (cow 4/5 ok, hps_io 0/2). Decision: RESTORE=cow with G3DNICE=-10 default, documented as "~12 min saved,
+boot ~30 s slower, compare cow with cow"; FUSE-for-Main_MiSTer left as the option if that cost matters. SCSI (86/922)
+not run. Not installed into main/ kit (needs the user's OK); board copies in macg3/main/cow/.
