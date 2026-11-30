@@ -2330,3 +2330,4 @@ jitromls == p4's, as LOCKSTEP skips the I/O cache). MiSTer1 chain ls/c5.sh waits
 (6/6), 0167 196-197 s (4/4); F fixup-only 196/197, N stub 202/202, C no-I/O 196/202. Finder poll is 5 s, so gain
 0-10 s, likely a few s, from the fixup fix. Earlier "0167 slower" runs were gate v1 noise (void). docs/jit_j5.md §11,
 patch message updated (dropped 4 % claim). 8.6/OS X not redone under v2.
+2026-11-30 coordinator: user OK merge + install. Merged jit-ldst-fallback (824a9d1, jit/0167, jit_j5 §11), pushed. Sent smc-retrans: rebase on 824a9d1, refresh 0168-0169, §12, combined build + check_series + lockstep + MiSTer1 9.2.2 ABBA, then install in both kits (backup b4c8e730).
