@@ -141,4 +141,41 @@ hdiutil attach -imagekey diskimage-class=CRawDiskImage fd.img     # copy files i
 
 ## 4. Board tests
 
-`sw/g3cpu/tests/fd/fdtest.sh` (board: `/media/fat/macg3/main/fd/`, under `board.lock`), results in §5.
+`sw/g3cpu/tests/fd/fdtest.sh` (board: `/media/fat/macg3/main/fd/`, under `board.lock`): boots `OS` with
+`fd/run_main.sh FLOPPY=` from the test core `fd/MacG3_swim3.rbf` and a fresh copy of `fdtest.img.pristine` (1.44 MB
+HFS+, `README.txt` + a 300,000-byte `random.bin`, md5 6d5b8bbe…). The ROM ejects it at startup (no boot blocks), so
+after the Finder (+ `SETTLE` s: 90 on 9.2.2, 20 on 8.6) the script inserts it again (seam FLOPPY bit 1), starts the
+SWIM3 trace, and drives the Finder by ADB keys: type-select FDTEST, Cmd-O, type-select random.bin, Cmd-D, Cmd-W,
+select FDTEST, Cmd-E. Screenshots (Main_MiSTer `screenshot`), seam FLOPPY/FLOPPY_CNT, the trace (`fd/fdtrc.sh dump`)
+and run_main's clean Shut Down at `SECS`. Check the image on the Mac: `fsck_hfs -n` and the md5 of `random.bin copy`.
+
+**Board trace** (`fd/fdtrc.sh`, `sim/tools/trace_swim3.py --seam`): the desktop driver (8.6/9.2.2) polls "disk
+switched" every 0.5 s; on insert it reads no-disk, motor, MFM (strobes GCR then MFM mode), **reg 15**, write protect,
+recalibrates twice, reads two IDs, then reads whole tracks one sector per GO starting after the current ID
+(sect1 1-based, xfer 1) and wrapping at the last sector of the track. With reg 15 high (my first model said "HD") it
+wrapped after sector 9 (720 KB geometry): every block past track 0 landed in the wrong place ("This disk is
+unreadable", format offered: 800K only). Reg 15 is the DD-media line (MAME SuperDrive `is_2m()`), fixed.
+
+## 5. Results (2026-11-30)
+
+Core `claude/swim3-950b70` (rbf 5587a268: 27,121 ALMs (main 26,233), setup slack +0.420 ns, hold +0.175 ns),
+kit firmware c120a8c7, kit run_main + FLOPPY.
+
+| Test | Board | Result |
+|---|---|---|
+| Unit bench `make tb_swim3` | Mac | PASS (seek, IDs, 18-sector reads both heads, escaped write, format, timer, eject/insert, DD media, trace) |
+| `make tb` (tb_blocks, real DBDMA ch 1) | Mac | 348/348: 3-sector read into an unaligned tail buffer, Linux-style write, read back, eject |
+| ROM probe (sim, blank image) | sim | controller check, drive 1 / no drive 2, recalibrate, IDs, LBA 4-8 + 0-1, seek 39, EJECT |
+| ROM probe (board, HFS+ image) | both | same: image read, no boot blocks, ejected at startup (real Mac behaviour) |
+| 8.6 mount / read / write / eject | MiSTer2 | **PASS**: FDTEST mounts (3 items, 860 K free), window opens, Duplicate random.bin -> "random.bin copy" (4 items, 564 K free), Cmd-E ejects; 852 sectors read, 740 written; image `fsck_hfs` OK, copy md5 = original (6d5b8bbe…), Desktop DB/DF written |
+| 9.2.2 mount / write | MiSTer1 | mounts, writes Desktop DB/DF + TheVolumeSettingsFolder (409 read, 71 written), `fsck_hfs` OK. Finder key steps not valid in that run (keys sent before the Finder was ready; see note) |
+| Hard-disk regression 9.2.2 | MiSTer1 | Finder 186-187 s on the swim3 cores (5 boots; kit c120a8c7 ~181 s), derr 0, clean Shut Down (POWER_DOWN 26 s) |
+| Hard-disk regression 8.6 | MiSTer2 | Finder 67 s (kit ~66 s), derr 0, clean Shut Down (21 s) |
+| Floppy boot (Disk Tools) | – | not tested: no bootable Mac floppy image on the boards (the ROM does read the boot blocks) |
+| OS X 10.1 | – | not tested |
+
+Note (9.2.2, 13:15): at run_main's FINDER mark 9.2.2's Finder was still loading; the hard disk was the selection and
+the script's Cmd-D started "Copy to the Desktop" of the whole volume, stopped part way by the Shut Down. `fdtest.sh`
+now waits `SETTLE` (90 s on 9.2.2) first.
+
+Not modelled / limits: see §2; also no 800 KB GCR (an 819,200-byte image is refused: no disk), no DiskCopy 4.2 headers.
