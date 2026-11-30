@@ -2,6 +2,7 @@
 """trace_swim3.py -- decode the SWIM3 (Heathrow +0x15000) accesses of a sim trace (MACG3_SIM_TRACE).
 
 Usage: trace_swim3.py <trace> [--raw] [--max N]
+       trace_swim3.py --seam <dump>   (board: entries from sw/g3cpu/tests/fd/fdtrc.sh dump, one hex word per line)
 
 Prints one line per access with the register name and, for drive select / strobe / sense reads,
 the Apple 3.5" drive register meant ({SEL, CA2..CA0}, docs/swim3.md). Consecutive identical
@@ -21,8 +22,24 @@ CMD = {0: "dir+", 4: "dir-", 1: "step", 2: "motor-on", 6: "motor-off", 7: "EJECT
 line_re = re.compile(r"^([RWrw])(\d) (f30(?:15|081)[0-9a-f]{3}) ([0-9a-f]{8}) pc=([0-9a-f]{8})(?: x(\d+))?")
 
 
+def seam_lines(path):
+    """board trace entries -> sim trace lines (time in the pc field, 16 us units)"""
+    for ln in open(path):
+        ln = ln.strip()
+        if not ln:
+            continue
+        e = int(ln, 16)
+        t = e & 0x3FFFF
+        if e >> 31:
+            yield "## DISK floppy %s lba=%d n=1 pc=t%06d" % ("W" if e >> 30 & 1 else "R", e >> 18 & 0xFFF, t)
+        else:
+            reg = e >> 26 & 15
+            yield "%s1 f30150%x0 000000%02x pc=%08x" % ("W" if e >> 30 & 1 else "R", reg, e >> 18 & 0xFF, t)
+
+
 def main():
     args = sys.argv[1:]
+    seam = "--seam" in args
     raw = "--raw" in args
     mx = 10 ** 9
     if "--max" in args:
@@ -33,7 +50,7 @@ def main():
     out = 0
     last = None
     rep = 0
-    for ln in open(path, errors="replace"):
+    for ln in (seam_lines(path) if seam else open(path, errors="replace")):
         if ln.startswith("## DISK floppy"):
             print(ln.rstrip())
             continue

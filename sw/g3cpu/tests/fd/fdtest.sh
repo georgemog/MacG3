@@ -53,10 +53,11 @@ fl "at Finder"
 if [ "$MODE" = floppy ] && [ $FOK = 1 ]; then
   # The ROM ejects a floppy without boot blocks at startup (as a real Mac): insert it again now, as re-selecting
   # it in the OSD would (seam FLOPPY bit 1), and give the Finder time to mount it.
-  fl "before insert"; devmem 0xFF200084 32 2; sleep 25; fl "inserted + 25 s"; shot 1_desktop
+  sh fd/fdtrc.sh start; fl "before insert"; devmem 0xFF200084 32 2; sleep 25; fl "inserted + 25 s"; shot 1_desktop
   typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
   typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
   cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "ejected"; shot 4_eject
+  log "$(sh fd/fdtrc.sh dump $OUT/swim3.trc)"
 fi
 wait $RM; log "run_main exit $?"; cat progress.txt >> $LOG
 fl "end"
