@@ -2564,3 +2564,13 @@ on claude/suspicious-proskuriakova-7ce0c4. Not merged/pushed/installed (ox1 fw o
 2026-11-30 coordinator (2nd): merged claude/suspicious-proskuriakova-7ce0c4 (jit/0175) as 71f02b2 after verifying in the
 osx-profile transcript that the user said "Install and merge" there; kit fw e27ef4e0 on both boards (md5 checked, backup
 jitrom_c60f9084.bin). Told the OF-ok session kit = e27ef4e0 for A/B. Main 9 ahead of origin, unpushed.
+
+2026-11-30 coordinator (2nd): user: "work through each step, do not stop". Done: main pushed 3505194..33aa18b; IDE1 fix -> told
+OF-ok session to merge+install+push after its OS X rerun; started osx-speed3 (TC capacity + MMU context, local_e742f4cc),
+swim3-finish (merge swim3 + OSD insert/eject, local_83ed93a3), board-reliability (RESTORE=1 crash + Shut Down pointer,
+local_2ca60203), bmac-stub (BMac link-down stub, local_9b0228df), all Remote Control on. Deleted: MiSTer1
+macos922.img.damaged-20261130; MiSTer2 MacOSX101_Puma.iso, MacOSX_scsi_blank/inst.img, main/ci, main/sc; Mac qemu/
+puma_scsi.img(+pristine), scsi_blank.img, puma_scsi_qemu_finder.png, tools/. Queued MiSTer1 kit/pr.sh: clean 9.2.2 boot +
+Shut Down, then refresh macos922.img.pristine (old kept as .pristine.old). Stale branches tagged archive/<name> (9) and the 7
+without worktrees deleted (922-rtl-card, combined-fit, hps-disks, recursing-cartwright, relaxed-swartz, l2hwf-fix,
+osx-boot-speed2). mister2 name resolves via router DNS intermittently; mister has an /etc/hosts line (needs sudo to add mister2).
