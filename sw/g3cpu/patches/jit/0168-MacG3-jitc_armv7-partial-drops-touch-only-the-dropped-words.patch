@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000168 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 29 Nov 2026 23:00:00 +0000
+Subject: [PATCH 0168] MacG3: jitc_armv7: partial drops touch only the dropped
+ words
+
+In the Mac OS 8.6 start-up with a small 68k-emulator code cache (xPRAM
+0xB1 = 0x10) the kit firmware made 4,000 partial drops a second, and
+their bookkeeping took 15.7 % of core #1: jitcIbDropPage 9.4 % (the
+page's 1024-slot group in the untranslated table and in every context,
+for an average of 11 dropped words) and jitcPartialDrop 6.3 % (xlated
+rebuilt from every run of the page).
+
+- The IB hash slots of the dropped words only (jitcIbDropWords): an
+  EA's slot is fixed by jitcIbIndex, one probe per word, recorded EA
+  page and table. Whole-page destroys keep jitcIbDropPage.
+- xlated: the dropped words' bits are cleared and set again from the
+  live runs over that range only.
+
+Dropped runs keep their slots: the whole-page drop once a page has made
+255 runs is what frees the native code of its dropped runs (reusing the
+slots let that garbage fill the 16 MB translation cache: 288 page
+evictions a second instead of 9, 84,000 instructions translated a second
+instead of 66,000).
+---
+  src/cpu/cpu_jitc_armv7/jitc.cc | 49 +++++++++++++++++++++++++++++++++++-------
+  1 file changed, 41 insertions(+), 8 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index bcf8eea..86b0f59 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -353,6 +353,29 @@ static void jitcIbDropGroup(JitcIbEntry *t, uint32 pg)
+ 		if ((t[k].ea & 0xfffff000) == pg) t[k].ea = JITC_IB_INVALID;
+ }
+ 
++/* jit/0168: the IB hash slots of words w0..w1 of a client page only (a
++ * partial drop): an EA's slot is fixed (jitcIbIndex), so one probe per
++ * word and EA page in each table, where jitcIbDropPage scans the page's
++ * 1024-slot group in every table (9.4 % of core #1 in the 8.6 start-up
++ * with the 68k emulator's small code cache, 4,000 partial drops/s) */
++static void jitcIbDropWords(ClientPage *cp, uint32 w0, uint32 w1)
++{
++	if (cp->ibn > JITC_CP_IBEA_N) {
++		jitcIbFlush();
++		return;
++	}
++	for (uint32 i = 0; i < cp->ibn; i++) {
++		for (uint32 w = w0; w <= w1; w++) {
++			uint32 ea = cp->ibea[i] + 4 * w, k = jitcIbIndex(ea);
++			if (gJitcIbReal && gJitcIbReal[k].ea == ea) gJitcIbReal[k].ea = JITC_IB_INVALID;
++			for (int n = 0; n < JITC_AS_N; n++) {
++				JitcAs &a = gJitcAs[n];
++				if (a.used && a.ibgen == gJitcIbGen && a.ib[k].ea == ea) a.ib[k].ea = JITC_IB_INVALID;
++			}
++		}
++	}
++}
++
+ /* jit/0164: a client page goes away: its IB hash slots in the untranslated
+  * table and in every context that is not due for a full clear anyway */
+ static void jitcIbDropPage(ClientPage *cp)
+@@ -787,12 +810,18 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 			if (cp->runStart[r] <= w && w <= cp->runEnd[r]) { kill[r >> 5] |= 1u << (r & 31); any = true; }
+ 	}
+ 	if (!any) return false;   /* cannot happen: be safe */
+-	uint32 words = 0;
++	uint32 words = 0, lo = 1024, hi = 0;
+ 	for (uint32 r = 0; r < cp->nruns; r++) {
+ 		if (!(kill[r >> 5] & (1u << (r & 31)))) continue;
+-		for (uint32 x = cp->runStart[r]; x <= cp->runEnd[r]; x++)
++		uint32 a = cp->runStart[r], e = cp->runEnd[r];
++		for (uint32 x = a; x <= e; x++) {
+ 			if (cp->entrypoints[x] && cp->runOf[x] == r) cp->entrypoints[x] = NULL;
+-		words += cp->runEnd[r] - cp->runStart[r] + 1;
++			cp->xlated[x >> 5] &= ~(1u << (x & 31));   /* jit/0168: set again below if a live run has it */
++		}
++		jitcIbDropWords(cp, a, e);   /* jit/0168 */
++		if (a < lo) lo = a;
++		if (e > hi) hi = e;
++		words += e - a + 1;
+ 		cp->runStart[r] = JITC_RUN_DEAD;
+ 		cp->runEnd[r] = 0;
+ 	}
+@@ -809,11 +838,15 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 			i++;
+ 		}
+ 	}
+-	memset(cp->xlated, 0, sizeof cp->xlated);
+-	for (uint32 r = 0; r < cp->nruns; r++)
+-		for (uint32 x = cp->runStart[r]; x <= cp->runEnd[r] && x < 1024; x++)
+-			cp->xlated[x >> 5] |= 1u << (x & 31);
+-	jitcIbDropPage(cp);
++	/* jit/0168: xlated again only where the dropped words were (was: the
++	 * whole page from every run) */
++	for (uint32 r = 0; r < cp->nruns; r++) {
++		uint32 a = cp->runStart[r], b = cp->runEnd[r];
++		if (a == JITC_RUN_DEAD || b < lo || a > hi) continue;
++		if (a < lo) a = lo;
++		if (b > hi) b = hi;
++		for (uint32 x = a; x <= b; x++) cp->xlated[x >> 5] |= 1u << (x & 31);
++	}
+ 	JPROF(JP_PART_DROP);
+ 	JPROF_ADD(JP_PART_WORDS, words);
+ 	return true;
+-- 
+2.17.1
+

@@ -2334,3 +2334,48 @@ patch message updated (dropped 4 % claim). 8.6/OS X not redone under v2.
 2026-11-30 coordinator: review 02:50. Combined fw e509014c (0165-0169) installed MiSTer1 (backup b4c8e730); MiSTer2 install queued behind cow c5, kit run_main install after. smc-retrans branch 3281246 (refreshed on 0167, §12) unmerged.
 2026-11-30 coordinator: qgate v3 (owner = argv element starting tag/, or flock cmdline anywhere) so leftover watchers (bash -c until grep .../rt/...) no longer count as live; deployed both boards 02:55.
 2026-11-30 coordinator: started osx-shutdown (OS X Shut Down fails after RESTORE=1, clean on cow); gate ORDER cs jt ab ls rt sd nv cow kit, redeployed 02:58.
+2026-11-29 jit-smc-retrans (claude/jit-smc-retrans-191565, worktree jit-translate-2345c3): based on main, patch numbered
+jit/0168 (ldst owns 0167, unmerged; renumber if needed at merge). No new JP_ events (ldst's 0167 fills JP_ up to
+JP_EXC_BASE=48). jit/0168: a changed word cuts its run at the block it is in (keeps the blocks before, the last kept
+block falls through into a branch: global per-word dispatch stubs at the end of the TC, relinked to the new code by
+jitcFallFix); gen_smc_elf.py case 6 (3 fall-through blocks rewritten 24x, all branch patterns), passes natively.
+check_series rt1 pass (79 warnings). Box ~/Development/MacG3-rt, ~/w/rt1; fw rt1 jitrom 62140262, ls 2cc5e0d4,
+prof f0722bb9. Queued: MiSTer2 rt/r1.sh (kit baseline + kit profile 8.6 nv/vB1_10) and rt/r2.sh (SMC ELF under
+Linux JIT kit/rt1, 8.6 lock-step, rt1 profile + timing); MiSTer1 rt/m1a.sh (9.2.2 lock-step + clean warm-up).
+2026-11-29 jit-smc-retrans: kit b4c8e730 on 8.6 nv/vB1_10.bin (MiSTer2, rt/run_main.sh = kit + NVF override): Finder
+116/116 s (profile fw 126 s). Kit profile t 20-115 s after OF ok: 11.7 MIPS, C 59 %: jitcIbDropPage 9.4 %,
+jitcPartialDrop 6.3 % (4.1 k partial drops/s, 11 words each), emit/translate ~22 %; xlate 65.6 k insns/s (62.5 k
+retranslation). So the bookkeeping of a partial drop costs more than the retranslation. jit/0169: IB slots of the
+dropped words only (fixed index per EA), xlated rebuilt over the dropped range only, dead run slots reused. rt2 =
+0168+0169 (jitrom a9d6c999, ls 09dbd9a4, prof 12eed8ee). SMC ELF case 6 passes under the Linux JIT (kit and rt1).
+2026-11-29 jit-smc-retrans: profiles 8.6 nv/vB1_10 (MiSTer2, t 20-105/115 s): rt1 (0168 cut) = kit: part_words 45 k/s
+unchanged, Finder 116 vs kit 115 s -> the changed word is in the run's first block; cut does not fire here (diag
+counters build rtd queued). rt2 (+0169 with run-slot reuse): jitcIbDropPage gone, jitcPartialDrop 6.3 -> 3.1 %, but
+evict 9 -> 288/s and xlate 66 k -> 84 k insns/s: the 255-run whole-page drop is the page's GC for dead native code;
+reuse let it fill the TC. 0169 v2 without reuse; 0170 (emit32 inline, rcPrepare over set bits, imm12 fast path, same
+code). rt3 = 0168+0169(reuse)+0170; rt4 = 0168+0169v2+0170 (jitrom 2b02a058, ls 073755b3, prof 9c63a576).
+Lock-step: 8.6 rt1, rt2 clean (100 M); 9.2.2 on rt3 running (MiSTer1). check_series rt2, rt3 pass.
+2026-11-30 jit-smc-retrans: diag counters (8.6 vB1_10): 4.4 k whole-run kills/s, all single-block runs (multi-block
+0/s), changed word = run start 62 %, mean offset 2.5 words -> the run cut never fires; dropped it. Series now on main:
+jit/0168 partial-drop bookkeeping (IB slots of dropped words, ranged xlated; no slot reuse), jit/0169 cheaper
+translation (emit32 inline, rcPrepare over set bits, imm12 fast path; same code). rt5 = final (jitrom a7f58657, ls
+88bebab8, prof c5387f9d). Queued unlocked masters: MiSTer2 rt/m2final.sh (8.6 lock-step rt5 + profile, then ABBA
+x2 vs kit, one lock per boot), MiSTer1 rt/m1final.sh (9.2.2 lock-step rt5 + warm-up, then ABBA x2).
+2026-11-30 jit-smc-retrans: DONE (not merged, not installed). A/B kit b4c8e730 vs rt5 (0168+0169, jitrom a7f58657),
+ABBA x2 after a kit warm-up, one lock per boot, all clean Shut Down, derr 0, no DFA: 8.6 nv/vB1_10 (MiSTer2) kit
+116/115/116/116 vs new 100/101/100/100 s (-15.5 s, -13 %); 9.2.2 (MiSTer1, kit run_main.sh) kit 196/202/202/201 vs
+new 187/181/181/186 s (-16.5 s, -8 %). Lock-step rt5 clean on 8.6 and 9.2.2 (100 M); check_series rt5 pass, 89
+patches, no offset/fuzz; on top of ldst's 0167: offsets only. Profile rt5 8.6 t 20-90: 14.0 M ops/s vs kit 12.4 M.
+docs/jit_j5.md section 11. Follow-ups: O(1) imm12 encoder (patch in notes folder), IB probe context mask.
+Boards idle after my chains; guests shut down. rt/ dirs left on both boards (fw bins, logs).
+2026-11-30 jit-smc-retrans: combined install (user OK via coordinator). Rebased onto main a1c1c12 (has 0167 824a9d1);
+0168/0169 refreshed onto 0167 (90 patches, no offset/fuzz); jit_j5.md mine -> §12. Combined fw rt6 (0165-0169):
+jitrom e509014c, ls 19f0fa40, prof f72bf213 (box ~/w/rt6); check_series pass (79 warnings). Queued MiSTer1 rt/m1c.sh
+(9.2.2 lock-step + ABBA warm-up+2+2), MiSTer2 rt/m2c.sh (8.6 lock-step + vB1_10 warm-up + pair). Masters exit by
+themselves; local waits use cd + relative path (no rt/ token in their cmdline).
+2026-11-30 jit-smc-retrans: combined fw e509014c (0165-0169) INSTALLED in both kits (main/rt/fw_install_rt6.sh under
+board.lock; backup/jitrom_b4c8e730.bin + README line; md5 e509014c = box build). Before install: lock-step clean
+9.2.2 (MiSTer1) + 8.6 (MiSTer2), 100 M each; MiSTer1 9.2.2 warm-up 202, kit 202/202 vs new 181/186 s (183.5);
+MiSTer2 8.6 vB1_10 warm-up 115, new 100 vs kit 115 s. All clean Shut Down, derr 0, no DFA. MiSTer2 kit
+install_runmain.sh (coordinator) ran after mine, run_main.sh now 5f053ef2 there. No rt/ processes left on either
+board. docs: boards.md kit table + entry, jit_j5.md §12 combined subsection. Not pushed.

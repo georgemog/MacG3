@@ -699,3 +699,115 @@ explanation in the first version's notes was never confirmed.
 | `boot_lockstep.sh` 8.6 (MiSTer2, p3) | 100 M instructions, clean |
 
 Not redone under gate v2: 8.6 and OS X 10.1 timings (MiSTer2). Next: divwu (9.3 M OS X fallbacks) inline.
+
+## 12. jit/0168–0169: cheaper partial drops and cheaper translation (2026-11-29/30)
+
+Branch `claude/jit-smc-retrans-191565`. Measured on main without `jit/0167` (§11; the A/B below is 0165–0166 +
+0168–0169); the patches were then refreshed onto 0167 and the combined build checked again (end of this section). Test case: Mac OS 8.6 on MiSTer2 booted from `nv/vB1_10.bin` (saved NVRAM with
+xPRAM `0x13B1` = 0x10, §10 "8.6 saved-NVRAM slowdown"): the 68k emulator's small code cache at EA `0x69010000`+ is
+rewritten all through Starting Up. Board files in `macg3/main/rt/` on both boards (`rt/run_main.sh` = kit
+`run_main.sh` with `NVF` overridable; `rt/bt.sh`, `rt/step86.sh`, `rt/step922.sh`, `rt/ab86.sh`, `rt/ab922.sh`).
+
+### Results (kit `b4c8e730` vs rt5 = 0168 + 0169, jitrom `a7f58657`; ABBA ×2 after a kit warm-up, one board.lock per boot)
+
+Every boot after a clean Shut Down, every one ended in Cuda POWER_DOWN, `derr` 0, no Disk First Aid alert, none
+discarded. Warm-up (first kit boot) not counted.
+
+| Mac OS 8.6, `nv/vB1_10.bin`, MiSTer2 (`rt/ab86.sh`) | K | K | N | N | K | K | N | N | K | mean |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Finder (s) | (115) | 116 | 100 | 101 | 115 | 116 | 100 | 100 | 116 | kit **115.8**, new **100.3** |
+
+**−15.5 s (−13 %)** to the Finder, spread 1 s on both. The template NVRAM boots in ~70 s, so about a third of the
+0xB1 penalty is gone (45.8 → 30.3 s).
+
+| Mac OS 9.2.2, MiSTer1 (kit `run_main.sh` `5f053ef2`, `rt/ab922.sh`) | K | K | N | N | K | K | N | N | K | mean |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Finder (s) | (202) | 196 | 187 | 181 | 202 | 202 | 181 | 186 | 201 | kit **200.3**, new **183.8** |
+
+**−16.5 s (−8 %)**; the kit figure matches the 201 s of §10 under the same gate.
+
+Correctness: `check_series.sh` (box, rt5: native 11/11, bcl, div, smc incl. case 6, J1-U 364, fpu_ieee 60000/0, 79
+warnings, 89 patches no fuzz); `boot_lockstep.sh` rt5 8.6 (MiSTer2) 100 M instructions, 32.35 M blocks, clean; 9.2.2
+(MiSTer1) 100 M, 32.35 M blocks, clean. Earlier builds of the work (rt1, rt2, rt3) were clean on lock-step too.
+
+### Where the time went (kit `b4c8e730`, profile fw `b067bb27`, 2 kHz, t 20–115 s after OF `ok`)
+
+11.7 M guest ops/s, C 59 % of core #1. 4,100 partial drops/s of ~11 words each (`smc_drop` 4.1 k/s, the same number
+of `icbi_same`), 65,600 guest instructions translated/s (62,500 of them on pages dropped before), 22 ARM words each.
+
+| Cost | Share of core #1 |
+|---|---|
+| `jitcIbDropPage` (per partial drop: the page's 1024-slot IB group in the untranslated table and all 8 contexts) | **9.4 %** |
+| `jitcPartialDrop` (`xlated` rebuilt from every run of the page) | **6.3 %** |
+| translation (`emit32` 5.3, `rcPrepare` 4.0, `asmMOV` 3.7, `asmLDRw/STRw_cpu` 2.4, `platform_sync_icache` 2.6, …) | ~22 % |
+| translated code of the 0x69 pages | ~14 % |
+
+So the bookkeeping of a partial drop cost more than the retranslation, and translating the emulator's blocks cost
+more than running them.
+
+### Changes
+
+- **jit/0168**: a partial drop clears only the IB hash slots of the dropped words (`jitcIbDropWords`: an EA's slot is
+  fixed by `jitcIbIndex`, one probe per word, recorded EA page and table) and rebuilds `xlated` only over the dropped
+  range. Whole-page destroys keep `jitcIbDropPage`.
+- **jit/0169**: `JITC::emit32` inline in `jitc.h` (the `emitAssure(4)` call only when the fragment is nearly full),
+  `rcPrepare` over the set bits of the operand mask (was all 32 GPRs), `arm_try_encode_imm12` without the rotation
+  loop for values up to 0xff. Same emitted code.
+- `gen_smc_elf.py` case 6: a routine of three blocks that fall through into each other (one run, plus the runs its
+  taken branches start), its second and third blocks rewritten 24 times and called with every taken/not-taken
+  pattern. Passes on the interpreter (check_series) and under the Linux armhf JIT (kit and new, on MiSTer2).
+
+### Tried and dropped (by profile)
+
+- **Cut a run at the changed block** (§10 "Next": keep the blocks before the changed word, the last kept block falling
+  through into a per-word dispatch stub, relinked once translated again). No effect: dropped words/s and Finder time
+  unchanged (116 vs 115 s). Counters showed why: every one of the 4,400 run kills/s was a single-block run (runs end
+  in an unconditional branch; multi-block kills 0/s); the changed word was the run's first word 62 % of the time
+  (mean offset 2.5 words). The emulator rewrites whole blocks, it does not patch the end of a long run.
+- **Reuse dropped run slots** (so a churned page never reaches the 255-run whole-page drop). Worse: that whole-page
+  drop is what frees the native code of dropped runs; without it the 16 MB translation cache filled, page evictions
+  went from 9 to 288/s and translation from 66 k to 84 k instructions/s (Finder 116 s, no gain).
+
+### Profile after (rt5 = final, profile fw `c5387f9d`, t 20–90 s; kit `b067bb27` in the same window)
+
+| | kit | rt5 |
+|---|---|---|
+| guest ops/s | 12.4 M | **14.0 M** |
+| C share of core #1 | 59 % | 50 % |
+| `jitcIbDropPage` | 9.4 % | — (whole-page destroys only) |
+| `jitcPartialDrop` (now with the IB probes) | 6.3 % | 4.9 % |
+| `emit32` / `rcPrepare` / `asmMOV` | 5.3 / 4.0 / 3.7 % | — (inline) / 2.5 / 4.8 % |
+| partial drops/s, translated insns/s | 4.1 k, 61 k | 4.9 k, 79 k (more of Starting Up in the same time) |
+| page destroys/s, evictions/s | 32, 9 | 38, 10 |
+| Finder, profile build | 126 s | **105 s** |
+
+Left on top: `jitcPartialDrop` 4.9 % (inlined `jitcIbDropWords` included: 11 words × recorded EA pages × 9 tables of
+probes per drop, an estimated ~2.5 % at L2 latency; the rest is the loops over up to 255 runs and links),
+`asmMOV` 4.8 % (the rotation loop for values above 0xff), `ppc_effective_to_physical` 3.1 % (stores into code pages
+through the slow path, 86 k/s: jit/0167's area), `platform_sync_icache` 3.1 %.
+
+### Combined build on jit/0167 (installed in both kits, 2026-11-30)
+
+0168/0169 refreshed onto 0167 (90 patches, zero offset/fuzz). Combined fw rt6 (0165–0169): jitrom **`e509014c`**,
+lock-step `19f0fa40`, profile `f72bf213`. `check_series` pass; lock-step clean, 100 M each, on 9.2.2 (MiSTer1) and 8.6
+(MiSTer2). Quick A/B vs kit `b4c8e730`, warm-up kit boot first, all clean Shut Down, derr 0, no DFA alert:
+
+| | warm-up | K | N | N | K |
+|---|---|---|---|---|---|
+| 9.2.2, MiSTer1 | 202 | 202 | 181 | 186 | 202 |
+| 8.6 `nv/vB1_10.bin`, MiSTer2 | 115 | | 100 | | 115 |
+
+9.2.2 mean 183.5 s vs 202 s, the same as 0168–0169 alone (183.8 s): 0167 adds nothing measurable here. Installed as
+`macg3/main/jitrom.bin` on both boards (docs/boards.md).
+
+### Next
+
+- `arm_try_encode_imm12` in O(1) (the trailing-zero count gives the rotation; only windows that wrap round bit 31
+  need the loop): same results as the loop for all 2^32 values (host check). `asmMOV` is 4.8 % here. Ready as a
+  patch in the session notes folder (`jit-smc-retrans_0170_imm12.patch`), not on the board yet.
+- `jitcIbDropWords` probes 9 tables per word; a per-page mask of the contexts that filled IB slots for it would make
+  that one or two.
+- Stores into the code pages' data words (86 k/s) still take the slow store path with a full
+  `ppc_effective_to_physical`: jit/0167's code-page store path should cover it.
+- The rest is the 68k emulator writing new blocks (4,900 runs a second, 11 words each, executed few times): only a
+  cheaper translation or interpreting a block for its first executions helps there.

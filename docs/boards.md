@@ -19,7 +19,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
 | Kit `macg3/main/run_main.sh` | `5f053ef2` (main b46abe5: SHUTDOWN=1 clean Shut Down + DFA=1, 2026-11-29); previous `1c9bec42` in `macg3/backup/run_main.sh.1c9bec42` | `1c9bec42` (not updated by ab922) |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `b4c8e730` (jit/0160–0166: 59cedabd + 0165 icbi/SMC drop only on a changed translated word + 0166 partial drop by translation run, branch claude/jit-translate-2345c3 on main 106ba49, 2026-11-29, §1a); previous `59cedabd` in `macg3/backup/jitrom_59cedabd.bin`, before that `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `e509014c` (jit/0165–0169: b4c8e730 + 0167 load/store slow path + 0168 partial-drop bookkeeping + 0169 cheaper translation, branch claude/jit-smc-retrans-191565 on main a1c1c12, 2026-11-30, §1a); previous `b4c8e730` in `macg3/backup/jitrom_b4c8e730.bin`, before that `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -268,6 +268,19 @@ loaded uncompressed with `insmod`.
   scan on the one Linux CPU that Main_MiSTer uses to serve the disk), which inflates the absolute times. Under gate v2
   (since 18:49, <1 % CPU), one clean boot each: **`b4c8e730` 201 s, `59cedabd` 247 s (−19 %)**; those are the
   absolute figures (docs/jit_j5.md §10).
+- **2026-11-30: kit firmware updated to `e509014c` (jit/0165–0169, branch `claude/jit-smc-retrans-191565` on main
+  a1c1c12)** on both boards: + jit/0167 (load/store slow path without the interpreter, docs/jit_j5.md §11), 0168
+  (a partial drop clears only the dropped words' IB slots and `xlated` bits), 0169 (cheaper translation, same code;
+  §12). Box build `~/Development/MacG3-rt` (`~/w/rt6`): 90 patches, zero offset/fuzz; `check_series` 11/11 +
+  bcl/div/smc (incl. case 6), J1-U 364, FPU 60000/0, 79 JIT warnings. BE8 jitrom **`e509014c`**, lock-step
+  `jitromls_rt6.bin` **`19f0fa40`**, profile `f72bf213`. Lock-step clean, 100 M each: 9.2.2 (MiSTer1) and 8.6
+  (MiSTer2). A/B vs kit b4c8e730 (`main/rt/chain.log`, one `board.lock` per boot, clean Shut Down each, derr 0, no
+  DFA alert): MiSTer1 9.2.2 (kit `run_main.sh`) warm-up 202, then **kit 202, 202 vs new 181, 186 s** (mean 183.5,
+  −9 %); MiSTer2 8.6 with `nv/vB1_10.bin` (`rt/run_main.sh`) warm-up 115, then **new 100 vs kit 115 s**. Without
+  0167 the same two patches gave 9.2.2 183.8 vs 200.3 s and 8.6 100.3 vs 115.8 s (ABBA ×2, §12). Install
+  `main/rt/fw_install_rt6.sh` under `board.lock`, md5 checked against the box build: `main/jitrom.bin` `e509014c`,
+  `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
+  `run_main.sh` unchanged.
 
 ## 2. What core #1 needs
 
