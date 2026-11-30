@@ -2487,3 +2487,6 @@ fd/fdtrc.sh, trace_swim3.py --seam).
 2026-11-30 swim3: core with the 6-byte read queue + access trace: 26,935 ALMs, setup +0.351 ns, hold +0.217 ns,
 rbf 12915dcb staged as fd/MacG3_swim3.rbf on both boards; fdtest.sh (traces the insert) queued: MiSTer1 9.2.2
 running, MiSTer2 8.6 behind jr/. Box waiters: pgrep patterns must not match the ssh command line ([q]uartus).
+2026-11-30 swim3: board trace (seam FLOPPY_TRC, 3440 entries) showed Mac OS reading tracks with 9 sectors (wrap after
+s9; LBA 2036 = c56 h1 s3 ...): drive reg 15 is the DD-media sense (MAME SuperDrive is_2m() true for DD), I had it
+as HD. Fixed; fit 27,121 ALMs, setup +0.420 ns, hold +0.175 ns, rbf 5587a268 staged; fdtest re-queued on both boards.
