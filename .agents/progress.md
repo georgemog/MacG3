@@ -2445,3 +2445,4 @@ at 940, dialog by 949, Cuda POWER_DOWN at 976 s: clean in 46 s (vs 162/167 s n1/
 of the fix (coordinator ask), run_main.sh 4bf8db3a, kit fw e509014c, sd/b.sh: MiSTer1 9.2.2 g1/g2 Finder 182/181 s,
 Shut Down 26/26 s; MiSTer2 8.6 template e1/e2 Finder 66/67 s, Shut Down 21/21 s. All Cuda POWER_DOWN, derr 0, no DFA.
 +5 s vs before (first key at 10 s). Docs: jit_j5.md §9 table, boards.md bullet.
+2026-11-30 coordinator: osx-shutdown verified (9.2.2 Finder 182/181 s, Shut Down 26/26 s; 8.6 66/67 s, 21/21 s; all clean) and merged per user (test, then merge); pushed. Not in kits (kit run_main.sh still 5f053ef2).
