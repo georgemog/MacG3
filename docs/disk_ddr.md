@@ -62,13 +62,36 @@ Gain ≤ ~5 % on both OSes (≤ 8.5 s on 9.2.2, ≤ 21 s on OS X), as an upper b
 a core build, board A/B). It also takes no load off the Linux CPU. The JIT work still finds bigger wins per day
 (jit/0168–0169: −8 % on 9.2.2, −13 % on 8.6).
 
-Cheaper follow-ups that the data points to:
-
-1. **IDE0 costs 60 % more per sector than SCSI** (0.215 vs 0.133 ms) on the same `macg3_hpsdisk` / Main_MiSTer link.
-   If the cause is on the core side (the `ata.v` sector-buffer handshake, PIO vs DMA, the guest's ATA driver
-   polling), fixing it would save up to ~8 s on OS X with no new data path. Investigate first.
-2. OS X's first 60 s: 10.5 k one-sector requests (BootX / kernel / kext loading), ~3.3 s service, mostly fixed cost.
-   Only read-ahead or larger requests would help, not a faster data path.
+The user deferred it (2026-11-30). IDE0's higher per-sector cost, the one cheaper lead, was checked the same day
+(last section): it is page-cache misses, not the core.
 
 If the DDR path is wanted anyway, measure the guest-blocking assumption first. A Finder-time A/B with an
 artificially slowed `hps_io` (e.g. `g3disk` with a known per-sector delay) turns the upper bound into a real number.
+
+## IDE0 vs SCSI per-sector cost (2026-11-30, follow-up)
+
+The fits above give IDE0 0.215 ms/sector against SCSI 0.133 ms. `macg3_hpsdisk` routes every unit through the same
+`sd_*` handshake, so a gap would have to come from Main_MiSTer, the board, or the guest's request pattern. Three more
+MiSTer2 runs, with `disk_measure.sh` now also logging the USB disk's sectors read (`/proc/diskstats`):
+
+| MiSTer2 run (to 462 s; 8.6 to the Finder) | USB read during boot | Requests / MB | Service | Fit (ms) | Median ×1 / ×2 / ×8 / ×16 (ms) | p90 ×16 |
+|---|---|---|---|---|---|---|
+| vosxa OS X, `RESTORE=1` (above) | — | 17.9 k / 51.9 | 26.4 s | 0.26 + 0.215·n | 0.28 / 2.08 / 1.50 / 2.49 | 5.24 |
+| vosxb OS X, `RESTORE=1` (cold cache) | **94 MB** | 16.1 k / 44.3 | 23.6 s | 0.26 + 0.224·n | 0.28 / 2.17 / 1.52 / 2.59 | 5.88 |
+| vosxc OS X, no restore, right after vosxb (warm) | **3 MB** | 16.4 k / 44.8 | **18.6 s** | 0.16 + 0.183·n | 0.28 / 0.61 / 1.43 / 2.31 | 2.98 |
+| m86s 8.6, SCSI (same board) | 0 | 2.8 k / 11.8 | 5.0 s | 0.37 + 0.174·n | 0.32 / 0.59 / 1.14 / 2.21 | 4.60 |
+| (MiSTer1 v922a 9.2.2, SCSI, warm) | — | 7.5 k / 33.8 | 11.1 s | 0.31 + 0.133·n | 0.31 / 0.30 / 1.17 / 2.18 | 3.24 |
+
+- **The units cost the same.** A 16-sector request takes a median of 2.2–2.3 ms on IDE0 (warm), SCSI on MiSTer2 and
+  SCSI on MiSTer1. The higher OS X fit came from a slow tail (p90 ≈ 5–6 ms, two-sector reads ~2 ms) of
+  **page-cache misses**: the image is 4 GB on a USB disk, Linux has ~490 MB of RAM, and the `RESTORE=1` copy just
+  filled the cache with other parts of the image. The cold boot read 94 MB from USB to serve 44 MB (readahead).
+- Warm vs cold costs OS X **5 s of service (23.6 → 18.6 s, −21 %)**. Scripted `RESTORE=1` and `RESTORE=cow` runs, and a
+  user's first boot after power-on, are all cold. 9.2.2 boots in a row stay warm.
+- The fits for the MiSTer2 runs (0.17–0.22 ms/sector) are also above MiSTer1's (0.13) even when warm. The tail
+  (p90) is longer there: kernel 6.18 and one Linux CPU shared by Main_MiSTer, qgate and the sampler. The medians
+  agree.
+- So there is no IDE-specific fix. The only lever found is warming the cache: a prefetch of the boot's ~45 MB working
+  set (LBA list from a `d.req`) started at core load, while OF and BootX run. Upper bound ~5 s of OS X's ~460 s
+  (~1 %), less if the prefetch competes with Main_MiSTer for the one CPU. Not worth doing on its own.
+- vosxb/vosxc have no Dock times: their Main_MiSTer screenshots came out black (scaler output, not the guest).

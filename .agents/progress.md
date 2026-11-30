@@ -2463,3 +2463,4 @@ IDE0 0.215 ms/sector vs SCSI 0.133. Main_MiSTer spins 85-89 % of the Linux CPU e
 path would not free the CPU. Only DDRAM port is taken by macg3_fpga. Recommendation to coordinator: no-go/defer
 (<= ~5 % upper bound); cheaper follow-up = why IDE0 costs 60 % more per sector. Boards: dd/ dirs left, no jobs.
 2026-11-30 disk-ddr: user chose to defer the DDR data path (phase 2 not started). HANDOFF §6.00 item updated with the numbers and the IDE0 per-sector lead.
+2026-11-30 disk-ddr (IDE0 follow-up, user asked): IDE0 is not slower than SCSI. MiSTer2 runs vosxb (RESTORE=1, cold: 94 MB read from USB, svc 23.6 s) vs vosxc (warm, 3 MB, 18.6 s) vs m86s (SCSI): x16 median 2.2-2.3 ms on every unit/board; the OS X fit was a tail of page-cache misses on the 4 GB USB image. Only lever is cache prefetch (<= ~5 s of OS X, ~1 %): not pursued. disk_measure.sh logs USB sectors read. Screenshots black in vosxb/vosxc (no Dock times). Boards idle, no dd jobs.
