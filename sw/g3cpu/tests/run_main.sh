@@ -43,7 +43,9 @@
 # busy with start-up items; a Return before it only toggles a Finder rename), the power key again every 60 s. OS X
 # drops some power keys (one only wakes a sleeping display; the dialog comes 4-6 s after one it takes), and a power key
 # during its logout opens a second dialog with no default button that stalls the Shut Down: power key every 120 s,
-# Return only 10 and 15 s after each.
+# Return only 10 and 15 s after each. OS X puts the display to sleep after ~5 min with no input, and a power key then
+# only wakes the display (2026-11-30: the runs that failed or took 162-172 s), so 10 s before every power key an ADB
+# mouse wiggle (net 0) wakes it first; harmless on 8.6/9.2.2.
 # Done when g3core powerwatch sees Cuda POWER_DOWN (chipset held in reset, PRAM + RTC saved; the NVRAM only with
 # SDNVSAVE=1: a saved nvram_86.bin makes the next 8.6 boot 110 s instead of 68 s, so scripted runs keep booting from
 # the file they found, as before; a Shut Down chosen in the guest still saves it). After SDSECS (default 180 s;
@@ -75,17 +77,21 @@ T0=$(date +%s); UP=
 log() { echo "$(( $(date +%s) - T0 ))s $*" | tee -a progress.txt; }
 nvsave() { [ -n "$1" ] && [ "$1" != - ] && $G3CORE nvram save $1 > /dev/null && log "NVRAM saved to $1"; }
 
+wake() { $G3CORE adb mouse 8 0 > /dev/null; sleep 0.2; $G3CORE adb mouse -8 0 > /dev/null; }   # wiggle, net 0
+
 guest_off() {   # clean guest Shut Down (header); 0 = Cuda POWER_DOWN, else the guest is stopped (unclean)
   UP=; [ "$SHUTDOWN" = 1 ] && [ -e $GSTATE ] || return 1; set -- $(cat $GSTATE); rm -f $GSTATE
   sds=180; kn=12; [ "$1" = osx ] && { sds=600; kn=24; }; sds=${SDSECS:-$sds}   # by the guest's OS
   [ "$(cat /tmp/CORENAME)" = MacG3 ] || return 1   # a core change unmaps the seam: no LW access then
   $G3CORE status | head -1 | grep -q RUNNING || return 1
-  ts=$(date +%s); log "shutdown: OS $1 guest, ADB power key + Return"
-  $G3CORE powerwatch $sds $PW > /dev/null & pw=$!; n=0
+  ts=$(date +%s); log "shutdown: OS $1 guest, mouse wiggle, ADB power key + Return"
+  $G3CORE powerwatch $sds $PW > /dev/null & pw=$!; n=0; kw=$((kn - 2))
+  wake; sleep 5   # display sleep: a power key then only wakes the display (header)
   while sleep 5; kill -0 $pw 2>/dev/null; do
     case $(( n % kn )) in
-      0) $G3CORE adb down 0x7f 0x7f; sleep 0.1; $G3CORE adb up 0x7f 0x7f ;;   # n=0 is at 5 s
+      0) $G3CORE adb down 0x7f 0x7f; sleep 0.1; $G3CORE adb up 0x7f 0x7f ;;   # n=0 is at 10 s
       2|3) $G3CORE adb tap 0x24 ;;   # Return 10 and 15 s after the power key
+      $kw) wake; [ $kn = 24 ] || $G3CORE adb tap 0x24 ;;   # 10 s before the next power key
       *) [ $kn = 24 ] || $G3CORE adb tap 0x24 ;;   # OS 8/9: every 5 s (9.2.2's dialog can take 45 s)
     esac; n=$((n + 1))
   done
