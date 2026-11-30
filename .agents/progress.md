@@ -2370,3 +2370,9 @@ Boards idle after my chains; guests shut down. rt/ dirs left on both boards (fw 
 jitrom e509014c, ls 19f0fa40, prof f72bf213 (box ~/w/rt6); check_series pass (79 warnings). Queued MiSTer1 rt/m1c.sh
 (9.2.2 lock-step + ABBA warm-up+2+2), MiSTer2 rt/m2c.sh (8.6 lock-step + vB1_10 warm-up + pair). Masters exit by
 themselves; local waits use cd + relative path (no rt/ token in their cmdline).
+2026-11-30 jit-smc-retrans: combined fw e509014c (0165-0169) INSTALLED in both kits (main/rt/fw_install_rt6.sh under
+board.lock; backup/jitrom_b4c8e730.bin + README line; md5 e509014c = box build). Before install: lock-step clean
+9.2.2 (MiSTer1) + 8.6 (MiSTer2), 100 M each; MiSTer1 9.2.2 warm-up 202, kit 202/202 vs new 181/186 s (183.5);
+MiSTer2 8.6 vB1_10 warm-up 115, new 100 vs kit 115 s. All clean Shut Down, derr 0, no DFA. MiSTer2 kit
+install_runmain.sh (coordinator) ran after mine, run_main.sh now 5f053ef2 there. No rt/ processes left on either
+board. docs: boards.md kit table + entry, jit_j5.md §12 combined subsection. Not pushed.

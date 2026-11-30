@@ -786,6 +786,20 @@ probes per drop, an estimated ~2.5 % at L2 latency; the rest is the loops over u
 `asmMOV` 4.8 % (the rotation loop for values above 0xff), `ppc_effective_to_physical` 3.1 % (stores into code pages
 through the slow path, 86 k/s: jit/0167's area), `platform_sync_icache` 3.1 %.
 
+### Combined build on jit/0167 (installed in both kits, 2026-11-30)
+
+0168/0169 refreshed onto 0167 (90 patches, zero offset/fuzz). Combined fw rt6 (0165–0169): jitrom **`e509014c`**,
+lock-step `19f0fa40`, profile `f72bf213`. `check_series` pass; lock-step clean, 100 M each, on 9.2.2 (MiSTer1) and 8.6
+(MiSTer2). Quick A/B vs kit `b4c8e730`, warm-up kit boot first, all clean Shut Down, derr 0, no DFA alert:
+
+| | warm-up | K | N | N | K |
+|---|---|---|---|---|---|
+| 9.2.2, MiSTer1 | 202 | 202 | 181 | 186 | 202 |
+| 8.6 `nv/vB1_10.bin`, MiSTer2 | 115 | | 100 | | 115 |
+
+9.2.2 mean 183.5 s vs 202 s, the same as 0168–0169 alone (183.8 s): 0167 adds nothing measurable here. Installed as
+`macg3/main/jitrom.bin` on both boards (docs/boards.md).
+
 ### Next
 
 - `arm_try_encode_imm12` in O(1) (the trailing-zero count gives the rotation; only windows that wrap round bit 31
