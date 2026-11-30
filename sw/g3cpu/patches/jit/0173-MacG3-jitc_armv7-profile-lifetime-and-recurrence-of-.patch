@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 30 Nov 2026 11:12:23 +0000
+Subject: [PATCH 173/174] MacG3: jitc_armv7: profile: lifetime and recurrence
+ of the runs SMC drops kill
+
+Profiling builds only. Each run counts its entries (five ARM words at the
+run start, into ClientPage::runExec); a partial drop files every run it
+kills by that count (log2 buckets, runs and words) and remembers a hash
+of its words, with and without the address; a run translated on a page
+dropped before is looked up in both. prof_report prints them.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 60 ++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h      |  3 ++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  4 ++
+ 3 files changed, 67 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 722da7a..8120d4d 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -721,6 +721,44 @@ uint64 gJitcSmcInvalidations = 0;
+ uint64 gJitcSmcDataStores = 0;   /* jit/0143: stores into code pages that missed the code */
+ #ifdef MACG3_JIT_PROF
+ static byte *gJitProfDropped;    /* jit/0165: RAM pages an SMC/icbi drop hit */
++/*
++ * jit/0173: how long the runs an SMC/icbi drop kills lived, and whether
++ * a retranslated run's words were seen before. gJpRunKill[0][b] = killed
++ * runs entered n times with b = bit length of n (0: never, 1: once, 2:
++ * 2-3, ... 15: 16384+), [1][b] their words. gJpRecur: words translated on
++ * dropped pages [0], of them in runs whose words and address match a run
++ * killed before [1], whose words match one at any address [2]; the same
++ * three in runs [3..5]. Printed by prof_report (doorbell DUMP_STATE).
++ */
++extern "C" { uint32 gJpRunKill[2][16]; uint32 gJpRecur[6]; }
++static uint32 gJpKillA[4096], gJpKillC[4096];
++static uint32 jprof_hash(const uint32 *w, uint32 n)
++{
++	uint32 h = 2166136261u ^ n;
++	for (uint32 i = 0; i < n; i++) h = (h ^ w[i]) * 16777619u;
++	return h | 1;
++}
++static void jprof_run_killed(ClientPage *cp, uint32 r, uint32 a, uint32 e)
++{
++	uint32 n = cp->runExec[r];
++	uint32 b = n ? 32 - __builtin_clz(n) : 0;
++	if (b > 15) b = 15;
++	gJpRunKill[0][b]++;
++	gJpRunKill[1][b] += e - a + 1;
++	uint32 h = jprof_hash(&cp->code[a], e - a + 1);
++	uint32 ka = h ^ ((cp->baseaddress + 4 * a) * 0x9E3779B1u);
++	gJpKillA[ka >> 20] = ka;
++	gJpKillC[h >> 20] = h;
++}
++static void jprof_run_xlated(ClientPage *cp, const byte *physpage, uint32 run)
++{
++	uint32 a = cp->runStart[run], e = cp->runEnd[run], n = e - a + 1;
++	uint32 h = jprof_hash((const uint32 *)physpage + a, n);
++	uint32 ka = h ^ ((cp->baseaddress + 4 * a) * 0x9E3779B1u);
++	gJpRecur[0] += n; gJpRecur[3]++;
++	if (gJpKillA[ka >> 20] == ka) { gJpRecur[1] += n; gJpRecur[4]++; }
++	if (gJpKillC[h >> 20] == h) { gJpRecur[2] += n; gJpRecur[5]++; }
++}
+ #endif
+ 
+ /* jit/0161: ibflush = false when the caller destroys a batch of pages
+@@ -834,6 +872,9 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 			cp->xlated[x >> 5] &= ~(1u << (x & 31));   /* jit/0168: set again below if a live run has it */
+ 		}
+ 		jitcIbDropWords(cp, a, e);   /* jit/0168 */
++#ifdef MACG3_JIT_PROF
++		jprof_run_killed(cp, r, a, e);   /* jit/0173 */
++#endif
+ 		if (a < lo) lo = a;
+ 		if (e > hi) hi = e;
+ 		words += e - a + 1;
+@@ -1156,6 +1197,21 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	byte *physpage;
+ 	ppc_direct_physical_memory_handle(baseaddr, physpage);
+ 	jitc.currentPhysPage = physpage;
++#ifdef MACG3_JIT_PROF
++	/* jit/0173: count the entries into the run (r1, r12 are free at a
++	 * block entry: the dispatcher, the IB hash jump and a linked B all
++	 * leave only r8, r10, r11 live) */
++	if (run < JITC_CP_RUNS) {
++		uint32 ca = (uint32)(uintptr_t)&cp->runExec[run];
++		cp->runExec[run] = 0;
++		jitc.emitAssure(24);
++		jitc.emit32(arm_movw(ARM_CC_AL, REG_r12, (uint16)ca));
++		jitc.emit32(arm_movt(ARM_CC_AL, REG_r12, (uint16)(ca >> 16)));
++		jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r12, 0));
++		jitc.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r1, REG_r1, 1));
++		jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r1, REG_r12, 0));
++	}
++#endif
+ 
+ 	jitc.pc = ofs;
+ 	jitc.invalidateAll();
+@@ -1205,6 +1261,10 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 		jitc.pc += 4;
+ 	}
+ 
++#ifdef MACG3_JIT_PROF
++	if (run < JITC_CP_RUNS && baseaddr < gMemorySize && gJitProfDropped[baseaddr >> 12])
++		jprof_run_xlated(cp, physpage, run);   /* jit/0173 */
++#endif
+ 	return entry;
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index ad9d4f2..519186f 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -142,6 +142,9 @@ struct ClientPage {
+ 	uint8  linkRun[JITC_CP_LINKS];
+ 	uint16 nruns, nlinks;
+ 	uint32 curRun;
++#ifdef MACG3_JIT_PROF
++	uint32 runExec[JITC_CP_RUNS];   /* jit/0173: entries into each run (profiling builds) */
++#endif
+ };
+ 
+ struct NativeRegType {
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index bdfb643..591e234 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -107,6 +107,10 @@ extern uint32 gJitProfLsPc[4 * JP_LS_PCS];
+ extern uint32 gJitProfLsIo[JP_LS_IO];
+ extern uint32 gJpLsOut, gJpLsPa;
+ uint32 jprof_ls(uint32 ea, void *slot, uint32 info);   /* returns ea (r0 for jitcLsFast) */
++/* jit/0173: lifetime of runs SMC/icbi drops kill, recurrence of retranslated runs (jitc.cc) */
++#define JP_RUN_KILL 16
++extern uint32 gJpRunKill[2][JP_RUN_KILL];
++extern uint32 gJpRecur[6];
+ void jprof_ls_finish();
+ }
+ #define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))

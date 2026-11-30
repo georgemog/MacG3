@@ -17,6 +17,8 @@ extern PPC_CPU_State *gCPU;
 #define GCPU gCPU
 #endif
 
+extern "C" uint32 gJitcHeatN __attribute__((weak));   /* jit/0174, jitc.cc */
+extern "C" bool gJitcInterpAll __attribute__((weak));
 static uint64_t gRunStart;
 #ifdef MACG3_JIT_PROF
 void prof_publish(uint64 ops);
@@ -28,6 +30,14 @@ bool cpu_platform_load_config(CpuConfig &c)
 	c.pvr = mb_read(G3MB_CFG_PVR);
 	c.hid1 = mb_read(G3MB_CFG_HID1);
 	c.timebase_host = mb_read(G3MB_CFG_TIMEBASE) == 1;
+	/* jit/0174: interpret-first threshold (JIT builds only) */
+	uint32 heat = mb_read(G3MB_CFG_JIT_HEAT);
+	if (heat && &gJitcHeatN) {
+		gJitcHeatN = (heat & 0x7fffffff) - 1;
+		if ((heat >> 31) && &gJitcInterpAll) gJitcInterpAll = true;   /* test: every RAM page */
+		fw_printf("[MacG3] JIT: new code on %s interpreted %u times first\n",
+			  (heat >> 31) ? "every RAM page" : "SMC-hit pages", gJitcHeatN);
+	}
 	return true;
 }
 

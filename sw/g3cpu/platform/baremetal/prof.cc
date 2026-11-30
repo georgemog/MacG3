@@ -181,6 +181,16 @@ void prof_report()
 	for (int i = 0; i < JP_NUM_EVENTS; i++) fw_printf("[PROF] %-12s %u\n", gJpNames[i], gJitProf[i]);
 	for (int v = 0; v < 32; v++)
 		if (gJitProf[JP_EXC_BASE + v]) fw_printf("[PROF] exc %04x %u\n", v << 8, gJitProf[JP_EXC_BASE + v]);
+#ifdef JP_RUN_KILL
+	/* jit/0173: killed runs by entries (bucket b = bit length), recurrence */
+	for (int b = 0; b < JP_RUN_KILL; b++)
+		if (gJpRunKill[0][b]) fw_printf("[PROF] runkill b%u runs %u words %u\n", b, gJpRunKill[0][b], gJpRunKill[1][b]);
+	fw_printf("[PROF] recur words %u addr %u content %u runs %u addr %u content %u\n", gJpRecur[0], gJpRecur[1],
+		  gJpRecur[2], gJpRecur[3], gJpRecur[4], gJpRecur[5]);
+#endif
+#ifdef JP_INTERP_FIRST
+	fw_printf("[PROF] interp_first blocks %u insns %u\n", gJpInterp[0], gJpInterp[1]);
+#endif
 	/* top 32 fallback opcodes (selection, the table is 64K) */
 	static uint32 used[32];
 	for (int k = 0; k < 32; k++) {

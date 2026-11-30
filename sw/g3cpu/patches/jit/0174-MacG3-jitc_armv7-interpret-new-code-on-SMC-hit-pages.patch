@@ -1,0 +1,341 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 30 Nov 2026 11:19:50 +0000
+Subject: [PATCH 174/174] MacG3: jitc_armv7: interpret new code on SMC-hit
+ pages for its first entries
+
+Mac OS 8/9's 68k emulator writes the PowerPC code it compiles into a
+small code cache and keeps rewriting it. jit/0165-0171 made dropping the
+changed runs cheap; what was left on the 8.6 boot from a saved NVRAM
+(xPRAM 0xB1 = 0x10) is translating the rewritten blocks again: 28 % of
+core #1, 77 k guest instructions a second. jit/0173's counters show that
+most of that code runs only a few times before it is rewritten: 68 % of
+the words of killed runs were in runs entered at most 3 times, 87 % at
+most 15.
+
+So on a page an SMC or icbi drop has hit (gJitcSmcPage), the dispatcher
+interprets an entry that has no translation for its first gJitcHeatN
+(default 8) arrivals and translates it at the next. Arrivals are counted
+per word in the client page (ClientPage::heat, created if need be); a
+partial drop resets the counts of the words it drops, a store into
+untranslated words of the page theirs, and a page destroy all, so
+rewritten code starts cold again. (A first version counted in a 4096-slot
+direct-mapped table: two cold entries sharing a slot reset each other
+and could stay in the interpreter for ever, and refusing the slot gave
+most of the gain back.)
+
+ppc_jitc_interp_block runs from the entry until an instruction changes
+npc (taken branch, exception, rfi) or the MSR, one that may change the
+code mapping or that the dispatcher must see (sc, opcode 19, mtmsr,
+mtsr/mtsrin, tlbie/tlbia/tlbsync, mtspr, sync), the page end or 64
+instructions; it refetches every word from RAM, so stores into the
+block are seen. The instructions retire as a block's do
+(ppc_jitc_retire_n, split out of ppc_jitc_retire_block), and the
+dispatcher goes round again (timer, interrupts, context) for the next
+EA. Not in lock-step builds, which check every block the JIT runs.
+
+Tuning and tests: the bare-metal mailbox cfg word G3MB_CFG_JIT_HEAT
+(0xA8) or MACG3_JIT_HEAT on Linux sets N + 1; bit 31 makes every RAM
+page count as SMC-hit, and N >= 255 interprets for ever.
+---
+ src/cpu/cpu_generic/cpu_platform_linux.cc | 10 +++
+ src/cpu/cpu_jitc_armv7/jitc.cc            | 47 ++++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc.h             |  8 +++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h        |  3 +
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc         | 83 ++++++++++++++++++++++-
+ 5 files changed, 149 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
+index 3b2f7c6..63664e9 100644
+--- a/src/cpu/cpu_generic/cpu_platform_linux.cc
++++ b/src/cpu/cpu_generic/cpu_platform_linux.cc
+@@ -286,10 +286,20 @@ void ppc_cpu_init_config()
+ #endif
+ }
+ 
++extern "C" uint32 gJitcHeatN __attribute__((weak));   /* jit/0174 (JIT builds) */
++extern "C" bool gJitcInterpAll __attribute__((weak));
++
+ bool cpu_platform_load_config(CpuConfig &cfg)
+ {
+ 	/* called once from ppc_cpu_init(), before any other thread runs */
+ 	sys_create_mutex(&gCpuLock);
++	/* jit/0174: MACG3_JIT_HEAT = the bare-metal cfg word (n + 1 | 1 << 31) */
++	const char *heat = getenv("MACG3_JIT_HEAT");
++	if (heat && &gJitcHeatN) {
++		uint32 h = (uint32)strtoul(heat, NULL, 0);
++		if (h) gJitcHeatN = (h & 0x7fffffff) - 1;
++		if ((h >> 31) && &gJitcInterpAll) gJitcInterpAll = true;
++	}
+ 	cfg.pvr = gConfig->getConfigUInt(CPU_KEY_PVR);
+ 	cfg.hid1 = gConfig->getConfigUInt(CPU_KEY_HID1);
+ 	String tb;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 8120d4d..a4d1c68 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -126,6 +126,45 @@ static void jitcDestroyFragments(JITC &jitc, TranslationCacheFragment *tcf)
+ 
+ byte *gJitcCodePage = NULL;
+ 
++/*
++ * jit/0174: interpret first. Mac OS 8/9's 68k emulator writes the PowerPC
++ * code it compiles into a small code cache and keeps rewriting it; each
++ * rewrite kills the translated run over it (jit/0166) and the next entry
++ * translated it again. Profile of the 8.6 boot from a saved NVRAM (xPRAM
++ * 0xB1 = 0x10, jit_j5.md section 14): 68 % of the words of killed runs
++ * were in runs entered at most 3 times, 87 % at most 15, and translation
++ * was 28 % of core #1. So on a page an SMC/icbi drop has hit
++ * (gJitcSmcPage), the dispatcher runs an entry with no translation in the
++ * interpreter (ppc_cpu.cc) for its first gJitcHeatN arrivals and
++ * translates it at the next. Arrivals are counted per word in the client
++ * page (ClientPage::heat; a page is created for it if need be). A partial
++ * drop resets the counts of the words it drops, a store into untranslated
++ * words of the page theirs, and destroying the page all, so rewritten
++ * code starts cold again.
++ */
++byte *gJitcSmcPage = NULL;
++uint32 gJitcHeatN = JITC_HEAT_DEFAULT;
++bool gJitcInterpAll = false;   /* test: every RAM page counts as SMC-hit */
++
++static ClientPage *jitcGetOrCreateClientPage(JITC &jitc, uint32 baseaddr);
++
++static inline void jitcHeatReset(ClientPage *cp, uint32 w0, uint32 w1)
++{
++	memset(&cp->heat[w0], 0, w1 - w0 + 1);
++}
++
++extern "C" bool jitcInterpFirst(uint32 pa)
++{
++	if (pa >= gMemorySize || !(gJitcSmcPage[pa >> 12] || gJitcInterpAll)) return false;
++	ClientPage *cp = jitcGetOrCreateClientPage(*gCPU->jitc, pa & 0xfffff000);
++	uint32 w = (pa & 0xfff) >> 2;
++	if (cp->entrypoints[w]) return false;
++	uint32 n = cp->heat[w];
++	if (n >= gJitcHeatN) return false;
++	if (n < 255) cp->heat[w] = (uint8)(n + 1);   /* N >= 255: interpret for ever (test) */
++	return true;
++}
++
+ /*
+  * jit/0128: code in the boot ROM. Client pages are indexed by physical
+  * page: RAM pages first, then up to JITC_ROM_PAGES pages of the ROM window
+@@ -730,7 +769,7 @@ static byte *gJitProfDropped;    /* jit/0165: RAM pages an SMC/icbi drop hit */
+  * killed before [1], whose words match one at any address [2]; the same
+  * three in runs [3..5]. Printed by prof_report (doorbell DUMP_STATE).
+  */
+-extern "C" { uint32 gJpRunKill[2][16]; uint32 gJpRecur[6]; }
++extern "C" { uint32 gJpRunKill[2][16]; uint32 gJpRecur[6]; uint32 gJpInterp[4]; }   /* gJpInterp: jit/0174 */
+ static uint32 gJpKillA[4096], gJpKillC[4096];
+ static uint32 jprof_hash(const uint32 *w, uint32 n)
+ {
+@@ -774,6 +813,7 @@ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp, bool ibflush = tru
+ 	jitcDestroyFragments(jitc, cp->tcf_current);
+ 	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+ 	memset(cp->xlated, 0, sizeof cp->xlated);   /* jit/0143 */
++	memset(cp->heat, 0, sizeof cp->heat);       /* jit/0174 */
+ 	cp->tcf_current = NULL;
+ 	jitc.clientPages[jitcPageIndex(cp->baseaddress)] = NULL;
+ }
+@@ -872,6 +912,7 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 			cp->xlated[x >> 5] &= ~(1u << (x & 31));   /* jit/0168: set again below if a live run has it */
+ 		}
+ 		jitcIbDropWords(cp, a, e);   /* jit/0168 */
++		jitcHeatReset(cp, a, e);   /* jit/0174 */
+ #ifdef MACG3_JIT_PROF
+ 		jprof_run_killed(cp, r, a, e);   /* jit/0173 */
+ #endif
+@@ -923,6 +964,7 @@ extern "C" void jitcNoteLink(ClientPage *cp, uint32 *slot, uint32 ofs)
+ 
+ static void jitcSmcDrop(JITC &jitc, ClientPage *cp, uint32 w0, uint32 w1)
+ {
++	if (cp->baseaddress < gMemorySize) gJitcSmcPage[cp->baseaddress >> 12] = 1;   /* jit/0174 */
+ 	if (jitcPartialDrop(cp, w0, w1)) return;
+ #ifdef MACG3_JIT_PROF
+ 	uint32 n = 0;
+@@ -1001,6 +1043,7 @@ extern "C" void jitcSmcStore(uint32 pa, uint32 size)
+ 				} else {
+ 					JPROF(JP_SMC_DATA);
+ 					gJitcSmcDataStores++;
++					jitcHeatReset(cp, ofs >> 2, (ofs + n - 1) >> 2);   /* jit/0174 */
+ 				}
+ 			}
+ 		}
+@@ -1339,6 +1382,8 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	/* jit/0143: one spare entry, JITC_SMC_CHECK reads the page of a store's last byte */
+ 	gJitcCodePage = (byte *)jitcAlloc(maxPages + 1);
+ 	memset(gJitcCodePage, 0, maxPages + 1);
++	gJitcSmcPage = (byte *)jitcAlloc(maxPages + 1);   /* jit/0174 */
++	memset(gJitcSmcPage, 0, maxPages + 1);
+ 	/* jit/0146: a soft-TLB per data context, an IB hash per MSR[IR];
+ 	 * jit/0159: the translated ones per address-space context */
+ 	{
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 519186f..4a0afd0 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -142,6 +142,7 @@ struct ClientPage {
+ 	uint8  linkRun[JITC_CP_LINKS];
+ 	uint16 nruns, nlinks;
+ 	uint32 curRun;
++	uint8  heat[1024];   /* jit/0174: arrivals at untranslated words (interpret first) */
+ #ifdef MACG3_JIT_PROF
+ 	uint32 runExec[JITC_CP_RUNS];   /* jit/0173: entries into each run (profiling builds) */
+ #endif
+@@ -455,6 +456,13 @@ public:
+ 
+ extern "C" void jitcDestroyAndFreeClientPage(JITC &aJITC, ClientPage *cp);
+ extern "C" NativeAddress jitcNewPC(JITC &aJITC, uint32 entry);
++/* jit/0174: interpret an untranslated entry on an SMC-hit page for its
++ * first gJitcHeatN arrivals (0 = translate at once; the bare-metal loader
++ * sets it with mailbox cfg G3MB_CFG_JIT_HEAT; its bit 31 sets gJitcInterpAll) */
++#define JITC_HEAT_DEFAULT 8
++extern "C" uint32 gJitcHeatN;
++extern "C" bool gJitcInterpAll;   /* test (cfg bit 31): interpret first on every RAM page */
++extern "C" bool jitcInterpFirst(uint32 pa);
+ /* jit/0120: SMC. One byte per guest RAM page, non-zero while the page has
+  * translated code; jitcInvalidatePA() drops the page's translations. */
+ extern byte *gJitcCodePage;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 591e234..f2db148 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -111,6 +111,9 @@ uint32 jprof_ls(uint32 ea, void *slot, uint32 info);   /* returns ea (r0 for jit
+ #define JP_RUN_KILL 16
+ extern uint32 gJpRunKill[2][JP_RUN_KILL];
+ extern uint32 gJpRecur[6];
++/* jit/0174: blocks interpreted first, their instructions (ppc_cpu.cc) */
++#define JP_INTERP_FIRST 1
++extern uint32 gJpInterp[4];
+ void jprof_ls_finish();
+ }
+ #define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index ae4e4ee..0ab1c84 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -346,6 +346,8 @@ static void ppc_jitc_set_link_limit()
+ 	c.jit_linked_ops = 0;
+ }
+ 
++static void ppc_jitc_retire_n(uint32 n);
++
+ static uint32 ppc_jitc_retire_block(bool segment = true)
+ {
+ 	if (!gJitcInBlock) return 0;
+@@ -360,6 +362,14 @@ static uint32 ppc_jitc_retire_block(bool segment = true)
+ 		}
+ 		n += ((x - gJitcEntryOfs) >> 2) + 1;
+ 	}
++	ppc_jitc_retire_n(n);
++	return n;
++}
++
++/* jit/0174: count n retired instructions (the block's, or ones the
++ * dispatcher interpreted) */
++static void ppc_jitc_retire_n(uint32 n)
++{
+ 	uint64 before = gCpuOps;
+ 	gCpuOps += n;
+ 	/* the generic loop's progress line every 2^20 instructions */
+@@ -375,7 +385,6 @@ static uint32 ppc_jitc_retire_block(bool segment = true)
+ 			c.pdec -= n;
+ 		}
+ 	}
+-	return n;
+ }
+ 
+ /* host-call exit (0x00333304) from inside a block at pc: count the
+@@ -471,6 +480,69 @@ static inline bool ppc_code_pa(PPC_CPU_State &c, uint32 ea, uint32 &pa)
+ 	return true;
+ }
+ 
++#ifndef MACG3_JIT_LOCKSTEP
++/*
++ * jit/0174: run one block at ea (pa = its RAM address) in the
++ * interpreter instead of translating it (jitcInterpFirst). Straight on
++ * until an instruction changes npc (taken branch, exception, rfi) or the
++ * MSR, an instruction that may change the code mapping or must be seen by
++ * the dispatcher (isync, sync, mtsr/mtsrin, tlbie/tlbia/tlbsync, mtspr,
++ * mtmsr), the page end, or JITC_INTERP_MAX instructions. Each fetch reads
++ * RAM again, so a store into the block is seen. The instructions retire
++ * as the dispatcher counts a block. Returns the next EA (c.pc).
++ */
++#define JITC_INTERP_MAX 64
++extern byte *gMemory;
++
++static inline bool ppc_interp_ends(uint32 opc)
++{
++	uint32 pri = opc >> 26;
++	if (pri == 17 || pri == 19) return true;   /* sc; rfi, isync, branches, CR logic */
++	if (pri != 31) return false;
++	switch ((opc >> 1) & 0x3ff) {
++	case 146: case 210: case 242: case 306: case 370: case 566: case 467: case 598:
++		return true;   /* mtmsr mtsr mtsrin tlbie tlbia tlbsync mtspr sync */
++	}
++	return false;
++}
++
++#ifdef MACG3_JIT_PROF
++extern "C" uint32 gJpInterp[4];
++#endif
++
++static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa)
++{
++	const byte *page = gMemory + (pa & 0xfffff000);
++	uint32 msr = c.msr, n = 0;
++	c.current_code_base = ea & 0xfffff000;
++	for (;;) {
++		uint32 ofs = ea & 0xfff;
++		uint32 opc = ppc_word_from_BE(*(const uint32 *)(page + ofs));
++		c.current_opc = opc;
++		c.pc = ea;
++		c.pc_ofs = ofs;
++		c.npc = ea + 4;
++		if (opc == 0x00333304) {   /* host-call exit (testelf): never returns, count what ran */
++			ppc_jitc_retire_n(n);
++			n = 0;
++		}
++		ppc_exec_opc(c);
++		n++;
++		if (c.npc != ea + 4 || c.msr != msr) { ea = c.npc; break; }
++		ea += 4;
++		if (!(ea & 0xfff) || n >= JITC_INTERP_MAX || ppc_interp_ends(opc)) break;
++	}
++	c.pc = ea;
++	c.npc = ea + 4;
++#ifdef MACG3_JIT_PROF
++	gJpInterp[0]++;
++	gJpInterp[1] += n;
++#endif
++	ppc_jitc_retire_n(n);
++	return ea;
++}
++#endif
++
+ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ {
+ 	PPC_CPU_State &c = *gCPU;
+@@ -481,6 +553,9 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 	jitcLockstepBlockEnd(ea, retired);
+ 	JPROF(JP_DISPATCH);
+ 	if (!segment) JPROF(JP_DISP_LINK);
++#ifndef MACG3_JIT_LOCKSTEP
++again:   /* jit/0174: after an interpreted block */
++#endif
+ 	ppc_cpu_poll_timer();
+ 	if (c.exception_pending) {
+ 		if (c.stop_exception) {
+@@ -524,6 +599,12 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
+ 			if (!jitcCodePA(pa)) {
+ 				ppc_fatal("[JITC] code outside RAM and ROM: ea %08x pa %08x\n", ea, pa);
+ 			}
++#ifndef MACG3_JIT_LOCKSTEP
++			if (jitcInterpFirst(pa)) {   /* jit/0174 */
++				ea = ppc_jitc_interp_block(c, ea, pa);
++				goto again;
++			}
++#endif
+ 			c.current_code_base = ea & 0xfffff000;
+ 			NativeAddress code = jitcNewPC(*c.jitc, pa);
+ #ifdef MACG3_JIT_PROF
