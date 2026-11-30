@@ -256,7 +256,10 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   not understood.
 - BMac is unmodelled (reads 0): OS X brings `en0` up and may wait on DHCP/DNS. Needs a network stub and an A/B boot.
 - The pointer is lost after Shut Down (powertest: lost over the menu bar, Special menu stayed open; finished by hand).
-- **Disk data path through DDR (added 2026-11-29).** Guest disk I/O tops out at ~3.5 MB/s: every request costs
+- **Disk data path through DDR (added 2026-11-29; DEFERRED 2026-11-30).** Measured on kit fw e509014c (disk-ddr
+  session, branch `claude/disk-ddr-27a512` 53ed0a6, `docs/disk_ddr.md`): disk service 11-12 s of the ~189 s 9.2.2 boot
+  and 26 s of the 462 s OS X boot to the Dock; a DDR path saves at most ~8.5 s / ~21 s (~5 %), not worth days of RTL
+  now. Original note: Guest disk I/O tops out at ~3.5 MB/s: every request costs
   ~0.15 ms + 0.14 ms/sector (`docs/jit_j5.md` §8), set by the `hps_io` `sd_*` link: Main_MiSTer moves each 512 B
   sector as 256 16-bit words over the HPS bus, one register access per word (~0.55 µs/word), busy-looping on the only
   Linux CPU (97 % in `top` on MiSTer2). The LW block server (`g3disk` / `macg3_blk.v`) is ~2× slower (`docs/phase3.md`
