@@ -2,7 +2,8 @@
 # qgate.sh: enforce session priority on board.lock waiters (coordinator, 2026-11-29).
 # Priority order (first = highest): cs (clean-shutdown), jt (jit-translate), ab (ab922), ls (jit-ldst-fallback), rt (jit-smc-retrans),
 # nv (nvram86-slow), cow (disk-cow), kit (coordinator kit installs, last).
-# Owner of a process = first "<tag>/" path token (tag from ORDER, not preceded by a letter) in its cmdline.
+# Owner of a process = tag of the first argv element starting "<tag>/" (or, for a flock, the first "<tag>/" anywhere
+# in its cmdline; tag from ORDER, not preceded by a letter).
 # A waiting flock (a flock process with no children = not holding the lock) is SIGSTOPped while any
 # higher-priority owner still has live processes, and SIGCONTed once none do. Lock holders are never touched.
 # Nothing is killed. Idles while no owner has processes; exits after 36 h. Log: /media/fat/macg3/qgate.log
@@ -16,22 +17,26 @@ LOG=/media/fat/macg3/qgate.log
 INT=${QG_INT:-15}
 END=$(( $(date +%s) + 129600 ))
 
-echo "$(date '+%F %T') qgate v2 start pid $$ order: $ORDER int ${INT}s" >> $LOG
+echo "$(date '+%F %T') qgate v3 start pid $$ order: $ORDER int ${INT}s" >> $LOG
 while [ $(date +%s) -lt $END ]; do
-	# one fork: "pid tag" for every process whose cmdline names a tag path (first match per pid)
-	owners=$(grep -a -o -H -E "(^|[^a-z])($ALT)/" /proc/[0-9]*/cmdline 2>/dev/null |
-		awk -F: -v me=$$ '{ split($1, a, "/"); p = a[3]; if (p == me || (p in s)) next;
-			t = $2; gsub(/[^a-z]/, "", t); s[p] = 1; print p, t }')
-	if [ -z "$owners" ]; then sleep 30; continue; fi
-	live=" $(echo "$owners" | awk '{print $2}' | tr '\n' ' ')"
 	# builtins only: collect flock pids, their state, and every ppid
-	flocks=""; ppids=" "
+	flocks=""; ppids=" "; ffiles=""
 	for f in /proc/[0-9]*/stat; do
 		{ read -r line < "$f"; } 2>/dev/null || continue
 		set -- $line
 		ppids="$ppids$4 "
-		[ "$2" = "(flock)" ] && flocks="$flocks $1:$3"
+		[ "$2" = "(flock)" ] && flocks="$flocks $1:$3" && ffiles="$ffiles /proc/$1/cmdline"
 	done
+	# owners, one grep each (busybox grep -a splits a cmdline at NULs, so ^ = start of an argv element):
+	# any process with an argv element starting "<tag>/" (a script under the tag dir), plus every flock
+	# whose cmdline names "<tag>/" anywhere. A watcher such as bash -c "until grep ... /x/rt/chain.log"
+	# does not count, so a leftover helper cannot hold lower-priority owners stopped (v3, 2026-11-30).
+	owners=$( { grep -a -o -H -E "^($ALT)/" /proc/[0-9]*/cmdline 2>/dev/null
+		[ -n "$ffiles" ] && grep -a -o -H -E "(^|[^a-z])($ALT)/" $ffiles 2>/dev/null; } |
+		awk -F: -v me=$$ '{ split($1, a, "/"); p = a[3]; if (p == me || (p in s)) next;
+			t = $2; gsub(/[^a-z]/, "", t); s[p] = 1; print p, t }')
+	if [ -z "$owners" ]; then sleep 30; continue; fi
+	live=" $(echo "$owners" | awk '{print $2}' | tr '\n' ' ')"
 	for fs in $flocks; do
 		p=${fs%%:*}; st=${fs#*:}
 		case "$ppids" in *" $p "*) continue;; esac          # has a child: lock holder, leave alone
