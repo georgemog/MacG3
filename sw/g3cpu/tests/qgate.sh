@@ -1,6 +1,6 @@
 #!/bin/sh
 # qgate.sh: enforce session priority on board.lock waiters (coordinator, 2026-11-29).
-# Priority order (first = highest): cs (clean-shutdown), jt (jit-translate), ab (ab922), ls (jit-ldst-fallback), rt (jit-smc-retrans), sd (osx-shutdown), dd (disk-ddr),
+# Priority order (first = highest): cs (clean-shutdown), jt (jit-translate), ab (ab922), ls (jit-ldst-fallback), rt (jit-smc-retrans), sd (osx-shutdown), dd (disk-ddr), fd (swim3),
 # nv (nvram86-slow), cow (disk-cow), kit (coordinator kit installs, last).
 # Owner of a process = tag of the first argv element starting "<tag>/" (or, for a flock, the first "sh <tag>/" in its
 # cmdline, else the first "<tag>/" anywhere; tag from ORDER, not preceded by a letter).
@@ -11,7 +11,7 @@
 # Cost (v2, 2026-11-29): v1 forked a tr|grep|head|grep pipeline per PID every 5 s (~5 s CPU per scan on MiSTer2's
 # single Linux CPU, the one Main_MiSTer uses for hps_io), which slowed guest boots. v2 reads /proc/*/stat with
 # shell builtins (no fork), runs one grep over all cmdlines per cycle, and scans every ${QG_INT:-15} s.
-ORDER="cs jt ab ls rt sd dd nv cow kit"
+ORDER="cs jt ab ls rt sd dd fd nv cow kit"
 ALT=$(echo $ORDER | tr " " "|")
 LOG=/media/fat/macg3/qgate.log
 INT=${QG_INT:-15}
