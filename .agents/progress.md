@@ -2472,3 +2472,8 @@ fdtest.sh bug: stale progress.txt matched FINDER before run_main moved it (MiSTe
 fixed with progress.txt -nt the run's log; MiSTer1 queued fd/fdtest2.sh, MiSTer2 8.6 queued behind dd. Kit fw now
 c120a8c7 (9.2.2 ~181 s, 8.6 ~66 s baselines). Box/board ssh: launching nohup jobs with plain ssh hangs the client;
 use ssh -n -f.
+2026-11-30 swim3: re-fit with the M10K buffer: 26,798 ALMs (64 %, main 26,233: +565; swim3 690 + 1 M10K, hpsfd 19,
+hps_io VDNUM 4), setup +0.237 ns, hold +0.219 ns. rbf 47adf507 staged as fd/MacG3_swim3.rbf (old 44898ced ran
+MiSTer1 runs 1-3). Board: the ROM reads LBA 0-1 at startup and EJECTS an image without boot blocks (real Mac
+behaviour), so fdtest inserts it again after the Finder (seam FLOPPY bit 1). 9.2.2 on the swim3 core: Finder
+187 / 186 s (kit ~181), derr 0, clean Shut Down 26 s.
