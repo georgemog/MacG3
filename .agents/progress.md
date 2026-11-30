@@ -2480,3 +2480,4 @@ path would not free the CPU. Only DDRAM port is taken by macg3_fpga. Recommendat
 2026-11-30 disk-ddr: user chose to defer the DDR data path (phase 2 not started). HANDOFF §6.00 item updated with the numbers and the IDE0 per-sector lead.
 2026-11-30 coordinator: merged disk-ddr (docs/disk_ddr.md, disk_measure.sh, dreq_stats.py; user OK); HANDOFF kept its fuller deferral note (adds: Main_MiSTer spins 85-89 % idle, DDRAM port used; IDE0 0.215 vs SCSI 0.133 ms/sector lead).
 2026-11-30 coordinator: kit sanity on c120a8c7 (MiSTer2, run_main 4bf8db3a): 8.6 Finder 67 s, Cuda POWER_DOWN in 21 s, rc 0. Kit OK.
+2026-11-30 coordinator: swim3 first board run (MiSTer1 9.2.2, SWIM3 core): ROM read the floppy image and ejected it (no boot blocks) = controller works on hardware; Finder 187 s, derr 0, clean Shut Down. Next: insert after Finder, M10K refit, 8.6 run.
