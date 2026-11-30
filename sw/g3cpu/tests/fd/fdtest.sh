@@ -7,6 +7,7 @@
 #   writes ~300 KB), Cmd-W, select the floppy again, Cmd-E (eject).
 # Screenshots after each step (Main_MiSTer `screenshot`, copied to fd/shots/), seam FLOPPY / FLOPPY_CNT (0x84/0x88)
 # logged, then run_main's clean Shut Down at SECS. MODE=plain: no floppy (hard-disk regression run only).
+# MODE=mount: insert $FIMG after the Finder, screenshots, then eject it from the seam (FLOPPY bit 0); no Finder keys.
 # The image is left in $FIMG for checking on Linux / the Mac (md5 + "random.bin copy").
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-86}; SECS=${SECS:-420}; MODE=${MODE:-floppy}
@@ -36,7 +37,7 @@ typeit() {   # lower-case letters only
 
 sed "s#<rbf>.*</rbf>#<rbf>macg3/main/fd/MacG3_swim3</rbf>#" macg3_main_$OS.mgl > fd/macg3_fd_$OS.mgl
 FL=
-if [ "$MODE" = floppy ]; then
+if [ "$MODE" != plain ]; then
   cp $FIMG.pristine $FIMG && sync || exit 1
   log "floppy $FIMG md5 $(md5sum < $FIMG | cut -c1-32)"
   FL=$FIMG
@@ -63,7 +64,12 @@ if [ "$MODE" = floppy ] && [ $FOK = 1 ]; then
   cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "ejected"; shot 4_eject
   log "$(sh fd/fdtrc.sh dump $OUT/swim3.trc)"
 fi
+if [ "$MODE" = mount ] && [ $FOK = 1 ]; then
+  sleep $SETTLE; sh fd/fdtrc.sh start; fl "before insert"; devmem 0xFF200084 32 2; sleep 30; fl "inserted + 30 s"; shot 1_mounted
+  devmem 0xFF200084 32 1; sleep 10; fl "seam eject + 10 s"; shot 2_ejected
+  log "$(sh fd/fdtrc.sh dump $OUT/swim3.trc)"
+fi
 wait $RM; log "run_main exit $?"; cat progress.txt >> $LOG
 fl "end"
-[ "$MODE" = floppy ] && log "floppy after: md5 $(md5sum < $FIMG | cut -c1-32)"
+[ "$MODE" != plain ] && log "floppy after: md5 $(md5sum < $FIMG | cut -c1-32)"
 log "done: $OUT"
