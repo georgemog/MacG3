@@ -41,14 +41,15 @@ fi
 log "start OS=$OS MODE=$MODE SECS=$SECS"
 OS=$OS SECS=$SECS MGL=fd/macg3_fd_$OS.mgl FLOPPY=$FL sh fd/run_main.sh > $OUT/run_main.out 2>&1 & RM=$!
 
-# wait for the Finder (run_main's progress.txt), at most 600 s
-i=0; while ! grep -q FINDER progress.txt 2>/dev/null; do
+# wait for the Finder (run_main's progress.txt, newer than this run's log: the old one is moved away by run_main)
+fresh() { [ progress.txt -nt $LOG ] && grep -q FINDER progress.txt; }
+i=0; while ! fresh 2>/dev/null; do
   sleep 5; i=$((i + 5)); kill -0 $RM 2>/dev/null || { log "run_main ended before the Finder"; break; }
   [ $i -ge 600 ] && { log "no Finder after 600 s"; break; }
 done
 log "$(grep FINDER progress.txt)"
 fl "at Finder"
-if [ "$MODE" = floppy ] && grep -q FINDER progress.txt; then
+if [ "$MODE" = floppy ] && fresh; then
   sleep 25; fl "Finder + 25 s"; shot 1_desktop
   typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
   typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate

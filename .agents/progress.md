@@ -2464,3 +2464,11 @@ OF itself never touches SWIM3. Board glue: hps_io slot 3 (OSD "SC3") via new fpg
 macg3_hpsdisk.v untouched), image re-inserted after every chipset reset; seam v3.7 0x84 FLOPPY / 0x88 FLOPPY_CNT.
 Box build ~/Development/MacG3-swim3 started. Note: a build waiter using `pgrep -f "quartus_sh --flow compile"` also
 matches the ssh `bash -c` that launched it; launch with a script file, not an inline heredoc.
+2026-11-30 swim3: first fit (rbf 44898ced) met timing (setup +0.460, hold +0.232) but 34,121 ALMs (main 26,233):
+swim3 = 7,611 ALMs, its 256x16 sector buffer not inferred ("asynchronous read logic") with two write ports. Fixed:
+host and controller never use the buffer at once, so one muxed write port + one muxed registered read port (simple
+dual-port M10K); tb_swim3 PASS; re-fit running. Board: fd added to qgate ORDER (after dd) by the coordinator.
+fdtest.sh bug: stale progress.txt matched FINDER before run_main moved it (MiSTer1 run 1 = boot with floppy only);
+fixed with progress.txt -nt the run's log; MiSTer1 queued fd/fdtest2.sh, MiSTer2 8.6 queued behind dd. Kit fw now
+c120a8c7 (9.2.2 ~181 s, 8.6 ~66 s baselines). Box/board ssh: launching nohup jobs with plain ssh hangs the client;
+use ssh -n -f.
