@@ -1218,9 +1218,9 @@ A/B (kit = id1 `87572361`, warm, no restore, one board.lock per boot, all clean 
 | OS X: Dock | 378–393, 379–394 | **289–303, 288–303** |
 | OS X: guest Shut Down after the power key | 41, 41 s | 36, 36 s |
 | 9.2.2, MiSTer1: Finder | 176 (first boot after a power cycle), 171 s | 172, 171 s |
-| 8.6 vB1_10, MiSTer2 | not run (core #1 jam, below) | |
+| 8.6 vB1_10, MiSTer2 (after power cycle, no lock-step): Finder | 80, 79 s | 80, 80 s |
 
-So OS X reaches the Dock ~90 s sooner (−23 %) and the menu bar ~60 s sooner. 9.2.2 is unchanged.
+So OS X reaches the Dock ~90 s sooner (−23 %) and the menu bar ~60 s sooner. 9.2.2 and 8.6 are unchanged.
 
 **Lock-step jam.** After its 100 M summary, the lock-step firmware leaves the mailbox at `state RUNNING` with a frozen
 heartbeat (161 on MiSTer1, 162 on MiSTer2) and ignores `g3core stop`. run_main.sh a3acdd70 refuses to boot while it
