@@ -30,6 +30,7 @@ OS=${OS:-86}; SECS=${SECS:-420}; MODE=${MODE:-floppy}
 SETTLE=${SETTLE:-$([ "$OS" = 922 ] && echo 90 || echo 20)}
 FIMG=${FIMG:-/media/usb0/games/MacG3/fd/fdtest.img}
 FIMG2=${FIMG2:-/media/usb0/games/MacG3/fd/fdtwo.img}
+FIMG_P=${FIMG_P:-$FIMG.pristine}; FIMG2_P=${FIMG2_P:-$FIMG2.pristine}   # fresh copies come from these
 FDDIR=${FDDIR:-fd}; RBF=${RBF:-$FDDIR/MacG3_swim3}
 OUT=$FDDIR/out_${OS}_${MODE}_$(date +%H%M%S); mkdir -p $OUT
 LOG=$OUT/fdtest.log
@@ -63,14 +64,14 @@ typeit() {   # lower-case letters only
 sed "s#<rbf>.*</rbf>#<rbf>macg3/main/$RBF</rbf>#" macg3_main_$OS.mgl > $FDDIR/macg3_fd_$OS.mgl
 FL=
 if [ "$MODE" != plain ]; then
-  cp $FIMG.pristine $FIMG && sync || exit 1
+  cp $FIMG_P $FIMG && sync || exit 1
   log "floppy $FIMG md5 $(md5sum < $FIMG | cut -c1-32)"
   FL=$FIMG
 fi
 [ "$MODE" = osd ] && [ "$OSD_MGL" != 1 ] && { echo "MODE=osd disabled: its load_core killed MiSTer2 (header); use MODE=watch"; exit 1; }
-{ [ "$MODE" = watch ] || [ "$MODE" = osdkey ]; } && FL=
-if [ "$MODE" = osd ] || [ "$MODE" = watch ] || [ "$MODE" = osdkey ]; then
-  FL=; cp $FIMG2.pristine $FIMG2 && sync || exit 1
+{ [ "$MODE" = watch ] || [ "$MODE" = osdkey ] || [ "$MODE" = osdswap ]; } && FL=
+if [ "$MODE" = osd ] || [ "$MODE" = watch ] || [ "$MODE" = osdkey ] || [ "$MODE" = osdswap ]; then
+  FL=; cp $FIMG2_P $FIMG2 && sync || exit 1
   log "floppy 2 $FIMG2 md5 $(md5sum < $FIMG2 | cut -c1-32)"
 fi
 # the OSD's mount: an MGL with the loaded rbf (Main_MiSTer does not reprogram) and only the slot-3 file
@@ -173,6 +174,48 @@ if [ "$MODE" = osdkey ] && [ $FOK = 1 ]; then
   stat -c "%y %n" /media/fat/config/MacG3.s* >> $LOG
   log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
 fi
+# MODE=osdswap: OSD insert / swap / eject with the images in their own folder (FIMG, FIMG2 in games/MacG3/fdosd/,
+# nothing else there; FIMG_P / FIMG2_P = pristine sources). Main_MiSTer rewrites /media/fat/config/MacG3.s3 with
+# the path on every slot-3 mount: each OSD insert is checked against it (must end in fdosd/<name>), and on a
+# mismatch the run stops sending OSD / Finder keys. Browser start: games/MacG3/ the first time ("f" = fd/,
+# DOWN = fdosd/), then fdosd/ (.., fdtest.img, fdtwo.img).
+s3() { tr -d '\000' < /media/fat/config/MacG3.s3; }
+s3ok() { s3 | grep -q "fdosd/$1\$" && log "s3 ok: $(s3)" || { log "s3 MISMATCH: $(s3) (want fdosd/$1)"; return 1; }; }
+osq() { case $1 in
+  first) osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 f wait:0.5 DOWN wait:0.5 ENTER wait:1.5 f wait:0.5 ENTER wait:1.5 ESC wait:0.8 ESC ;;
+  test)  osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 f wait:0.5 ENTER wait:1.5 ESC wait:0.8 ESC ;;
+  two)   osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 f wait:0.5 DOWN wait:0.5 ENTER wait:1.5 ESC wait:0.8 ESC ;;
+  eject) osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 BACKSPACE wait:1.5 ESC wait:0.8 ESC ;;
+  esac; }
+if [ "$MODE" = osdswap ] && [ $FOK = 1 ]; then
+  sleep $SETTLE; shot 0_settled; log "s3 before: $(s3)"
+  OK=1
+  step() { [ $OK = 1 ] || return 1; }
+  # 1 OSD insert fdtest (empty drive)
+  rmark; log "1 OSD insert fdtest"; osq first; sleep 25; fl "1"; shot 1_insert
+  s3ok fdtest.img && fdin && log "STEP1 PASS" || { log "STEP1 FAIL"; OK=0; }
+  # 2 Finder: open, close, Cmd-E
+  if step; then typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; shot 2_window; cmdkey 0x0D; sleep 3
+    finder_eject fdtest; fl "2"; shot 2_eject; din && { log "STEP2 FAIL: still in"; OK=0; } || log "STEP2 PASS"; fi
+  # 3 OSD insert fdtwo (empty drive)
+  if step; then rmark; log "3 OSD insert fdtwo"; osq two; sleep 25; fl "3"; shot 3_fdtwo
+    s3ok fdtwo.img && fdin && log "STEP3 PASS" || { log "STEP3 FAIL"; OK=0; }; fi
+  # 4 OSD swap to fdtest while FDTWO is in: FDTWO must go offline (grey), FDTEST mount; no write into fdtest.img
+  if step; then rmark; log "4 OSD swap fdtwo -> fdtest"; osq test; sleep 30; fl "4"; shot 4_swap
+    s3ok fdtest.img && fdin && log "STEP4 PASS: swapped disk in + read" || { log "STEP4 FAIL"; OK=0; }; fi
+  # 5 Finder: Cmd-E the FDTWO ghost (offline volume), then FDTEST
+  if step; then finder_eject fdtwo; shot 5a_ghost_eject; finder_eject fdtest; fl "5"; shot 5b_eject
+    din && { log "STEP5 FAIL: still in"; OK=0; } || log "STEP5 PASS"; fi
+  # 6 OSD insert fdtwo, then 7 OSD eject with it in, then Cmd-E its ghost
+  if step; then rmark; log "6 OSD insert fdtwo"; osq two; sleep 25; fl "6"; shot 6_fdtwo
+    s3ok fdtwo.img && fdin && log "STEP6 PASS" || { log "STEP6 FAIL"; OK=0; }; fi
+  if step; then log "7 OSD eject"; osq eject; sleep 15; fl "7"; shot 7_osd_eject
+    din && { log "STEP7 FAIL: still in"; OK=0; } || log "STEP7 PASS: OSD eject"
+    finder_eject fdtwo; shot 7b_ghost_eject; fi
+  [ $OK = 1 ] || { log "stopped: no more OSD/Finder keys"; osdk ESC; }
+  log "s3 after: $(s3)"
+  log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
+fi
 if [ "$MODE" = watch ] && [ $FOK = 1 ]; then
   sh $FDDIR/fdtrc.sh start; log "WATCH: use the OSD Floppy entry now (${WATCH:-900} s)"; shot w_000
   t=0; last=; while [ $t -lt ${WATCH:-900} ]; do
@@ -189,5 +232,5 @@ fi
 wait $RM; log "run_main exit $?"; cat progress.txt >> $LOG
 fl "end"
 [ "$MODE" != plain ] && log "floppy after: md5 $(md5sum < $FIMG | cut -c1-32)"
-{ [ "$MODE" = osd ] || [ "$MODE" = watch ] || [ "$MODE" = osdkey ]; } && log "floppy 2 after: md5 $(md5sum < $FIMG2 | cut -c1-32)"
+{ [ "$MODE" = osd ] || [ "$MODE" = watch ] || [ "$MODE" = osdkey ] || [ "$MODE" = osdswap ]; } && log "floppy 2 after: md5 $(md5sum < $FIMG2 | cut -c1-32)"
 log "done: $OUT"
