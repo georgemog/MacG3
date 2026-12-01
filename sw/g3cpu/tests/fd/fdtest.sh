@@ -8,11 +8,14 @@
 # Screenshots after each step (Main_MiSTer `screenshot`, copied to fd/shots/), seam FLOPPY / FLOPPY_CNT (0x84/0x88)
 # logged, then run_main's clean Shut Down at SECS. MODE=plain: no floppy (hard-disk regression run only).
 # MODE=mount: insert $FIMG after the Finder, screenshots, then eject it from the seam (FLOPPY bit 0); no Finder keys.
-# MODE=osd: boot with no floppy; after the Finder mount $FIMG the way the OSD does (Main_MiSTer `load_core` of an MGL
-#   naming the already-loaded rbf + a slot-3 file: no reprogram, only the image mount), then the floppy mode's Finder
-#   steps (open, duplicate, Cmd-E), then OSD-mount $FIMG2 (empty drive), then OSD-swap back to $FIMG while $FIMG2 is
-#   in (swim3 takes the old disk out for 2 s first). FDDIR (default fd): job dir with run_main.sh + fdtrc.sh;
-#   RBF (default $FDDIR/MacG3_swim3): the core.
+# MODE=osd: DISABLED (needs OSD_MGL=1). It mounted $FIMG mid-session with Main_MiSTer `load_core` of an MGL naming the
+#   already-loaded rbf + a slot-3 file, hoping for "no reprogram, only the mount". 2026-12-01 MiSTer2 8.6: the board
+#   died at that load_core (no log line after it, offline until power-cycled) while core #1 ran the guest: treat any
+#   load_core under a running core #1 as an FPGA reprogram (run_main.sh header). Use MODE=watch + the real OSD.
+# MODE=watch: boot with no floppy, then for WATCH s (default 900) log seam FLOPPY / FLOPPY_CNT whenever they change
+#   (every 2 s) and take a screenshot every SHOTEVERY s (default 30), while a person uses the MiSTer OSD (Floppy entry:
+#   insert, swap, eject) and the Finder. SECS must cover it (run_main's Shut Down comes at SECS).
+# FDDIR (default fd): job dir with run_main.sh + fdtrc.sh; RBF (default $FDDIR/MacG3_swim3): the core.
 # The image is left in $FIMG for checking on Linux / the Mac (md5 + "random.bin copy").
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-86}; SECS=${SECS:-420}; MODE=${MODE:-floppy}
@@ -31,6 +34,11 @@ shot() {
   d=/media/fat/screenshots/$(cat /tmp/CORENAME); f=$(ls -t $d | head -1)
   cp "$d/$f" $OUT/$1.png && log "shot $1 ($f)"
 }
+# fdin: the floppy is in (seam FLOPPY bit 0) and the guest read sectors from it since the last mark (FLOPPY_CNT reads
+# grew): only then may Finder keys run, so a type-select can never land on the hard disk (2026-11-30 9.2.2 damage).
+rmark() { R0=$(( $(devmem 0xFF200088 32) & 0xFFFF )); }
+fdin() { v=$(( $(devmem 0xFF200084 32) )); r=$(( $(devmem 0xFF200088 32) & 0xFFFF ));
+  [ $((v & 1)) = 1 ] && [ $r -gt $R0 ] || { log "GUARD: floppy not in/read (FLOPPY $v reads $R0->$r): no keys"; return 1; }; }
 key() { ./g3core adb tap $1 > /dev/null; sleep 0.4; }
 cmdkey() { ./g3core adb down 0x37 > /dev/null; sleep 0.2; ./g3core adb tap $1 > /dev/null; sleep 0.2; ./g3core adb up 0x37 > /dev/null; sleep 0.5; }
 typeit() {   # lower-case letters only
@@ -49,7 +57,9 @@ if [ "$MODE" != plain ]; then
   log "floppy $FIMG md5 $(md5sum < $FIMG | cut -c1-32)"
   FL=$FIMG
 fi
-if [ "$MODE" = osd ]; then
+[ "$MODE" = osd ] && [ "$OSD_MGL" != 1 ] && { echo "MODE=osd disabled: its load_core killed MiSTer2 (header); use MODE=watch"; exit 1; }
+[ "$MODE" = watch ] && FL=
+if [ "$MODE" = osd ] || [ "$MODE" = watch ]; then
   FL=; cp $FIMG2.pristine $FIMG2 && sync || exit 1
   log "floppy 2 $FIMG2 md5 $(md5sum < $FIMG2 | cut -c1-32)"
 fi
@@ -75,17 +85,14 @@ if [ "$MODE" = floppy ] && [ $FOK = 1 ]; then
   # The ROM ejects a floppy without boot blocks at startup (as a real Mac): insert it again now, as re-selecting
   # it in the OSD would (seam FLOPPY bit 1), and give the Finder time to mount it.
   sleep $SETTLE; shot 0_settled
-  sh $FDDIR/fdtrc.sh start; fl "before insert"; devmem 0xFF200084 32 2; sleep 25; fl "inserted + 25 s"; shot 1_desktop
-  typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
-  typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
-  cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "ejected"; shot 4_eject
+  sh $FDDIR/fdtrc.sh start; fl "before insert"; rmark; devmem 0xFF200084 32 2; sleep 25; fl "inserted + 25 s"; shot 1_desktop
+  if fdin; then
+    typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
+    typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
+    cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "ejected"; shot 4_eject
+  fi
   log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
 fi
-# fdin: the floppy is in (seam FLOPPY bit 0) and the guest read sectors from it since the last mark (FLOPPY_CNT reads
-# grew): only then may Finder keys run, so a type-select can never land on the hard disk (2026-11-30 9.2.2 damage).
-rmark() { R0=$(( $(devmem 0xFF200088 32) & 0xFFFF )); }
-fdin() { v=$(( $(devmem 0xFF200084 32) )); r=$(( $(devmem 0xFF200088 32) & 0xFFFF ));
-  [ $((v & 1)) = 1 ] && [ $r -gt $R0 ] || { log "GUARD: floppy not in/read (FLOPPY $v reads $R0->$r): no keys"; return 1; }; }
 if [ "$MODE" = osd ] && [ $FOK = 1 ]; then
   sleep $SETTLE; shot 0_settled
   sh $FDDIR/fdtrc.sh start; fl "before OSD mount"; rmark; osdmount $FIMG; sleep 30; fl "OSD mounted + 30 s"; shot 1_osd_mounted
@@ -102,6 +109,14 @@ if [ "$MODE" = osd ] && [ $FOK = 1 ]; then
   fi
   log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
 fi
+if [ "$MODE" = watch ] && [ $FOK = 1 ]; then
+  sh $FDDIR/fdtrc.sh start; log "WATCH: use the OSD Floppy entry now (${WATCH:-900} s)"; shot w_000
+  t=0; last=; while [ $t -lt ${WATCH:-900} ]; do
+    cur="$(devmem 0xFF200084 32) $(devmem 0xFF200088 32)"; [ "$cur" != "$last" ] && { fl "t=$t"; last=$cur; }
+    sleep 2; t=$((t + 2)); [ $((t % ${SHOTEVERY:-30})) = 0 ] && shot w_$(printf %03d $t) > /dev/null
+  done
+  log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
+fi
 if [ "$MODE" = mount ] && [ $FOK = 1 ]; then
   sleep $SETTLE; sh $FDDIR/fdtrc.sh start; fl "before insert"; devmem 0xFF200084 32 2; sleep 30; fl "inserted + 30 s"; shot 1_mounted
   devmem 0xFF200084 32 1; sleep 10; fl "seam eject + 10 s"; shot 2_ejected
@@ -110,5 +125,5 @@ fi
 wait $RM; log "run_main exit $?"; cat progress.txt >> $LOG
 fl "end"
 [ "$MODE" != plain ] && log "floppy after: md5 $(md5sum < $FIMG | cut -c1-32)"
-[ "$MODE" = osd ] && log "floppy 2 after: md5 $(md5sum < $FIMG2 | cut -c1-32)"
+{ [ "$MODE" = osd ] || [ "$MODE" = watch ]; } && log "floppy 2 after: md5 $(md5sum < $FIMG2 | cut -c1-32)"
 log "done: $OUT"
