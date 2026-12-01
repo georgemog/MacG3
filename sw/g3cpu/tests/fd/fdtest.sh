@@ -28,7 +28,11 @@ FDDIR=${FDDIR:-fd}; RBF=${RBF:-$FDDIR/MacG3_swim3}
 OUT=$FDDIR/out_${OS}_${MODE}_$(date +%H%M%S); mkdir -p $OUT
 LOG=$OUT/fdtest.log
 log() { echo "$(date +%T) $*" | tee -a $LOG; }
-fl() { log "FLOPPY $(devmem 0xFF200084 32) CNT $(devmem 0xFF200088 32) $*"; }
+# seam reads only with the MacG3 core loaded: an LW-bridge devmem with the Menu (or no) core hangs the board
+# (2026-12-01 MiSTer2: run_main refused on the Menu core, the next fl() read 0xFF200084 and the board died)
+smr() { [ "$(cat /tmp/CORENAME 2>/dev/null)" = MacG3 ] && devmem $1 32 || echo 0; }
+fl() { if [ "$(cat /tmp/CORENAME 2>/dev/null)" = MacG3 ]; then log "FLOPPY $(devmem 0xFF200084 32) CNT $(devmem 0xFF200088 32) $*"
+  else log "FLOPPY - (core $(cat /tmp/CORENAME 2>/dev/null), no seam read) $*"; fi; }
 shot() {
   echo screenshot > /dev/MiSTer_cmd; sleep 3
   d=/media/fat/screenshots/$(cat /tmp/CORENAME); f=$(ls -t $d | head -1)
@@ -36,8 +40,8 @@ shot() {
 }
 # fdin: the floppy is in (seam FLOPPY bit 0) and the guest read sectors from it since the last mark (FLOPPY_CNT reads
 # grew): only then may Finder keys run, so a type-select can never land on the hard disk (2026-11-30 9.2.2 damage).
-rmark() { R0=$(( $(devmem 0xFF200088 32) & 0xFFFF )); }
-fdin() { v=$(( $(devmem 0xFF200084 32) )); r=$(( $(devmem 0xFF200088 32) & 0xFFFF ));
+rmark() { R0=$(( $(smr 0xFF200088) & 0xFFFF )); }
+fdin() { v=$(( $(smr 0xFF200084) )); r=$(( $(smr 0xFF200088) & 0xFFFF ));
   [ $((v & 1)) = 1 ] && [ $r -gt $R0 ] || { log "GUARD: floppy not in/read (FLOPPY $v reads $R0->$r): no keys"; return 1; }; }
 key() { ./g3core adb tap $1 > /dev/null; sleep 0.4; }
 cmdkey() { ./g3core adb down 0x37 > /dev/null; sleep 0.2; ./g3core adb tap $1 > /dev/null; sleep 0.2; ./g3core adb up 0x37 > /dev/null; sleep 0.5; }
@@ -112,7 +116,7 @@ fi
 if [ "$MODE" = watch ] && [ $FOK = 1 ]; then
   sh $FDDIR/fdtrc.sh start; log "WATCH: use the OSD Floppy entry now (${WATCH:-900} s)"; shot w_000
   t=0; last=; while [ $t -lt ${WATCH:-900} ]; do
-    cur="$(devmem 0xFF200084 32) $(devmem 0xFF200088 32)"; [ "$cur" != "$last" ] && { fl "t=$t"; last=$cur; }
+    cur="$(smr 0xFF200084) $(smr 0xFF200088)"; [ "$cur" != "$last" ] && { fl "t=$t"; last=$cur; }
     sleep 2; t=$((t + 2)); [ $((t % ${SHOTEVERY:-30})) = 0 ] && shot w_$(printf %03d $t) > /dev/null
   done
   log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
