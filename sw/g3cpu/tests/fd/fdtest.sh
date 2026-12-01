@@ -15,6 +15,12 @@
 # MODE=watch: boot with no floppy, then for WATCH s (default 900) log seam FLOPPY / FLOPPY_CNT whenever they change
 #   (every 2 s) and take a screenshot every SHOTEVERY s (default 30), while a person uses the MiSTer OSD (Floppy entry:
 #   insert, swap, eject) and the Finder. SECS must cover it (run_main's Shut Down comes at SECS).
+# MODE=osdkey: boot with no floppy, then drive the real MiSTer OSD with injected keys (fd/osdkey.py, a temporary
+#   uinput keyboard; Main_MiSTer resets the menu cursor to the first selectable item, SC0, on every open):
+#   F12, DOWN x3 = "Floppy (1.44 MB)" (SC0, SC1, SC2, SC3), ENTER = file browser (opens at the last slot-3 path,
+#   games/MacG3/fd/), type the file name (Main_MiSTer substring filter), ENTER mounts, ESC closes the OSD; OSD eject =
+#   BACKSPACE in that browser (unmount). Steps: OSD insert $FIMG, Finder open + Cmd-E, OSD insert $FIMG2, OSD swap to
+#   $FIMG (2 s gap), OSD eject, OSD insert $FIMG + Cmd-E, OSD insert $FIMG2 + Cmd-E (clears any ghost volume).
 # FDDIR (default fd): job dir with run_main.sh + fdtrc.sh; RBF (default $FDDIR/MacG3_swim3): the core.
 # The image is left in $FIMG for checking on Linux / the Mac (md5 + "random.bin copy").
 cd /media/fat/macg3/main || exit 1
@@ -62,8 +68,8 @@ if [ "$MODE" != plain ]; then
   FL=$FIMG
 fi
 [ "$MODE" = osd ] && [ "$OSD_MGL" != 1 ] && { echo "MODE=osd disabled: its load_core killed MiSTer2 (header); use MODE=watch"; exit 1; }
-[ "$MODE" = watch ] && FL=
-if [ "$MODE" = osd ] || [ "$MODE" = watch ]; then
+{ [ "$MODE" = watch ] || [ "$MODE" = osdkey ]; } && FL=
+if [ "$MODE" = osd ] || [ "$MODE" = watch ] || [ "$MODE" = osdkey ]; then
   FL=; cp $FIMG2.pristine $FIMG2 && sync || exit 1
   log "floppy 2 $FIMG2 md5 $(md5sum < $FIMG2 | cut -c1-32)"
 fi
@@ -113,6 +119,38 @@ if [ "$MODE" = osd ] && [ $FOK = 1 ]; then
   fi
   log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
 fi
+# OSD via injected keys (MODE=osdkey); letters of the base name, space separated, for the browser filter
+osdk() { python3 $FDDIR/osdkey.py "$@" >> $LOG 2>&1; }
+letters() { basename "$1" | sed 's/\..*//; s/./& /g'; }
+osd_insert() { log "OSD insert $1"; osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 $(letters $1) wait:0.6 ENTER wait:1.5 ESC; }
+osd_eject() { log "OSD eject (BACKSPACE in the Floppy browser)"; osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 BACKSPACE wait:1.5 ESC; }
+din() { [ $(( $(smr 0xFF200084) & 1 )) = 1 ]; }
+finder_eject() { typeit $1; sleep 1; cmdkey 0x0E; sleep 10; }
+if [ "$MODE" = osdkey ] && [ $FOK = 1 ]; then
+  sleep $SETTLE; shot 0_settled; sh $FDDIR/fdtrc.sh start
+  stat -c "%y %n" /media/fat/config/MacG3.s* >> $LOG
+  rmark; osd_insert $FIMG; sleep 25; fl "1 OSD insert fdtest + 25 s"; shot 1_osd_insert
+  if fdin; then
+    log "STEP1 PASS: disk in, read"
+    typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "2 opened"; shot 2_window
+    cmdkey 0x0D; sleep 3; finder_eject fdtest; fl "2 Finder Cmd-E"; shot 2_eject
+    din && log "STEP2 FAIL: still in after Cmd-E" || log "STEP2 PASS: Finder eject"
+    rmark; osd_insert $FIMG2; sleep 25; fl "3 OSD insert fdtwo + 25 s"; shot 3_osd_fdtwo
+    fdin && log "STEP3 PASS: fdtwo in, read" || log "STEP3 FAIL"
+    rmark; osd_insert $FIMG; sleep 30; fl "4 OSD swap to fdtest + 30 s"; shot 4_osd_swap
+    fdin && log "STEP4 PASS: swapped disk in, read" || log "STEP4 FAIL"
+    osd_eject; sleep 15; fl "5 OSD eject + 15 s"; shot 5_osd_eject
+    din && log "STEP5 FAIL: still in after OSD eject" || log "STEP5 PASS: OSD eject"
+    rmark; osd_insert $FIMG; sleep 25; fl "6 OSD insert fdtest again"; shot 6_reinsert
+    fdin && { finder_eject fdtest; fl "6 Finder Cmd-E"; shot 6_eject; }
+    rmark; osd_insert $FIMG2; sleep 25; fl "7 OSD insert fdtwo again"; shot 7_fdtwo
+    fdin && { finder_eject fdtwo; fl "7 Finder Cmd-E"; shot 7_eject; }
+  else
+    log "STEP1 FAIL: no disk after the OSD insert (no Finder keys); closing the OSD"; osdk ESC
+  fi
+  stat -c "%y %n" /media/fat/config/MacG3.s* >> $LOG
+  log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
+fi
 if [ "$MODE" = watch ] && [ $FOK = 1 ]; then
   sh $FDDIR/fdtrc.sh start; log "WATCH: use the OSD Floppy entry now (${WATCH:-900} s)"; shot w_000
   t=0; last=; while [ $t -lt ${WATCH:-900} ]; do
@@ -129,5 +167,5 @@ fi
 wait $RM; log "run_main exit $?"; cat progress.txt >> $LOG
 fl "end"
 [ "$MODE" != plain ] && log "floppy after: md5 $(md5sum < $FIMG | cut -c1-32)"
-{ [ "$MODE" = osd ] || [ "$MODE" = watch ]; } && log "floppy 2 after: md5 $(md5sum < $FIMG2 | cut -c1-32)"
+{ [ "$MODE" = osd ] || [ "$MODE" = watch ] || [ "$MODE" = osdkey ]; } && log "floppy 2 after: md5 $(md5sum < $FIMG2 | cut -c1-32)"
 log "done: $OUT"
