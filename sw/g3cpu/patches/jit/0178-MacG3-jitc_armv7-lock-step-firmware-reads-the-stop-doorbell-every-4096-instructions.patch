@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000178 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Tue, 1 Dec 2026 20:00:00 +0000
+Subject: [PATCH 0178] MacG3: jitc_armv7: lock-step firmware reads the stop
+ doorbell every 4096 instructions
+
+The JIT calls cpu_platform_poll (heartbeat, live instruction count, the
+mailbox doorbell) when the retired count crosses a 2^20 boundary: ~25 ms
+at full speed. The bare-metal lock-step build (g3cpu_fw_jitromls.bin)
+replays every block in the interpreter and retires only ~0.2 M guest
+instructions a second, so it read the doorbell every ~5 s. g3core stop
+waits 200 ms for the firmware to park, then holds core #1 in reset; the
+mailbox state stayed RUNNING with the heartbeat frozen (161/162 after a
+900 s run), and run_main.sh / boot_lockstep.sh took that for a core #1
+that would not stop and refused every boot until a power cycle
+(MiSTer1 and MiSTer2, 2026-12-01). The firmware itself never hung.
+
+With MACG3_JIT_LOCKSTEP on bare metal the poll now runs every 2^12
+instructions (~20 ms in lock-step), so a STOP parks the firmware cleanly
+(state STOPPED). Polling does not change guest state, so lock-step
+results are the same. Every other build (the product JIT ROM firmware,
+profiling, the Linux armhf lock-step build) keeps 2^20 and compiles to
+the same code.
+---
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 0ab1c84..5a18c1d 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -348,6 +348,19 @@ static void ppc_jitc_set_link_limit()
+ 
+ static void ppc_jitc_retire_n(uint32 n);
+ 
++/* jit/0178: cpu_platform_poll (heartbeat, stop doorbell) every
++ * 2^JITC_POLL_SHIFT retired instructions. 2^20 is ~25 ms at full JIT
++ * speed, but the bare-metal lock-step build retires ~0.2 M instructions
++ * a second, so its doorbell went unread for ~5 s: g3core stop gives up
++ * after 200 ms and holds core #1 in reset, and the mailbox kept a stale
++ * RUNNING that the board scripts took for a jammed core. 2^12 is ~20 ms
++ * there. */
++#if defined(MACG3_JIT_LOCKSTEP) && defined(MACG3_BAREMETAL)
++#define JITC_POLL_SHIFT 12
++#else
++#define JITC_POLL_SHIFT 20
++#endif
++
+ static uint32 ppc_jitc_retire_block(bool segment = true)
+ {
+ 	if (!gJitcInBlock) return 0;
+@@ -372,8 +385,10 @@ static void ppc_jitc_retire_n(uint32 n)
+ {
+ 	uint64 before = gCpuOps;
+ 	gCpuOps += n;
+-	/* the generic loop's progress line every 2^20 instructions */
+-	if ((before ^ gCpuOps) >> 20) cpu_platform_poll((uint32)(gCpuOps & ~0xfffffULL));
++	/* the generic loop's progress line every 2^20 instructions
++	 * (jit/0178: 2^JITC_POLL_SHIFT) */
++	if ((before ^ gCpuOps) >> JITC_POLL_SHIFT)
++		cpu_platform_poll((uint32)(gCpuOps & ~((1ULL << JITC_POLL_SHIFT) - 1)));
+ 	if (!gTimebaseHost) {
+ 		PPC_CPU_State &c = *gCPU;
+ 		c.ptb += n;
+-- 
+2.34.1
+
