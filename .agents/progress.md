@@ -2579,3 +2579,8 @@ Finder 171 s, 8.6 66 s, clean Shut Downs, DMA_ERR 0. Expected gain was ~1 s (BMa
 measurable gain -> left unmerged per task. Script lessons: touch the mark inside the lock; key T0 on the fresh
 tty.1.log (guest_off appends to the old progress.txt before rotation); never sed -i a running sh script (sh re-read
 it and ran the flock block twice -> extra warm A run a1w).
+2026-12-01 bmac: MiSTer2 went offline ~02:30 (coordinator). My last MiSTer2 job (m86b, BMac core) ended 00:57:40 with a
+clean guest Shut Down (Cuda POWER_DOWN, core #1 stopped); c1 chain done then. Other sessions' queued jobs (kit/mp,
+kit/inst, ide1, kit/rs RESTORE-crash repro with 4 GB dd copies) had the board after that, so the BMac core was very
+likely not loaded or running at 02:30; not provable from here (board unreachable). Nothing left to run: all A/B and
+the 8.6/9.2.2 checks were complete before then.
