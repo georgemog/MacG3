@@ -2571,3 +2571,11 @@ link up: en0 came up "10 Mb/s" with station address 00:00:00:00:00:00 (verbose b
 `ipconfig waitall`; in k2's shots (osx-rg6-prof) it returned at once (18:27:00 "Initializing network" -> SharedIP
 kextload in the 154 s shot). Note: Ethernet DBDMA is channels 2/3 (+0x8200/+0x8300), not 4/5. bmac.v (bf5e4f0):
 chip ID B0, SROM MAC 00:05:02:4D:47:33, no PHY, link down, tx sink + FrameSent, PIC 42; tb_blocks 369/369.
+2026-12-01 bmac: fit 26,202 ALMs / slack +0.420 (rbf b44ff1de, kit/bmac/MacG3_bmac1.rbf on both boards). Sim: OF
+/pci/mac-io/bmac AAPL,interrupts 2A 20 21 (PIC 42/32/33 as wired), OF reads EEPROM words 12/11/10 by word accesses
+-> local-mac-address ok; 8.6 sim past bye, no BMac access. Board A/B MiSTer2 (interleaved, warm): standard 301/356,
+301/345 vs bmac 301/344, 301/344 (menu bar/Dock s after OF ok); network startup block 29-30 s both. 9.2.2 MiSTer1
+Finder 171 s, 8.6 66 s, clean Shut Downs, DMA_ERR 0. Expected gain was ~1 s (BMacEnet dummy-packet 1 s poll): no
+measurable gain -> left unmerged per task. Script lessons: touch the mark inside the lock; key T0 on the fresh
+tty.1.log (guest_off appends to the old progress.txt before rotation); never sed -i a running sh script (sh re-read
+it and ran the flock block twice -> extra warm A run a1w).

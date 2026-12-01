@@ -86,7 +86,8 @@ sim/sim_top.cpp  → Vmacg3_top (rtl/macg3_top.v)
         ├─ +0x16000 cuda_via (VIA + Cuda MCU model, PRAM/RTC backdoor port, ADB keyboard 2 + mouse 3, autopoll)
         ├─ +0x60000 nvram (8 KB, one byte per 16)
         ├─ +0x20000 ata (one ATA disk, DBDMA ch 11, IRQ 13)
-        └─ other cells (BMac +0x11000, ATA 1 +0x21000): ack, read 0
+        ├─ +0x11000 bmac (Ethernet, no cable: link down, DBDMA ch 2 tx sink, ch 3 rx idle, IRQ 42; §12)
+        └─ other cells (ATA 1 +0x21000): ack, read 0
 ```
 
 ROM and RAM never go through the model for the CPU. The DBDMA engine reaches them through the `dma_*` master port
@@ -500,3 +501,66 @@ sent out, the board symptom. Sim 9.2.2 lock-step (IMPL=both, lat 24 busy 20, SCS
 17 894 reads / 108 writes, VRAM 347 compares 0 differ, exit frames identical, 420 known `GUI_STAT` poll mismatches;
 the only out-of-map DBDMA accesses are the 7 POST chime descriptor write-backs into ROM (`ffe000xc`), which the board's
 `macg3_acp` counts as ROM-window writes, not `DMA_ERR`. Board: `docs/boards.md` §1a.
+
+## 12. BMac Ethernet with no cable (2026-11-30)
+
+The Beige G3's on-board 10BASE-T port is a BMac cell in Heathrow at `+0x11000`, OF node `/pci/mac-io/bmac`
+(`compatible bmac`, `cell-id B0`, `reg` 11000/8200/8300, **`AAPL,interrupts` 2A 20 21** = PIC 42 for the cell, 32/33
+for the transmit/receive DBDMA channels 2 and 3, `local-mac-address` read by OF from the serial EEPROM). Until now the
+cell read 0. What that did, from Apple's `BMacEnet` driver (AppleBMacEthernet-1.3, APSL, read for reference) and
+Linux `bmac.c` (read for reference):
+
+- No PHY answers the bit-banged MII (`MIFCSR` data-in 0 fails the "floating" test), so the driver takes the link from
+  `XCVRIF` bit 8, where **0 means link up**: Mac OS X brought `en0` up at "10 Mb/s" with station address
+  `00:00:00:00:00:00` (the EEPROM read 0; the verbose boot prints `BMacEnet: Ethernet address 00:00:00:00:00:00`).
+- Transmit DBDMA channel 2 had no device, so its `OUTPUT_LAST` descriptors stayed ACTIVE: the watchdog restarted the
+  transmitter every second and no frame was ever freed.
+
+`rtl/bmac.v` models the port with nothing plugged in. Registers are 16-bit little-endian, one every 0x10 bytes,
+128 × 16 bits of block RAM that read back what was written, except: `CHIPID` (0x170) = `00B0`; `XCVRIF` (0x160)
+bit 8 = 1 (link fail); `MIFCSR` (0x180) data-in = 1 (MDIO pulled up, no PHY); `SROMCSR` (0x190) bit 2 = EEPROM data
+out (93C46-style read: start bit, opcode `10`, six address bits, dummy 0, 16 data bits; words 10–12 = station
+address **00:05:02:4D:47:33** with each byte bit-reversed, as both drivers decode it; OF reads words 12, 11, 10 with
+word accesses); `STAT` (0x200) clears on read; `INTDISABLE` (0x210) resets to `FFFF`; `TXRST` (0x420) bit 0 reads
+0. DBDMA channel 2 gets a sink (always ready, bytes dropped), and when it has been quiet for 1024 clocks after its
+last byte `STAT` bit 8 (FrameSent) is set, after the descriptor's trailing `LOAD_QUAD` of `STAT` (which reads and
+clears it). The cell's interrupt (`STAT & ~INTDISABLE`) is PIC source 42 (group 2 bit 10). Receive channel 3 gets no
+data, so its `INPUT` descriptors stay ACTIVE: nothing is ever received. OF's own driver (`" enet" open-dev`) sends a
+frame and sees FrameSent, then polls receive for ever (as a real G3 with no cable would for a net boot).
+
+Bench (`make -C sim tb`, 369 checks): chip ID by halfword/word/byte, read-back and byte merge, `+0x800` mirror,
+`TXRST`, no-PHY `MIFCSR`, link-down `XCVRIF`, the drivers' EEPROM sequence → station address, a BMacEnet-style
+transmit (`OUTPUT_LAST` 60 bytes, `LOAD_QUAD` key 6 of `STAT`, `STOP`) completing with write-back, the tx DMA
+interrupt on PIC 32, FrameSent → PIC 42 → `irq_out`, clear by `STAT` read + IntClear2, masked FrameSent, and a receive
+descriptor that stays ACTIVE with no write-back or PIC 33. Sim boot (generic CPU, OF `ok`, `bye`, 8.6 from SCSI):
+OF's probe reads the EEPROM (217 BMac accesses), Mac OS 8.6 makes none up to where the run was stopped (1.07 G
+instructions, after the System/extension loading); no hang.
+
+**Does it help? Measured 2026-11-30/12-01 on the boards: no measurable gain; not merged.**
+
+- Before building: Mac OS X 10.1's `Network` startup item runs `ipconfig waitall`; in the verbose boot it returns
+  within one screenshot step, and the whole block from "Configuring network" to "Starting system log" (configd,
+  BMacEnet attach, `ipconfig waitall`, SharedIP + IPFirewall kextloads) is 29–39 s of guest clock either way. The
+  profile of an earlier boot (`jr/ox/p2`, doorbell reports) shows where the dead cell did cost: 269 k accesses to
+  BMac `+0x500` (tx counters) and 45 k to the tx DBDMA channel before 150 s — BMacEnet's `_sendDummyPacket` at enable
+  busy-polls the never-completing frame for its 1 s KDB timeout — then ~2 restarts of the transmitter per second
+  from the watchdog. Expected gain: ~1 s plus noise.
+- Board A/B, MiSTer2, kit fw `e27ef4e0`, `run_main.sh OS=osx BARGS=-v`, warm image (restored to pristine by another
+  session just before), screenshots every ~11 s from 90 s after OF `ok` (`kit/bmac/oxb.sh`), interleaved:
+
+  | Run | Core | Menu bar | Dock | "Initializing network" → "Starting system log" (guest clock) |
+  |---|---|---|---|---|
+  | a1w | standard `MacG3_0a009f2` | 301 s | 356 s | 30 s |
+  | b1 | `MacG3_bmac1` (b44ff1de) | 301 s | 344 s | 29 s |
+  | a2 | standard | 301 s | 345 s | 30 s |
+  | b2 | `MacG3_bmac1` | 301 s | 344 s | 29 s |
+
+  (a1, the cold first boot after the restore, 309 / 364 s, standard core.) Equal within the screenshot step.
+  With the stub the verbose boot prints `BMacEnet: Ethernet address 00:05:02:4d:47:33`; every run ended in a clean
+  Shut Down (41 s), `DMA_ERR` 0. `ifconfig` / Network preferences were not checked (needs GUI input).
+- Mac OS 9.2.2 (MiSTer1, `m922c`): Finder 171 s (kit 171 s), clean Shut Down 26 s, `DMA_ERR` 0, no alert. Mac OS 8.6
+  (MiSTer2, `m86b`): Finder 66 s, clean Shut Down 21 s, no alert. Whether Open Transport touches the cell on 8.6/9.2.2
+  was not measured on the board (the 8.6 sim run made no BMac access after `bye`).
+- Fit (box `~/Development/MacG3-bmac`, main 33aa18b + bmac, seed 1): 26,202 ALMs (63 %), worst setup slack
+  +0.420 ns (HDMI PLL), emu clock +0.711 ns. rbf `b44ff1de` on both boards as `macg3/main/kit/bmac/MacG3_bmac1.rbf`
+  (MGLs `kit/bmac/macg3_bmac_{osx,86,922}.mgl`); the standard core is unchanged.

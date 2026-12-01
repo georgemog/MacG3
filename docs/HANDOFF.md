@@ -255,6 +255,11 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
 - MiSTer2's Linux died at the end of `RESTORE=1`'s 4 GB image copy/sync (an earlier crash damaged the OS X image);
   not understood.
 - BMac is unmodelled (reads 0): OS X brings `en0` up and may wait on DHCP/DNS. Needs a network stub and an A/B boot.
+  **Done 2026-12-01, not merged (no gain):** `rtl/bmac.v` on `claude/laughing-cerf-134e8d` models the port with no
+  cable (chip ID B0, EEPROM MAC 00:05:02:4D:47:33, no PHY, link down, tx drains on DBDMA 2 with FrameSent / PIC 42,
+  rx 3 idle; tb 369/369, 26,202 ALMs). The dead cell had OS X see en0 *up* with MAC 0 and its tx stall, but OS X
+  menu bar / Dock / network startup block are identical on both cores (301 / 344–356 s, `docs/phase2.md` §12);
+  8.6 and 9.2.2 unchanged. Merge only if a correct BMac is wanted for its own sake (e.g. later real networking).
 - The pointer is lost after Shut Down (powertest: lost over the menu bar, Special menu stayed open; finished by hand).
 - **Disk data path through DDR (added 2026-11-29; DEFERRED 2026-11-30, see the end of this item).** Guest disk I/O tops out at ~3.5 MB/s: every request costs
   ~0.15 ms + 0.14 ms/sector (`docs/jit_j5.md` §8), set by the `hps_io` `sd_*` link: Main_MiSTer moves each 512 B
