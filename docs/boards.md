@@ -19,7 +19,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
 | Kit `macg3/main/run_main.sh` | `a3acdd70` (zealous-jepsen 2026-12-01: + RESTORE=1 only with core #1 STOPPED, /tmp + MemAvailable guard, `dd` in place, `logs/restore_<date>.log`; §1a "RESTORE=1 death"); previous `4bf8db3a` (guest_off mouse wiggle, RESTORE=cow opt-in), `5f053ef2`, `1c9bec42` in `macg3/backup/` | same (2026-12-01; previous `4bf8db3a`, `5f053ef2`, `1c9bec42` in `macg3/backup/`) |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `87572361` (id1 = e27ef4e0 + IDE1 empty-bus fix, OS X OF ok 35 → 6 s; branch claude/blissful-austin-d09d32, merged into main, 2026-12-01, `main/jr/fw_install_id1.sh`; lock-step `main/jitromls_id1.bin` e8a3be4f; jit_j5.md §16); previous `e27ef4e0` in `macg3/backup/jitrom_e27ef4e0.bin`, before that `c60f9084`, `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `87572361` (id1 = e27ef4e0 + IDE1 empty-bus fix, OS X OF ok 35 → 6 s; branch claude/blissful-austin-d09d32, merged into main, 2026-12-01, `main/jr/fw_install_id1.sh`; lock-step `main/jitromls_id1.bin` e8a3be4f; jit_j5.md §16); previous `e27ef4e0` in `macg3/backup/jitrom_e27ef4e0.bin`, before that `c60f9084`, `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same (installed 2026-12-01 07:07 after the board came back) |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -325,7 +325,7 @@ loaded uncompressed with `insmod`.
   `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
   `run_main.sh` unchanged.
 - **2026-12-01: kit firmware updated to `87572361` (id1 = ox1 + IDE1 empty-bus fix, branch `claude/blissful-austin-d09d32`)**
-  on both boards (MiSTer1 03:00, MiSTer2 07:07 after its power cycle; same script, md5 checked). The
+  on both boards (MiSTer1 first; MiSTer2 was offline, installed with the same script at 07:07 when it came back). The
   empty IDE1 channel no longer soaks up 12.7 M accesses before OF `ok` on the OS X path: **OS X OF ok 35 → 6 s**, menu
   bar / Dock after ok 339/401 vs kit 341/403 s, 8.6 80 s and 9.2.2 171 s unchanged (docs/jit_j5.md §16); `--cfg 0xac=1`
   turns the fix off. `check_series` 0 offset/fuzz, lock-step `jitromls_id1` `e8a3be4f` 100 M clean on 9.2.2 + 8.6.
