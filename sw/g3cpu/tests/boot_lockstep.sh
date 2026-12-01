@@ -17,7 +17,7 @@ stopped() { i=0
     echo "$h" | grep -q "state RUNNING" || return 0; i=$((i+1)); done
   echo "$(date +%T) core #1 still RUNNING after g3core stop ($1): $h" | tee -a $T/stop_failed.txt; return 1; }
 mkdir -p $T
-[ "$(cat /tmp/CORENAME)" = MacG3 ] && { stopped start || exit 98; }
+stopped start || exit 98   # never load_core while core #1 runs (hung MiSTer2 once, 2026-12-01)
 echo "load_core $P/$MGL" > /dev/MiSTer_cmd
 sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; sleep 5
 stty -F /dev/ttyS1 115200 raw -echo -crtscts; cat /dev/ttyS1 > $T/tty.log & CAT=$!
