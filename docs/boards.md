@@ -19,7 +19,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
 | Kit `macg3/main/run_main.sh` | `a3acdd70` (zealous-jepsen 2026-12-01: + RESTORE=1 only with core #1 STOPPED, /tmp + MemAvailable guard, `dd` in place, `logs/restore_<date>.log`; §1a "RESTORE=1 death"); previous `4bf8db3a` (guest_off mouse wiggle, RESTORE=cow opt-in), `5f053ef2`, `1c9bec42` in `macg3/backup/` | same (2026-12-01; previous `4bf8db3a`, `5f053ef2`, `1c9bec42` in `macg3/backup/`) |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `e27ef4e0` (ox1, jit/0165–0175: c60f9084 + 0175 soft-TLB write purge only in the tables that hold an entry; branch claude/suspicious-proskuriakova-7ce0c4, merged into main, 2026-11-30, `main/jr/fw_install_ox1.sh`; lock-step `main/jitromls_ox1.bin` 92d3a801; OS X 10.1 Dock 433–434 → 386–401 s after OF ok, 8.6 80 s and 9.2.2 171 s unchanged, jit_j5.md §15); previous `c60f9084` in `macg3/backup/jitrom_c60f9084.bin`, before that `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `87572361` (id1 = e27ef4e0 + IDE1 empty-bus fix, OS X OF ok 35 → 6 s; branch claude/blissful-austin-d09d32, merged into main, 2026-12-01, `main/jr/fw_install_id1.sh`; lock-step `main/jitromls_id1.bin` e8a3be4f; jit_j5.md §16); previous `e27ef4e0` in `macg3/backup/jitrom_e27ef4e0.bin`, before that `c60f9084`, `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | `e27ef4e0` (ox1, jit/0175; id1 install pending, board offline 2026-12-01) |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -324,6 +324,13 @@ loaded uncompressed with `insmod`.
   `main/rt/fw_install_rt6.sh` under `board.lock`, md5 checked against the box build: `main/jitrom.bin` `e509014c`,
   `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
   `run_main.sh` unchanged.
+- **2026-12-01: kit firmware updated to `87572361` (id1 = ox1 + IDE1 empty-bus fix, branch `claude/blissful-austin-d09d32`)**
+  on MiSTer1 only so far (MiSTer2 offline at install time, still `e27ef4e0`; same script there when it is back). The
+  empty IDE1 channel no longer soaks up 12.7 M accesses before OF `ok` on the OS X path: **OS X OF ok 35 → 6 s**, menu
+  bar / Dock after ok 339/401 vs kit 341/403 s, 8.6 80 s and 9.2.2 171 s unchanged (docs/jit_j5.md §16); `--cfg 0xac=1`
+  turns the fix off. `check_series` 0 offset/fuzz, lock-step `jitromls_id1` `e8a3be4f` 100 M clean on 9.2.2 + 8.6.
+  Install `main/jr/fw_install_id1.sh` under `board.lock`, md5 checked: `main/jitrom.bin` `87572361`,
+  `main/jitromls_id1.bin` `e8a3be4f`; old fw `backup/jitrom_e27ef4e0.bin` with a `backup/README.txt` line.
 - **2026-11-30: kit firmware updated to `e27ef4e0` (ox1 = rg6 + jit/0175, branch `claude/suspicious-proskuriakova-7ce0c4`)**
   on both boards: page creation purges soft-TLB write entries only from the tables `jitcTlbFillW` gave one for that
   page (was a 272 KB scan of all 17 tables per new client page, 14–16 % of core #1 late in the OS X boot;
