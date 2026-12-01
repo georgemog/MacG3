@@ -122,7 +122,17 @@ fi
 # OSD via injected keys (MODE=osdkey); letters of the base name, space separated, for the browser filter
 osdk() { python3 $FDDIR/osdkey.py "$@" >> $LOG 2>&1; }
 letters() { basename "$1" | sed 's/\..*//; s/./& /g'; }
-osd_insert() { log "OSD insert $1"; osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 $(letters $1) wait:0.6 ENTER wait:1.5 ESC; }
+# This Main_MiSTer build (custom, 2026-12-01 keyprobe): a letter jumps to the first entry starting with it (no
+# substring filter); the browser opened at games/MacG3/ the first time (the osdkey run's "fdtest"+ENTER only entered
+# fd/). So: first insert "f ENTER f ENTER" (enter fd/, pick fdtest.img: if it already opened in fd/, the 1st ENTER
+# mounts and the 2nd re-opens the browser, closed by ESC); later inserts start in fd/: fdtest = "f ENTER",
+# fdtwo = "f DOWN ENTER" (fd/ lists .., fdtest.img, fdtwo.img). Each result is checked on the seam + screenshot.
+osd_insert() { log "OSD insert $1 ($2)"
+  case $2 in
+    first) osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 f wait:0.5 ENTER wait:1.5 f wait:0.5 ENTER wait:1.5 ESC wait:0.8 ESC ;;
+    test)  osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 f wait:0.5 ENTER wait:1.5 ESC wait:0.8 ESC ;;
+    two)   osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 f wait:0.5 DOWN wait:0.5 ENTER wait:1.5 ESC wait:0.8 ESC ;;
+  esac; }
 osd_eject() { log "OSD eject (BACKSPACE in the Floppy browser)"; osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 BACKSPACE wait:1.5 ESC; }
 din() { [ $(( $(smr 0xFF200084) & 1 )) = 1 ]; }
 finder_eject() { typeit $1; sleep 1; cmdkey 0x0E; sleep 10; }
@@ -141,21 +151,21 @@ fi
 if [ "$MODE" = osdkey ] && [ $FOK = 1 ]; then
   sleep $SETTLE; shot 0_settled; sh $FDDIR/fdtrc.sh start
   stat -c "%y %n" /media/fat/config/MacG3.s* >> $LOG
-  rmark; osd_insert $FIMG; sleep 25; fl "1 OSD insert fdtest + 25 s"; shot 1_osd_insert
+  rmark; osd_insert $FIMG first; sleep 25; fl "1 OSD insert fdtest + 25 s"; shot 1_osd_insert
   if fdin; then
     log "STEP1 PASS: disk in, read"
     typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "2 opened"; shot 2_window
     cmdkey 0x0D; sleep 3; finder_eject fdtest; fl "2 Finder Cmd-E"; shot 2_eject
     din && log "STEP2 FAIL: still in after Cmd-E" || log "STEP2 PASS: Finder eject"
-    rmark; osd_insert $FIMG2; sleep 25; fl "3 OSD insert fdtwo + 25 s"; shot 3_osd_fdtwo
+    rmark; osd_insert $FIMG2 two; sleep 25; fl "3 OSD insert fdtwo + 25 s"; shot 3_osd_fdtwo
     fdin && log "STEP3 PASS: fdtwo in, read" || log "STEP3 FAIL"
-    rmark; osd_insert $FIMG; sleep 30; fl "4 OSD swap to fdtest + 30 s"; shot 4_osd_swap
+    rmark; osd_insert $FIMG test; sleep 30; fl "4 OSD swap to fdtest + 30 s"; shot 4_osd_swap
     fdin && log "STEP4 PASS: swapped disk in, read" || log "STEP4 FAIL"
     osd_eject; sleep 15; fl "5 OSD eject + 15 s"; shot 5_osd_eject
     din && log "STEP5 FAIL: still in after OSD eject" || log "STEP5 PASS: OSD eject"
-    rmark; osd_insert $FIMG; sleep 25; fl "6 OSD insert fdtest again"; shot 6_reinsert
+    rmark; osd_insert $FIMG test; sleep 25; fl "6 OSD insert fdtest again"; shot 6_reinsert
     fdin && { finder_eject fdtest; fl "6 Finder Cmd-E"; shot 6_eject; }
-    rmark; osd_insert $FIMG2; sleep 25; fl "7 OSD insert fdtwo again"; shot 7_fdtwo
+    rmark; osd_insert $FIMG2 two; sleep 25; fl "7 OSD insert fdtwo again"; shot 7_fdtwo
     fdin && { finder_eject fdtwo; fl "7 Finder Cmd-E"; shot 7_eject; }
   else
     log "STEP1 FAIL: no disk after the OSD insert (no Finder keys); closing the OSD"; osdk ESC
