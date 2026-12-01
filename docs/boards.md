@@ -399,11 +399,11 @@ loaded uncompressed with `insmod`.
 ## 2. What core #1 needs
 
 - **Carve-out:** nothing to configure. The stock MiSTer cmdline `mem=511M memmap=513M$511M` gives Linux
-  0–0x1FEFFFFF only, and 0x1FF00000–0x3FFFFFFF is left to the FPGA and Main. Core #1 uses 0x24000000–0x37FFFFFF
+  0–0x1FEFFFFF only, and 0x1FF00000–0x3FFFFFFF is left to the FPGA and Main. Core #1 uses 0x24000000–0x39FFFFFF
   (`sw/g3cpu/platform/baremetal/memmap.h`): firmware 0x24000000 (4 MB), page tables 0x24400000, heap
-  0x24500000 (27 MB), JIT cache 0x26000000 (16 MB), ROM copy 0x27000000 (8 MB), control/boot-state/NVRAM pages
+  0x24500000 (43 MB; 27 MB before jit/0176), ROM copy 0x27000000 (8 MB), control/boot-state/NVRAM pages
   0x27800000–0x27803FFF, mailbox 0x27F00000 (64 KB, uncached), guest RAM 0x28000000 (64 MB default, up to
-  256 MB). `/dev/g3mem` maps guest RAM write-back cacheable (default `phys=0x28000000 size=64M`; the Phase 3 Linux
+  256 MB), JIT translation cache 0x38000000 (32 MB, jit/0176; was 0x26000000 16 MB). `/dev/g3mem` maps guest RAM write-back cacheable (default `phys=0x28000000 size=64M`; the Phase 3 Linux
   backend uses `phys=0x27000000 size=0x9000000`).
 - **CPU1, two ways:**
   - *hotplug* (development): `echo 0 > /sys/devices/system/cpu/cpu1/online`, give it back with `echo 1`. No reboot.
