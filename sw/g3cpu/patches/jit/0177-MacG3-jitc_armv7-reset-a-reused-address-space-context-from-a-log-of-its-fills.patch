@@ -18,13 +18,13 @@ slots, or the whole table when the log ran over. A noted slot that was
 dropped another way since (tlbie, a page drop) is only invalidated
 again. Profiling builds count the resets of either kind (gJpAsLog).
 ---
-  src/cpu/cpu_jitc_armv7/jitc.cc     | 119 +++++++++++++++++++++++++++++++++++--
+  src/cpu/cpu_jitc_armv7/jitc.cc     | 121 +++++++++++++++++++++++++++++++++++--
   src/cpu/cpu_jitc_armv7/jitc.h      |   2 +
   src/cpu/cpu_jitc_armv7/jitc_prof.h |   3 +
-  3 files changed, 118 insertions(+), 6 deletions(-)
+  3 files changed, 120 insertions(+), 6 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 9a62a3a..18bdc55 100644
+index 9a62a3a..648a178 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
 @@ -218,6 +218,11 @@ struct JitcAs {
@@ -39,7 +39,16 @@ index 9a62a3a..18bdc55 100644
  };
  static JitcAs gJitcAs[JITC_AS_N];
  static JitcAs *gJitcAsCur = NULL;
-@@ -260,7 +265,7 @@ extern "C" void jitcIbFlush()
+@@ -252,6 +257,8 @@ static void jitcIbClear(JitcIbEntry *t)
+ 	for (int i = 0; i < JITC_IB_ENTRIES; i++) t[i].ea = JITC_IB_INVALID;
+ }
+ 
++static void jitcAsIbReset(JitcAs *a);   /* jit/0177 */
++
+ /* every table (a client page went away): the untranslated one and the
+  * current context's now, the other contexts' when they next become
+  * current (jit/0159) */
+@@ -260,7 +267,7 @@ extern "C" void jitcIbFlush()
  	jitcIbClear(gJitcIbReal);
  	gJitcIbGen++;
  	if (gJitcAsCur) {
@@ -48,7 +57,7 @@ index 9a62a3a..18bdc55 100644
  		gJitcAsCur->ibgen = gJitcIbGen;
  	}
  }
-@@ -268,6 +273,92 @@ extern "C" void jitcIbFlush()
+@@ -268,6 +275,92 @@ extern "C" void jitcIbFlush()
  static uint32 gJitcCtxKey = ~0u;   /* jit/0153: MSR[IR|DR|PR] of the current tables */
  
  static void jitcTlbClear(JitcTlbEntry *t);
@@ -141,7 +150,7 @@ index 9a62a3a..18bdc55 100644
  
  static void jitcItlbClear(JitcItlbEntry *t)
  {
-@@ -295,14 +386,14 @@ static void jitcAsResolve()
+@@ -295,14 +388,14 @@ static void jitcAsResolve()
  		JPROF(JP_TLB_FLUSH);
  		a = victim;
  		memcpy(a->sr, sr, sizeof a->sr);
@@ -160,7 +169,7 @@ index 9a62a3a..18bdc55 100644
  		a->ibgen = gJitcIbGen;
  	}
  	if (++gJitcAsClock == 0) {   /* wrapped: keep the order, roughly */
-@@ -379,9 +470,14 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+@@ -379,9 +472,14 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
  {
  #ifndef MACG3_JIT_LOCKSTEP
  	if (gJitcIbHash == gJitcIbNull) return;   /* jit/0159: unresolved */
@@ -176,7 +185,7 @@ index 9a62a3a..18bdc55 100644
  	ClientPage *cp = gCPU->jitc->clientPages[jitcPageIndex(pa & 0xfffff000)];
  	if (cp) {
  		jitcCpNoteIbEa(cp, ea);
-@@ -565,6 +661,15 @@ static void jitcTlbFillIO(uint32 ea, uint32 pa, uint32 perm)
+@@ -565,6 +663,15 @@ static void jitcTlbFillIO(uint32 ea, uint32 pa, uint32 perm)
  #endif
  }
  
@@ -192,7 +201,7 @@ index 9a62a3a..18bdc55 100644
  void jitcTlbFillR(uint32 ea, uint32 pa)
  {
  	JitcTlbEntry *e = jitcTlbSlot(ea, pa);
-@@ -584,6 +689,7 @@ void jitcTlbFillR(uint32 ea, uint32 pa)
+@@ -584,6 +691,7 @@ void jitcTlbFillR(uint32 ea, uint32 pa)
  		return;
  	}
  	uint32 addend = (uint32)(uintptr_t)host - (ea & 0xfffff000);
@@ -200,7 +209,7 @@ index 9a62a3a..18bdc55 100644
  	JPROF(JP_TLB_FILL);
  	if (e->tag_r != JITC_TLB_INVALID && e->tag_r != (ea & 0xfffff000)) JPROF(JP_TLB_CONFLICT);
  	if (e->addend != addend) e->tag_w = JITC_TLB_INVALID;   /* the slot is one mapping */
-@@ -598,6 +704,7 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+@@ -598,6 +706,7 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
  	JitcTlbEntry *e = jitcTlbSlot(ea, pa);
  	if (!e) { JPROF_LSOUT(JP_LSOUT_IO, pa); jitcTlbFillIO(ea, pa, JITC_TLBX_IO_W); return; }
  	uint32 addend = (uint32)(uintptr_t)(gMemory + (pa & 0xfffff000)) - (ea & 0xfffff000);
