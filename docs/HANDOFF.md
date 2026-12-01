@@ -260,7 +260,24 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   recycles), no dmesg warnings. `run_main.sh` now refuses a copy / core load unless core #1 is STOPPED, refuses
   `RESTORE=1` when `/tmp` (RAM tmpfs) holds > 64 MB or MemAvailable < 160 MB, copies in place (`dd conv=notrunc`)
   and logs memory + dmesg to `logs/restore_<date>.log`.
-- BMac is unmodelled (reads 0): OS X brings `en0` up and may wait on DHCP/DNS. Needs a network stub and an A/B boot.
+- ~~BMac is unmodelled (reads 0): OS X brings `en0` up and may wait on DHCP/DNS. Needs a network stub and an A/B
+  boot.~~ **Stub done 2026-12-01, not merged (bmac-stub, branch `claude/laughing-cerf-134e8d` 7749551).** `rtl/bmac.v`:
+  chip ID B0, SROM MAC 00:05:02:4D:47:33, no PHY, link down, tx drained (FrameSent), rx idle, PIC 42; fit 26,202 ALMs,
+  slack +0.420. A/B on MiSTer2: OS X menu bar / Dock unchanged (301/344–356 s after OF ok), network startup 29–30 s
+  either way; 8.6 / 9.2.2 unchanged. No measurable gain, so left unmerged; it is the starting point for the next item.
+- **Real network interface from the BMac stub (added 2026-12-01, user).** Goal: the guest's built-in Ethernet works
+  on the board's LAN (Mac OS 8.6/9.2.2 Open Transport and OS X `en0`: DHCP, ping, AppleShare/FTP/HTTP). Start from
+  the stub on `claude/laughing-cerf-134e8d`. Steps: (1) BMac TX/RX register model as Mac OS and OS X's BMacEnet use it
+  (tx/rx DBDMA channels at Heathrow +0x8200/+0x8300, FIFOs, rx status words, interrupts, multicast hash, promiscuous);
+  (2) an MII PHY model so the driver sees link up/speed (or the XCVRIF link bit); (3) a frame path to the HPS: ring
+  buffers in shared memory (DDR f2sdram or the LW bridge, cf. `g3disk`/`macg3_blk`) with a doorbell; (4) an HPS-side
+  daemon that bridges frames to Linux, a `tap` device bridged to `eth0`, or a raw socket on `eth0` with the SROM MAC;
+  (5) MAC from the SROM, settable per board so the two boards don't clash. Tests: tb for the register model and DMA
+  descriptors, OF `/pci/mac-io/bmac` probe, 9.2.2 DHCP + ping + a file transfer, OS X DHCP + ping + HTTP, throughput,
+  then an A/B boot to check it costs nothing. Risks: the guest's DBDMA on the frame path while core #1 runs, HPS CPU
+  load (Main_MiSTer already spins 85–89 %), and Wi-Fi/bridge limits on the board. Refs: AppleBMacEthernet-1.3 source
+  (read by bmac-stub), MAME/QEMU `heathrow`/BMac notes, `docs/phase2.md`. Cost: RTL + HPS daemon + core build + board
+  tests (days to a week).
 - ~~The pointer is lost in the scripted Shut Down (powertest)~~ **Fixed 2026-11-30 (zealous-jepsen).** Cause: the
   locator only knew the arrow bitmap; right after the Finder appears the pointer is the busy cursor, so `goto` gave
   up (`sys.exit`) with the button held for the menu drag, leaving the Special menu open. `macg3_mouse.py` now reads
