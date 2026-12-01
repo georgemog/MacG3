@@ -2586,3 +2586,7 @@ check, button always released, sticky menu closed with Escape, 8.6 layout (x 182
 9.2.2 x3 (MiSTer1), 8.6 x2 (MiSTer2). Mistake: `g3core stop --help` on MiSTer2 (22:05) really stopped core #1 and
 voided OF-ok's OS X run id1d (told it + coordinator; id1d2 re-queued by it). Lesson: g3core has no --help, never probe
 it on a shared board. Gotcha: an 8.6 powertest saves nvram_86.bin (slow 8.6 boots after); moved to main/kit/mp/.
+
+2026-11-30 coordinator (2nd): gotcha: `g3core stop --help` really stops core #1 (g3core has no --help handling); board-reliability
+ran it on MiSTer2 ~22:05 and voided OF-ok run jr/oxp.sh id1d (re-queued). Run any g3core subcommand only under board.lock.
+2026-12-01 coordinator (2nd): review 01:00. Merged+pushed: board-reliability (ead18ec, run_main a3acdd70 on both boards). MiSTer1 .pristine refreshed 22:47 (clean 9.2.2 Finder 172 s, Shut Down 26 s, md5 ca9a0850, old kept). IDE1 fix (blissful-austin) all checks pass, waits for user OK in its own session. osx-speed3 + swim3-finish had idled waiting on the box (stale sleeping quartus_map in MacG3-fd4030a9d, kill blocked by auto mode); both nudged. bmac-stub testing on MiSTer2.
