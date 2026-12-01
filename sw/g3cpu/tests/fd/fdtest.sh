@@ -126,6 +126,18 @@ osd_insert() { log "OSD insert $1"; osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:
 osd_eject() { log "OSD eject (BACKSPACE in the Floppy browser)"; osdk F12 wait:1.5 DOWN DOWN DOWN ENTER wait:1.5 BACKSPACE wait:1.5 ESC; }
 din() { [ $(( $(smr 0xFF200084) & 1 )) = 1 ]; }
 finder_eject() { typeit $1; sleep 1; cmdkey 0x0E; sleep 10; }
+# MODE=keyprobe: does an injected (uinput) key reach the guest / the OSD? Screens after each: Cmd-O (Mac OS 8.6
+# window opens), Cmd-W, DOWN (desktop selection moves), UP, then F12 + DOWN DOWN + ESC (selection must NOT move
+# when the OSD took the keys).
+if [ "$MODE" = keyprobe ] && [ $FOK = 1 ]; then
+  sleep $SETTLE; shot k0
+  osdk meta+o; sleep 5; shot k1_cmdO
+  osdk meta+w; sleep 3; shot k2_cmdW
+  osdk DOWN; sleep 2; shot k3_down
+  osdk UP; sleep 2; shot k4_up
+  osdk F12 wait:2 DOWN DOWN wait:1 ESC; sleep 3; shot k5_osd_down
+  osdk ESC; sleep 2
+fi
 if [ "$MODE" = osdkey ] && [ $FOK = 1 ]; then
   sleep $SETTLE; shot 0_settled; sh $FDDIR/fdtrc.sh start
   stat -c "%y %n" /media/fat/config/MacG3.s* >> $LOG

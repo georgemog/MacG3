@@ -9,12 +9,14 @@ a-z, 0-9), "wait:<s>" to pause, or "meta+<key>" for a chord. Main_MiSTer picks u
 the device is removed at exit. Keys reach the OSD while it is open, else the core (PS/2 keyboard).
 No board effect beyond key presses; 32-bit ARM struct layouts (input_event = 16 bytes).
 """
-import fcntl, os, struct, sys, time
+import ctypes, fcntl, os, struct, sys, time
 
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_DEV_CREATE, UI_DEV_DESTROY = 0x40045564, 0x40045565, 0x5501, 0x5502
+UI_SET_MSCBIT, UI_SET_PHYS = 0x40045568, 0x4004556C
+EV_MSC, EV_REP, MSC_SCAN = 4, 0x14, 4
 EV_SYN, EV_KEY = 0, 1
 KEYS = {"ESC": 1, "BACKSPACE": 14, "TAB": 15, "ENTER": 28, "SPACE": 57, "F12": 88, "HOME": 102, "UP": 103,
-        "PGUP": 104, "LEFT": 105, "RIGHT": 106, "END": 107, "DOWN": 108, "PGDN": 109, "META": 125}
+        "PGUP": 104, "SYSRQ": 99, "LEFT": 105, "RIGHT": 106, "END": 107, "DOWN": 108, "PGDN": 109, "META": 125}
 for i, c in enumerate("1234567890"):
     KEYS[c] = 2 + i
 for row, base in (("qwertyuiop", 16), ("asdfghjkl", 30), ("zxcvbnm", 44)):
@@ -49,6 +51,11 @@ def main(args):
     try:
         fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
         fcntl.ioctl(fd, UI_SET_EVBIT, EV_SYN)
+        fcntl.ioctl(fd, UI_SET_EVBIT, EV_MSC)
+        fcntl.ioctl(fd, UI_SET_EVBIT, EV_REP)
+        fcntl.ioctl(fd, UI_SET_MSCBIT, MSC_SCAN)
+        phys = ctypes.create_string_buffer(b"usb-macg3-osdkey/input0")
+        ctypes.CDLL(None).ioctl(fd, ctypes.c_ulong(UI_SET_PHYS), phys)
         for c in sorted(set(KEYS.values())):
             fcntl.ioctl(fd, UI_SET_KEYBIT, c)
         name = b"macg3 osdkey".ljust(80, b"\0")
