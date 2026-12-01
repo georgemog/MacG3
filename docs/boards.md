@@ -17,9 +17,9 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
-| Kit `macg3/main/run_main.sh` | `4bf8db3a` (main 74503be: + guest_off mouse wiggle before each power key, wakes a sleeping OS X display; + RESTORE=cow opt-in; 2026-11-30 08:04, coordinator `kit/install_rm2.sh`); previous `5f053ef2`, `1c9bec42` in `macg3/backup/` | same (2026-11-30 08:04; previous `5f053ef2`, `1c9bec42` in `macg3/backup/`) |
+| Kit `macg3/main/run_main.sh` | `a3acdd70` (zealous-jepsen 2026-12-01: + RESTORE=1 only with core #1 STOPPED, /tmp + MemAvailable guard, `dd` in place, `logs/restore_<date>.log`; §1a "RESTORE=1 death"); previous `4bf8db3a` (guest_off mouse wiggle, RESTORE=cow opt-in), `5f053ef2`, `1c9bec42` in `macg3/backup/` | same (2026-12-01; previous `4bf8db3a`, `5f053ef2`, `1c9bec42` in `macg3/backup/`) |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `e27ef4e0` (ox1, jit/0165–0175: c60f9084 + 0175 soft-TLB write purge only in the tables that hold an entry; branch claude/suspicious-proskuriakova-7ce0c4, merged into main, 2026-11-30, `main/jr/fw_install_ox1.sh`; lock-step `main/jitromls_ox1.bin` 92d3a801; OS X 10.1 Dock 433–434 → 386–401 s after OF ok, 8.6 80 s and 9.2.2 171 s unchanged, jit_j5.md §15); previous `c60f9084` in `macg3/backup/jitrom_c60f9084.bin`, before that `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same |
+| Kit firmware `macg3/main/jitrom.bin` | `87572361` (id1 = e27ef4e0 + IDE1 empty-bus fix, OS X OF ok 35 → 6 s; branch claude/blissful-austin-d09d32, merged into main, 2026-12-01, `main/jr/fw_install_id1.sh`; lock-step `main/jitromls_id1.bin` e8a3be4f; jit_j5.md §16); previous `e27ef4e0` in `macg3/backup/jitrom_e27ef4e0.bin`, before that `c60f9084`, `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | `e27ef4e0` (ox1, jit/0175; id1 install pending, board offline 2026-12-01) |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -44,8 +44,9 @@ One core and one firmware, both from main `5da8355`, on both boards.
   `cd /media/fat/macg3/main && OS=922|86|osx flock /media/fat/macg3/board.lock sh run_main.sh` (OS 8/9: `bye` at OF `ok`;
   osx: `0 bootr`, `BARGS=-v` for verbose). Shut Down / Restart handled (powerwatch); PRAM/RTC in `pram.bin`; xPRAM saved
   to `nvram_$OS.bin` (not for osx); `RESTORE=1` copies the image back from `.pristine`; `progress.txt` logs
-  `FINDER at Ns` (OS 8/9, from low memory). `macg3_mouse.py --kit /media/fat/macg3/main --g3core ./g3core powertest`
-  works against it (its "NVRAM saved and rebooted from it: NO" line is a false negative there: it looks for `nvram.bin`).
+  `FINDER at Ns` (OS 8/9, from low memory). `macg3_mouse.py [--host root@mister2] powertest` works against it (kit
+  `macg3/main` and `./g3core` are its defaults since 2026-12-01; 9.2.2 and 8.6 Special menu layouts; an 8.6 run
+  leaves `nvram_86.bin`, move it away afterwards).
 - **MiSTer1 9.2.2 image restore (2026-11-30):** a swim3 floppy test left a partial Finder "copy volume to Desktop" in
   `/media/usb0/games/MacG3/macos922.img`; restored from the Mac copy `sw/disks/macos922.img` (2026-11-20, md5
   **`87fe468e2681bd9af864775ef5e71038`**, gzip stream over ssh at 7.9 MB/s). Next to it: `macos922.img.pristine`
@@ -323,6 +324,13 @@ loaded uncompressed with `insmod`.
   `main/rt/fw_install_rt6.sh` under `board.lock`, md5 checked against the box build: `main/jitrom.bin` `e509014c`,
   `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
   `run_main.sh` unchanged.
+- **2026-12-01: kit firmware updated to `87572361` (id1 = ox1 + IDE1 empty-bus fix, branch `claude/blissful-austin-d09d32`)**
+  on MiSTer1 only so far (MiSTer2 offline at install time, still `e27ef4e0`; same script there when it is back). The
+  empty IDE1 channel no longer soaks up 12.7 M accesses before OF `ok` on the OS X path: **OS X OF ok 35 → 6 s**, menu
+  bar / Dock after ok 339/401 vs kit 341/403 s, 8.6 80 s and 9.2.2 171 s unchanged (docs/jit_j5.md §16); `--cfg 0xac=1`
+  turns the fix off. `check_series` 0 offset/fuzz, lock-step `jitromls_id1` `e8a3be4f` 100 M clean on 9.2.2 + 8.6.
+  Install `main/jr/fw_install_id1.sh` under `board.lock`, md5 checked: `main/jitrom.bin` `87572361`,
+  `main/jitromls_id1.bin` `e8a3be4f`; old fw `backup/jitrom_e27ef4e0.bin` with a `backup/README.txt` line.
 - **2026-11-30: kit firmware updated to `e27ef4e0` (ox1 = rg6 + jit/0175, branch `claude/suspicious-proskuriakova-7ce0c4`)**
   on both boards: page creation purges soft-TLB write entries only from the tables `jitcTlbFillW` gave one for that
   page (was a 272 KB scan of all 17 tables per new client page, 14–16 % of core #1 late in the OS X boot;
@@ -346,6 +354,47 @@ loaded uncompressed with `insmod`.
   MiSTer1 9.2.2 (kit `run_main.sh`) Finder **171 s**, clean Shut Down; MiSTer2 8.6 vB1_10 Finder 97 s in a boot that
   overlapped another session's unlocked SCSI image copy on the same SD card (`sc_copy.md5` written mid-boot),
   rerun alone (16:32, `jr/kit_rg6_86b`) **80 s**, clean Shut Down. `run_main.sh` unchanged.
+- **2026-11-30: RESTORE=1 death closed, `run_main.sh` hardened; powertest pointer fixed (branch
+  `claude/zealous-jepsen-0e9b9c`).**
+  *RESTORE=1 death.* The only one (2026-11-28 09:57, §1a above, `progress.md`) had an **8.6 guest still running on
+  core #1** through the 4 GB copy, followed by a core load (old script: no `g3core stop`); the identical copy with
+  no guest survived, and every `RESTORE=1` since the 11-28 fix (guest stopped first) passed. Reprogramming the FPGA
+  under a running core #1 takes away the H2F/LW bridges it is using mid-access (as with the Menu core, §2). Memory is
+  not the cause: repro `main/kit/rs/r1.sh` (MiSTer2, `board.lock`): dmesg + `/tmp/messages*` saved first, memory
+  every 5 s to `/media/fat` (`kit/rs/mem1.log`), 4 GB `MacOSPuma2.img` copy, md5 `2730464b…` OK, core load with core
+  #1 stopped, then a full `OS=86 RESTORE=1` run (restore 121 s, Finder 66 s, clean Shut Down 21 s): MemAvailable
+  **≥ 457 MB** throughout (the page cache fills to ~390 MB of clean pages and recycles; Dirty/Writeback ≤ 0.4 MB:
+  both USB and SD are exFAT mounted `sync`), `/tmp` 376 KB, no OOM or kernel warnings. Facts for the next time:
+  `kernel.panic = 0` (a panic hangs, no reboot), no pstore, `/dev/watchdog` unused, syslog only in RAM
+  (`/tmp/messages`), `vm.min_free_kbytes` 2833. `/tmp` is a 246 MB RAM tmpfs on a 491 MB board without swap: dumps
+  left there (257 MB once) pin RAM. `run_main.sh` now: exits if core #1 is still RUNNING after `g3core stop` (no
+  copy, no core load); lists `/tmp`'s biggest entries when `/tmp` > 64 MB or MemAvailable < 160 MB and then refuses
+  `RESTORE=1`; copies in place with `dd bs=4M conv=notrunc,fsync` (no truncate + re-allocation of 4 GB of clusters;
+  a first try with `nice 10` + `iflag=direct` took 781 s for 4 GB vs ~680 s for `cp`: Main_MiSTer busy-loops at nice
+  0 on the one Linux CPU); `logs/restore_<date>.log` has memory every 10 s and the dmesg tail before/after.
+  *powertest pointer.* `macg3_mouse.py` found the pointer only by its arrow bitmap; after a Restart the Finder shows the
+  busy cursor for a while (start-up items), so `goto` exited with the button still held for the menu drag and the
+  Special menu stayed open (2026-11-25, finished by hand twice). Now the pointer comes from the guest's `Mouse` global
+  (0x830, `memdump` of low memory; equal to the screenshot match, (15, 15) on both OSes), the menu state from
+  `TheMenu` (0xA26, 260 = Special), the item's highlight is checked before the release and the menu's close after it,
+  a press handled late (menu opens sticky after the release) is closed with Escape and retried, and any exit releases
+  the button. Special menu per OS: 9.2.2 title x 245, items Sleep/Restart/Shut Down y 103/119/135; 8.6 (no Window
+  menu, no Burn CD) x 182, y 87/103/119 (`--os`, default from the board's `/tmp/macg3_guest`). Kit default now
+  `macg3/main` + `./g3core`; the PRAM dump goes to the kit dir, not board `/tmp`. Results: MiSTer1 9.2.2 (`main/kit/mp`,
+  `run_main.sh` `OS=922`) **3/3 PASS unattended**: Restart → reboot 25 / 36 / 86 s (the Restart dialog waits while
+  the Finder is busy; run 2 needed 6 retries of the menu press), PRAM/RTC kept, boot 2 from `nvram_922.bin`, Finder
+  back 243 / 712 / 290 s after Restart, Shut Down after 0 / 0 / 2 busy retries → POWER_DOWN in 5–20 s, screen blank,
+  core #1 STOPPED. Run 2's 712 s: `finder` wanted CurApName = Finder in two reads 20 s apart, but CurApName is the
+  *current* process (swapped on each context switch), so busy background start-up apps hid the Finder; now the
+  Finder is asked for once (up to 4 reads) and the settle check only wants the menu bar (run 3: 290 s). MiSTer2 8.6
+  (`OS=86`) **2/2 PASS**: Restart → reboot 20 s, Finder back 93 s, Shut Down → POWER_DOWN 5 s, no retries.
+  Gotcha: an 8.6 powertest saves `nvram_86.bin` (Restart + Shut Down, `NVSAVE=1`), which makes later 8.6 boots slow
+  (xPRAM 0xB1, below); both were moved to `main/kit/mp/nvram_86.bin.from_powertest*` so 8.6 boots from the template
+  again. Restore copy speed (MiSTer2, 665 MB `macos86_scsi.img`, `kit/rs/r2.sh`): `dd bs=4M conv=notrunc,fsync`
+  **84 s**, `cp` 96 s, `nice 10 dd bs=1M iflag=direct` 121 s; md5 equal. Kit `run_main.sh` `4bf8db3a` → **`a3acdd70`**
+  on both boards (old in `macg3/backup/run_main.sh.4bf8db3a`, `backup/README.txt` line, `main/kit/inst/`). The
+  installed copy is the one the powertest runs used (no `RESTORE`); its `RESTORE=1` copy command ran standalone (r2),
+  the full `RESTORE=1` path ran with the earlier `nice`/`iflag=direct` variant (r1).
 
 ## 2. What core #1 needs
 

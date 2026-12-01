@@ -150,6 +150,33 @@ static bool gRingOn = false;
    IDE bus with the DD7 pull-down reads */
 static bool gIdeEmpty = false;
 
+/*
+ * IDE1 (Heathrow +0x21000, the second ATA bus) has no model: the cell acks and
+ * reads 0. Open Firmware 2.0f1's heathrow-ata driver runs probe-bus on both
+ * buses when the boot path starts with "ide" (Mac OS X: ide0/disk@0:3): it
+ * resets the bus (device control 0x0E, then 0x02) and polls identify-bus until
+ * error = 1, sector count = 1, sector number <= 1 and (drive/head & 0x0F) = 0,
+ * the post-reset diagnostic signature, or 30 000 ms. Only the timeout means "no
+ * device", so the empty bus cost 30 s before `ok` (35.7 s vs 5.6 s; a real Beige
+ * G3 has its CD-ROM there). So, as a device would: after a device control write
+ * with SRST, error, sector count and sector number read 1 until the next task
+ * file write. OF then sees an ATA signature (cylinder 0), makes an ide1/disk
+ * node and does nothing more with it. Drivers that select a unit, write test
+ * patterns or issue a command write the task file first and see the empty bus
+ * as before. G3MB_CFG_IDE1_NOSIG = 1: off. docs/jit_j5.md section 16.
+ */
+static bool gIde1SigOn = true, gIde1Sig = false;
+
+static inline void ide1_snoop(uint32 pa, uint32 v)
+{
+	uint32 off = pa - 0xF3021000u;
+	if (off == 0x160) {
+		if (v & 4) gIde1Sig = gIde1SigOn;	/* SRST */
+	} else if (off < 0x80) {
+		gIde1Sig = false;
+	}
+}
+
 static uint32 gRingLast[5 * 64];
 static uint8 gRingValid[5 * 64];
 
@@ -258,6 +285,8 @@ static void ring_init()
 {
 	gRingOn = mb_read(G3MB_CFG_RING) != 0;
 	gIdeEmpty = mb_read(G3MB_CFG_IDE_EMPTY) != 0;
+	gIde1SigOn = mb_read(G3MB_CFG_IDE1_NOSIG) == 0;
+	gIde1Sig = false;
 	for (int j = 0; j < 4; j++) {
 		Ring &r = gRings[j];
 		for (uint32 i = 0; i < 4 + 4 * r.size; i++) r.mem[i] = 0;
@@ -304,6 +333,8 @@ static int bm_mister_read(uint32 pa, uint64 &data, int size)
 	if (__builtin_expect(gIdeEmpty, 0) && size == 1 && data == 0 &&
 	    (pa & 0xFFFFE000u) == 0xF3020000u && ((pa & 0xfff) == 0x70 || (pa & 0xfff) == 0x160))
 		data = 0x7F;
+	if (__builtin_expect(gIde1Sig, 0) && size == 1 && (pa & ~0x30u) == 0xF3021000u && (pa & 0x30))
+		data = 1;	/* IDE1 error / sector count / sector number after SRST */
 	ring_slow(pa, t0, false);
 	ring_dev(pa, (uint32)data, false);
 	return BUS_OK;
@@ -375,6 +406,7 @@ static int bm_mister_write(uint32 pa, uint64 data, int size)
 	prof_mmio(pa);
 	if (!h2f_ok(pa) || pa - gBusRomPA < gBusRomSize) return BUS_OK;
 	if (jitcInvalidatePA && pa - DBDMA_BASE < 0x1000) dbdma_snoop(pa, (uint32)data, size);
+	if (pa - 0xF3021000u < 0x1000u) ide1_snoop(pa, (uint32)data);
 	ring_dev(pa, (uint32)data, true);
 	uint64 t0 = gRingOn ? gt_read() : 0;
 	if (size == 8) {

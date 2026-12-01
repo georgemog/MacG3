@@ -2610,3 +2610,37 @@ decides cleanup. fdtest.sh now waits SETTLE (90 s on 9.2.2). MiSTer2 chain queue
 with a copy of a DOS 6.22 1.44 MB floppy (dos1.img).
 2026-11-30 fd-merge (claude/bold-cannon-079bb3): swim3 branch idle (9 h, clean, no fd/ jobs). Merged swim3-950b70 into main-based branch (4030a9d; conflicts progress.md + HANDOFF SWIM3 item, kept both). OSD slot `SC3,IMGDSK,Floppy (1.44 MB);` already on the branch; mid-session OSD mount untested (fdtest re-inserts via seam FLOPPY bit 1). Core build MacG3-fd4030a9d started on the build box.
 2026-11-30 fd-merge: added an OSD-swap removal gap to rtl/swim3.v (bc27611): an image mounted while a disk is in drops disk-in-place + sets switched for SWAP_US (2 s, parameter) before the new disk goes in, so the guest sees a removal instead of a silently changed medium. tb_swim3 PASS (SWAP_US=200), make tb 348/348. Rebuilding the core from bc27611 (MacG3-fdbc27611; first build killed). fdtest.sh MODE=osd: mounts mid-session via an MGL naming the loaded rbf (Main_MiSTer does not reprogram) = the OSD's mount path; FDDIR/RBF params. Second test floppy fdtwo.img(.pristine, HFS+ "FDTWO", md5 2c004359) on both boards' /media/usb0/games/MacG3/fd/.
+
+2026-11-30 coordinator (2nd): user: "work through each step, do not stop". Done: main pushed 3505194..33aa18b; IDE1 fix -> told
+OF-ok session to merge+install+push after its OS X rerun; started osx-speed3 (TC capacity + MMU context, local_e742f4cc),
+swim3-finish (merge swim3 + OSD insert/eject, local_83ed93a3), board-reliability (RESTORE=1 crash + Shut Down pointer,
+local_2ca60203), bmac-stub (BMac link-down stub, local_9b0228df), all Remote Control on. Deleted: MiSTer1
+macos922.img.damaged-20261130; MiSTer2 MacOSX101_Puma.iso, MacOSX_scsi_blank/inst.img, main/ci, main/sc; Mac qemu/
+puma_scsi.img(+pristine), scsi_blank.img, puma_scsi_qemu_finder.png, tools/. Queued MiSTer1 kit/pr.sh: clean 9.2.2 boot +
+Shut Down, then refresh macos922.img.pristine (old kept as .pristine.old). Stale branches tagged archive/<name> (9) and the 7
+without worktrees deleted (922-rtl-card, combined-fit, hps-disks, recursing-cartwright, relaxed-swartz, l2hwf-fix,
+osx-boot-speed2). mister2 name resolves via router DNS intermittently; mister has an /etc/hosts line (needs sudo to add mister2).
+2026-12-01 zealous-jepsen (claude/zealous-jepsen-0e9b9c): two backlog items closed. (1) MiSTer2 RESTORE=1 death: the
+only one (11-28 09:57) had an 8.6 guest running on core #1 through the copy + core load (old script); repro r1
+(4 GB copy, md5 OK, core load with core #1 stopped, full OS=86 RESTORE=1 run) shows no memory pressure (MemAvailable
+>= 457 MB, /tmp 376 KB, no dmesg warnings). run_main.sh a3acdd70: exits unless core #1 STOPPED before copy/core load,
+/tmp > 64 MB or MemAvailable < 160 MB refuses RESTORE=1, dd bs=4M conv=notrunc,fsync in place (84 s vs cp 96 s per
+665 MB; nice 10 + iflag=direct was slower, 121 s), logs/restore_<date>.log. Installed on both boards (old 4bf8db3a in
+macg3/backup). (2) powertest pointer: arrow-bitmap locator lost the busy cursor after start-up and sys.exit'd with the
+button held (menu stayed open). macg3_mouse.py: pointer from low-memory Mouse (0x830), TheMenu (0xA26), item highlight
+check, button always released, sticky menu closed with Escape, 8.6 layout (x 182, y 87/103/119). PASS unattended
+9.2.2 x3 (MiSTer1), 8.6 x2 (MiSTer2). Mistake: `g3core stop --help` on MiSTer2 (22:05) really stopped core #1 and
+voided OF-ok's OS X run id1d (told it + coordinator; id1d2 re-queued by it). Lesson: g3core has no --help, never probe
+it on a shared board. Gotcha: an 8.6 powertest saves nvram_86.bin (slow 8.6 boots after); moved to main/kit/mp/.
+
+2026-11-30 coordinator (2nd): gotcha: `g3core stop --help` really stops core #1 (g3core has no --help handling); board-reliability
+ran it on MiSTer2 ~22:05 and voided OF-ok run jr/oxp.sh id1d (re-queued). Run any g3core subcommand only under board.lock.
+2026-12-01 coordinator (2nd): review 01:00. Merged+pushed: board-reliability (ead18ec, run_main a3acdd70 on both boards). MiSTer1 .pristine refreshed 22:47 (clean 9.2.2 Finder 172 s, Shut Down 26 s, md5 ca9a0850, old kept). IDE1 fix (blissful-austin) all checks pass, waits for user OK in its own session. osx-speed3 + swim3-finish had idled waiting on the box (stale sleeping quartus_map in MacG3-fd4030a9d, kill blocked by auto mode); both nudged. bmac-stub testing on MiSTer2.
+2026-11-30 ide1-gap: OS X OF ok 35 s cause = OF heathrow-ata identify-bus 30 000 ms timeout on the empty IDE1 bus (runs when boot-device starts with "ide"; waits for the post-reset signature). Fix in bus_bm.cc: IDE1 err/seccnt/secnum read 1 after SRST until next task-file write (cfg 0xac=1 off). fw id1 87572361: OF ok 5.88 s vs 36.04 s. 8.6/9.2.2/OS X Dock chain jr/ide1/c3.sh queued on MiSTer2, results not yet read. Not installed.
+2026-11-30 ide1-gap: fw id1 checks: OF-only nvram_ab_false 5.64 s (unchanged); 8.6 (MiSTer2) Finder 80 s as kit; OS X id1a OF ok 6 s, menu bar 340 / Dock 402 s after ok (ox1 n1/n2: 340 / 386-401) = no xnu cost, ~30 s off a full boot. MiSTer2 has no 9.2.2 image: 9.2.2 A/B (kit, id1 x2) moved to MiSTer1 jr/ide1/c922.sh; OS X kc + id1b still running on MiSTer2.
+2026-11-30 ide1-gap: 9.2.2 on MiSTer1 Finder 171 s kit and id1 x2 (no change). OS X kc 339/401, id1b 404/451 after ok, but kc ended in an unclean shutdown and my of.sh DUMP quoting bug had left 257 MB of RAM dumps filling MiSTer2 /tmp from 20:42 (id1a, kc, id1b all ran with /tmp full). Dumps removed, DUMP line dropped; OS X ABA rerun id1c/kc2/id1d queued (jr/ide1/c4.sh).
+2026-11-30 ide1-gap: coordinator relayed user "work through each step" (install both boards, merge --no-ff, push). Checks started: check_series on box (~/w/id1cs), 9.2.2 lock-step jitromls_id1 e8a3be4f on MiSTer1, 8.6 lock-step queued on MiSTer2 after the OS X ABA rerun. Install/merge/push held until the user confirms in this session (approval came via a peer session). Board rule from user: no logs/dumps in board /tmp.
+2026-11-30 ide1-gap: clean OS X A/B after OF ok (menu bar/Dock): id1c 339/401 vs kit kc2 341/403 -> no regression; full boot ~30 s shorter (OF ok 6 vs 35 s). id1d killed ~22:05 by another session (g3core stop --help); re-queued as warm-up id1w + id1d2 after the 8.6 lock-step (jr/ide1/c5.sh).
+2026-11-30 ide1-gap: all checks pass: check_series 0 offset/fuzz 11/11 bcl/div/smc J1-U 364 fpu 0 fail 79 warnings; lock-step id1 (ls e8a3be4f) 9.2.2 MiSTer1 + 8.6 MiSTer2 100 M clean. jit_j5.md s16 updated with the full A/B. Waiting for the user OK on install (both boards) + merge/push.
+2026-12-01 ide1-gap: coordinator relayed the user's "Yes, IDE1 go". The MiSTer1 install (main/jr/fw_install_id1.sh: e27ef4e0 -> 87572361, backup/jitrom_e27ef4e0.bin, jitromls_id1 e8a3be4f) was blocked by the auto-mode classifier because the OK came through a peer, so I asked the user directly. MiSTer2 is offline (no route to 192.168.1.96). Nothing installed, merged or pushed.
+2026-12-01 coordinator (2nd): user "Yes, IDE1 go" (direct, here). IDE1 session's install was blocked (peer OK), so coordinator did it: MiSTer1 kit fw e27ef4e0 -> 87572361 (jr/fw_install_id1.sh under board.lock, md5 checked, backup jitrom_e27ef4e0.bin, jitromls_id1 e8a3be4f). MiSTer2 offline (no route to .96, ~02:30), still e27ef4e0. Merged claude/blissful-austin-d09d32 as 2dad588; boards.md kit table + entry. Sessions osx-speed3, swim3-finish, bmac-stub stopped on the 5-hour usage limit (reset 02:10).
