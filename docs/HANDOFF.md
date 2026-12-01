@@ -252,10 +252,21 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   one before either merges (overlap expected in `jitc_prof.h`, `prof.cc`, `profreport.py`, near `jitcTlbFillW`).
 
 **Backlog:**
-- MiSTer2's Linux died at the end of `RESTORE=1`'s 4 GB image copy/sync (an earlier crash damaged the OS X image);
-  not understood.
+- ~~MiSTer2's Linux died at the end of `RESTORE=1`'s 4 GB image copy/sync~~ **Closed 2026-11-30 (zealous-jepsen,
+  `docs/boards.md` §1a, 2026-11-30 "RESTORE=1 death closed").** The one death (2026-11-28 09:57) had an 8.6 guest still running on core #1
+  through the copy and the core load after it (old script); the same copy with no guest survived, and every
+  `RESTORE=1` since the 11-28 script fix (guest stopped first) passed. Repro with memory logging (4 GB copy, md5,
+  core load, then a full `OS=86 RESTORE=1` run): no memory pressure (MemAvailable ≥ 457 MB, the page cache just
+  recycles), no dmesg warnings. `run_main.sh` now refuses a copy / core load unless core #1 is STOPPED, refuses
+  `RESTORE=1` when `/tmp` (RAM tmpfs) holds > 64 MB or MemAvailable < 160 MB, copies in place (`dd conv=notrunc`)
+  and logs memory + dmesg to `logs/restore_<date>.log`.
 - BMac is unmodelled (reads 0): OS X brings `en0` up and may wait on DHCP/DNS. Needs a network stub and an A/B boot.
-- The pointer is lost after Shut Down (powertest: lost over the menu bar, Special menu stayed open; finished by hand).
+- ~~The pointer is lost in the scripted Shut Down (powertest)~~ **Fixed 2026-11-30 (zealous-jepsen).** Cause: the
+  locator only knew the arrow bitmap; right after the Finder appears the pointer is the busy cursor, so `goto` gave
+  up (`sys.exit`) with the button held for the menu drag, leaving the Special menu open. `macg3_mouse.py` now reads
+  the pointer from guest low memory (`Mouse` 0x830) and the menu state from `TheMenu` (0xA26), checks the item
+  highlight before the release, always releases the button and closes a sticky menu with Escape; Special menu
+  layout per OS (`--os`, default from `/tmp/macg3_guest`). powertest PASS unattended: see `docs/boards.md` 5a.
 - **Disk data path through DDR (added 2026-11-29; DEFERRED 2026-11-30, see the end of this item).** Guest disk I/O tops out at ~3.5 MB/s: every request costs
   ~0.15 ms + 0.14 ms/sector (`docs/jit_j5.md` §8), set by the `hps_io` `sd_*` link: Main_MiSTer moves each 512 B
   sector as 256 16-bit words over the HPS bus, one register access per word (~0.55 µs/word), busy-looping on the only

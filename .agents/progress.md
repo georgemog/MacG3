@@ -2574,3 +2574,15 @@ puma_scsi.img(+pristine), scsi_blank.img, puma_scsi_qemu_finder.png, tools/. Que
 Shut Down, then refresh macos922.img.pristine (old kept as .pristine.old). Stale branches tagged archive/<name> (9) and the 7
 without worktrees deleted (922-rtl-card, combined-fit, hps-disks, recursing-cartwright, relaxed-swartz, l2hwf-fix,
 osx-boot-speed2). mister2 name resolves via router DNS intermittently; mister has an /etc/hosts line (needs sudo to add mister2).
+2026-12-01 zealous-jepsen (claude/zealous-jepsen-0e9b9c): two backlog items closed. (1) MiSTer2 RESTORE=1 death: the
+only one (11-28 09:57) had an 8.6 guest running on core #1 through the copy + core load (old script); repro r1
+(4 GB copy, md5 OK, core load with core #1 stopped, full OS=86 RESTORE=1 run) shows no memory pressure (MemAvailable
+>= 457 MB, /tmp 376 KB, no dmesg warnings). run_main.sh a3acdd70: exits unless core #1 STOPPED before copy/core load,
+/tmp > 64 MB or MemAvailable < 160 MB refuses RESTORE=1, dd bs=4M conv=notrunc,fsync in place (84 s vs cp 96 s per
+665 MB; nice 10 + iflag=direct was slower, 121 s), logs/restore_<date>.log. Installed on both boards (old 4bf8db3a in
+macg3/backup). (2) powertest pointer: arrow-bitmap locator lost the busy cursor after start-up and sys.exit'd with the
+button held (menu stayed open). macg3_mouse.py: pointer from low-memory Mouse (0x830), TheMenu (0xA26), item highlight
+check, button always released, sticky menu closed with Escape, 8.6 layout (x 182, y 87/103/119). PASS unattended
+9.2.2 x3 (MiSTer1), 8.6 x2 (MiSTer2). Mistake: `g3core stop --help` on MiSTer2 (22:05) really stopped core #1 and
+voided OF-ok's OS X run id1d (told it + coordinator; id1d2 re-queued by it). Lesson: g3core has no --help, never probe
+it on a shared board. Gotcha: an 8.6 powertest saves nvram_86.bin (slow 8.6 boots after); moved to main/kit/mp/.

@@ -21,6 +21,18 @@
 # so a Restart or NOLOAD=1 run starts from the same chipset state as the first boot.
 # OS=osx: OF "can't OPEN:" + Mac ROM floppy "?" means a damaged image (2026-11-28: left by a crash at the end of a
 # RESTORE copy); the script logs a hint, RESTORE=1 fixes it.
+# RESTORE=1 copy (2026-11-30): MiSTer2 died once (2026-11-28 09:57) at the end of a 4 GB copy, followed by a core load,
+# while an 8.6 guest was still running on core #1 (the script then neither stopped the guest nor reloaded in order);
+# the identical copy with no guest running survived, and so did every RESTORE=1 run since the guest is stopped first.
+# Reprogramming the FPGA (any core load, the Menu core too) under a running core #1 takes away the bridges it is
+# using. So: core #1 must be STOPPED before the copy and the core load (else the script exits); the copy is
+# `dd bs=4M conv=notrunc,fsync` in place (no truncate + 4 GB cluster re-allocation on the sync-mounted exFAT USB
+# disk; not niced: Main_MiSTer busy-loops at nice 0 on the one Linux CPU, so nice 10 + O_DIRECT made a 4 GB copy take
+# 781 s instead of ~680 s, and the page cache never got tight: MemAvailable >= 457 MB throughout, 2026-11-30 r1);
+# logs/restore_<date>.log: memory (MemAvailable,
+# Cached, Dirty, Writeback, Shmem, /tmp) every 10 s and the dmesg tail before/after. Memory guard: /tmp is a RAM
+# tmpfs (246 MB of ~490 MB, no swap; a script once left 257 MB of dumps there): with /tmp > 64 MB or MemAvailable
+# < 160 MB the script lists /tmp's biggest entries and RESTORE=1 refuses to run. Keep dumps under /media/fat.
 # RESTORE=cow: copy-on-write disk instead of the 4 GB copy (2026-11-29). g3disk (LW block server override, G3DISK,
 # default ./g3disk) serves the unit (osx: ATA IDE0, 86/922: SCSI ID 0) from <img>.pristine opened read only; guest
 # writes stay in g3disk's RAM (512-byte sectors in a hash, ~0.5 KB each), so every run starts from the identical
@@ -107,13 +119,30 @@ guest_off() {   # clean guest Shut Down (header); 0 = Cuda POWER_DOWN, else the 
 
 guest_off   # the guest an earlier run booted, if still up
 $G3CORE stop >/dev/null 2>&1   # no guest running during a 4 GB restore (MiSTer2 once died at the end of one)
+# core #1 must be stopped before a copy or a core load (FPGA reprogram under a running core #1: header "RESTORE=1")
+[ "$(cat /tmp/CORENAME)" = MacG3 ] && $G3CORE status | head -1 | grep -q RUNNING && \
+  { echo "core #1 still RUNNING after g3core stop: no restore / core load"; exit 1; }
+tmpk=$(du -sk /tmp 2>/dev/null | cut -f1); avk=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+if [ "${tmpk:-0}" -gt 65536 ] || [ "${avk:-0}" -lt 163840 ]; then   # /tmp is RAM (tmpfs, no swap): header
+  echo "low memory: /tmp ${tmpk} KB used, MemAvailable ${avk} KB; biggest in /tmp:"; du -sk /tmp/* 2>/dev/null | sort -n | tail -5
+  [ "$RESTORE" = 1 ] && { echo "RESTORE=1 refused: free /tmp first (keep dumps under /media/fat)"; exit 1; }
+fi
 [ -n "$RESTORE" ] && { [ -e $IMG.pristine ] || { echo "no $IMG.pristine"; exit 1; }; }
 if [ "$RESTORE" = cow ]; then
   [ -x $G3DISK ] || { echo "RESTORE=cow: no $G3DISK"; exit 1; }
   GDU=-s; [ "$OS" = osx ] && GDU=-a   # osx: ATA IDE0; 86/922: SCSI ID 0
 elif [ -n "$RESTORE" ]; then
   [ -n "$NOLOAD" ] && { echo "RESTORE=1: NOLOAD ignored, the core is reloaded after the copy"; NOLOAD=; }
-  cp $IMG.pristine $IMG || exit 1; sync
+  mkdir -p logs; RL=logs/restore_$(date +%Y%m%d_%H%M%S).log; rt=$(date +%s)
+  memlog() { echo "$(date +%T) $(awk '/^(MemFree|MemAvailable|Cached|Dirty|Writeback|Shmem):/ {printf "%s%s ", $1, $2}' /proc/meminfo)tmp $(du -sk /tmp | cut -f1) load $(cut -d' ' -f1 /proc/loadavg)"; }
+  { echo "restore $IMG.pristine -> $IMG"; dmesg | tail -5; memlog; } > $RL
+  ( while sleep 10; do memlog; done ) >> $RL 2>&1 & ML=$!
+  # in place: no truncate + 4 GB cluster re-allocation on the sync-mounted exFAT (header)
+  if [ "$(stat -c %s $IMG.pristine)" = "$(stat -c %s $IMG)" ]; then
+    dd if=$IMG.pristine of=$IMG bs=4M conv=notrunc,fsync status=none; rc=$?
+  else cp $IMG.pristine $IMG; rc=$?; fi
+  sync; kill $ML 2>/dev/null; { memlog; dmesg | tail -5; echo "rc $rc, $(( $(date +%s) - rt )) s"; } >> $RL
+  echo "RESTORE=1: copy rc $rc in $(( $(date +%s) - rt )) s ($RL)"; [ $rc = 0 ] || exit 1
 fi
 if [ -z "$NOLOAD" ]; then
   echo "load_core /media/fat/macg3/main/$MGL" > /dev/MiSTer_cmd
