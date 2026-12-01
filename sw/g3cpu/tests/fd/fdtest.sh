@@ -98,7 +98,7 @@ if [ "$MODE" = floppy ] && [ $FOK = 1 ]; then
   sh $FDDIR/fdtrc.sh start; fl "before insert"; rmark; devmem 0xFF200084 32 2; sleep 25; fl "inserted + 25 s"; shot 1_desktop
   if fdin; then
     typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
-    typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
+    [ "$NODUP" = 1 ] || { typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate; }
     cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "ejected"; shot 4_eject
   fi
   log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
