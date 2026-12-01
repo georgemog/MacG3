@@ -8,6 +8,9 @@
  * image mounted in the OSD is in the drive at every boot. Ejecting in the guest leaves it mounted
  * (seam FLOPPY bit 1 or re-selecting it in the OSD puts it back).
  *
+ * A mount (img_mounted) while a request still waits for sd_ack cancels that request (completed to swim3
+ * without HPS access), so an old-disk request is never served from the newly mounted file.
+ *
  * Requests: one sector each (sd_blk_cnt 0), the macg3_hpsdisk handshake: sd_rd/sd_wr with sd_lba
  * held until sd_ack rises, data moves while sd_ack is high, sd_ack falling = done -> one-clock
  * fd_ack. Main_MiSTer's words carry the first byte in bits 7:0, the drive buffer {byte 2i,
@@ -80,7 +83,13 @@ always @(posedge clk or negedge rst_n) begin
             fd_ack <= 1'b1;               /* no image: complete at once (swim3 never asks then) */
             st     <= 2'd3;
         end
-        2'd1: if (sd_ack) begin
+        2'd1: if (img_mounted && !sd_ack) begin
+            /* a new image is mounted while this request still waits for the HPS: cancel it, so Main_MiSTer
+             * never serves an old-disk request from the new file (swim3 has taken the disk out by now) */
+            sd_rd <= 1'b0; sd_wr <= 1'b0;
+            fd_ack <= 1'b1;
+            st    <= 2'd3;
+        end else if (sd_ack) begin
             sd_rd <= 1'b0; sd_wr <= 1'b0;
             st    <= 2'd2;
         end

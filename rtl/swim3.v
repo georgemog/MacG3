@@ -613,7 +613,12 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         ST_WCOMMIT: begin
-            if (!blk_req) begin
+            /* No disk in (ejected, or an OSD swap in progress): drop the sector instead of writing it to the
+             * host: the HPS slot may already hold the next image (2026-12-01: an OSD swap on MiSTer2 put
+             * FDTWO's volume header into fdtest.img). Like pulling a real disk during a write. */
+            if (!blk_req && !disk_in) begin
+                st <= ST_WPARSE;
+            end else if (!blk_req) begin
                 blk_req <= 1'b1; blk_write <= 1'b1;
             end else if (blk_ack) begin
                 blk_req <= 1'b0;

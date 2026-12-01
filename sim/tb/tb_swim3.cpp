@@ -23,8 +23,12 @@ static int stb_hold;
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
 
+static size_t swap_at;         // > 0: pulse img_mounted (an OSD swap) once the DMA has sent this many bytes
+static int swap_fired, swap_wreq;
 static void host_eval_pre()
 {
+    if (swap_at && !swap_fired && dma_pos >= swap_at) { m->img_mounted = 1; swap_fired = 1; }
+    if (swap_fired && m->blk_req && m->blk_write) swap_wreq++;
     // inputs for this clock (outputs from the previous edge are visible)
     m->blk_ack = 0; m->blk_buf_we = 0;
     if (m->blk_req) {
@@ -149,7 +153,7 @@ static void read_secs(int cyl, int head, int sec, int n)
     dma_mode = 0;
 }
 
-static void write_sec(int cyl, int head, int sec, const uint8_t *data)
+static void write_sec(int cyl, int head, int sec, const uint8_t *data, bool expect = true)
 {
     static const uint16_t pre[] = { 0x4e4e, 0x4e4e, 0x4e4e, 0x4e4e, 0x4e4e, 0, 0, 0, 0, 0, 0,
                                     0x99a1, 0x99a1, 0x99a1, 0x99fb, 0x990f };
@@ -169,7 +173,7 @@ static void write_sec(int cyl, int head, int sec, const uint8_t *data)
     rd(INTR);
     wr(IMASK, 0); wr(MODE_CLR, 0x18);
     int lba = (cyl * 2 + head) * 18 + sec - 1;
-    CHECK(!memcmp(data, &img[lba * 512], 512), "write c%d h%d s%d: image mismatch", cyl, head, sec);
+    if (expect) CHECK(!memcmp(data, &img[lba * 512], 512), "write c%d h%d s%d: image mismatch", cyl, head, sec);
     dma_mode = 0;
 }
 
@@ -251,6 +255,22 @@ int main(int argc, char **argv)
         CHECK(ok, "format: track not filled with F6");
         CHECK(img[(12 * 2 + 1) * 18 * 512 + 8 * 512] == data[0], "format: other head untouched");
         dma_mode = 0;
+    }
+
+    // OSD swap during a write: the mount pulse arrives mid-sector; swim3 takes the disk out and must drop the
+    // sector (no host write: the HPS slot may already hold the next image)
+    {
+        uint8_t d2[512]; for (int i = 0; i < 512; i++) d2[i] = 0xA5 ^ i;
+        int lba = (12 * 2 + 1) * 18 + 8 - 1;
+        std::vector<uint8_t> before(img.begin() + lba * 512, img.begin() + lba * 512 + 512);
+        m->img_sectors = 2880; swap_at = 32 + 200; swap_fired = 0; swap_wreq = 0;
+        write_sec(12, 1, 8, d2, false);
+        swap_at = 0;
+        CHECK(swap_fired, "swap: mount pulse not sent");
+        CHECK(swap_wreq == 0, "swap: %d host write clocks after the mount pulse", swap_wreq);
+        CHECK(!memcmp(before.data(), &img[lba * 512], 512), "swap: sector written to the image");
+        run_us(250);
+        CHECK(sense(8) == 0, "swap: disk back in after SWAP_US");
     }
 
     // timer
