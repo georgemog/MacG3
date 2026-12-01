@@ -62,11 +62,11 @@ osdmount() {
 log "start OS=$OS MODE=$MODE SECS=$SECS"
 OS=$OS SECS=$SECS MGL=$FDDIR/macg3_fd_$OS.mgl FLOPPY=$FL sh $FDDIR/run_main.sh > $OUT/run_main.out 2>&1 & RM=$!
 
-# wait for the Finder (run_main's progress.txt, newer than this run's log: the old one is moved away by run_main)
+# wait for the Finder, FWAIT s (default 1500: includes a RESTORE=1 copy; run_main's progress.txt, newer than this run's log: the old one is moved away by run_main)
 fresh() { [ progress.txt -nt $LOG ] && grep -q FINDER progress.txt; }
 i=0; while ! fresh 2>/dev/null; do
   sleep 5; i=$((i + 5)); kill -0 $RM 2>/dev/null || { log "run_main ended before the Finder"; break; }
-  [ $i -ge 600 ] && { log "no Finder after 600 s"; break; }
+  [ $i -ge ${FWAIT:-1500} ] && { log "no Finder after ${FWAIT:-1500} s"; break; }
 done
 FOK=0; fresh 2>/dev/null && FOK=1   # once: this script's own log lines make $LOG newer than progress.txt
 log "$(grep FINDER progress.txt)"
