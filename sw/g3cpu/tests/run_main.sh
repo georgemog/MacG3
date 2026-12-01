@@ -26,8 +26,10 @@
 # the identical copy with no guest running survived, and so did every RESTORE=1 run since the guest is stopped first.
 # Reprogramming the FPGA (any core load, the Menu core too) under a running core #1 takes away the bridges it is
 # using. So: core #1 must be STOPPED before the copy and the core load (else the script exits); the copy is
-# `dd conv=notrunc,fsync` in place (no truncate + 4 GB cluster re-allocation on the sync-mounted exFAT USB disk),
-# source read O_DIRECT (no 4 GB through the page cache), nice 10; logs/restore_<date>.log: memory (MemAvailable,
+# `dd bs=4M conv=notrunc,fsync` in place (no truncate + 4 GB cluster re-allocation on the sync-mounted exFAT USB
+# disk; not niced: Main_MiSTer busy-loops at nice 0 on the one Linux CPU, so nice 10 + O_DIRECT made a 4 GB copy take
+# 781 s instead of ~680 s, and the page cache never got tight: MemAvailable >= 457 MB throughout, 2026-11-30 r1);
+# logs/restore_<date>.log: memory (MemAvailable,
 # Cached, Dirty, Writeback, Shmem, /tmp) every 10 s and the dmesg tail before/after. Memory guard: /tmp is a RAM
 # tmpfs (246 MB of ~490 MB, no swap; a script once left 257 MB of dumps there): with /tmp > 64 MB or MemAvailable
 # < 160 MB the script lists /tmp's biggest entries and RESTORE=1 refuses to run. Keep dumps under /media/fat.
@@ -135,9 +137,9 @@ elif [ -n "$RESTORE" ]; then
   memlog() { echo "$(date +%T) $(awk '/^(MemFree|MemAvailable|Cached|Dirty|Writeback|Shmem):/ {printf "%s%s ", $1, $2}' /proc/meminfo)tmp $(du -sk /tmp | cut -f1) load $(cut -d' ' -f1 /proc/loadavg)"; }
   { echo "restore $IMG.pristine -> $IMG"; dmesg | tail -5; memlog; } > $RL
   ( while sleep 10; do memlog; done ) >> $RL 2>&1 & ML=$!
-  # in place (no truncate + 4 GB re-allocation on the sync-mounted exFAT), source read O_DIRECT (no page cache)
+  # in place: no truncate + 4 GB cluster re-allocation on the sync-mounted exFAT (header)
   if [ "$(stat -c %s $IMG.pristine)" = "$(stat -c %s $IMG)" ]; then
-    nice -n 10 dd if=$IMG.pristine of=$IMG bs=1M iflag=direct conv=notrunc,fsync status=none; rc=$?
+    dd if=$IMG.pristine of=$IMG bs=4M conv=notrunc,fsync status=none; rc=$?
   else cp $IMG.pristine $IMG; rc=$?; fi
   sync; kill $ML 2>/dev/null; { memlog; dmesg | tail -5; echo "rc $rc, $(( $(date +%s) - rt )) s"; } >> $RL
   echo "RESTORE=1: copy rc $rc in $(( $(date +%s) - rt )) s ($RL)"; [ $rc = 0 ] || exit 1

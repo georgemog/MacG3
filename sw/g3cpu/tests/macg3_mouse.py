@@ -34,7 +34,8 @@ always released (and an open menu closed with Escape) on any exit.
     powertest               needs run_main.sh (or run922_power.sh) running: Special > Restart,
                             wait for the reboot (progress.txt "boot N") and the Finder,
                             Special > Shut Down, check progress.txt "Shut Down" and a blank
-                            screen.
+                            screen. On 8.6 it leaves nvram_86.bin in the kit (saved at
+                            Restart / Shut Down): move it away, later 8.6 boots get slow.
                             Screenshots in ./powertest_*.png
 Needs: ssh key access to the board (hostname, never an IP), PIL + numpy on the Mac,
 the MacG3 core loaded with the guest running (seam >= 3.3 for ADB input).
@@ -59,7 +60,7 @@ SHOTS = "/media/fat/screenshots/MacG3"
 # 9.2.2 has a Window menu before Special (and Burn CD... in it); 8.6 has neither.
 SPECIAL = {
     "922": (245, {"sleep": 103, "restart": 119, "shutdown": 135}),
-    "86": (199, {"sleep": 87, "restart": 103, "shutdown": 119}),
+    "86": (182, {"sleep": 87, "restart": 103, "shutdown": 119}),
 }
 GUEST_RAM = 0x28000000                          # guest PA 0 on the board (g3mem)
 ESC = 0x35
@@ -324,18 +325,26 @@ def menubar_up(img):
 
 def wait_finder(b, tmpl, secs):
     t0 = time.time()
-    def up():
+    # CurApName is swapped on every context switch (the current process, not the front one): with
+    # background start-up apps busy a single read often names one of them, so the Finder is asked
+    # for once (a few reads), and the settle check after 20 s only wants the menu bar
+    def up(finder):
         img = b.shot(allow_none=True)        # no picture while the core reloads / chipset in reset
         if img is None or not menubar_up(img):
             return None
-        lm = b.lowmem()
-        ok = (lm["app"] == "Finder" and lm["mbar"] == 20) if lm else find(img, tmpl) is not None
-        return img if ok else None
+        for _ in range(4 if finder else 1):
+            lm = b.lowmem()
+            if lm is None:
+                return img if find(img, tmpl) is not None else None
+            if lm["mbar"] == 20 and (lm["app"] == "Finder" or not finder):
+                return img
+            time.sleep(0.5)
+        return None
     while time.time() - t0 < secs:
-        if up() is not None:
+        if up(True) is not None:
             # the menu bar appears before the desktop settles: give it a little longer
             time.sleep(20)
-            img = up()
+            img = up(False)
             if img is not None:
                 return img
         time.sleep(15)
@@ -419,7 +428,11 @@ def powertest(b, tmpl, os_):
             sys.exit("powertest: no power-down within 180 s")
         time.sleep(5)
     print("power-down after %.0f s (Cuda POWER_DOWN seen by powerwatch)" % (time.time() - t1))
-    time.sleep(5)
+    # core #1 state now: run_main.sh ends on POWER_DOWN and frees board.lock, and a queued job
+    # may load a core and boot its own guest within seconds
+    st = b.sh("cd %s; %s status | head -1" % (KIT, b.g3core)).strip()
+    print("core #1:", st)
+    time.sleep(3)
     img = b.shot(allow_none=True)
     if img is None:
         print("screen: no screenshot possible (no video input: chipset held in reset) = blank")
@@ -428,8 +441,8 @@ def powertest(b, tmpl, os_):
         save("5_after_shutdown", img)
         blank = img.mean() < 8
         print("screen mean %.1f (%s)" % (img.mean(), "blank" if blank else "NOT blank"))
-    st = b.sh("cd %s; %s status | head -1" % (KIT, b.g3core)).strip()
-    print("core #1:", st)
+    if "guest Shut Down" not in progress(b):
+        print("(board.lock handed to the next job meanwhile: its progress.txt, not ours)")
     return 0 if blank and "RUNNING" not in st and pram_ok else 1
 
 
