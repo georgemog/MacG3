@@ -81,15 +81,25 @@ if [ "$MODE" = floppy ] && [ $FOK = 1 ]; then
   cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "ejected"; shot 4_eject
   log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
 fi
+# fdin: the floppy is in (seam FLOPPY bit 0) and the guest read sectors from it since the last mark (FLOPPY_CNT reads
+# grew): only then may Finder keys run, so a type-select can never land on the hard disk (2026-11-30 9.2.2 damage).
+rmark() { R0=$(( $(devmem 0xFF200088 32) & 0xFFFF )); }
+fdin() { v=$(( $(devmem 0xFF200084 32) )); r=$(( $(devmem 0xFF200088 32) & 0xFFFF ));
+  [ $((v & 1)) = 1 ] && [ $r -gt $R0 ] || { log "GUARD: floppy not in/read (FLOPPY $v reads $R0->$r): no keys"; return 1; }; }
 if [ "$MODE" = osd ] && [ $FOK = 1 ]; then
   sleep $SETTLE; shot 0_settled
-  sh $FDDIR/fdtrc.sh start; fl "before OSD mount"; osdmount $FIMG; sleep 30; fl "OSD mounted + 30 s"; shot 1_osd_mounted
-  typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
-  typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
-  cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "Finder ejected"; shot 4_eject
-  osdmount $FIMG2; sleep 25; fl "OSD mounted 2 + 25 s"; shot 5_osd_fdtwo
-  osdmount $FIMG; sleep 30; fl "OSD swapped back + 30 s"; shot 6_osd_swap
-  typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "Finder ejected again"; shot 7_eject
+  sh $FDDIR/fdtrc.sh start; fl "before OSD mount"; rmark; osdmount $FIMG; sleep 30; fl "OSD mounted + 30 s"; shot 1_osd_mounted
+  if fdin; then
+    typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; fl "opened"; shot 2_window
+    typeit random; sleep 1; cmdkey 0x02; sleep 30; fl "duplicated"; shot 3_duplicate
+    cmdkey 0x0D; sleep 3; typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "Finder ejected"; shot 4_eject
+  fi
+  rmark; osdmount $FIMG2; sleep 25; fl "OSD mounted 2 + 25 s"; shot 5_osd_fdtwo
+  fdin && OK2=1 || OK2=0
+  rmark; osdmount $FIMG; sleep 30; fl "OSD swapped back + 30 s"; shot 6_osd_swap
+  if [ $OK2 = 1 ] && fdin; then
+    typeit fdtest; sleep 1; cmdkey 0x0E; sleep 10; fl "Finder ejected again"; shot 7_eject
+  fi
   log "$(sh $FDDIR/fdtrc.sh dump $OUT/swim3.trc)"
 fi
 if [ "$MODE" = mount ] && [ $FOK = 1 ]; then
