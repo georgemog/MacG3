@@ -1227,4 +1227,33 @@ heartbeat (161 on MiSTer1, 162 on MiSTer2) and ignores `g3core stop`. run_main.s
 says RUNNING, so every later boot failed until a power cycle (MiSTer1 03:27). `boot_lockstep.sh` now retries the stop
 for 20 s before every core load and at the end, and exits 98 with `$TAG/stop_failed.txt`. The board `jr/lsc.sh` stops
 the chain when it sees that file, which caught MiSTer2 at 08:45 before any boot ran into it. The firmware fix (state
-EXITED after the summary, or answering stop) is still open.
+EXITED after the summary, or answering stop) landed as jit/0178, §18.
+
+## 18. jit/0178: lock-step firmware parks on `g3core stop` (2026-12-01)
+
+Symptom (MiSTer1 03:27, MiSTer2 08:45): after a bare-metal lock-step run (`boot_lockstep.sh`, `jitromls_*.bin`) the
+mailbox said `state RUNNING heartbeat 161/162`, `g3core stop` "did not take", and `run_main.sh` (a3acdd70) /
+`boot_lockstep.sh` refused every boot until a power cycle.
+
+Cause: the firmware never hung. A diagnostic lock-step build with dispatcher/bus breadcrumbs in the mailbox self-test
+words (MiSTer1 `jr/lsfix/d1`) kept dispatching to the end; the heartbeat moves ~4 per 20 s, so 160-162 is just where it
+stands after the 900 s window (every older `ls922_*` run ended the same way). The JIT calls `cpu_platform_poll`
+(heartbeat, doorbell) every 2^20 retired instructions: ~25 ms at full speed, ~5 s in lock-step (~0.19 M instructions/s).
+`g3core stop` waits 200 ms, then holds core #1 in reset (dmesg `did not park ... resetting core #1`), and the mailbox
+keeps the last state the firmware wrote, RUNNING. The guards read only that word. Earlier lock-step runs did the same
+forced reset; nothing checked the state after it until 2026-12-01.
+
+Fix: with `MACG3_JIT_LOCKSTEP` on bare metal the poll runs every 2^12 instructions (~20 ms in lock-step). Product,
+profiling and Linux lock-step builds keep 2^20: the standard firmware is byte-identical (be8 `ae8f5b2b`, le
+`a9e1b534` with and without the patch, same box paths). Lock-step be8 `398cc3c4` (le `9f9c1cf8`).
+
+`run_main.sh`: when the state still reads RUNNING after its `g3core stop`, it compares the heartbeat over 2 s and reads
+MPUMODRST (`g3core info`): heartbeat moving = refuse (exit 1, as before); frozen + core #1 held in reset = stale state
+from a forced stop, boot anyway; frozen and not in reset = "core #1 jammed (heartbeat frozen)", exit 2.
+
+MiSTer1 (`jr/lsfix/t1.sh`, under `board.lock`): new lock-step fw 600 s on 9.2.2 = 100 M instructions clean, parked
+STOPPED, no `did not park` in dmesg, same rate (112 M in 600 s); kit `run_main.sh` 9.2.2 boot straight after (OF ok
+8 s, guest Shut Down at the end); old `jitromls_id1` 150 s left the stale RUNNING and the new `run_main.sh` booted
+through it.
+Follow-ups: `g3core stop` (g3core.c `do_stop`) could write STOPPED to the mailbox after a forced reset; the board copy
+of `boot_lockstep.sh` (stop check, exit 98) is not in the repo yet.
