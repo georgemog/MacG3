@@ -191,6 +191,10 @@ void prof_report()
 #ifdef JP_INTERP_FIRST
 	fw_printf("[PROF] interp_first blocks %u insns %u\n", gJpInterp[0], gJpInterp[1]);
 #endif
+#ifdef JP_AS_LOG
+	/* jit/0177: context table resets from the fill log / whole table */
+	fw_printf("[PROF] as_reset ib log %u all %u tlb log %u all %u\n", gJpAsLog[0], gJpAsLog[1], gJpAsLog[2], gJpAsLog[3]);
+#endif
 	/* top 32 fallback opcodes (selection, the table is 64K) */
 	static uint32 used[32];
 	for (int k = 0; k < 32; k++) {
