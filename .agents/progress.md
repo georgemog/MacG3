@@ -2776,3 +2776,4 @@ rbf 48501ecf (tested). 9.2.2 g3disk --spin-us 100000: Finder 181/180 s (Main_MiS
 (NET=0 both sides): 8.6 Finder A 72x4, B 73/73/68/73 (no gain: 4.3 s total disk service); OS X screenshots go black
 after login (mode change), so the end point is the first blue-desktop shot: A 240-256 s x3, B 231-247 x2 (~-10 s),
 A disk service 11.5 s to there. Running: OS X/8.6 with spin 100 ms, macos922.img host fsck copy.
+2026-12-02 disk-ddr: macos922.img (after 3 write-through B runs + the coordinator's check boot), copied under board.lock: host fsck_hfs -n OK.
