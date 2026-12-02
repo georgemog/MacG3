@@ -2749,3 +2749,8 @@ range after the carve-out, below VRAM 0x3C000000), /dev/mem uncached + dsb befor
 DBDMA: a fixed DBDMA > engine priority starved the engine -> alternate grants). run_main.sh DISK=ddr / KIT=<dir>,
 disk_measure.sh KIT=. Board folder /media/fat/macg3/ddr on both boards (A = MacG3_kit.rbf = eae4966 5da5003c,
 B = MacG3_ddr.rbf), both sides run from that folder with the same script, NET=0.
+2026-12-02 disk-ddr: branch renamed claude/disk-ddr2 (coordinator; base eae4966 confirmed). Fit 1 (rbf be31557c):
+27,891 ALMs (main 27,669), emu setup +0.547 / hold +0.247 ns. Board sanity (MiSTer1, no guest, g3disk --ddr on IDE0
++ --ata-read vs dd): 730 engine copies, 0 AXI errors, but 2/5 ranges differ in 32-byte-line granular bytes: the
+engine's cacheable ACP reads allocated stale lines in the PL310 (helper writes uncached /dev/mem, past L2).
+Engine bursts -> AxCACHE 0000; tb_acp_mem flags cacheable bursts. Fit 2 running.
