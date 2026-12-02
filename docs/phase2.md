@@ -651,3 +651,12 @@ pick in one clock; the geometry is now latched at frame start and the channel fl
   NET=0 83 s (the board's spread: the kit core gave 89–90 s in other runs today); all clean Shut Downs, DERR 0. No
   measurable cost.
 - Not yet tested: a file transfer / TCP throughput (needs GUI input in the guest), 8.6 with OT on Ethernet.
+
+**Cost of `NET=1` and the daemon's polling (2026-12-02, MiSTer1, 9.2.2 kit eae4966, no RESTORE, `net/ab1/`).** ABBA ×2:
+NET=1 (macg3_net `20cf317d`: 1 ms idle poll, 50 µs spin for 20 ms after *any* frame) Finder 182/183/182/182 s, Shut
+Down 36–37 s; NET=0 171 ×4, 26 s. The Linux CPU is 0 % idle throughout (Main_MiSTer busy-loops serving the guest
+disk over hps_io), so every daemon wake-up is taken from the disk path. Splitting it: daemon on eth1 (polling, no
+link, no traffic) 176/177 s, 26 s; `--poll-us 10000 --spin-us 0` 171/171 s, 26 s, DHCP + ping fine. So the guest's own
+networking costs nothing; the polling did. macg3_net `309c5587` (branch `claude/bmac-poll`): 10 ms idle poll, spin
+only after the guest transmits (wire frames wake it through ppoll anyway): Finder 172/171 s, Shut Down 26 s, ping
+20/20, 1472-byte 10/10, 200 × 1000 B at 50/s 0 % loss (avg 8.2 ms).

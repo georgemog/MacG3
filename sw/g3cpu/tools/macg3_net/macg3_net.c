@@ -17,8 +17,12 @@
  *                         run before the guest boots so OF and the drivers
  *                         read it from the SROM
  *     --status            print the window registers and exit
- *     --poll-us N         sleep between polls when idle (default 1000)
- *     --spin-us N         poll every 50 us this long after a frame (default 20000)
+ *     --poll-us N         sleep between polls of the guest's tx ring when idle (default 10000; frames
+ *                         from the wire wake the daemon at once, through ppoll on the socket)
+ *     --spin-us N         poll every 50 us this long after the guest sent a frame (default 20000)
+ *   Cost (2026-12-02, MiSTer1 9.2.2, the Linux CPU is 100 % busy with Main_MiSTer serving the disk):
+ *   1 ms polling + spinning after every received frame made the boot 11 s and the Shut Down 10 s slower
+ *   (171 -> 182 s, 26 -> 36 s); 10 ms polling and spinning only after guest tx cost nothing measurable.
  *     --stats SEC         print counters every SEC seconds (default 60, 0 off)
  *     --log FILE          one line per frame: secs dir len dst src type
  *     --log-bytes N       and the first N payload bytes in hex (default 0)
@@ -191,7 +195,7 @@ int main(int argc, char **argv)
 	};
 	const char *ifname = "eth0", *macarg = NULL, *logpath = NULL;
 	int want_setmac = 0, want_status = 0, stats_s = 60;
-	long poll_us = 1000, spin_us = 20000;
+	long poll_us = 10000, spin_us = 20000;
 	double exit_after = 0, inject_s = 0;
 	unsigned inject_len = 200, n_inj = 0;
 	int c;
@@ -363,7 +367,6 @@ int main(int argc, char **argv)
 			socklen_t fl = sizeof from;
 			ssize_t n = recvfrom(sk, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
 			if (n < 0) break;
-			busy = 1;
 			if (from.sll_pkttype == PACKET_OUTGOING || n < 14 || n > 1514) continue;
 			uint32_t rxcfg = rd(G3NET_RXCFG);
 			if (!(rxcfg & 1)) { n_rx_filt++; continue; }    /* receiver off */
