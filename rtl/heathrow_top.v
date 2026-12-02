@@ -15,7 +15,7 @@
  *   +0x12000..+0x12FFF  ESCC Z85C30, legacy (compatible) addressing
  *   +0x13000..+0x13FFF  ESCC Z85C30, MacRISC addressing (same cell, escc.v)
  *   +0x14000..+0x14FFF  AWACS sound codec interface
- *   +0x15000..+0x15FFF  SWIM3 floppy (stub)
+ *   +0x15000..+0x15FFF  SWIM3 floppy (swim3.v: one 1.44 MB drive, DBDMA channel 1, PIC source 19)
  *   +0x16000..+0x17FFF  Cuda / 6522 VIA
  *   +0x20000..+0x20FFF  ATA 0 (ata.v: one ATA disk, DBDMA channel 11)
  *   +0x21000..+0x21FFF  ATA 1 (not modelled: ack, reads 0)
@@ -122,6 +122,28 @@ module heathrow_top (
     input  wire [15:0] cd_buf_wdata,
     input  wire        cd_buf_we,
     output wire [15:0] cd_buf_rdata,
+
+    /* floppy (SWIM3): image from the host, one sector per request (see swim3.v) */
+    input  wire        fd_mounted,
+    input  wire [31:0] fd_sectors,
+    input  wire        fd_wp,
+    input  wire        fd_eject,
+    input  wire        fd_insert,
+    input  wire [7:0]  fd_speed,
+    output wire [31:0] fd_dbg,
+    output wire [31:0] fd_dbg_cnt,
+    input  wire        fd_trc_arm,
+    input  wire        fd_trc_pop,
+    output wire [31:0] fd_trc_q,
+    output wire [13:0] fd_trc_n,
+    output wire        fd_req,
+    output wire        fd_write,
+    output wire [31:0] fd_lba,
+    input  wire        fd_ack,
+    input  wire [11:0] fd_buf_addr,
+    input  wire [15:0] fd_buf_wdata,
+    input  wire        fd_buf_we,
+    output wire [15:0] fd_buf_rdata,
 
     /* DBDMA memory master (guest physical, see dbdma.v) */
     output wire [31:0] dma_addr,
@@ -244,6 +266,7 @@ wire        via_irq;
 wire        mesh_irq;
 wire        ata0_irq;
 wire        escc_irq_a, escc_irq_b;
+wire        swim3_irq;
 wire [15:0] dma_irq;              /* DBDMA interrupt pulses, by channel */
 
 heathrow_pic u_pic (
@@ -255,8 +278,8 @@ heathrow_pic u_pic (
     .we     (i_we && cs_pic && !cs_sys),
     .re     (i_re && cs_pic && !cs_sys),
     .ack    (pic_ack),
-    .src1   ({9'h0, pci_irq, 3'h0, via_irq, 1'b0, escc_irq_b, escc_irq_a, 1'b0, ata0_irq, mesh_irq, 12'h0}),
-                                     /* 22 = Rage Pro (OF AAPL,interrupts 0x16), 18 = VIA/Cuda,
+    .src1   ({9'h0, pci_irq, 2'h0, swim3_irq, via_irq, 1'b0, escc_irq_b, escc_irq_a, 1'b0, ata0_irq, mesh_irq, 12'h0}),
+                                     /* 22 = Rage Pro (OF AAPL,interrupts 0x16), 19 = SWIM3, 18 = VIA/Cuda,
                                         16/15 = SCC B/A, 13 = IDE0, 12 = MESH */
     .src2   (32'h0),
     .dma1_set({1'b0, dma_irq[9:4], dma_irq[12:11], dma_irq[1:0]}),  /* 9..4 audio/ESCC, 3/2 IDE, 1 floppy, 0 MESH */
@@ -264,9 +287,9 @@ heathrow_pic u_pic (
     .irq_out(irq_pic)
 );
 
-/* DBDMA sub-block. Device streams: MESH (channel 0), audio out (8), audio
-   in (9, silence) and IDE0 (11); the other channels stay ACTIVE on a data
-   descriptor. */
+/* DBDMA sub-block. Device streams: MESH (channel 0), floppy (1), audio out
+   (8), audio in (9, silence) and IDE0 (11); the other channels stay ACTIVE on
+   a data descriptor. */
 wire [31:0] dbdma_rdata;
 wire        dbdma_ack;
 wire [15:0] dma_dev_stb;
@@ -280,6 +303,8 @@ wire [31:0] ata0_dma_rdata;
 wire        mesh_dma_ready;
 wire [31:0] mesh_dma_rdata;
 wire [7:0]  mesh_dma_s;
+wire        swim3_dma_ready;
+wire [31:0] swim3_dma_rdata;
 
 dbdma u_dbdma (
     .clk       (clk),
@@ -297,11 +322,11 @@ dbdma u_dbdma (
     .m_be      (m_be),
     .m_rdata   (m_rdata),
     .m_ack     (m_ack),
-    .dev_ready ({4'h0, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 7'h0, mesh_dma_ready}),
+    .dev_ready ({4'h0, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 6'h0, swim3_dma_ready, mesh_dma_ready}),
     .dev_stb   (dma_dev_stb),
     .dev_wdata (dma_dev_wdata),
     .dev_nbytes(dma_dev_nbytes),
-    .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, 32'h0, awacs_in_data, {8{32'h0}}, mesh_dma_rdata}),
+    .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, 32'h0, awacs_in_data, {7{32'h0}}, swim3_dma_rdata, mesh_dma_rdata}),
     .dev_s     ({{15{8'h00}}, mesh_dma_s}),
     .dev_s_en  ({{15{8'h00}}, 8'hE0}),
     .irq       (dma_irq)
@@ -359,19 +384,45 @@ awacs u_awacs (
     .audio_rate(audio_rate)
 );
 
-/* SWIM3 stub */
+/* SWIM3 floppy controller + drive, DBDMA channel 1, PIC source 19 */
 wire [31:0] swim3_rdata;
 wire        swim3_ack;
 
-swim3_stub u_swim3 (
-    .clk    (clk),
-    .rst_n  (rst_n),
-    .addr   (h_off[23:0]),
-    .wdata  (i_wdata),
-    .rdata  (swim3_rdata),
-    .we     (i_we && cs_swim3),
-    .re     (i_re && cs_swim3),
-    .ack    (swim3_ack)
+swim3 u_swim3 (
+    .clk          (clk),
+    .rst_n        (rst_n),
+    .addr         (h_off[23:0]),
+    .wdata        (i_wdata),
+    .rdata        (swim3_rdata),
+    .we           (i_we && cs_swim3),
+    .re           (i_re && cs_swim3),
+    .ack          (swim3_ack),
+    .irq          (swim3_irq),
+    .dma_ready    (swim3_dma_ready),
+    .dma_stb      (dma_dev_stb[1]),
+    .dma_wdata    (dma_dev_wdata),
+    .dma_nbytes   (dma_dev_nbytes),
+    .dma_rdata    (swim3_dma_rdata),
+    .img_mounted  (fd_mounted),
+    .img_sectors  (fd_sectors),
+    .img_wp       (fd_wp),
+    .ctl_eject    (fd_eject),
+    .ctl_insert   (fd_insert),
+    .ctl_speed    (fd_speed),
+    .dbg          (fd_dbg),
+    .dbg_cnt      (fd_dbg_cnt),
+    .trc_arm      (fd_trc_arm),
+    .trc_pop      (fd_trc_pop),
+    .trc_q        (fd_trc_q),
+    .trc_n        (fd_trc_n),
+    .blk_req      (fd_req),
+    .blk_write    (fd_write),
+    .blk_lba      (fd_lba),
+    .blk_ack      (fd_ack),
+    .blk_buf_addr (fd_buf_addr),
+    .blk_buf_wdata(fd_buf_wdata),
+    .blk_buf_we   (fd_buf_we),
+    .blk_buf_rdata(fd_buf_rdata)
 );
 
 /* Cuda/VIA sub-block */

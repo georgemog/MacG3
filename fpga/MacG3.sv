@@ -52,6 +52,7 @@ localparam CONF_STR = {
 	"SC0,IMGVHDHDADSK,SCSI HDD (ID 0);",
 	"SC1,IMGVHDHDADSK,ATA HDD (IDE0);",
 	"SC2,ISOCDRTOAIMG,CD-ROM (ID 3);",
+	"SC3,IMGDSK,Floppy (1.44 MB);",
 	"-;",
 	"O[2:1],Video,Rage Pro,Debug strip,Test bars;",
 	"T[0],Reset chipset;",
@@ -65,19 +66,20 @@ wire  [10:0] ps2_key;
 wire  [24:0] ps2_mouse;
 
 // Block devices (docs/phase3.md section 6): hps_io slot 0 = SCSI disk ID 0 (unit 1), slot 1 = ATA IDE0
-// (unit 0), slot 2 = CD-ROM ID 3 (unit 2). 512-byte sectors, 16-bit buffer words.
-wire  [2:0] img_mounted;
+// (unit 0), slot 2 = CD-ROM ID 3 (unit 2), slot 3 = SWIM3 floppy (macg3_hpsfd, docs/swim3.md).
+// 512-byte sectors, 16-bit buffer words.
+wire  [3:0] img_mounted;
 wire        img_readonly;
 wire [63:0] img_size;
-wire [31:0] sd_lba[3];
-wire  [5:0] sd_blk_cnt[3];
-wire  [2:0] sd_rd, sd_wr, sd_ack;
+wire [31:0] sd_lba[4];
+wire  [5:0] sd_blk_cnt[4];
+wire  [3:0] sd_rd, sd_wr, sd_ack;
 wire [12:0] sd_buff_addr;
 wire [15:0] sd_buff_dout;
-wire [15:0] sd_buff_din[3];
+wire [15:0] sd_buff_din[4];
 wire        sd_buff_wr;
 
-hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(3), .BLKSZ(2)) hps_io
+hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(4), .BLKSZ(2)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
@@ -111,8 +113,10 @@ wire  [2:0] disk_act;
 assign sd_lba[0] = u_lba[63:32];  assign sd_blk_cnt[0] = u_cnt[11:6];  assign sd_buff_din[0] = u_din[31:16];
 assign sd_lba[1] = u_lba[31:0];   assign sd_blk_cnt[1] = u_cnt[5:0];   assign sd_buff_din[1] = u_din[15:0];
 assign sd_lba[2] = u_lba[95:64];  assign sd_blk_cnt[2] = u_cnt[17:12]; assign sd_buff_din[2] = u_din[47:32];
-assign sd_rd = {u_rd[2], u_rd[0], u_rd[1]};
-assign sd_wr = {u_wr[2], u_wr[0], u_wr[1]};
+wire        fd_rd, fd_wr;           // slot 3: macg3_hpsfd inside macg3_fpga
+assign sd_rd = {fd_rd, u_rd[2], u_rd[0], u_rd[1]};
+assign sd_wr = {fd_wr, u_wr[2], u_wr[0], u_wr[1]};
+assign sd_blk_cnt[3] = 6'd0;        // floppy: one sector per request
 
 ///////////////////////   CLOCKS   ///////////////////////////////
 
@@ -183,7 +187,13 @@ macg3_fpga macg3
 	.sd_buff_dout(sd_buff_dout),
 	.sd_buff_wr(sd_buff_wr),
 	.sd_buff_din(u_din),
-	.disk_act(disk_act)
+	.disk_act(disk_act),
+	.fd_img_mounted(img_mounted[3]),
+	.fd_sd_lba(sd_lba[3]),
+	.fd_sd_rd(fd_rd),
+	.fd_sd_wr(fd_wr),
+	.fd_sd_ack(sd_ack[3]),
+	.fd_sd_buff_din(sd_buff_din[3])
 );
 
 reg [15:0] aud_l, aud_r;

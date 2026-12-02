@@ -123,7 +123,9 @@ macg3_seam u_seam (
     .adb_mouse_dx(adb_mouse_dx), .adb_mouse_dy(adb_mouse_dy), .adb_mouse_btn(adb_mouse_btn),
     .adb_mouse_stb(adb_mouse_stb),
     .bk_req(bk_req), .bk_we(bk_we), .bk_addr(bk_addr), .bk_wdata(bk_wdata),
-    .bk_ack(bk_ack), .bk_rdata(bk_rdata)
+    .bk_ack(bk_ack), .bk_rdata(bk_rdata),
+    .fd_eject(), .fd_insert(), .fd_speed(), .fd_dbg(32'h0), .fd_dbg_cnt(32'h0),
+    .fd_trc_arm(), .fd_trc_pop(), .fd_trc_q(32'h0), .fd_trc_n(14'h0)
 );
 
 wire [2:0]  ack, bwe, lw_present, lw_req, lw_ack, lw_bwe;

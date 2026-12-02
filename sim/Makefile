@@ -36,7 +36,7 @@ RTL_SRCS := \
     $(RTL_DIR)/dbdma.v \
     $(RTL_DIR)/escc.v \
     $(RTL_DIR)/awacs.v \
-    $(RTL_DIR)/swim3_stub.v \
+    $(RTL_DIR)/swim3.v \
     $(RTL_DIR)/cuda_via.v \
     $(RTL_DIR)/mesh.v \
     $(RTL_DIR)/scsi_disk.v \
@@ -58,7 +58,7 @@ RP_SRCS  := $(RTL_DIR)/ragepro_sys.v $(RTL_DIR)/ragepro.v $(RTL_DIR)/ragepro_2d.
 RP_VFLAGS := --cc --Mdir $(RP_DIR) --prefix Vragepro --top-module ragepro_sys -I$(RTL_DIR) \
              -GVRAM_SIZE=$(RP_VRAM) -GSCAN_BURST=$(RP_BURST) -GVRAM_BASE=0 -O3 -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-INITIALDLY
 
-.PHONY: all verilate clean sim tb tb_ragepro tb_blk tb_ps2adb tb_pcix
+.PHONY: all verilate clean sim tb tb_ragepro tb_blk tb_ps2adb tb_pcix tb_swim3
 
 all: $(VOBJ_DIR)/libVmacg3_top.a $(VOBJ_DIR)/libsimtop.a $(VOBJ_DIR)/tb_ragepro
 
@@ -145,6 +145,16 @@ $(PCIX_DIR)/Vtb_pcix: tb/tb_pcix.v $(RTL_SRCS)
 
 tb_pcix: $(PCIX_DIR)/Vtb_pcix
 	$(PCIX_DIR)/Vtb_pcix
+
+# SWIM3 floppy controller alone (rtl/swim3.v): host image, DBDMA stand-in, Linux-driver register flows
+SW3_DIR := $(VOBJ_DIR)/swim3
+$(SW3_DIR)/Vswim3: tb/tb_swim3.cpp $(RTL_DIR)/swim3.v
+	@mkdir -p $(SW3_DIR)
+	$(VERILATOR) --cc --exe --build -O3 --Mdir $(SW3_DIR) --top-module swim3 -GSWAP_US=200 -I$(RTL_DIR) -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND \
+		-o Vswim3 $(RTL_DIR)/swim3.v $(CURDIR)/tb/tb_swim3.cpp
+
+tb_swim3: $(SW3_DIR)/Vswim3
+	$(SW3_DIR)/Vswim3
 
 clean:
 	rm -rf $(VOBJ_DIR) $(SIM_BIN)
