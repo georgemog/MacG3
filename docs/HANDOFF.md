@@ -322,6 +322,26 @@ the core.
   the ROM and the Mac OS floppy driver see a 1.44 MB drive; insert/eject via the MiSTer OSD; tests: ROM probe,
   Mac OS 8.6/9.2.2 mount + read/write + eject, OS X if supported. Cost: RTL + HPS image glue + core build + board
   tests (days). Refs: MAME `swim3.cpp`/`mac.cpp` and the Heathrow notes in `docs/phase2.md`.
+- **JIT speed, next round (added 2026-12-02, user; not started).** Kit fw `2aac6100` (tc2). Candidates from the
+  profiles in `docs/jit_j5.md` (§12 "Next", §13, §15 ranked list, §17), biggest first:
+  1. **Dispatcher / block chaining**: `jitcNewPC` ~10 % of core #1 on 9.2.2 (55 k entries/s, 46 % IB-hash hits).
+     Link translated blocks directly (patch exit stubs, unlink on SMC drop / eviction / context reset), a small
+     return-address stack for `blr`, a larger or better IB hash. Est. 5-10 % on every OS.
+  2. **MMU context cost (OS X)**: `jitcMmuContext` + `ppc_effective_to_physical` + `jitcTlbInvalidatePage` ~8 %;
+     under tc2 still ~39 k soft-TLB flushes from context misses and ~30 k of 40 k IB resets from address-space
+     switches. Keep entries for more contexts (tag, don't flush), per-context fill cache. Est. -10 to -20 s OS X.
+  3. **Short-lived 68k-emulator code (8.6/9.2.2)**: ~4,900 freshly written ~11-word blocks/s; translation is ~28 %
+     of core #1 on 8.6 (§13). A cheap first-pass translator, or tune rg6's heat threshold (`gJitcHeatN`) per page.
+  4. Small fixes (hours each, a few s per boot): `arm_try_encode_imm12` in O(1) (`asmMOV` 4.8 %; patch
+     `jit-smc-retrans_0170_imm12.patch` host-checked, not on a board); inline the `mtmsr` slow path, `lwarx`/`stwcx.`,
+     `dcbt` (no-op), `divwu`, `icbi`, `dcbst` fallbacks (~2-3 %); stores to data words on code pages (~86 k/s) via
+     jit/0167's code-page store path; `jitcIbDropWords` per-page context mask instead of 9 table probes per word;
+     early return in `jitcDebugLogNewInstruction`/`jitcDebugLogAdd` when logging is off (0.5 %).
+  5. Longer term: better code generation (lazy CR flags, guest registers kept in ARM registers across blocks;
+     translated code is still ~50-55 % of core #1); PL310 L2 lockdown/partition for core #1 (shares the 512 KB L2
+     with Linux + Main_MiSTer at 80-89 % CPU; untested).
+  Suggested first round: 1 + all of 4, one A/B on 9.2.2 (MiSTer1), 8.6 (several runs: 66-90 s spread) and OS X
+  (MiSTer2), lock-step 100 M clean on 8.6 and 9.2.2.
 
 ### 6.0 Housekeeping
 
