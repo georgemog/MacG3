@@ -2819,3 +2819,11 @@ A disk service 11.5 s to there. Running: OS X/8.6 with spin 100 ms, macos922.img
 2026-12-02 disk-ddr: spin 100 ms on MiSTer2: OS X first desktop 221-239 s x2 (A 240-256, ~-18 s), 8.6 Finder 69/64 s (A 72). Results + recommendation (--spin-us 100000 for DISK=ddr; UIO interrupt wake-up and Main_MiSTer's own cost as follow-ups) written to docs/disk_ddr.md phase 2 + HANDOFF; OS X image fsck pending (first copy's fsck printed nothing, redoing).
 2026-12-02 disk-ddr: MacOSPuma2.img (after the B runs) host fsck_hfs -n: 'Incorrect number of extended attributes / ACLs (1 vs 0)', 'Volume header needs minor repair'. OS X 10.1 has no xattrs/ACLs: likely the modern fsck vs an old volume; checking the .pristine image the same way before blaming the DDR path.
 2026-12-02 disk-ddr: MacOSPuma2.img.pristine gives the identical fsck messages -> not from the DDR path. Done; reported to the coordinator, nothing merged/pushed/installed.
+2026-12-02 disk-ddr merge prep (user, via coordinator: merge, "DDR stays on", 100 ms spin): merged main 487470c
+(run_main keeps NET=1 default); g3disk --ddr defaults to --spin-us 100000; run_main.sh DISK=ddr default, DISK=hps
+opt-out, falls back to hps_io with a log line when the core has no DDR engine (seam < v3.9), there is no g3disk, or
+g3disk does not take the unit. tb_blk 17520/17520, make tb 415/415. MiSTer2 8.6 under board.lock with fw j6 afa94aca:
+n1 (DISK default, DDR core 48501ecf, NET=1): g3disk DDR + spin 100 ms, macg3_net bridging, Finder 65 s, 3517 copies,
+0 AXI errors, clean Shut Down; n2 (kit core 5da5003c): "DISK=ddr not possible (seam 0x00030008 ...), using hps_io",
+Finder 67 s, clean Shut Down. sw/g3cpu/tests/ddr_install.sh staged as /media/fat/macg3/ddr/ddrinstall.sh on both
+boards (checks pass), NOT run: kit untouched.
