@@ -226,10 +226,10 @@ static void stats(void)
 		struct unit *u = &units[i];
 		if (u->fd < 0) continue;
 		fprintf(stderr, "[g3disk %.1fs] %-4s R %llu req / %llu sect, W %llu req / %llu sect, overlay %llu, "
-			"out of range %llu, fpga NREQ %u, svc %.2f s\n", now(), u->name,
+			"out of range %llu, fpga NREQ %u, svc %.2f s, drive waited %.2f s\n", now(), u->name,
 			(unsigned long long)u->rq, (unsigned long long)u->rs, (unsigned long long)u->wq,
 			(unsigned long long)u->ws, (unsigned long long)u->novl, (unsigned long long)u->oob,
-			rd(G3BLK_REG(i, G3BLK_NREQ)), u->svc);
+			rd(G3BLK_REG(i, G3BLK_NREQ)), u->svc, rd(G3BLK_REG(i, G3BLK_SVC)) * 64 / 66.666667e6);
 	}
 	if (ddr) {
 		uint32_t d = rd(G3BLK_DDRSTAT);

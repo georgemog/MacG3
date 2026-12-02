@@ -78,6 +78,7 @@
 #define  G3BLK_ACK		0x10	/* write: done */
 #define  G3BLK_NREQ		0x14	/* requests acked (either host) */
 #define  G3BLK_DSIZE		0x18	/* size the drive sees (LW SIZE or hps_io mount) */
+#define  G3BLK_SVC		0x1C	/* clocks / 64 with the drive's request up (v3.9) */
 #define G3BLK_ID		0x18060	/* 0x424C4B31 */
 #define G3BLK_ID_VALUE		0x424C4B31u
 #define G3BLK_PENDING		0x18064	/* [2:0] req per unit, [10:8] write per unit */

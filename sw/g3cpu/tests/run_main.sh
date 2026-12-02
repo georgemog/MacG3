@@ -217,7 +217,7 @@ if [ "$RESTORE" = cow ] || [ "$DISK" = ddr ]; then   # before the first boot: th
   GDI="$IMG.pristine"; GDW=; [ "$RESTORE" = cow ] || { GDI=$IMG; GDW=-w; }
   GDD=; [ "$DISK" = ddr ] && GDD=--ddr
   GDL=; [ "${G3DLOG:-0}" = 1 ] && GDL="--log disk.req"   # one line per request with g3disk's service time
-  nice -n $G3DNICE $G3DISK $GDU $GDI $GDW $GDD $GDL --stats 30 > disk.log 2>&1 & GD=$!
+  nice -n $G3DNICE $G3DISK $GDU $GDI $GDW $GDD $GDL $G3DX --stats 30 > disk.log 2>&1 & GD=$!   # G3DX: extra args (tests)
   i=0; while ! $G3DISK --status | grep -q 'present \[LW/g3disk\]' && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
   $G3DISK --status | grep -q 'present \[LW/g3disk\]' || { echo "RESTORE=cow / DISK=ddr: g3disk did not take the unit"; cat disk.log; exit 1; }
   [ "$DISK" = ddr ] && { grep -q 'DDR buffer' disk.log || { echo "DISK=ddr: g3disk is not on the DDR path"; cat disk.log; exit 1; }; }
@@ -284,7 +284,7 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
   $G3CORE powerwatch 30 $PW; rc=$?
   case $rc in
     0)  [ -n "$PW" ] && $G3CORE pram save "$PRAM" > /dev/null
-        log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)${GD:+ $(grep -o 'overlay [0-9]*' disk.log | tail -1)}"
+        log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) svc $(devmem 0xFF21801C 32)/$(devmem 0xFF21803C 32) $($G3CORE status | head -1 | sed s/.*state//)${GD:+ $(grep -o 'overlay [0-9]*' disk.log | tail -1)}"
         if [ -n "$GD" ] && ! kill -0 $GD 2>/dev/null; then   # the unit would fall back to the hps_io image
           GD=; UP=; rm -f $GSTATE; log "cow: g3disk exited, g3core stop"; $G3CORE stop > /dev/null 2>&1; tail -3 disk.log; break
         fi ;;
