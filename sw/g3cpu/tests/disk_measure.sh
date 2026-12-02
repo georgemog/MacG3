@@ -23,6 +23,6 @@ while kill -0 $RM 2>/dev/null && [ $n -lt 2000 ]; do
   n=$((n+1))
 done
 wait $RM
-cp progress.txt tty.1.log run.1.log disk.log $T/ 2>/dev/null
+cp progress.txt tty.1.log run.1.log disk.log disk.req $T/ 2>/dev/null
 wait $DS
 echo done >> $T/info.txt; sync

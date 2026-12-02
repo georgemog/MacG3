@@ -199,7 +199,7 @@ V=$(devmem 0xFF200004 32); echo "core $(cat /tmp/CORENAME) seam $V OS $OS"
 lsmod | grep -q g3mem || insmod ./g3mem.ko || exit 1     # this board's own build (vermagic must match)
 stty -F /dev/ttyS1 115200 raw -echo -crtscts
 if ls tty.*.log run.*.log progress.txt >/dev/null 2>&1; then   # keep the previous run's logs
-  L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt disk.log net.log netframes.log $L/ 2>/dev/null
+  L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt disk.log disk.req net.log netframes.log $L/ 2>/dev/null
 fi
 T0=$(date +%s); CAT=; LW=; DW=; boots=0; NVS=-; [ "$NVSAVE" = 1 ] && NVS=$NVF
 # background children inherit the flock fd: never leave them; then the clean Shut Down of a guest still up
@@ -216,7 +216,8 @@ cow_off() {   # RESTORE=cow: no guest without its g3disk, then g3disk exits (ove
 if [ "$RESTORE" = cow ] || [ "$DISK" = ddr ]; then   # before the first boot: the ROM probes the drives at reset
   GDI="$IMG.pristine"; GDW=; [ "$RESTORE" = cow ] || { GDI=$IMG; GDW=-w; }
   GDD=; [ "$DISK" = ddr ] && GDD=--ddr
-  nice -n $G3DNICE $G3DISK $GDU $GDI $GDW $GDD --stats 30 > disk.log 2>&1 & GD=$!
+  GDL=; [ "${G3DLOG:-0}" = 1 ] && GDL="--log disk.req"   # one line per request with g3disk's service time
+  nice -n $G3DNICE $G3DISK $GDU $GDI $GDW $GDD $GDL --stats 30 > disk.log 2>&1 & GD=$!
   i=0; while ! $G3DISK --status | grep -q 'present \[LW/g3disk\]' && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
   $G3DISK --status | grep -q 'present \[LW/g3disk\]' || { echo "RESTORE=cow / DISK=ddr: g3disk did not take the unit"; cat disk.log; exit 1; }
   [ "$DISK" = ddr ] && { grep -q 'DDR buffer' disk.log || { echo "DISK=ddr: g3disk is not on the DDR path"; cat disk.log; exit 1; }; }

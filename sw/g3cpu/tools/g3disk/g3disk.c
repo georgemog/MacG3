@@ -11,7 +11,9 @@
  *     -w, --write         write guest writes through to the image files
  *                         (default: kept in memory, the files are opened
  *                         read only)
- *     --log FILE          one line per request: secs unit R|W lba count
+ *     --log FILE          one line per request: secs unit R|W lba count us
+ *                         (us = PENDING seen -> ACK written, i.e. g3disk's
+ *                         own part of the service time; +engine copy in DDR mode)
  *     --stats SEC         print counters every SEC seconds (default 30, 0 off)
  *     --poll-us N         sleep between polls when idle (default 100)
  *     --spin-us N         busy-poll this long after a request (default 3000)
@@ -87,6 +89,7 @@ struct unit {
 	struct ovl **ovl;
 	uint64_t novl;
 	uint64_t rq, rs, wq, ws, oob;
+	double svc;             /* seconds from PENDING seen to ACK written */
 };
 static struct unit units[G3BLK_UNITS] = {
 	{ .name = "ata",  .fd = -1 },
@@ -171,6 +174,7 @@ static void write_sectors(struct unit *u, uint64_t lba, unsigned n, const uint8_
 static void serve(int ui)
 {
 	struct unit *u = &units[ui];
+	double t_in = now();
 	static uint32_t buf32[16 * 128];
 	uint8_t *buf = (uint8_t *)buf32;
 	uint32_t req = rd(G3BLK_REG(ui, G3BLK_REQ));
@@ -197,7 +201,8 @@ static void serve(int ui)
 			wr(G3BLK_REG(ui, G3BLK_ACK), G3BLK_ACK_DDR);
 			u->rq++; u->rs += n;
 		}
-		if (logf) fprintf(logf, "%.6f %s %c %u %u\n", now(), u->name, req & 0x100 ? 'W' : 'R', lba, n);
+		double dt = now() - t_in; u->svc += dt;
+		if (logf) fprintf(logf, "%.6f %s %c %u %u %.0f\n", t_in, u->name, req & 0x100 ? 'W' : 'R', lba, n, dt * 1e6);
 		return;
 	}
 	volatile uint32_t *win = lw + G3BLK_DATA(ui) / 4;
@@ -211,7 +216,8 @@ static void serve(int ui)
 		u->rq++; u->rs += n;
 	}
 	wr(G3BLK_REG(ui, G3BLK_ACK), 1);
-	if (logf) fprintf(logf, "%.6f %s %c %u %u\n", now(), u->name, req & 0x100 ? 'W' : 'R', lba, n);
+	double dt = now() - t_in; u->svc += dt;
+	if (logf) fprintf(logf, "%.6f %s %c %u %u %.0f\n", t_in, u->name, req & 0x100 ? 'W' : 'R', lba, n, dt * 1e6);
 }
 
 static void stats(void)
@@ -220,10 +226,10 @@ static void stats(void)
 		struct unit *u = &units[i];
 		if (u->fd < 0) continue;
 		fprintf(stderr, "[g3disk %.1fs] %-4s R %llu req / %llu sect, W %llu req / %llu sect, overlay %llu, "
-			"out of range %llu, fpga NREQ %u\n", now(), u->name,
+			"out of range %llu, fpga NREQ %u, svc %.2f s\n", now(), u->name,
 			(unsigned long long)u->rq, (unsigned long long)u->rs, (unsigned long long)u->wq,
 			(unsigned long long)u->ws, (unsigned long long)u->novl, (unsigned long long)u->oob,
-			rd(G3BLK_REG(i, G3BLK_NREQ)));
+			rd(G3BLK_REG(i, G3BLK_NREQ)), u->svc);
 	}
 	if (ddr) {
 		uint32_t d = rd(G3BLK_DDRSTAT);
