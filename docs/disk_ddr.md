@@ -217,7 +217,9 @@ A = kit core eae4966 (rbf 5da5003c) on `hps_io`; B = rbf 48501ecf + `g3disk -w -
 
 - All runs: clean Shut Down (Cuda POWER_DOWN), derr 0, 0 AXI errors (9.2.2: 11,642 engine copies per boot, 127 write
   requests; OS X ~21,200 copies, ~1,030 writes / 15,000 sectors). Host `fsck_hfs -n` of `macos922.img` after the
-  write-through runs: OK. (OS X image: see below.)
+  write-through runs: OK. `MacOSPuma2.img` after the B runs: the same three messages as its untouched `.pristine`
+  ("Incorrect number of extended attributes / Access Control Lists (1 vs 0)", "Volume header needs minor repair": the
+  modern `fsck_hfs` on a 10.1 volume, which has neither), nothing else.
 - Service: A spends 12.1–12.7 s (9.2.2), 11.5 s (OS X to the desktop), 4.3 s (8.6) in disk service (dsamp, fit
   0.30 ms + 0.15 ms/sector). On B, `g3disk`'s own part is 259 µs per 16-sector read and 64 µs per one-sector read
   (page-cache `pread` + uncached copy into the slot), 1.65–2.06 s per 9.2.2 boot; the engine copy adds ~85 µs per
