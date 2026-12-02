@@ -2769,3 +2769,9 @@ drops only data/code tables, 0186 2-way IB hash, 0187 link budget countdown, 018
 per-site literal cache {EA, IB tag, code} validated by per-table IB tags (no unlink bookkeeping, refresh on hash hit).
 RAS for blr not done: with the call's return point not translated after an unconditional bl, a RAS needs the same
 probe-and-refresh as the hash (no fewer instructions); blr stays on the 2-way hash. check_series (to 0186) pass, 79 warnings.
+2026-12-02 jit-chain results (fw j6 afa94aca = jit/0179-0189 vs kit 2aac6100, jc/ on both boards, NET=0): 9.2.2 MiSTer1
+ABBA x2 171.0 -> 166.5 s; 8.6 vB1_10 MiSTer2 81.7 -> 74.5 s (bisect: j2/0184 79-80, j3/0186 on 75); OS X KJJK menu bar
+257 -> 230/227, Dock 287 -> 260/257. Lock-step j6 100 M clean 9.2.2 + 8.6 (j5 9.2.2 too); Linux JIT diffi 60/60 + SMC at
+heat 0 and 0x80000009. Prof builds of j6 boot 8.6/OS X slower than tc2 prof (114 vs 91 s; 395/442 vs 323/368) while
+product is faster: not understood, noted in jit_j5.md §19. docs/jit_j5.md §19, HANDOFF item updated. Not merged, not
+installed (needs the user's OK via the coordinator).

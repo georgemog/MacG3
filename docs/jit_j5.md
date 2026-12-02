@@ -1265,3 +1265,129 @@ over 2 s + held in reset = stopped, frozen and not in reset = jammed (exit 98); 
 `main/jitromls_tc2ls.bin`; KIT default the main kit (`macg3_main_922.mgl`). MiSTer1 test (`main/jr/g3fix/test.out`):
 `jitromls_id1` forced resets with kit tool+module (stale RUNNING, script counts it stopped, rc 0), new tool (STOPPED),
 new module + kit tool (STOPPED); tc2ls parks normally (STOPPED, no `did not park`).
+
+## 19. jit/0179–0189: dispatcher, block links out of the page, IB hash (2026-12-02)
+
+HANDOFF §6.00 "JIT speed, next round", items 1 (dispatcher / block chaining) and 4 (small fixes). Branch
+`claude/gallant-ramanujan-263eff`, base main 2caf21f (kit fw tc2 `2aac6100`). Box tree `~/Development/MacG3-jc`,
+builds `~/w/jc/j<N>` (`build_jc.sh`: jitrom, lock-step, prof, armhf testelf). Board runs from
+`/media/fat/macg3/jc/` (copies of the kit files, `sw/g3cpu/tests/jc/{setup,step,ab,ls,diffi}.sh`; A side
+`jc/fw/jitrom_K.bin` = copy of kit `2aac6100`, NET=0, 8.6 from `nv/vB1_10.bin` as in §12–§17, no RESTORE).
+
+### What the profiles said (tc2 prof `c8f17cc8`, 2 kHz, t 5 s to the Finder; OS X `jr/ox/tc2p`)
+
+| | 9.2.2 | 8.6 vB1_10 | OS X 10.1 |
+|---|---|---|---|
+| C dispatcher entries | 77 k/s | 41 k/s | 45 k/s |
+| … target already in the IB hash (limit, interrupts, MSR changes, same-page jumps at the limit) | 46 % | 73 % | 40 % |
+| … IB conflict / empty | 23 % / 31 % | 24 % / 2 % | 6 % / 52 % |
+| dispatcher C (`ppc_new_pc_common`, `jitcIbFill`, `jitcNewPC`, `jitcMmuContext`, poll, `ppc_link_c`, …) | ~9.5 % | ~7 % | ~6 % |
+
+- `jitcNewPC`'s ~10 % in §9 included the translator (inlined into it); since rg6/tc2 the dispatcher itself is what is left.
+- jit/0179 (prof only) counts every IB-hash exit by kind. 9.2.2 to the Finder (3.88 G instructions): direct exits out
+  of the page + page end **180 M hits**, blr **163 M**, bctr 21 M, isync 1.5 M; 8.6: 100 M / 89 M / 14 M. About **one
+  hash probe per 11 guest instructions**, nearly all hits; the same-page jumps are patched B links already (jit/0121).
+- 9.2.2's empties: a changed BAT ~90 times a second (IBAT and DBAT alike, 18,547 each) dropped every context
+  (`as_hit` 0, `tlb_flush` 66/s): every IB hash refilled through the C dispatcher.
+- `ppc_link_c` 0.6–0.7 %: it walked the target page's fragment list before seeing that the slot was linked already
+  (every link-limit return of a linked jump).
+- Item 4 as listed: `arm_try_encode_imm12` O(1), the `jitcIbDropWords` context mask and the debug-log early return
+  were already in main (jit/0170, 0171 `ibctx`, 0172). Code-page data stores (§12's 86 k/s) go through jit/0167's
+  `jitcLsFast` (8.6: `ls_fast_code` 48.7 k/s, no EA→PA walk): nothing left to do there.
+
+### Changes
+
+| Patch | What |
+|---|---|
+| 0179 | prof builds: IB-hash exits by kind (`[PROF] exit <kind> hit/slow/link`), changed BATs (`[PROF] bat_changed`) |
+| 0180 | `dcba`/`dcbf`/`dcbst`/`dcbt`/`dcbtst` emit no code (their interpreter functions are no-ops) |
+| 0181 | `divwu`/`divw` (OE = 0) call a C helper with r0/r1 instead of a whole interpreter fallback |
+| 0182 | `ppc_read/write_effective_word` first try the current soft-TLB (lwarx/stwcx. and the other fallbacks) |
+| 0183 | `mtmsr` with POW inline (cleared as `ppc_set_msr` does; same interrupt check as EE 0 → 1) |
+| 0184 | dispatcher: a target in the current IB hash is returned without the code EA→PA, `jitcNewPC`, `jitcIbFill`; `ppc_link_c` walks fragments only when the slot changes |
+| 0185 | a changed DBAT drops only the data soft-TLBs (contexts and IB hashes stay) |
+| 0186 | IB hash two-way (8192 sets × 2, same 128 KB): inline probe + 2 instructions |
+| 0187 | linked exits count down `jit_link_budget` (one load and compare less on every linked jump and hash exit) |
+| 0188 | **direct exits out of the page and the page end link through a cache in the site**: literals {EA, IB tag, code}; per-table IB tags change whenever a table may lose an entry, so the cache is as valid as the hash with no unlink bookkeeping; refreshed by data stores on a hash hit |
+| 0189 | a changed IBAT drops only the IB/code-TLB entries of its old and new block |
+
+Not done: a return-address stack for `blr`. After an unconditional `bl` the run ends, so the return point is translated
+later and its native address is not known at the call; a RAS would need the same probe-and-refresh as the hash, with
+a push on every call, for no fewer instructions. blr stays on the (now two-way) hash: 98–99 % hits.
+
+### Builds
+
+`~/w/jc/j6` = jit/0179–0189 on main 2caf21f: jitrom **`afa94aca`**, lock-step `c0b22faa`, prof `bcf753f6` (armhf testelf
+built alongside). Intermediate product builds for the 8.6 bisect: j2 (to 0184) `d61f8546`, j3 (to 0186) `fc193aa1`,
+j4 (to 0187), j5 (to 0188) `4e46b3b7`. `check_series.sh last` (to 0186; the later patches touch only the JIT): 0
+offset/fuzz, 11/11, bcl/div/smc PASS, J1-U 364, fpu_ieee 60000/0, 79 `-Wall` warnings (as before).
+
+### Profiles after (prof `bcf753f6`, same windows and day as the tc2 ones above)
+
+| | 9.2.2 tc2 | 9.2.2 j6 | 8.6 tc2 | 8.6 j6 |
+|---|---|---|---|---|
+| C dispatcher entries | 77.2 k/s | **53.3 k/s** | 41.1 k/s | **31.3 k/s** |
+| … IB conflicts | 17.7 k/s | **2.3 k/s** | 9.9 k/s | **1.2 k/s** |
+| … IB empty | 23.9 k/s | 15.8 k/s | 0.9 k/s | 1.2 k/s |
+| dispatcher C (the functions listed above) | 9.3 % | **3.8 %** (+ `jitcTlbInvalidatePage` 1.2 %, was 0.5 %) | ~7.5 % | **3.1 %** |
+| C share of core #1 | 28.7 % | 24.9 % | 34.0 % | 22.3 % |
+| direct exits out of the page through the link cache | — | **95 %** (169 M of 178 M) | — | **97 %** (115 M of 118 M) |
+| interpreter fallbacks | 87 k/s | 75 k/s | 52 k/s | 40 k/s |
+| soft-TLB fills | 66 k/s | — | 55 k/s | 23 k/s |
+
+- 9.2.2's remaining empties: it changes an IBAT ~75 times a second; 0189 keeps the entries outside the two blocks
+  (empties 2.1 M → 1.4 M to the Finder vs j5), the rest are in the toggled block.
+- `jitcTlbInvalidatePage` doubled because the contexts now survive (before, the BAT flushes left most of them unused,
+  so tlbie skipped them): 205 tlbie/s × 8 contexts × a 1024-slot group scan. A per-context page filter would cut it.
+- Profiling builds are not good boot timers for 8.6 and OS X: the 8.6 j6 prof boot reached the Finder at 114 s (tc2
+  prof 91 s, j1 97 s) and OS X j6 prof at menu bar 395 / Dock 442 s (tc2 and j1 prof 323 / 368 s), while the product
+  builds below are faster than the kit. Not understood (the profile shows a different, longer early phase with more
+  spinning); the product A/B is the measure.
+
+### Results (product fw, same board and day, one board.lock per boot, NET=0, no RESTORE, kit core `5da5003c`)
+
+A = `jc/fw/jitrom_K.bin` (kit tc2 `2aac6100`), B = j6 `afa94aca`. Every boot ended in a clean Shut Down (Cuda
+POWER_DOWN), no Disk First Aid alert.
+
+| Mac OS 9.2.2, MiSTer1, Finder (s) | K | j6 | j6 | K | K | j6 | j6 | K | mean |
+|---|---|---|---|---|---|---|---|---|---|
+| `jc/r/922_ab6_*` | 171 | 167 | 167 | 171 | 171 | 166 | 166 | 171 | K **171.0**, j6 **166.5** |
+
+**−4.5 s (−2.6 %)**. Guest Shut Down 20–26 s with j6 (26 s every kit boot).
+
+| Mac OS 8.6 `nv/vB1_10.bin`, MiSTer2, Finder (s) | K | j6 | j2 | j4 | K | j5 | j3 | j6 | K | j2 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `jc/r/86_ab6_0K`, `86_bis_*` | 85 | 75 | 79 | 75 | 80 | 75 | 75 | 74 | 80 | 80 |
+
+Kit **81.7** (85, 80, 80), j6 **74.5** (75, 74): **−7 s (−9 %)**, flat at 75 from j3 on (j2 = to 0184: 79–80;
+j3 adds 0185–0186, the two-way hash). The kit's 66–90 s spread did not show up today (80–85 s).
+
+| Mac OS X 10.1, MiSTer2 (`-v`, 15 s shots, s after OF `ok`) | K | j6 | j6 | K |
+|---|---|---|---|---|
+| menu bar | 257 | 230 | 227 | 257 |
+| Dock | 287 | 260 | 257 | 287 |
+
+**−28.5 s to the menu bar and to the Dock (−10 %)** (shots every 15 s, so ±15 s per boot; both pairs agree).
+Guest Shut Down 36 s on both.
+
+### Correctness
+
+| Check | Result |
+|---|---|
+| `boot_lockstep.sh` j5 9.2.2 (MiSTer1) | 100 M instructions, 32.37 M blocks, clean |
+| `boot_lockstep.sh` j6 9.2.2 (MiSTer1) / 8.6 (MiSTer2) | 100 M, 32.35 M / 32.37 M blocks, clean; parked STOPPED |
+| Linux armhf JIT j6 (`jc/diffi.sh`, MiSTer2): jitrc diff set, REGS + instruction count vs the generic core | **60/60** at `MACG3_JIT_HEAT` 0 and 0x80000009; SMC ELF rc 0 at both |
+| `check_series.sh last` (to 0186) | pass, 79 warnings |
+| all A/B and profile boots (22 product, 9 prof) | clean Shut Down, no fault |
+
+Lock-step builds keep the old exits (no IB hash, no link cache, no tag_w), so they check 0180–0183, 0185, 0187 and
+0189's code paths but not the link cache or the two-way probe; those are covered by the Linux JIT diff set (which
+runs them, hash and link cache included, with exact instruction counts) and the boots.
+
+### Next
+
+- 9.2.2's IBAT toggling (~75/s, the IB empties left) and tlbie's 8-context group scan (1.2 %): a per-context filter
+  of the EA pages each context has IB entries for would make both cheaper.
+- blr (~0.8–1 M/s) and bctr stay on the hash; HANDOFF item 2 (OS X context misses) and 3 (68k emulator retranslation)
+  are the larger costs now. Translated code is 75–78 % of core #1.
+- Why the profiling builds boot 8.6 and OS X slower with j6 than with tc2 (product builds are faster) is open.
