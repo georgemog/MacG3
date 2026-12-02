@@ -616,3 +616,23 @@ own frames when it asks (RXCFG `0x200`). It polls TX_PUT (50 µs for 20 ms after
 the bridge while `/tmp/CORENAME` is MacG3. No tap and no bridge on eth0, so ssh is never at risk; the price is that the
 guest cannot talk to the MiSTer itself (a packet socket sends to the wire, not to the local stack). `run_main.sh
 NET=1` starts it.
+
+**Board, 2026-12-02 (MiSTer1, Mac OS 9.2.2, `run_main.sh NET=1` from `/media/fat/macg3/net`, kit untouched).**
+Fit 3 (`4e35720`, rbf `ee3846ea`): 26,917 ALMs (64 %), 133 RAM blocks, worst setup slack +0.554 ns (emu clock),
+HDMI +0.756, hold +0.252. (Fit 1 failed by 2.4 ns: frame length → stream word count → `rx_eof` → the DBDMA channel
+pick in one clock; the geometry is now latched at frame start and the channel flags registered.)
+
+- Mac OS 9.2.2's driver (not BMacEnet): rx descriptors `INPUT_MORE | INTR_ALWAYS` of 0x600 bytes per buffer, no
+  Branch/Interrupt/WaitSelect, RXCFG `0B01`, INTDISABLE `FCFF`; MADD = the SROM address. Open Transport starts DHCP
+  ~200 s after boot (~25 s after the Finder).
+- Runs 1–4 (fit 2): DISCOVERs reached the router, its OFFER came back in 5 ms and was DMAed into the guest's buffers
+  (frame + FCS zeros + status, as designed), but the guest never REQUESTed and fell back to 169.254.x: byte 0 of every
+  received frame had been OR'ed with a stale byte (dst `02:47:33:..` arrived as `42:47:33:..`), the last stream word's
+  filler bytes left in the OR-merged rx fifo. Fixed in fit 3, with a bench check (back-to-back unicast frames with a
+  real header) that fails without the fix. Finding it: `memdump` takes a host PA; guest RAM is at `28000000`
+  (`memdump 0 …` is Linux's RAM, whose socket buffers hold copies of the same frames).
+- Runs 5–7 (fit 3): DISCOVER → OFFER → REQUEST → ACK, ARP probes, lease 192.168.1.152 (router 192.168.1.1);
+  ping from a Mac on the LAN: 20/20 (3.9–196 ms, avg 20.7), 1472-byte pings 10/10, 200 × 1000 bytes at 50/s
+  0 % loss (avg 5.3 ms). Finder 177–178 s (kit 171 s on 2026-12-01, other boards' noise is ±5 s: an A/B is still to
+  do), DERR 0, clean Shut Down every run, eth0 and ssh unaffected (raw socket, no tap/bridge).
+- Not yet tested: OS X 10.1 (its image is on MiSTer2), Mac OS 8.6, file transfer / throughput, an A/B boot.

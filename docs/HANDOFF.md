@@ -265,7 +265,11 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   chip ID B0, SROM MAC 00:05:02:4D:47:33, no PHY, link down, tx drained (FrameSent), rx idle, PIC 42; fit 26,202 ALMs,
   slack +0.420. A/B on MiSTer2: OS X menu bar / Dock unchanged (301/344–356 s after OF ok), network startup 29–30 s
   either way; 8.6 / 9.2.2 unchanged. No measurable gain, so left unmerged; it is the starting point for the next item.
-- **Real network interface from the BMac stub (added 2026-12-01, user).** Goal: the guest's built-in Ethernet works
+- **Real network interface from the BMac stub (added 2026-12-01, user). IN PROGRESS 2026-12-02 (bmac-net, branch
+  `claude/cool-kare-21a9a8`, not merged, not installed):** RTL frame path + `macg3_net` daemon + `run_main.sh NET=1`
+  done; Mac OS 9.2.2 on MiSTer1 gets a DHCP lease and answers pings from the LAN (`docs/phase2.md` §13); fit 26,917
+  ALMs, slack +0.554 ns. Left: OS X, 8.6, file transfer, A/B boot, then install/merge on the coordinator's OK.
+  Original item: Goal: the guest's built-in Ethernet works
   on the board's LAN (Mac OS 8.6/9.2.2 Open Transport and OS X `en0`: DHCP, ping, AppleShare/FTP/HTTP). Start from
   the stub on `claude/laughing-cerf-134e8d`. Steps: (1) BMac TX/RX register model as Mac OS and OS X's BMacEnet use it
   (tx/rx DBDMA channels at Heathrow +0x8200/+0x8300, FIFOs, rx status words, interrupts, multicast hash, promiscuous);
