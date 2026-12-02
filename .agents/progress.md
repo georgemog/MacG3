@@ -2754,3 +2754,29 @@ fsck OK, clean Shut Down), 8.6 floppy MiSTer2 (fsck OK), OS X boot + clean Shut 
 2026-12-02 coordinator: disk-ddr2 done (9512cf3, rbf 48501ecf, seam v3.9, DDR buf 0x3A000000): 9.2.2 190->180 s spin100/170 always-spin, OS X -18 s spin100, 8.6 64-69 s spin100; Linux CPU not freed; Main_MiSTer busy loop itself slows guest (new lead). Branch conflicts with main in run_main.sh (NET=1) + progress. Asked user: merge opt-in / default spin100 / hold for UIO. Box RAM is 3.9 GB not ~7 GB (CLAUDE.md stale); orphan 18277 RSS 8 KB.
 2026-12-02 coordinator: after usage-limit reset: bmac-net found 309c5587 already installed (no-op). jit-chain branch claude/gallant-ramanujan-263eff on 2caf21f had gone idle after base check; nudged to continue full task. disk-ddr2 decision + CLAUDE.md box-RAM fix still waiting on user.
 2026-12-02 coordinator: jit-chain done (claude/gallant-ramanujan-263eff 9fca73a, jit/0179-0189, fw afa94aca, lock-step c0b22faa): 9.2.2 171->166.5 s, 8.6 vB1_10 81.7->74.5 s, OS X menu/Dock -28.5 s; lock-step 100 M clean both; no blr RAS (no gain). Merges clean. Asked user: merge+install fw / disk-ddr2 option / box RAM note.
+2026-12-02 jit-chain (claude/gallant-ramanujan-263eff, worktree beautiful-gates-6f3e6a): HANDOFF §6.00 "JIT speed, next round" items 1 + 4.
+Findings before coding: item 4's imm12 O(1) (jit/0170), jitcIbDropWords context mask (jit/0171 ibctx) and the debug-log early
+return (jit/0172) are already in main; the "86 k/s code-page stores via ppc_effective_to_physical" note (§12) predates jit/0167
+(jitcLsFast tag_x CODE_W), to be confirmed by the 8.6 profile. jitcNewPC's ~10 % (§9 p1) included the translator (inlined);
+tc2 OS X profile (jr/ox/tc2p): dispatcher C ~6 %, 45 k entries/s = 52 % ib_empty (context resets) + 40 % ib_hit (limit/MSR/exc).
+Board work from /media/fat/macg3/jc (copies of kit files; repo sw/g3cpu/tests/jc/{setup,step,ab}.sh), A = jc/fw/jitrom_K.bin
+(copy of kit 2aac6100), NET=0, 8.6 = nv/vB1_10.bin as in §12-§17. Box tree ~/Development/MacG3-jc, builds ~/w/jc/<v>.
+jit/0179 (prof only): IB-hash exits by kind ([PROF] exit) to size block chaining / RAS before writing them.
+2026-12-02 jit-chain: tc2 profiles (prof c8f17cc8, jc/r/*_base_0pK): 9.2.2 77 k dispatches/s (46 % already in the IB hash,
+23 % conflicts, 31 % empty), dispatcher C ~9.5 %; 8.6 41 k/s (73 % hit, 24 % conflict). j1 exit counters ([PROF] exit): the
+hash takes ~1 M direct cross-page/page-end exits/s and ~0.8-1 M blr/s (one exit per ~11 guest instructions), bctr ~0.1 M/s.
+9.2.2's empties = the 66/s changed BATs dropping every context (as_hit 0). Code-page data stores (B3) already go through
+jitcLsFast (ls_fast_code 48.7 k/s on 8.6, no EA->PA walk): nothing to do. Patches (box ~/w/jc, wt in scratchpad):
+0180 cache hints no code, 0181 divw/divwu C helper, 0182 interpreter word accesses via soft-TLB (lwarx/stwcx.), 0183 mtmsr
+POW inline, 0184 dispatcher returns IB hits w/o jitcNewPC + ppc_link_c no fragment walk when linked, 0185 DBAT/IBAT change
+drops only data/code tables, 0186 2-way IB hash, 0187 link budget countdown, 0188 cross-page direct exits link through a
+per-site literal cache {EA, IB tag, code} validated by per-table IB tags (no unlink bookkeeping, refresh on hash hit).
+RAS for blr not done: with the call's return point not translated after an unconditional bl, a RAS needs the same
+probe-and-refresh as the hash (no fewer instructions); blr stays on the 2-way hash. check_series (to 0186) pass, 79 warnings.
+2026-12-02 jit-chain results (fw j6 afa94aca = jit/0179-0189 vs kit 2aac6100, jc/ on both boards, NET=0): 9.2.2 MiSTer1
+ABBA x2 171.0 -> 166.5 s; 8.6 vB1_10 MiSTer2 81.7 -> 74.5 s (bisect: j2/0184 79-80, j3/0186 on 75); OS X KJJK menu bar
+257 -> 230/227, Dock 287 -> 260/257. Lock-step j6 100 M clean 9.2.2 + 8.6 (j5 9.2.2 too); Linux JIT diffi 60/60 + SMC at
+heat 0 and 0x80000009. Prof builds of j6 boot 8.6/OS X slower than tc2 prof (114 vs 91 s; 395/442 vs 323/368) while
+product is faster: not understood, noted in jit_j5.md §19. docs/jit_j5.md §19, HANDOFF item updated. Not merged, not
+installed (needs the user's OK via the coordinator).
+2026-12-02 jit-chain: coordinator check — branch base is current main 2caf21f (merge-base ok), kept claude/gallant-ramanujan-263eff (no claude/jit-chain switch needed). Told coordinator the brief is complete; RAS for blr deliberately skipped (rationale jit_j5 §19), offered as a separate patch + A/B if wanted.

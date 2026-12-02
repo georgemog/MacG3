@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000184 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:18:17 +0000
+Subject: [PATCH 0184] MacG3: jitc_armv7: dispatcher returns IB hash hits without
+ jitcNewPC
+
+Most C dispatcher entries are for a target the current context's IB
+hash already holds (tc2 profiles: 73 % of 41 k/s in the 8.6 boot, 40 %
+of 45 k/s in Mac OS X): the link limit, interrupts and MSR changes,
+same-page jumps at the limit. After the poll, the pending exceptions
+and the context switch, ppc_new_pc_common now returns the hash entry's
+code directly, as the translated code's own probe would have, without
+the code EA -> PA lookup, jitcNewPC (client page lookup, LRU touch,
+entry point) and jitcIbFill. An entry is dropped whenever its code or
+its mapping may go, so a hit is as valid here as in the inline probe.
+An unlinked same-page jump (ppc_link_c, its branch slot not pointing at
+that code yet) still takes the full path, which finds the client page
+to patch the slot in. Lock-step builds never fill the hash.
+
+ppc_link_c computes the slot's branch first and walks the target
+page's fragments only when the slot changes: the walk was 0.6-0.7 % of
+core #1 in the 8.6 and OS X boots, nearly all for slots that were
+linked already and came back at the link limit.
+---
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 61 +++++++++++++++++++++++--------
+ 1 file changed, 46 insertions(+), 15 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index ab41950..65e3105 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -414,7 +414,7 @@ void ppc_jitc_retire_partial(uint32 pc)
+ 	gCPU->jit_linked_ops = 0;
+ }
+ 
+-static NativeAddress ppc_new_pc_common(uint32 ea, bool segment);
++static NativeAddress ppc_new_pc_common(uint32 ea, bool segment, const uint32 *slot = NULL);
+ 
+ extern "C" NativeAddress ppc_new_pc_c(uint32 ea)
+ {
+@@ -435,8 +435,20 @@ extern "C" NativeAddress ppc_link_c(uint32 ofs, uint32 *site)
+ 	PPC_CPU_State &c = *gCPU;
+ 	uint32 ea = c.current_code_base + ofs;
+ 	uint32 base = c.current_code_base;
+-	NativeAddress code = ppc_new_pc_common(ea, false);
++	/* reading the slot is harmless even if its fragment is dead: the
++	 * translation cache stays mapped */
++	uint32 *slot = (uint32 *)((byte *)site - *site);
++	NativeAddress code = ppc_new_pc_common(ea, false, slot);
+ #ifndef MACG3_JIT_LOCKSTEP
++	if (!code || c.pc != ea || c.current_code_base != base) return code;
++	uint32 b = arm_b(ARM_CC_AL, (sint32)(((byte *)code - (byte *)slot) / 4));
++	/* jit/0126: a linked site comes here again whenever it hits
++	 * jit_link_limit (every 4096 instructions: 253,000 times in
++	 * test_bench); patch and sync only when the B changes (each sync
++	 * is a cacheflush syscall on Linux). jit/0184: and only then walk the
++	 * page's fragments (0.6-0.7 % of core #1 in the 8.6 and OS X boots,
++	 * most of it for slots that were linked already) */
++	if (*slot == b) return code;
+ 	ClientPage *cp = c.jitc->lastClientPage;
+ 	bool live = false;
+ 	/* the site must still be in a live fragment of the target's page
+@@ -444,18 +456,10 @@ extern "C" NativeAddress ppc_link_c(uint32 ofs, uint32 *site)
+ 	 * it and reused its fragments) */
+ 	for (TranslationCacheFragment *f = cp ? cp->tcf_current : NULL; f; f = f->prev)
+ 		if ((byte *)site >= f->base && (byte *)site < f->base + FRAGMENT_SIZE) { live = true; break; }
+-	if (code && live && c.pc == ea && c.current_code_base == base) {
+-		uint32 *slot = (uint32 *)((byte *)site - *site);
+-		uint32 b = arm_b(ARM_CC_AL, (sint32)(((byte *)code - (byte *)slot) / 4));
+-		/* jit/0126: a linked site comes here again whenever it hits
+-		 * jit_link_limit (every 4096 instructions: 253,000 times in
+-		 * test_bench); patch and sync only when the B changes (each sync
+-		 * is a cacheflush syscall on Linux) */
+-		if (*slot != b) {
+-			*slot = b;
+-			platform_sync_icache(slot, 4);
+-			jitcNoteLink(cp, slot, ofs);   /* jit/0165 */
+-		}
++	if (live) {
++		*slot = b;
++		platform_sync_icache(slot, 4);
++		jitcNoteLink(cp, slot, ofs);   /* jit/0165 */
+ 	}
+ #endif
+ 	return code;
+@@ -558,7 +562,7 @@ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa)
+ }
+ #endif
+ 
+-static NativeAddress ppc_new_pc_common(uint32 ea, bool segment)
++static NativeAddress ppc_new_pc_common(uint32 ea, bool segment, const uint32 *slot)
+ {
+ 	PPC_CPU_State &c = *gCPU;
+ 	ea &= ~3u;
+@@ -606,6 +610,33 @@ again:   /* jit/0174: after an interpreted block */
+ 	/* jit/0146: the context's soft-TLB and IB hash; jitc_mmu.S reloads
+ 	 * r10 from gJitcTlb on the way back to translated code */
+ 	jitcMmuContext(c.msr);
++#ifndef MACG3_JIT_LOCKSTEP
++	/*
++	 * jit/0184: the target is in the current context's IB hash: that is
++	 * what translated code would have jumped to (the entry is dropped
++	 * whenever its code or its EA -> PA mapping may go), so return it
++	 * without the code EA -> PA lookup, jitcNewPC and jitcIbFill. Most
++	 * dispatches are of this kind (8.6: 73 %, OS X: 40 %): the link
++	 * limit, interrupts and MSR changes, same-page jumps at the limit.
++	 * Not for an unlinked same-page jump (slot = its branch slot, not
++	 * yet pointing at the code): ppc_link_c needs the client page
++	 * jitcNewPC finds. Never under lock-step (no IB hash fills).
++	 */
++	{
++		const JitcIbEntry &e = gJitcIbHash[jitcIbIndex(ea)];
++		if (e.ea == ea &&
++		    (!slot || *slot == arm_b(ARM_CC_AL, (sint32)(((const byte *)e.code - (const byte *)slot) / 4)))) {
++			JPROF(JP_IB_HIT);
++			c.pc = ea;
++			c.npc = ea + 4;
++			c.current_code_base = ea & 0xfffff000;
++			gJitcEntryOfs = ea & 0xfff;
++			gJitcInBlock = true;
++			ppc_jitc_set_link_limit();
++			return e.code;
++		}
++	}
++#endif
+ 	for (;;) {
+ 		uint32 pa;
+ 		c.pc = ea;
+-- 
+2.54.0 (Apple Git-157)
+

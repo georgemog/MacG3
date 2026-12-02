@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000183 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:14:09 +0000
+Subject: [PATCH 0183] MacG3: jitc_armv7: mtmsr with MSR[POW] inline
+
+The idle loops of Mac OS 9 and xnu write MSR[POW] (doze) on every pass,
+and the inline mtmsr of jit/0163 sent every POW write to the
+interpreter: most of the ~50 M mtmsr fallbacks of a Mac OS X 10.1 boot,
+~5 M a second once the Dock is up. POW is now handled inline: it gets
+the same check as EE 0 -> 1 (an exception pending or a bus IRQ word the
+dispatcher has not seen: the interpreter path, which then leaves for the
+dispatcher so the interrupt is taken right after the mtmsr, i.e. the
+doze ends), and it is cleared before the store, as ppc_set_msr does.
+SE and unsupported bits, and IR/DR/PR changes, still take the
+interpreter.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 4c64756..1e67762 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3979,7 +3979,7 @@ extern "C" uint32 gBusIrqSeen;
+ extern volatile uint32 *gBusIrqWord;
+ 
+ #define MSR_INLINE_CTX  (MSR_IR | MSR_DR | MSR_PR)
+-#define MSR_INLINE_SLOW (MSR_SE | MSR_POW | PPC_CPU_UNSUPPORTED_MSR_BITS)
++#define MSR_INLINE_SLOW (MSR_SE | PPC_CPU_UNSUPPORTED_MSR_BITS)   /* jit/0183: POW inline */
+ 
+ JITCFlow ppc_opc_gen_mfmsr(JITC &jitc)
+ {
+@@ -4022,15 +4022,26 @@ JITCFlow ppc_opc_gen_mtmsr(JITC &jitc)
+     jitc.asmTSTw_val(W16, MSR_INLINE_SLOW);
+     NativeAddress slow2 = jitc.asmBccFixup(CC_NE);
+     jitc.emit32(arm_bic_reg(ARM_CC_AL, 0, W1, W16, W17));    /* new & ~old */
+-    jitc.asmTSTw_val(W1, MSR_EE);
++    /* jit/0183: POW (doze, which ppc_set_msr clears) inline too, with the
++     * same interrupt check as EE 0 -> 1: the idle loops of Mac OS 9 and
++     * xnu set it on every pass (most of the ~50 M mtmsr fallbacks of an
++     * OS X boot); waking up = the interrupt taken right after it */
++    jitc.asmANDw_val(W0, W16, MSR_POW);
++    jitc.emit32(arm_orr_reg(ARM_CC_AL, 0, W1, W1, W0, ARM_SHIFT_LSL, 0));
++    jitc.asmTSTw_val(W1, MSR_EE | MSR_POW);
+     NativeAddress store = jitc.asmBccFixup(CC_EQ);
+-    /* EE 0 -> 1: an interrupt waiting? */
++    /* EE 0 -> 1 or POW: an interrupt waiting? */
+     jitc.emit32(arm_ldrb_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, exception_pending)));
+     jitc.emit32(arm_cmp_imm(ARM_CC_AL, REG_r1, 0));
+     NativeAddress slow3 = jitc.asmBccFixup(CC_NE);
+     gen_irq_word_changed(jitc);
+     NativeAddress slow4 = jitc.asmBccFixup(CC_NE);
+     jitc.asmResolveFixup(store);
++    {
++        uint32 pow;
++        arm_try_encode_imm12(MSR_POW, &pow);
++        jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, W16, W16, pow));   /* jit/0183: as ppc_set_msr */
++    }
+     jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, msr));
+     NativeAddress done1 = jitc.asmBFixup();
+ 
+-- 
+2.54.0 (Apple Git-157)
+

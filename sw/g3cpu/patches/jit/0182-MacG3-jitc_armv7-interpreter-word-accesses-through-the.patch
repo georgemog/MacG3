@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000182 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:13:30 +0000
+Subject: [PATCH 0182] MacG3: jitc_armv7: interpreter word accesses through the
+ soft-TLB
+
+ppc_read_effective_word / ppc_write_effective_word first look the EA up
+in the current soft-TLB (gJitcTlb, what r10 points at) and, for an
+aligned word on a page it maps (tag_r; tag_w for a store), access the
+host address directly instead of walking the BATs and the page table.
+The interpreter ops that get here are the ones the inline code does not
+cover, mostly lwarx and stwcx. (~30 M per Mac OS X 10.1 boot, ~3.6 M in
+9.2.2). Same entries and rules as the inline loads and stores: tag_r is
+a RAM or ROM page, tag_w a RAM page without translated code and never
+set under lock-step; an unresolved context's null table never matches;
+an unaligned or uncached access takes the walk as before (which then
+fills the entry).
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 73709e6..f874e4c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -726,10 +726,33 @@ int FASTCALL ppc_read_effective_dword(PPC_CPU_State &aCPU, uint32 addr, uint64 &
+     return r;
+ }
+ 
++/*
++ * jit/0182: an aligned word access the current soft-TLB (gJitcTlb, the
++ * table r10 points at) already maps is done from its host address, without
++ * the EA->PA walk: the interpreter ops that reach these functions are the
++ * fallbacks the inline code does not cover, mostly lwarx and stwcx. (~30 M
++ * per Mac OS X 10.1 boot), each of which walked the BATs and the page
++ * table. Same entries and the same rules as the inline loads and stores:
++ * tag_r is a RAM or ROM page, tag_w a RAM page with no translated code
++ * (never under lock-step, whose RAM write log is in ppc_write_physical_*);
++ * the null table of an unresolved context never matches.
++ */
++static inline uint32 *jitcTlbHost(uint32 ea, bool w)
++{
++    if ((ea & 3) || !gJitcTlb) return NULL;
++    const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++    if ((w ? e.tag_w : e.tag_r) != (ea & 0xfffff000)) return NULL;
++    return (uint32 *)(uintptr_t)(ea + e.addend);
++}
++
+ int FASTCALL ppc_read_effective_word(PPC_CPU_State &aCPU, uint32 addr, uint32 &result)
+ {
+     uint32 p;
+     int r;
++    if (const uint32 *h = jitcTlbHost(addr, false)) {   /* jit/0182 */
++        result = ppc_word_from_BE(*h);
++        return PPC_MMU_OK;
++    }
+     if (!((r = ppc_effective_to_physical(aCPU, addr, PPC_MMU_READ, p)))) {
+         if ((addr & 0xFFF) > 0xFFC) {
+             // Access spans two pages — read byte-by-byte
+@@ -878,6 +901,10 @@ int FASTCALL ppc_write_effective_word(PPC_CPU_State &aCPU, uint32 addr, uint32 d
+ {
+     uint32 p;
+     int r;
++    if (uint32 *h = jitcTlbHost(addr, true)) {   /* jit/0182 */
++        *h = ppc_word_to_BE(data);
++        return PPC_MMU_OK;
++    }
+     if (!((r = ppc_effective_to_physical(aCPU, addr, PPC_MMU_WRITE, p)))) {
+         if ((addr & 0xFFF) > 0xFFC) {
+             // Access spans two pages — write byte-by-byte (big-endian order)
+-- 
+2.54.0 (Apple Git-157)
+
