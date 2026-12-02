@@ -2771,3 +2771,8 @@ g3disk's poll latency caps the 9.2.2 gain.
 the cap, not the data path. g3disk serve time 259 us per 16-sector read, 64 us per sector (vs hps_io 2.19 ms
 median). Cost: Main_MiSTer 13 % CPU (g3disk 71 %) while spinning; testing spin 100 ms after activity (m1/m2).
 Quartus box has 3.9 GB RAM (not ~7 GB): fit 3 seed 2 was OOM-killed (quartus_fit), retried.
+2026-12-02 disk-ddr: SVC counters dropped (fit 3 failed timing on seeds 1 and 2: -0.748 / -0.160 ns); final RTL =
+rbf 48501ecf (tested). 9.2.2 g3disk --spin-us 100000: Finder 181/180 s (Main_MiSTer 36 %, g3disk 46 %). MiSTer2
+(NET=0 both sides): 8.6 Finder A 72x4, B 73/73/68/73 (no gain: 4.3 s total disk service); OS X screenshots go black
+after login (mode change), so the end point is the first blue-desktop shot: A 240-256 s x3, B 231-247 x2 (~-10 s),
+A disk service 11.5 s to there. Running: OS X/8.6 with spin 100 ms, macos922.img host fsck copy.
