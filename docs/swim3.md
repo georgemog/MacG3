@@ -112,6 +112,15 @@ no IDs appear without a disk, with the motor off, in GCR mode (setup bit 2) or p
 (core load, seam CTRL bit 0, a guest Restart), so an OSD-mounted image is in the drive at every boot; after an eject
 in the guest it stays out until seam FLOPPY bit 1, re-selecting the image in the OSD, or the next reset.
 
+**OSD swap (disk already in).** Mac OS does not poll a mounted floppy for removal, so a timed "out" gap goes unnoticed
+and the old volume's periodic flush (~30 s after mount) lands in the new image (seen twice: the new image's volume
+header became the old one's). So a mount while a disk is in (or held) sets `mhold`: the drive reads empty, dskchg is
+set, and the new disk stays out until the guest notices, i.e. it either ejects (drive command 7) or senses "disk in"
+(reg 8 on drive 1) while empty. `SWAP_US` (2 s, sim 200 µs) later the new disk goes in. While no disk is in, a
+pending sector write is dropped (`ST_WCOMMIT`), and `macg3_hpsfd` cancels a request still waiting when a new mount
+arrives. In practice 8.6 notices within seconds: the old volume becomes a greyed "ghost" icon (Cmd-E it), the new one
+mounts.
+
 Not modelled: GCR (400/800 KB), copy-protection mode, write precompensation, CRC/overrun errors (the error register
 stays 0), drive 2, the "sense" interrupt (intr bit 4), real rotation timing (the index pulse and tachometer are
 derived from the sped-up rotation / a fixed 60 Hz).
@@ -126,6 +135,12 @@ derived from the sped-up rotation / a fixed 60 Hz).
 | Seam 0x88 FLOPPY_CNT | `[31:16]` sectors written, `[15:0]` sectors read since the chipset reset |
 | Seam VERSION | 0x00030007 |
 | `run_main.sh` | `FLOPPY=<raw image>` (opt-in): loads the core from a copy of the MGL with `<file type="s" index="3" …>` added |
+
+**Using it.** OSD (F12) → "Floppy (1.44 MB)" → pick a `.img`/`.dsk` (1,474,560 or 737,280 bytes, raw). The disk
+appears in the Finder within a few seconds; Finder Cmd-E (or Put Away) ejects. OSD eject: open the Floppy item and press Backspace
+in the file browser; picking another image while one is mounted swaps (above). Main_MiSTer remembers the
+image in `config/MacG3.s3`, and it is inserted again at every core load / chipset reset. At startup the ROM ejects a
+non-bootable disk (real Mac behaviour); re-select it in the OSD.
 
 Guest writes go straight into the image file (Main_MiSTer writes the sector). DiskCopy 4.2 `.image` files have an
 84-byte header: `dd if=x.image of=x.img bs=84 skip=1` (then check the size is 1474560).
@@ -179,3 +194,21 @@ the script's Cmd-D started "Copy to the Desktop" of the whole volume, stopped pa
 now waits `SETTLE` (90 s on 9.2.2) first.
 
 Not modelled / limits: see §2; also no 800 KB GCR (an 819,200-byte image is refused: no disk), no DiskCopy 4.2 headers.
+
+## 6. Results (2026-12-02, merged core)
+
+Branch `claude/bold-cannon-079bb3` = `claude/swim3-950b70` + main + OSD fixes (`402c77c` write drop / request cancel,
+`5a86eff` hold-until-noticed). Core `MacG3_fd5a86eff.rbf` md5 8e190970: 27,153 ALMs (65 %), worst setup slack
++0.099 ns (emu), +0.545 (HDMI), +2.700 (h2f); hold +0.249; recovery +3.151; removal +0.960; MPW +1.122.
+Unit bench `make tb_swim3` PASS (incl. swap release by eject and by sense, mid-write swap), `make tb` 348/348.
+
+| Test | Board | Result |
+|---|---|---|
+| OSD swap test `MODE=osdswap` (8.6, OSD driven by a uinput keyboard, `fd/osdkey.py`) | MiSTer2 | **7/7 PASS**: OSD insert fdtest; Finder open + Cmd-E; OSD insert fdtwo; OSD swap fdtwo → fdtest with the disk mounted (guest noticed by itself, new disk in + read); Cmd-E ghost + FDTEST; OSD insert fdtwo; OSD eject. Both images `fsck_hfs` OK; fdtest VHB keeps its own create date |
+| 9.2.2 floppy (RESTORE=1) | MiSTer1 | **PASS**: Finder 176 s, mount, open, Duplicate (writes 0x58 → 0x314 sectors), Cmd-E; `fsck_hfs` OK; clean Shut Down (POWER_DOWN 26 s) |
+| 8.6 floppy | MiSTer2 | **PASS**: Finder 66 s, mount, open, Duplicate, Cmd-E; `fsck_hfs` OK |
+| OS X 10.1 boot | MiSTer2 | boots, clean Shut Down (POWER_DOWN 41 s); no Dock screenshot taken. Floppy under OS X not tested |
+
+Earlier runs on the intermediate cores (`402c77c`) failed the swap step and corrupted the new image; see
+`.agents/progress.md` fd-merge entries.
+

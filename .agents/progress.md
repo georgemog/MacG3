@@ -2698,3 +2698,6 @@ fdosd/. Watcher had died silently: zsh does not word-split $O ssh opts -> use ba
 2026-12-02 fd-merge: fd5a86eff osdswap 8.6 (MiSTer2) all 7 steps PASS; swap with disk mounted: guest noticed by itself,
 fdtest VHB keeps own create date (e732f887, not FDTWO's e733a2a3), fsck both OK. mhold design confirmed. Final-core
 regression queued 06:07: MiSTer1 9.2.2 RESTORE=1 floppy, MiSTer2 8.6 floppy + OS X plain.
+2026-12-02 fd-merge: final-core regression on fd5a86eff PASS: 9.2.2 floppy MiSTer1 (Finder 176 s, Duplicate, eject,
+fsck OK, clean Shut Down), 8.6 floppy MiSTer2 (fsck OK), OS X boot + clean Shut Down (no Dock shot). docs/swim3.md
+(swap/hold semantics, OSD usage, §6 results) + HANDOFF SWIM3 item updated. Waiting for the user's OK to merge/push/install.

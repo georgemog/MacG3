@@ -300,7 +300,8 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   free the Linux CPU (Main_MiSTer spins 85–89 % with the disk idle), and needs the already-used DDRAM port. Follow-up
   (same day): IDE0 is not slower than SCSI; its higher fit was page-cache misses on the 4 GB USB image after
   `RESTORE=1` (cold vs warm cache: 23.6 vs 18.6 s of OS X disk service).
-- **SWIM3 floppy (added 2026-11-30; in progress on `claude/swim3-950b70`, `docs/swim3.md`: sector-level
+- **SWIM3 floppy (added 2026-11-30; done 2026-12-02 on `claude/bold-cannon-079bb3`, core `fd5a86eff` 8e190970,
+  pending the user's OK to merge/install; `docs/swim3.md` §6: OSD insert/eject/swap, 8.6 + 9.2.2 floppy PASS, sector-level
   `rtl/swim3.v`, DBDMA channel 1 (not 2), OSD slot 3, `run_main.sh FLOPPY=`).** The real Beige G3 has a 1.44 MB SuperDrive on a SWIM3 controller in Heathrow
   (+0x15000, DBDMA channel 2, interrupt from the floppy). The core has only `rtl/swim3_stub.v`: every read returns 0,
   so the ROM and Mac OS see no drive. Goal: a working SWIM3 with a disk image (`.img`/`.dsk`, 1.44 MB MFM; 800 K GCR
