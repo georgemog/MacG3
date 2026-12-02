@@ -112,8 +112,8 @@ module bmac #(
     /* DBDMA channel 3 (receive) device side */
     output wire        rx_ready,
     output wire [31:0] rx_data,        /* left-justified */
-    output wire        rx_eof,
-    output wire [2:0]  rx_rcnt,
+    output reg         rx_eof,
+    output reg  [2:0]  rx_rcnt,
     input  wire        rx_stb,
     input  wire [2:0]  rx_nbytes,
     output reg         rx_s6,
@@ -265,11 +265,16 @@ reg        r_pend;                   /* a word read is in flight */
 reg [9:0]  r_pw;                     /* the word in flight */
 reg        r_first;                  /* no byte of this frame taken yet */
 wire [1:0] r_slot = rx_get[1:0];
-wire [10:0] r_len = (r_slot == 2'd0) ? rxlen0 : (r_slot == 2'd1) ? rxlen1 :
-                    (r_slot == 2'd2) ? rxlen2 : rxlen3;
-wire [11:0] r_dlen = {1'b0, r_len} + (rxcfg[8] ? 12'd4 : 12'd0);  /* data + FCS */
-wire [11:0] r_tot  = r_dlen + 12'd2;                               /* + status */
-wire [9:0]  r_nw   = r_tot[11:2] + {9'h0, (r_tot[1:0] != 2'd0)};    /* stream words */
+/* frame geometry, computed when the frame starts and kept in registers (timing: these
+   used to feed rx_eof -> the DBDMA channel pick in the same clock) */
+wire [10:0] s_len  = (r_slot == 2'd0) ? rxlen0 : (r_slot == 2'd1) ? rxlen1 :
+                     (r_slot == 2'd2) ? rxlen2 : rxlen3;
+wire [11:0] s_dlen = {1'b0, s_len} + (rxcfg[8] ? 12'd4 : 12'd0);  /* data + FCS */
+wire [11:0] s_tot  = s_dlen + 12'd2;                               /* + status */
+reg  [10:0] r_len;
+reg  [11:0] r_dlen, r_tot;
+reg  [9:0]  r_nw;                                                  /* stream words */
+reg         rx_rdy;                                                /* registered readiness */
 wire        r_done_fetch = (r_fw == r_nw);
 wire        rx_avail = (rx_put != rx_get);
 
@@ -299,9 +304,8 @@ wire [2:0]  r_wn   = (r_left >= 12'd4) ? 3'd4 : r_left[2:0];
 
 assign rx_data  = fifo[63:32];
 /* low on the clock a unit is being taken: the engine may pick again before it is consumed */
-assign rx_ready = r_act && !rx_stb && ((fifo_n >= 4'd4) || (fifo_n != 4'd0 && r_done_fetch && !r_pend));
-assign rx_eof   = r_act && r_done_fetch && !r_pend && (fifo_n != 4'd0) && (fifo_n <= 4'd4);
-assign rx_rcnt  = fifo_n[2:0] | {fifo_n[2], 2'b00};                 /* 1..4 */
+/* rx_rdy / rx_eof / rx_rcnt are registered from the next state (guest always block) */
+assign rx_ready = rx_rdy && !rx_stb;
 
 /* ================= host window ================= */
 wire        h_rx  = (h_addr[15:13] == 3'b000);                     /* 0x0000..0x1FFF */
@@ -469,6 +473,13 @@ always @(posedge clk or negedge rst_n) begin
         r_first  <= 1'b1;
         rx_s6    <= 1'b0;
         rx_abort <= 1'b0;
+        r_len    <= 11'd0;
+        r_dlen   <= 12'd0;
+        r_tot    <= 12'd0;
+        r_nw     <= 10'd0;
+        rx_rdy   <= 1'b0;
+        rx_eof   <= 1'b0;
+        rx_rcnt  <= 3'd0;
     end else begin
         ack  <= 1'b0;
         p_go <= we || re;
@@ -544,25 +555,25 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         /* ---- receive: stream the posted frame into channel 3 ---- */
-        if (rx_abort) begin
-            r_act   <= 1'b0;
-            r_pend  <= 1'b0;
-            fifo_n  <= 4'd0;
-        end else if (!r_act) begin
-            if (rx_avail && rxcfg[0]) begin
-                r_act   <= 1'b1;
-                r_fw    <= 10'd0;
-                r_pend  <= 1'b0;
-                r_first <= 1'b1;
-                fifo_n  <= 4'd0;
-            end
-        end else begin
-            /* consume, then append the word that arrived (it lands behind what is left) */
-            begin : rxs
-                reg [63:0] f;
-                reg [3:0]  n;
-                f = fifo;
-                n = fifo_n;
+        begin : rxs
+            reg [63:0] f;
+            reg [3:0]  n;
+            reg        act, pend;
+            reg [9:0]  fw;
+            f = fifo; n = fifo_n; act = r_act; pend = r_pend; fw = r_fw;
+            if (rx_abort) begin
+                act = 1'b0; pend = 1'b0; n = 4'd0;
+            end else if (!r_act) begin
+                if (rx_avail && rxcfg[0]) begin
+                    act = 1'b1; fw = 10'd0; pend = 1'b0; n = 4'd0;
+                    r_first <= 1'b1;
+                    r_len   <= s_len;
+                    r_dlen  <= s_dlen;
+                    r_tot   <= s_tot;
+                    r_nw    <= s_tot[11:2] + {9'h0, (s_tot[1:0] != 2'd0)};
+                end
+            end else begin
+                /* consume, then append the word that arrived (it lands behind what is left) */
                 if (rx_stb) begin
                     f = f << (8 * rx_nbytes);
                     n = n - {1'b0, rx_nbytes};
@@ -573,19 +584,26 @@ always @(posedge clk or negedge rst_n) begin
                     f = f | ({r_word, 32'h0} >> (8 * n));
                     n = n + {1'b0, r_wn};
                 end
-                fifo   <= f;
-                fifo_n <= n;
                 if (rx_end) begin
-                    r_act <= 1'b0;
+                    act = 1'b0;
                     rx_s6 <= 1'b1;
                 end
+                pend = 1'b0;
+                if (!r_pend && !r_done_fetch && fifo_n <= 4'd4) begin
+                    r_pw <= r_fw;
+                    fw   = r_fw + 10'd1;
+                    pend = 1'b1;
+                end
             end
-            r_pend <= 1'b0;
-            if (!r_pend && !r_done_fetch && fifo_n <= 4'd4) begin
-                r_pw   <= r_fw;
-                r_fw   <= r_fw + 10'd1;
-                r_pend <= 1'b1;
-            end
+            fifo   <= f;
+            fifo_n <= n;
+            r_act  <= act;
+            r_pend <= pend;
+            r_fw   <= fw;
+            /* next-state readiness for the channel (r_nw is only stale on the start clock, when n = 0) */
+            rx_rdy  <= act && ((n >= 4'd4) || (n != 4'd0 && fw == r_nw && !pend));
+            rx_eof  <= act && fw == r_nw && !pend && (n != 4'd0) && (n <= 4'd4);
+            rx_rcnt <= n[2:0] | {n[2], 2'b00};                 /* 1..4 */
         end
 
         /* compose the read, ack; reading STAT clears it */
