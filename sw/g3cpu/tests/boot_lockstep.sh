@@ -2,19 +2,34 @@
 # bare-metal lock-step JIT firmware (every block replayed by the interpreter) on the real core: ROM boot,
 # timebase icount (host timebase gives a false mftb mismatch), SECS seconds; mismatch -> exit 97;
 # core #1 still running after g3core stop (before the core load or at the end) -> exit 98, $TAG/stop_failed.txt
-# usage: boot_lockstep.sh FW TAG [SECS]   (FW and TAG relative to the current directory)
-# env (defaults = MiSTer1's p922 kit): KIT (/media/fat/macg3/p922: g3core, MGL, NVRAM), MGL (macg3_922fix.mgl),
-#     NVRAM (nvram_ab_false.bin), G3CORE ($KIT/g3core), CMD (typed at OF ok, default bye); e.g. MiSTer2 8.6 disk:
-#     KIT=/media/fat/macg3/main MGL=macg3_osx1_86.mgl sh boot_lockstep.sh FW TAG 900
-P=${KIT:-/media/fat/macg3/p922}; FW=$1; T=$2; SECS=${3:-600}
-MGL=${MGL:-macg3_922fix.mgl}; NV=${NVRAM:-nvram_ab_false.bin}; G=${G3CORE:-$P/g3core}; CMD=${CMD:-bye}
-[ -n "$KIT" ] || cd /media/fat/macg3/p922/bs
-# core #1 really stopped (state not RUNNING, the check run_main.sh makes before it loads a core); 20 s to settle,
-# heartbeat kept in the message. A lock-step run once stayed RUNNING after its final stop and every run_main
-# boot after it refused (2026-12-01).
+# usage: boot_lockstep.sh [FW] TAG [SECS]   (FW and TAG relative to the current directory; FW "-" or "" =
+#     /media/fat/macg3/main/jitromls_tc2ls.bin, the kit's lock-step firmware, tc2ls 112d8cef, jit/0178)
+# env (defaults = the main kit): KIT (/media/fat/macg3/main: g3core, MGL, NVRAM), MGL (macg3_main_922.mgl),
+#     NVRAM (nvram_ab_false.bin), G3CORE ($KIT/g3core), CMD (typed at OF ok, default bye); e.g. kit firmware, 9.2.2:
+#     cd /media/fat/macg3/main && sh jr/boot_lockstep.sh - jr/ls922 900
+#     old p922 kit (before 2026-12-02 the default): KIT=/media/fat/macg3/p922 MGL=macg3_922fix.mgl
+P=${KIT:-/media/fat/macg3/main}; FW=${1:--}; T=$2; SECS=${3:-600}
+[ "$FW" = - ] && FW=/media/fat/macg3/main/jitromls_tc2ls.bin
+MGL=${MGL:-macg3_main_922.mgl}; NV=${NVRAM:-nvram_ab_false.bin}; G=${G3CORE:-$P/g3core}; CMD=${CMD:-bye}
+[ -n "$T" ] || { echo "usage: boot_lockstep.sh [FW] TAG [SECS]"; exit 2; }
+# core #1 really stopped before a core load and at the end (run_main.sh makes the same check before it loads a
+# core); a lock-step run once stayed RUNNING after its final stop and every run_main boot after it refused
+# (2026-12-01). Mailbox state RUNNING after g3core stop: heartbeat over 2 s + MPUMODRST (g3core info), as
+# run_main.sh 309d59d7: heartbeat moving = still running, retry (20 s); frozen + held in reset = stopped (a firmware
+# that did not park in time, reset by g3core stop; g3core/g3mem.ko before 2026-12-02 left the stale RUNNING in the
+# mailbox, newer ones write STOPPED); frozen and not in reset = jammed.
+hb() { $G status 2>/dev/null | head -1 | sed -n 's/.*heartbeat \([0-9]*\).*/\1/p'; }
 stopped() { i=0
-  while [ $i -lt 10 ]; do $G stop >/dev/null 2>&1; sleep 2; h=$($G status 2>/dev/null | head -1)
-    echo "$h" | grep -q "state RUNNING" || return 0; i=$((i+1)); done
+  while [ $i -lt 10 ]; do $G stop >/dev/null 2>&1; sleep 1; h=$($G status 2>/dev/null | head -1)
+    echo "$h" | grep -q "state RUNNING" || return 0
+    h1=$(hb); sleep 2; h2=$(hb)
+    if [ -n "$h1" ] && [ "$h1" = "$h2" ]; then
+      if $G info 2>/dev/null | grep -q "cpu1 held in reset"; then
+        echo "$(date +%T) core #1 stale RUNNING after g3core stop ($1), heartbeat frozen at $h2, held in reset: stopped"
+        return 0; fi
+      echo "$(date +%T) core #1 jammed after g3core stop ($1): heartbeat frozen at $h2, not in reset; power-cycle" \
+        | tee -a $T/stop_failed.txt; return 1; fi
+    i=$((i+1)); done
   echo "$(date +%T) core #1 still RUNNING after g3core stop ($1): $h" | tee -a $T/stop_failed.txt; return 1; }
 mkdir -p $T
 stopped start || exit 98   # never load_core while core #1 runs (hung MiSTer2 once, 2026-12-01)

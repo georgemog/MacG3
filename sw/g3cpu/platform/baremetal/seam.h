@@ -65,8 +65,8 @@
 					   writes ignored while the chipset is in reset */
 #define G3SEAM_PRAM_BYTES	260	/* file image: 256 PRAM + 4 RTC (as the sim's --bus-pram-file) */
 #define G3SEAM_VERSION_PRAM	0x00030006u
-/* VERSION >= 0x00030007: BMac host window at LW 0x20000-0x2FFFF (rtl/bmac.v, tools/macg3_net) */
-#define G3SEAM_VERSION_NET	0x00030007u
+/* VERSION >= 0x00030008: BMac host window at LW 0x20000-0x2FFFF (rtl/bmac.v, tools/macg3_net) */
+#define G3SEAM_VERSION_NET	0x00030008u
 
 /* block-device server (fpga/rtl/macg3_blk.v): LW offsets from G3SEAM_BASE */
 #define G3BLK_DATA(u)		(0x10000 + (u) * 0x2000)	/* 8 KB, byte 4k in lane 0 */
@@ -85,7 +85,7 @@
 #define G3BLK_UNITS		3	/* 0 ATA IDE0, 1 SCSI ID 0, 2 CD-ROM ID 3 */
 #define G3BLK_MAP_SIZE		0x20000
 
-/* BMac host window (rtl/bmac.v): LW offsets from G3SEAM_BASE (VERSION >= 0x00030007) */
+/* BMac host window (rtl/bmac.v): LW offsets from G3SEAM_BASE (VERSION >= 0x00030008) */
 #define G3NET_RX_SLOT(s)	(0x20000 + (s) * 0x800)	/* 4 x 2 KB, rw, byte 4k in lane 0 */
 #define G3NET_TX_SLOT(s)	(0x22000 + (s) * 0x800)	/* 2 x 2 KB, ro */
 #define G3NET_RX_SLOTS		4

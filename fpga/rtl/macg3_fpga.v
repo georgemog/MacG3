@@ -7,6 +7,7 @@
  *   F2H  (ACP window)          <- macg3_acp  <- DBDMA master + IRQ mirror
  *   ESCC ch A                  <-> macg3_uart (UART_TXD/RXD -> /dev/ttyS1)
  *   hps_io sd_* (Main_MiSTer)  -> macg3_hpsdisk -> ATA / SCSI / CD drives
+ *   hps_io slot 3 (Main_MiSTer) -> macg3_hpsfd  -> SWIM3 floppy (docs/swim3.md)
  *   LW 0x10000-0x1FFFF         -> macg3_blk (Linux helper g3disk; per-unit
  *                                 override of hps_io)
  *   LW 0x20000-0x2FFFF         -> BMac frame slots / ring (rtl/bmac.v; Linux
@@ -68,7 +69,16 @@ module macg3_fpga (
     input  wire [15:0] sd_buff_dout,
     input  wire        sd_buff_wr,
     output wire [47:0] sd_buff_din,
-    output wire [2:0]  disk_act         /* request pending per unit (LEDs) */
+    output wire [2:0]  disk_act,        /* request pending per unit (LEDs) */
+
+    /* hps_io slot 3: SWIM3 floppy image (macg3_hpsfd); shares img_readonly/img_size and the
+       sd_buff_* data lines with slots 0-2 */
+    input  wire        fd_img_mounted,
+    output wire [31:0] fd_sd_lba,
+    output wire        fd_sd_rd,
+    output wire        fd_sd_wr,
+    input  wire        fd_sd_ack,
+    output wire [15:0] fd_sd_buff_din
 );
 
 /* ------------------------------------------------------------------ */
@@ -236,6 +246,27 @@ wire        adb_kbd_stb, adb_mouse_btn, adb_mouse_stb;
 wire [7:0]  s_adb_kbd_code, s_adb_mouse_dx, s_adb_mouse_dy;
 wire        s_adb_kbd_stb, s_adb_mouse_btn, s_adb_mouse_stb;
 
+/* SWIM3 floppy: hps_io slot 3 (macg3_hpsfd), eject/insert/speed from the seam FLOPPY register */
+wire        fd_mounted, fd_wp, fd_eject, fd_insert, fd_req, fd_write, fd_ack, fd_bwe;
+wire [31:0] fd_sectors, fd_lba, fd_dbg, fd_dbg_cnt;
+wire [7:0]  fd_speed;
+wire        fd_trc_arm, fd_trc_pop;
+wire [31:0] fd_trc_q;
+wire [13:0] fd_trc_n;
+wire [11:0] fd_baddr;
+wire [15:0] fd_bwdata, fd_brdata;
+
+macg3_hpsfd u_hpsfd (
+    .clk(clk), .rst_n(bridge_rst_n), .chip_rst_n(chip_rst_n),
+    .fd_mounted(fd_mounted), .fd_sectors(fd_sectors), .fd_wp(fd_wp),
+    .fd_req(fd_req), .fd_write(fd_write), .fd_lba(fd_lba), .fd_ack(fd_ack),
+    .fd_buf_addr(fd_baddr), .fd_buf_wdata(fd_bwdata), .fd_buf_we(fd_bwe), .fd_buf_rdata(fd_brdata),
+    .img_mounted(fd_img_mounted), .img_readonly(img_readonly), .img_size(img_size),
+    .sd_lba(fd_sd_lba), .sd_rd(fd_sd_rd), .sd_wr(fd_sd_wr), .sd_ack(fd_sd_ack),
+    .sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
+    .sd_buff_din(fd_sd_buff_din)
+);
+
 /* Rage Pro on the pci_* target port (RAGEPRO_PRESENT=1: dev 0x12, PCI memory
    and I/O cycles, pci_irq -> Heathrow source 22). */
 wire        pci_req, pci_cfg, pci_io, pci_we, pci_ack, pci_devsel, pci_irq;
@@ -268,6 +299,11 @@ macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
     .cd_lba(dv_lba[95:64]), .cd_cnt(dv_cnt[14:10]), .cd_ack(dv_ack[2]),
     .cd_buf_addr(dv_baddr[35:24]), .cd_buf_wdata(dv_bwdata[47:32]), .cd_buf_we(dv_bwe[2]),
     .cd_buf_rdata(dv_rdata[47:32]),
+    .fd_mounted(fd_mounted), .fd_sectors(fd_sectors), .fd_wp(fd_wp), .fd_eject(fd_eject),
+    .fd_insert(fd_insert), .fd_speed(fd_speed), .fd_dbg(fd_dbg), .fd_dbg_cnt(fd_dbg_cnt),
+    .fd_trc_arm(fd_trc_arm), .fd_trc_pop(fd_trc_pop), .fd_trc_q(fd_trc_q), .fd_trc_n(fd_trc_n),
+    .fd_req(fd_req), .fd_write(fd_write), .fd_lba(fd_lba), .fd_ack(fd_ack),
+    .fd_buf_addr(fd_baddr), .fd_buf_wdata(fd_bwdata), .fd_buf_we(fd_bwe), .fd_buf_rdata(fd_brdata),
     .audio_l(audio_l), .audio_r(audio_r), .audio_stb(audio_stb), .audio_rate(audio_rate),
     .pci_req(pci_req), .pci_cfg(pci_cfg), .pci_io(pci_io), .pci_we(pci_we), .pci_addr(pci_addr),
     .pci_wdata(pci_wdata), .pci_size(pci_size),
@@ -341,7 +377,10 @@ macg3_seam u_seam (
     .adb_mouse_dx(s_adb_mouse_dx), .adb_mouse_dy(s_adb_mouse_dy), .adb_mouse_btn(s_adb_mouse_btn),
     .adb_mouse_stb(s_adb_mouse_stb),
     .bk_req(sb_req), .bk_sel(sb_sel), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
-    .bk_ack(sb_ack), .bk_rdata(sb_rdata)
+    .bk_ack(sb_ack), .bk_rdata(sb_rdata),
+    .fd_eject(fd_eject), .fd_insert(fd_insert), .fd_speed(fd_speed),
+    .fd_dbg(fd_dbg), .fd_dbg_cnt(fd_dbg_cnt),
+    .fd_trc_arm(fd_trc_arm), .fd_trc_pop(fd_trc_pop), .fd_trc_q(fd_trc_q), .fd_trc_n(fd_trc_n)
 );
 
 /* ------------------------------------------------------------------ */

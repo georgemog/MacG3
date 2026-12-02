@@ -82,7 +82,7 @@ sim/sim_top.cpp  → Vmacg3_top (rtl/macg3_top.v)
   └─ heathrow_top     512 KB at BAR0
         ├─ +0x10–0x2C PIC (LE regs), +0x34 ID, +0x38 FCR, +0x3C aux
         ├─ +0x08000 dbdma (16 channels, engine → memory master)   +0x10000 mesh (+ scsi_disk at ID 0, DBDMA ch 0, IRQ 12)
-        ├─ +0x12000/+0x13000 escc (legacy + MacRISC)   +0x14000 awacs (DBDMA ch 8 sink, paced at the sample rate)   +0x15000 swim3_stub
+        ├─ +0x12000/+0x13000 escc (legacy + MacRISC)   +0x14000 awacs (DBDMA ch 8 sink, paced at the sample rate)   +0x15000 swim3 (floppy, DBDMA ch 1, docs/swim3.md)
         ├─ +0x16000 cuda_via (VIA + Cuda MCU model, PRAM/RTC backdoor port, ADB keyboard 2 + mouse 3, autopoll)
         ├─ +0x60000 nvram (8 KB, one byte per 16)
         ├─ +0x20000 ata (one ATA disk, DBDMA ch 11, IRQ 13)
@@ -595,7 +595,7 @@ reference; nothing copied):
   device has consumed the unit, and re-read the same data (the first word of a frame came out twice). `bmac.v` holds
   `rx_ready`/`tx_ready` low while its strobe is high.
 
-Host window (LW `0x20000`–`0x2FFFF` on the board, seam v3.7 routes it with `bk_sel`; `sim_top_net_rd/wr` in the sim;
+Host window (LW `0x20000`–`0x2FFFF` on the board, seam v3.8 routes it with `bk_sel`; `sim_top_net_rd/wr` in the sim;
 map in the `bmac.v` header and `seam.h` `G3NET_*`): rx slots 0–3 at `+0x0000`, tx slots 0–1 at `+0x2000` (byte 4k of
 a slot in lane 0 of word k), registers at `+0x3000`: ID `424D4E31`, CTRL (link, attached), MAC, TX_PUT/TX_GET,
 TXLEN0/1, RX_PUT/RX_GET, RXLEN0–3, the guest's RXCFG/TXCFG/MADD/hash (for filtering), counters. The host side is on

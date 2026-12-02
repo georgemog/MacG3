@@ -266,6 +266,22 @@ static int do_stop(struct g3core_stop *s)
 		udelay(50);	/* let it reach WFI after the state write */
 	}
 	cpu1_hold();
+	/*
+	 * Core #1 is now held in reset. If it did not park (forced reset), or
+	 * the mailbox still says RUNNING/PAUSED from a run this module did not
+	 * start, the firmware never wrote its final state: write STOPPED so
+	 * readers (g3core status, run_main.sh, boot_lockstep.sh) see the truth.
+	 * BOOTING is left alone (g3core run writes it before IOC_START), as are
+	 * FAULT/EXITED (diagnostics). s->state keeps the state seen before reset.
+	 */
+	{
+		u32 now = mb_rd(G3MB_STATE);
+
+		if (now == G3ST_RUNNING || now == G3ST_PAUSED) {
+			mb_wr(G3MB_STATE, G3ST_STOPPED);
+			wmb();
+		}
+	}
 	s->state = st;
 	s->elapsed_us = ktime_us_delta(ktime_get(), t0);
 	return 0;

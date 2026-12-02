@@ -108,7 +108,7 @@ int main(int argc, char **argv)
 
     /* seam still there, version bumped, block ID */
     check(rd(0x00) == 0x4D473353, "seam ID", rd(0x00), 0x4D473353);
-    check(rd(0x04) == 0x00030007, "seam VERSION", rd(0x04), 0x00030007);
+    check(rd(0x04) == 0x00030008, "seam VERSION", rd(0x04), 0x00030008);
 
     /* POWER (0x78, v3.5): Cuda power request, mirrored in STATUS bits 3/4;
        read-only and not cleared by seam writes (the chipset reset clears it

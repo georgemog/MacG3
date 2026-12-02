@@ -3,7 +3,7 @@
  *
  * The guest's on-board Ethernet (rtl/bmac.v) hands frames to the HPS
  * through a window of frame slots on the LW bridge (LW 0x20000-0x2FFFF,
- * seam v3.7). This daemon runs on Linux (core #0) and moves them between
+ * seam v3.8). This daemon runs on Linux (core #0) and moves them between
  * that window and a raw packet socket on a host interface, so the guest
  * appears on the LAN with its own MAC address (DHCP, ping, AppleShare ...).
  *

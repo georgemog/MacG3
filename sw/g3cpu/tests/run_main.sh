@@ -16,7 +16,12 @@
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
 #      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
 #      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
-#      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py).
+#      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py),
+#      FLOPPY (opt-in, off by default: a raw 1.44 MB or 720 KB floppy image for the SWIM3 drive, below).
+# FLOPPY=<image>: the core is loaded from a copy of the MGL with the image added on hps_io slot 3 (the OSD's
+# "Floppy (1.44 MB)" entry; needs a core with SWIM3, seam >= v3.7; docs/swim3.md). The image is in the drive at every
+# boot; Eject in the guest takes it out (`devmem 0xFF200084 32 2` or re-selecting it in the OSD puts it back), and
+# guest writes go straight into the image file. Raw images only (DiskCopy 4.2 .image: strip the 84-byte header).
 # Each boot pulses the chipset reset (seam CTRL bit 0) first, as a core load does: g3core run alone resets only the CPU,
 # so a Restart or NOLOAD=1 run starts from the same chipset state as the first boot.
 # OS=osx: OF "can't OPEN:" + Mac ROM floppy "?" means a damaged image (2026-11-28: left by a crash at the end of a
@@ -68,7 +73,7 @@
 # else happening before it closes itself (2026-11-29: ~100 of the 487 s to the Finder). DFA=1 (default) watches for that
 # finished alert (dfa_alert.py reads the frame buffer from VRAM, only while the disk is idle and before the menu bar)
 # and presses Return; progress.txt logs "DFA alert dismissed". DFA=0: leave it.
-# NET=1 (seam >= v3.7, BMac core): the guest's Ethernet on the LAN. macg3_net (MACG3_NET, default ./macg3_net) writes
+# NET=1 (seam >= v3.8, BMac core): the guest's Ethernet on the LAN. macg3_net (MACG3_NET, default ./macg3_net) writes
 # the guest MAC (NETMAC, default 02:47:33 + the last 3 bytes of eth0's MAC, so each board differs) before the first
 # boot, then bridges the BMac frame slots to eth0 with a raw packet socket (net.log: counters every 60 s; NETLOG=1 also
 # one line per frame in netframes.log, NETLOG=N > 1 also N payload bytes in hex). No change to eth0 (no tap, no bridge): ssh is untouched. The guest cannot reach
@@ -90,6 +95,15 @@ NVF=nvram_$OS.bin
 [ -e $IMG ] || { echo "image $IMG missing"; exit 1; }
 [ -e $NVT ] || { echo "NVRAM template $NVT missing"; exit 1; }
 grep -q "path=\"$IMG\"" $MGL || { echo "$MGL does not mount $IMG"; exit 1; }
+if [ -n "$FLOPPY" ]; then
+  [ -e "$FLOPPY" ] || { echo "floppy image $FLOPPY missing"; exit 1; }
+  case $(stat -c %s "$FLOPPY") in 1474560|737280) ;; *) echo "FLOPPY: need a raw 1474560 or 737280 byte image"; exit 1 ;; esac
+  [ -n "$NOLOAD" ] && { echo "FLOPPY: NOLOAD ignored, the core is loaded with the floppy MGL"; NOLOAD=; }
+  FMGL=$(dirname $MGL)/floppy_$(basename $MGL)
+  sed "s#</mistergamedescription>#\t<file delay=\"1\" type=\"s\" index=\"3\" path=\"$FLOPPY\"/>\n</mistergamedescription>#" \
+    $MGL > $FMGL || exit 1
+  MGL=$FMGL
+fi
 PW=; [ -n "$PRAM" ] && PW="--pram $PRAM"
 T0=$(date +%s); UP=
 log() { echo "$(( $(date +%s) - T0 ))s $*" | tee -a progress.txt; }
@@ -171,6 +185,7 @@ fi
 [ "$(cat /tmp/CORENAME)" = MacG3 ] || { echo "MacG3 core not loaded"; exit 1; }
 V=$(devmem 0xFF200004 32); echo "core $(cat /tmp/CORENAME) seam $V OS $OS"
 [ $((V)) -ge $((0x00030006)) ] || { echo "need the seam v3.6 core"; exit 1; }
+[ -n "$FLOPPY" ] && [ $((V)) -lt $((0x00030007)) ] && { echo "FLOPPY: need a core with SWIM3 (seam v3.7)"; exit 1; }
 [ "$(cat /sys/devices/system/cpu/cpu1/online)" = 0 ] || echo 0 > /sys/devices/system/cpu/cpu1/online
 lsmod | grep -q g3mem || insmod ./g3mem.ko || exit 1     # this board's own build (vermagic must match)
 stty -F /dev/ttyS1 115200 raw -echo -crtscts
@@ -202,7 +217,7 @@ net_off() {   # NET=1: after the guest is off (the daemon sets the link down as 
 }
 if [ "$NET" = 1 ]; then   # before the first boot: OF reads the station address from the SROM
   [ -x $MACG3_NET ] || { echo "NET=1: no $MACG3_NET"; exit 1; }
-  [ $(($(devmem 0xFF200004 32))) -ge $((0x00030007)) ] || { echo "NET=1: seam $(devmem 0xFF200004 32) has no BMac window"; exit 1; }
+  [ $(($(devmem 0xFF200004 32))) -ge $((0x00030008)) ] || { echo "NET=1: seam $(devmem 0xFF200004 32) has no BMac window"; exit 1; }
   NM=; [ -n "$NETMAC" ] && NM="-m $NETMAC"; NL=; [ -n "$NETLOG" ] && [ "$NETLOG" != 0 ] && NL="--log netframes.log"; [ "${NETLOG:-0}" -gt 1 ] 2>/dev/null && NL="$NL --log-bytes $NETLOG"
   $MACG3_NET $NM --set-mac | tee -a progress.txt || exit 1
   $MACG3_NET $NM --stats 60 $NL $NETX > net.log 2>&1 & ND=$!   # NETX: extra daemon args (tests)
