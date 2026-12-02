@@ -59,8 +59,8 @@ Test folders kept on the boards (user: keep for now): `macg3/net/` (both), `MacO
 
 ## 4. Git
 
-  Nothing unpushed on main.
-  user was asked "push ec309c7?" and has not answered.
+- main and origin at **`fd158bf`** or later (pushed 2026-12-02; includes boot_lockstep default j6 `ec309c7` and this
+  note). Nothing unpushed on main.
 - Merged today: swim3 (7cb69d5), bmac-net (eae4966), bmac-install (8d41a6f), bmac-poll (2caf21f), jit-chain
   (487470c). Merge conflicts are almost always only `.agents/progress.md` (append-only: keep both sides, delete the
   markers with sed).
