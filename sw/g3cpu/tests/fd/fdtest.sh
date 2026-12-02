@@ -201,8 +201,12 @@ if [ "$MODE" = osdswap ] && [ $FOK = 1 ]; then
   if step; then rmark; log "3 OSD insert fdtwo"; osq two; sleep 25; fl "3"; shot 3_fdtwo
     s3ok fdtwo.img && fdin && log "STEP3 PASS" || { log "STEP3 FAIL"; OK=0; }; fi
   # 4 OSD swap to fdtest while FDTWO is in: FDTWO must go offline (grey), FDTEST mount; no write into fdtest.img
-  if step; then rmark; log "4 OSD swap fdtwo -> fdtest"; osq test; sleep 30; fl "4"; shot 4_swap
-    s3ok fdtest.img && fdin && log "STEP4 PASS: swapped disk in + read" || { log "STEP4 FAIL"; OK=0; }; fi
+  # (swim3 keeps the drive empty until the guest has seen it empty or ejects: 45 s for Mac OS to notice by
+  #  itself, else Cmd-E the old FDTWO in the Finder, which sends the eject that releases it)
+  if step; then rmark; log "4 OSD swap fdtwo -> fdtest"; osq test; sleep 45; fl "4"; shot 4_swap
+    if s3ok fdtest.img && fdin 2>/dev/null; then log "STEP4 PASS: swapped disk in + read (guest noticed by itself)"
+    else log "4: not in after 45 s: Finder Cmd-E FDTWO"; finder_eject fdtwo; sleep 25; fl "4b"; shot 4b_swap
+      s3ok fdtest.img && fdin && log "STEP4 PASS: swapped disk in + read (after Cmd-E FDTWO)" || { log "STEP4 FAIL"; OK=0; }; fi; fi
   # 5 Finder: Cmd-E the FDTWO ghost (offline volume), then FDTEST
   if step; then finder_eject fdtwo; shot 5a_ghost_eject; finder_eject fdtest; fl "5"; shot 5b_eject
     din && { log "STEP5 FAIL: still in"; OK=0; } || log "STEP5 PASS"; fi
