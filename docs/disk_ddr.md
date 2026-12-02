@@ -185,3 +185,60 @@ The user asked for the DDR path after all (2026-12-02). Design written before th
 `run_main.sh` gets `DISK=ddr`: `g3disk -w --ddr` serves the OS's unit (osx: IDE0, 86/922: SCSI ID 0) from the image
 itself, write-through (after the `RESTORE=1` copy when asked). `KIT=<dir>` runs the script from another folder (this
 work: `/media/fat/macg3/ddr/`), so the kit itself is not touched.
+
+## Phase 2 results (2026-12-02)
+
+Core: rbf **48501ecf** (branch `claude/disk-ddr2`, = main eae4966 + this work): **27,896 ALMs** (main 27,669),
+emu setup **+0.220 ns**, hold +0.253 ns (worst hold +0.192, HDMI). A first fit (be31557c, cacheable engine bursts) was
+timing-clean too but wrong on the board (above). A third fit with per-unit service counters failed timing on two seeds
+(-0.748 / -0.160 ns, on existing MESH → DBDMA paths): the counters were dropped, the tested RTL is the final RTL.
+`tb_blk` 17520/17520 (fails on the old RTL: no DDRBASE/engine; fails on cacheable engine bursts).
+
+Board check without a guest (MiSTer1): `g3disk -a macos922.img --ddr` + `g3disk --ata-read` (PIO through H2F) =
+`dd` of the image for 1, 17, 200, 256-sector ranges; 730 engine copies, 0 AXI errors; DDRBASE back to 0 at exit.
+
+### A/B method
+
+Same board, same day, both sides from `/media/fat/macg3/ddr/` with the same `run_main.sh` (kit version + `DISK=`/`KIT=`),
+NET=0, no restore (warm image, write-through), SHUTDOWN=1, fresh core load per run, `dd/m.sh` (dsamp + CPU + shots):
+A = kit core eae4966 (rbf 5da5003c) on `hps_io`; B = rbf 48501ecf + `g3disk -w --ddr` (nice -10). Times from boot start
+(OF `ok` is ~5–6 s later). dsamp's 200 µs poll misses most B requests (they finish faster), so B service time is from
+`g3disk --log` (its own part: PENDING seen → ACK).
+
+### Results
+
+| | A (hps_io) | B, g3disk default (spin 3 ms after a request) | B, `--spin-us 100000` | B, always spinning |
+|---|---|---|---|---|
+| 9.2.2 Finder (MiSTer1) | 190, 190, 190, 190 s | 187, 187, 188, 186 s (**−3 s, −1.6 %**) | 181, 180 s (**−9.5 s, −5 %**) | 171, 170 s (−20 s, −10 %) |
+| OS X 10.1 first desktop shot (MiSTer2, 15 s shots) | 240–256 s ×3 | 231–247 s ×2 (~−10 s) | 221–239 s ×2 (~−18 s, −7 %) | — |
+| 8.6 Finder (MiSTer2) | 72, 72, 72, 72 s | 73, 73, 68, 73 s (none) | 69, 64 s (−3…−8 s) | — |
+| Main_MiSTer / g3disk CPU (9.2.2) | 77 % / — | 55 % / 24 % | 36 % / 46 % | 13 % / 71 % |
+| Linux idle | 0 % | 0 % | 0 % | 0 % |
+
+- All runs: clean Shut Down (Cuda POWER_DOWN), derr 0, 0 AXI errors (9.2.2: 11,642 engine copies per boot, 127 write
+  requests; OS X ~21,200 copies, ~1,030 writes / 15,000 sectors). Host `fsck_hfs -n` of `macos922.img` after the
+  write-through runs: OK. (OS X image: see below.)
+- Service: A spends 12.1–12.7 s (9.2.2), 11.5 s (OS X to the desktop), 4.3 s (8.6) in disk service (dsamp, fit
+  0.30 ms + 0.15 ms/sector). On B, `g3disk`'s own part is 259 µs per 16-sector read and 64 µs per one-sector read
+  (page-cache `pread` + uncached copy into the slot), 1.65–2.06 s per 9.2.2 boot; the engine copy adds ~85 µs per
+  16 sectors.
+- **The data path is no longer the limit; `g3disk`'s wake-up is.** With the default polling (100 µs nanosleep when idle,
+  spin 3 ms after a request) the request often waits for `g3disk` to be scheduled, on a Linux CPU with 0 % idle
+  (Main_MiSTer busy-loops). Spinning longer after a request gets most of the gain (9.2.2 −9.5 s at 100 ms) at the cost
+  of Main_MiSTer CPU (77 → 36 %); always spinning starves Main_MiSTer to 13 % (OSD/input would lag).
+- **Always-spin gains more than the whole disk service (−20 s vs ~12 s).** Taking CPU away from Main_MiSTer speeds the
+  guest up by itself: Main_MiSTer's busy loop costs the guest time beyond the disk transfer (bus/DDR/L2 contention with
+  core #1, or interference with the firmware's LW/H2F accesses). Not separated here; worth its own measurement
+  (follow-up).
+- The Linux CPU is not freed: Main_MiSTer drops from 77 % to 36–55 %, `g3disk` takes the difference.
+- OS X screenshots go black after login (guest video mode change; phase 1 saw the same), so the OS X end point is the
+  first blue-desktop shot after the "Mac OS X" startup panel, ±8 s; the startup panel itself appears 12 s earlier on B
+  (116–117 s vs 128–129 s) and 7–8 s earlier again with spin 100 ms.
+
+### Recommendation
+
+`DISK=ddr` works and is correct on all three OSes. The gain depends on `g3disk`'s polling more than on the data path:
+−1.6 % (9.2.2) with the default, −5 % (9.2.2) / −7 % (OS X) with `--spin-us 100000`. To make it the kit default, set
+`--spin-us 100000` for `DISK=ddr` (or an interrupt-driven wake-up: a UIO interrupt from the core when a request arrives
+would remove the polling and most of the CPU cost, at the price of a kernel-side piece). Main_MiSTer's own effect on
+guest speed (always-spin: −20 s) is a separate, possibly bigger lead.

@@ -2777,3 +2777,4 @@ rbf 48501ecf (tested). 9.2.2 g3disk --spin-us 100000: Finder 181/180 s (Main_MiS
 after login (mode change), so the end point is the first blue-desktop shot: A 240-256 s x3, B 231-247 x2 (~-10 s),
 A disk service 11.5 s to there. Running: OS X/8.6 with spin 100 ms, macos922.img host fsck copy.
 2026-12-02 disk-ddr: macos922.img (after 3 write-through B runs + the coordinator's check boot), copied under board.lock: host fsck_hfs -n OK.
+2026-12-02 disk-ddr: spin 100 ms on MiSTer2: OS X first desktop 221-239 s x2 (A 240-256, ~-18 s), 8.6 Finder 69/64 s (A 72). Results + recommendation (--spin-us 100000 for DISK=ddr; UIO interrupt wake-up and Main_MiSTer's own cost as follow-ups) written to docs/disk_ddr.md phase 2 + HANDOFF; OS X image fsck pending (first copy's fsck printed nothing, redoing).
