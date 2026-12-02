@@ -2766,3 +2766,8 @@ clocks/64 with blk_req up) and g3disk serve timing; fit 3 building. OS X + 8.6 A
 scsi_disk st -> DBDMA elig, DBDMA rr -> io_hit): placement variance; refit with SEED 2 (box copy of MacG3.qsf only,
 not committed). MiSTer1: polling experiment on 48501ecf (g3disk --spin-us 1e8 vs plain, logged) to see whether
 g3disk's poll latency caps the 9.2.2 gain.
+2026-12-02 disk-ddr polling experiment (MiSTer1 9.2.2, rbf 48501ecf): Finder after boot start plain B (spin 3 ms)
+187/186 s, g3disk always spinning (--spin-us 1e8) 171/170 s, vs A 190 s: g3disk's sleep-poll wake-up latency was
+the cap, not the data path. g3disk serve time 259 us per 16-sector read, 64 us per sector (vs hps_io 2.19 ms
+median). Cost: Main_MiSTer 13 % CPU (g3disk 71 %) while spinning; testing spin 100 ms after activity (m1/m2).
+Quartus box has 3.9 GB RAM (not ~7 GB): fit 3 seed 2 was OOM-killed (quartus_fit), retried.
