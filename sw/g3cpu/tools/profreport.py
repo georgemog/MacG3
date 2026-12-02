@@ -20,7 +20,7 @@ JP = ["dispatch", "disp_link", "disp_ext", "disp_dec", "xlate_entry", "xlate_ins
       "part_drop", "part_words",   # jit/0166
       "ls_fast_io", "ls_fast_code"]   # jit/0167: jitcLsFast
 EXC = 48   # JP_EXC_BASE (jit/0153; 32 before)
-JIT_BASE, JIT_END = 0x26000000, 0x27000000
+JIT_BASE, JIT_END = 0x38000000, 0x3A000000   # jit/0176 (fw before it: --old-tc)
 
 
 def load_nm(path):
@@ -47,7 +47,11 @@ def main():
     ap.add_argument("--to", dest="t1", type=float, default=1e9)
     ap.add_argument("--bucket", type=int, default=60)
     ap.add_argument("--top", type=int, default=30)
+    ap.add_argument("--old-tc", action="store_true", help="capture from fw before jit/0176 (TC at 0x26000000, 16 MB)")
     a = ap.parse_args()
+    global JIT_BASE, JIT_END
+    if a.old_tc:
+        JIT_BASE, JIT_END = 0x26000000, 0x27000000
     addrs, names = load_nm(a.nm)
 
     def fn(pc):

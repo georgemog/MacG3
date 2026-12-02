@@ -1,0 +1,249 @@
+From 00000000000000000000000000000000000000177 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 30 Nov 2026 22:57:00 +0000
+Subject: [PATCH 0177] MacG3: jitc_armv7: reset a reused address-space context from a log of its fills
+
+An address-space context's tables (both soft-TLBs, the IB hash) must be
+all invalid again when the context is reused for another set of segment
+registers, and its IB hash when a client page went away meanwhile. That
+cleared the 128 KB IB hash and 2 x 16 KB of soft-TLB each time. The Mac
+OS X 10.1 boot runs more address spaces than the 8 contexts: ~135
+context misses a second late in the boot, ~3.4 % of core #1 in the
+clear loops, while a context gets only some tens of IB and soft-TLB
+fills between switches.
+
+Each fill into a context's table now notes the slot (up to 512 IB and
+256 soft-TLB slots per table), and the reset invalidates only the noted
+slots, or the whole table when the log ran over. A noted slot that was
+dropped another way since (tlbie, a page drop) is only invalidated
+again. Profiling builds count the resets of either kind (gJpAsLog).
+---
+  src/cpu/cpu_jitc_armv7/jitc.cc     | 121 +++++++++++++++++++++++++++++++++++--
+  src/cpu/cpu_jitc_armv7/jitc.h      |   2 +
+  src/cpu/cpu_jitc_armv7/jitc_prof.h |   3 +
+  3 files changed, 120 insertions(+), 6 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 9a62a3a..648a178 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -218,6 +218,11 @@ struct JitcAs {
+ 	JitcTlbEntry *tlb[2];     /* by MSR[PR] */
+ 	JitcIbEntry *ib;
+ 	JitcItlbEntry *itlb;      /* [PR * JITC_ITLB_ENTRIES + index] */
++	/* jit/0177: the slots filled since the table was last all invalid
++	 * (n > the log: too many, clear it all) */
++	uint32 ntlb[2], nib;
++	uint16 tlblog[2][JITC_AS_TLOG];
++	uint16 iblog[JITC_AS_ILOG];
+ };
+ static JitcAs gJitcAs[JITC_AS_N];
+ static JitcAs *gJitcAsCur = NULL;
+@@ -252,6 +257,8 @@ static void jitcIbClear(JitcIbEntry *t)
+ 	for (int i = 0; i < JITC_IB_ENTRIES; i++) t[i].ea = JITC_IB_INVALID;
+ }
+ 
++static void jitcAsIbReset(JitcAs *a);   /* jit/0177 */
++
+ /* every table (a client page went away): the untranslated one and the
+  * current context's now, the other contexts' when they next become
+  * current (jit/0159) */
+@@ -260,7 +267,7 @@ extern "C" void jitcIbFlush()
+ 	jitcIbClear(gJitcIbReal);
+ 	gJitcIbGen++;
+ 	if (gJitcAsCur) {
+-		jitcIbClear(gJitcAsCur->ib);
++		jitcAsIbReset(gJitcAsCur);   /* jit/0177 */
+ 		gJitcAsCur->ibgen = gJitcIbGen;
+ 	}
+ }
+@@ -268,6 +275,92 @@ extern "C" void jitcIbFlush()
+ static uint32 gJitcCtxKey = ~0u;   /* jit/0153: MSR[IR|DR|PR] of the current tables */
+ 
+ static void jitcTlbClear(JitcTlbEntry *t);
++static void jitcIocDrop(JitcTlbEntry *t);
++
++/*
++ * jit/0177: a context's tables are made all invalid again when the
++ * context is reused for another SR set (or its IB hash after a page went
++ * away), which cleared the 128 KB IB hash and both 16 KB soft-TLBs each
++ * time: in the Mac OS X 10.1 boot (more address spaces than JITC_AS_N)
++ * ~135 times a second, ~3.4 % of core #1, while a context gets only some
++ * tens of fills between switches. Every fill into a context's table now
++ * notes its slot, and the reset drops only the noted slots (all of the
++ * table when the log ran over). A slot noted and then dropped some other
++ * way (tlbie, a page drop) is only invalidated again.
++ */
++#ifdef MACG3_JIT_PROF
++extern "C" { uint32 gJpAsLog[4]; }   /* resets by log / whole: IB hash, soft-TLB */
++#define JP_ASLOG(i) (gJpAsLog[(i)]++)
++#else
++#define JP_ASLOG(i) ((void)0)
++#endif
++
++static JitcAs *jitcAsOfIb(const JitcIbEntry *t)
++{
++	if (gJitcAsCur && gJitcAsCur->ib == t) return gJitcAsCur;
++	for (int n = 0; n < JITC_AS_N; n++)
++		if (gJitcAs[n].ib == t) return &gJitcAs[n];
++	return NULL;   /* the untranslated or the null table */
++}
++
++/* *p = MSR[PR] of the table */
++static JitcAs *jitcAsOfTlb(const JitcTlbEntry *t, int *p)
++{
++	if (gJitcAsCur) {
++		if (gJitcAsCur->tlb[0] == t) { *p = 0; return gJitcAsCur; }
++		if (gJitcAsCur->tlb[1] == t) { *p = 1; return gJitcAsCur; }
++	}
++	for (int n = 0; n < JITC_AS_N; n++) {
++		if (gJitcAs[n].tlb[0] == t) { *p = 0; return &gJitcAs[n]; }
++		if (gJitcAs[n].tlb[1] == t) { *p = 1; return &gJitcAs[n]; }
++	}
++	return NULL;
++}
++
++static inline void jitcAsNoteIb(JitcAs *a, uint32 k)
++{
++	uint32 n = a->nib;
++	if (n < JITC_AS_ILOG) a->iblog[n] = (uint16)k;
++	if (n <= JITC_AS_ILOG) a->nib = n + 1;
++}
++
++static inline void jitcAsNoteTlb(JitcAs *a, int p, uint32 k)
++{
++	uint32 n = a->ntlb[p];
++	if (n < JITC_AS_TLOG) a->tlblog[p][n] = (uint16)k;
++	if (n <= JITC_AS_TLOG) a->ntlb[p] = n + 1;
++}
++
++static void jitcAsIbReset(JitcAs *a)
++{
++	if (a->nib > JITC_AS_ILOG) {
++		JP_ASLOG(1);
++		jitcIbClear(a->ib);
++	} else {
++		JP_ASLOG(0);
++		for (uint32 i = 0; i < a->nib; i++) a->ib[a->iblog[i]].ea = JITC_IB_INVALID;
++	}
++	a->nib = 0;
++}
++
++static void jitcAsTlbReset(JitcAs *a, int p)
++{
++	JitcTlbEntry *t = a->tlb[p];
++	if (a->ntlb[p] > JITC_AS_TLOG) {
++		JP_ASLOG(3);
++		jitcTlbClear(t);
++	} else {
++		JP_ASLOG(2);
++		for (uint32 i = 0; i < a->ntlb[p]; i++) {
++			JitcTlbEntry &e = t[a->tlblog[p][i]];
++			e.tag_r = JITC_TLB_INVALID;
++			e.tag_w = JITC_TLB_INVALID;
++			e.tag_x = JITC_TLB_INVALID;
++		}
++		jitcIocDrop(t);
++	}
++	a->ntlb[p] = 0;
++}
+ 
+ static void jitcItlbClear(JitcItlbEntry *t)
+ {
+@@ -295,14 +388,14 @@ static void jitcAsResolve()
+ 		JPROF(JP_TLB_FLUSH);
+ 		a = victim;
+ 		memcpy(a->sr, sr, sizeof a->sr);
+-		jitcTlbClear(a->tlb[0]);
+-		jitcTlbClear(a->tlb[1]);
++		jitcAsTlbReset(a, 0);   /* jit/0177 */
++		jitcAsTlbReset(a, 1);
+ 		jitcItlbClear(a->itlb);
+-		jitcIbClear(a->ib);
++		jitcAsIbReset(a);
+ 		a->ibgen = gJitcIbGen;
+ 	}
+ 	if (a->ibgen != gJitcIbGen) {   /* a client page went away meanwhile */
+-		jitcIbClear(a->ib);
++		jitcAsIbReset(a);
+ 		a->ibgen = gJitcIbGen;
+ 	}
+ 	if (++gJitcAsClock == 0) {   /* wrapped: keep the order, roughly */
+@@ -379,9 +472,14 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ {
+ #ifndef MACG3_JIT_LOCKSTEP
+ 	if (gJitcIbHash == gJitcIbNull) return;   /* jit/0159: unresolved */
+-	JitcIbEntry &e = gJitcIbHash[jitcIbIndex(ea)];
++	uint32 k = jitcIbIndex(ea);
++	JitcIbEntry &e = gJitcIbHash[k];
+ 	e.ea = ea;
+ 	e.code = code;
++	if (gJitcIbHash != gJitcIbReal) {   /* jit/0177 */
++		JitcAs *a = jitcAsOfIb(gJitcIbHash);
++		if (a) jitcAsNoteIb(a, k);
++	}
+ 	ClientPage *cp = gCPU->jitc->clientPages[jitcPageIndex(pa & 0xfffff000)];
+ 	if (cp) {
+ 		jitcCpNoteIbEa(cp, ea);
+@@ -565,6 +663,15 @@ static void jitcTlbFillIO(uint32 ea, uint32 pa, uint32 perm)
+ #endif
+ }
+ 
++/* jit/0177: a fill of slot (ea >> 12) & mask of gJitcTlb */
++static inline void jitcTlbNoteFill(uint32 ea)
++{
++	if (gJitcTlb == gJitcTlbReal) return;
++	int p;
++	JitcAs *a = jitcAsOfTlb(gJitcTlb, &p);
++	if (a) jitcAsNoteTlb(a, p, (ea >> 12) & (JITC_TLB_ENTRIES - 1));
++}
++
+ void jitcTlbFillR(uint32 ea, uint32 pa)
+ {
+ 	JitcTlbEntry *e = jitcTlbSlot(ea, pa);
+@@ -584,6 +691,7 @@ void jitcTlbFillR(uint32 ea, uint32 pa)
+ 		return;
+ 	}
+ 	uint32 addend = (uint32)(uintptr_t)host - (ea & 0xfffff000);
++	jitcTlbNoteFill(ea);   /* jit/0177 */
+ 	JPROF(JP_TLB_FILL);
+ 	if (e->tag_r != JITC_TLB_INVALID && e->tag_r != (ea & 0xfffff000)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) e->tag_w = JITC_TLB_INVALID;   /* the slot is one mapping */
+@@ -598,6 +706,7 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ 	JitcTlbEntry *e = jitcTlbSlot(ea, pa);
+ 	if (!e) { JPROF_LSOUT(JP_LSOUT_IO, pa); jitcTlbFillIO(ea, pa, JITC_TLBX_IO_W); return; }
+ 	uint32 addend = (uint32)(uintptr_t)(gMemory + (pa & 0xfffff000)) - (ea & 0xfffff000);
++	jitcTlbNoteFill(ea);   /* jit/0177 */
+ 	if (gJitcCodePage[pa >> 12]) {
+ 		/* jit/0167: tag_x lets jitcLsFast do the next stores to this page */
+ 		JPROF_LSOUT(JP_LSOUT_CODEW, pa);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 4a0afd0..9c4f16d 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -528,6 +528,8 @@ extern "C" JitcTlbEntry *gJitcTlb;
+  * context; tlbia, SDR1 and BAT writes drop every context.
+  */
+ #define JITC_AS_N 8
++#define JITC_AS_TLOG 256   /* jit/0177: soft-TLB fills noted per table */
++#define JITC_AS_ILOG 512   /* jit/0177: IB hash fills noted */
+ extern "C" void jitcTlbFlush();
+ /* jit/0146: select the soft-TLB and IB hash of this MSR's context */
+ extern "C" void jitcMmuContext(uint32 msr);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index f2db148..5d6a44e 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -114,6 +114,9 @@ extern uint32 gJpRecur[6];
+ /* jit/0174: blocks interpreted first, their instructions (ppc_cpu.cc) */
+ #define JP_INTERP_FIRST 1
+ extern uint32 gJpInterp[4];
++/* jit/0177: context table resets from the fill log / of the whole table: IB hash, soft-TLB (jitc.cc) */
++#define JP_AS_LOG 1
++extern uint32 gJpAsLog[4];
+ void jprof_ls_finish();
+ }
+ #define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))
+-- 
+2.39.5
+

@@ -17,9 +17,9 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `8b78b09d` (main 0a009f2 RTL: osx-fixes + AWACS `FRAME_COUNT`, 2026-11-28, §1a); previous `4a24ac6a` in `macg3/backup/MacG3_4a24ac6a.rbf` | same core `8b78b09d`; previous in `macg3/backup/MacG3_4a24ac6a.rbf` |
-| Kit `macg3/main/run_main.sh` | `a3acdd70` (zealous-jepsen 2026-12-01: + RESTORE=1 only with core #1 STOPPED, /tmp + MemAvailable guard, `dd` in place, `logs/restore_<date>.log`; §1a "RESTORE=1 death"); previous `4bf8db3a` (guest_off mouse wiggle, RESTORE=cow opt-in), `5f053ef2`, `1c9bec42` in `macg3/backup/` | same (2026-12-01; previous `4bf8db3a`, `5f053ef2`, `1c9bec42` in `macg3/backup/`) |
+| Kit `macg3/main/run_main.sh` | `309d59d7` (lsfix 2026-12-01: RUNNING after stop -> heartbeat 2 s + MPUMODRST check; frozen + held in reset = stale, boot; frozen not in reset = "core #1 jammed", exit 2; jit_j5.md §18); previous `a3acdd70` in `macg3/backup/run_main_a3acdd70.sh`, before that `4bf8db3a`, `5f053ef2`, `1c9bec42` | same (installed 2026-12-01 21:18) |
 | Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
-| Kit firmware `macg3/main/jitrom.bin` | `87572361` (id1 = e27ef4e0 + IDE1 empty-bus fix, OS X OF ok 35 → 6 s; branch claude/blissful-austin-d09d32, merged into main, 2026-12-01, `main/jr/fw_install_id1.sh`; lock-step `main/jitromls_id1.bin` e8a3be4f; jit_j5.md §16); previous `e27ef4e0` in `macg3/backup/jitrom_e27ef4e0.bin`, before that `c60f9084`, `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | `e27ef4e0` (ox1, jit/0175; id1 install pending, board offline 2026-12-01) |
+| Kit firmware `macg3/main/jitrom.bin` | `2aac6100` (tc2 = id1 + jit/0176-0177: 32 MB TC + context reset, OS X Dock -90 s, 8.6/9.2.2 unchanged; jit_j5.md §17; main a7ed075, `main/jr/inst_tc2ls/fw_install_tc2ls.sh`; lock-step `main/jitromls_tc2ls.bin` `112d8cef` = tc2 + jit/0178, parks on stop, §18); previous `87572361` in `macg3/backup/jitrom_87572361.bin`, before that `e27ef4e0`, `c60f9084`, `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same (installed 2026-12-01 21:18; MiSTer1 20:49) |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
 
 ## 1a. Standard install: core + firmware from main 5da8355 (2026-11-25)
@@ -324,8 +324,13 @@ loaded uncompressed with `insmod`.
   `main/rt/fw_install_rt6.sh` under `board.lock`, md5 checked against the box build: `main/jitrom.bin` `e509014c`,
   `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
   `run_main.sh` unchanged.
+- **2026-12-01: kit firmware updated to `2aac6100` (tc2) + lock-step `112d8cef` (tc2 + jit/0178) + `run_main.sh` `309d59d7`**
+  (main a7ed075 + 1bbcf4e, user OK). tc2 A/B vs id1: OS X menu bar 318-333 -> 258-273 s, Dock 378-393 -> 288-303 s, Shut Down
+  41 -> 36 s; 8.6 Finder 80/79 vs 80/80; 9.2.2 176/171 vs 172/171. Lock-step tc2 8.6 100 M clean; tc2ls 9.2.2 600 s clean and
+  parks STOPPED on `g3core stop` (no stale RUNNING). Install `main/jr/inst_tc2ls/fw_install_tc2ls.sh` under `board.lock`, md5
+  checked; MiSTer1 20:49, MiSTer2 21:18. Old files `backup/jitrom_87572361.bin`, `backup/run_main_a3acdd70.sh`, `backup/README.txt` line.
 - **2026-12-01: kit firmware updated to `87572361` (id1 = ox1 + IDE1 empty-bus fix, branch `claude/blissful-austin-d09d32`)**
-  on MiSTer1 only so far (MiSTer2 offline at install time, still `e27ef4e0`; same script there when it is back). The
+  on both boards (MiSTer1 first; MiSTer2 was offline, installed with the same script at 07:07 when it came back). The
   empty IDE1 channel no longer soaks up 12.7 M accesses before OF `ok` on the OS X path: **OS X OF ok 35 → 6 s**, menu
   bar / Dock after ok 339/401 vs kit 341/403 s, 8.6 80 s and 9.2.2 171 s unchanged (docs/jit_j5.md §16); `--cfg 0xac=1`
   turns the fix off. `check_series` 0 offset/fuzz, lock-step `jitromls_id1` `e8a3be4f` 100 M clean on 9.2.2 + 8.6.
@@ -399,11 +404,11 @@ loaded uncompressed with `insmod`.
 ## 2. What core #1 needs
 
 - **Carve-out:** nothing to configure. The stock MiSTer cmdline `mem=511M memmap=513M$511M` gives Linux
-  0–0x1FEFFFFF only, and 0x1FF00000–0x3FFFFFFF is left to the FPGA and Main. Core #1 uses 0x24000000–0x37FFFFFF
+  0–0x1FEFFFFF only, and 0x1FF00000–0x3FFFFFFF is left to the FPGA and Main. Core #1 uses 0x24000000–0x39FFFFFF
   (`sw/g3cpu/platform/baremetal/memmap.h`): firmware 0x24000000 (4 MB), page tables 0x24400000, heap
-  0x24500000 (27 MB), JIT cache 0x26000000 (16 MB), ROM copy 0x27000000 (8 MB), control/boot-state/NVRAM pages
+  0x24500000 (43 MB; 27 MB before jit/0176), ROM copy 0x27000000 (8 MB), control/boot-state/NVRAM pages
   0x27800000–0x27803FFF, mailbox 0x27F00000 (64 KB, uncached), guest RAM 0x28000000 (64 MB default, up to
-  256 MB). `/dev/g3mem` maps guest RAM write-back cacheable (default `phys=0x28000000 size=64M`; the Phase 3 Linux
+  256 MB), JIT translation cache 0x38000000 (32 MB, jit/0176; was 0x26000000 16 MB). `/dev/g3mem` maps guest RAM write-back cacheable (default `phys=0x28000000 size=64M`; the Phase 3 Linux
   backend uses `phys=0x27000000 size=0x9000000`).
 - **CPU1, two ways:**
   - *hotplug* (development): `echo 0 > /sys/devices/system/cpu/cpu1/online`, give it back with `echo 1`. No reboot.

@@ -24,9 +24,7 @@
 #define G3_PT_BASE		0x24400000	/* page tables (16 KB L1 + L2) */
 #define G3_PT_SIZE		G3_MB(1)
 #define G3_HEAP_BASE		0x24500000	/* stacks + heap */
-#define G3_HEAP_SIZE		G3_MB(27)
-#define G3_JIT_BASE		0x26000000	/* JIT translation cache (Track C) */
-#define G3_JIT_SIZE		G3_MB(16)
+#define G3_HEAP_SIZE		G3_MB(43)	/* jit/0176: 27 MB + the old 16 MB JIT cache */
 #define G3_ROM_BASE		0x27000000	/* boot ROM copy (4 MB in 8 MB) */
 #define G3_ROM_SIZE		G3_MB(8)
 #define G3_CTRL_BASE		0x27800000	/* control page: IRQ word (FPGA) */
@@ -46,9 +44,18 @@
 #define G3_RAM_BASE		0x28000000	/* guest RAM (same as g3mem) */
 #define G3_RAM_SIZE_DEFAULT	G3_MB(64)
 #define G3_RAM_SIZE_MAX		G3_MB(256)
+/*
+ * JIT translation cache (Track C). jit/0176: 32 MB right after the largest
+ * guest RAM (was 16 MB at 0x26000000). Free DDR with the MacG3 core: only
+ * other cores use 0x30000000-0x3BFFFFFF, Rage Pro VRAM is at 0x3C000000.
+ * At most 32 MB, so that every branch inside the cache (fragment links,
+ * patched block links) stays within B's +-32 MB.
+ */
+#define G3_JIT_BASE		0x38000000
+#define G3_JIT_SIZE		G3_MB(32)
 
 #define G3_CARVE_BASE		G3_FW_BASE
-#define G3_CARVE_END		(G3_RAM_BASE + G3_RAM_SIZE_MAX)	/* 0x38000000 */
+#define G3_CARVE_END		(G3_JIT_BASE + G3_JIT_SIZE)	/* 0x3A000000 */
 
 /* HPS registers (Cyclone V TRM; confirmed on the board by T0.2) */
 #define HPS_RSTMGR_BASE		0xFFD05000

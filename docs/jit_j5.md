@@ -1167,3 +1167,93 @@ bcl/div/smc, J1-U 364, fpu_ieee 0 failures, 79 warnings. Lock-step `jitromls` id
 Tools: `jr/ide1/of.sh` (board, OF-only boot to `ok` then `g3core stop`; `PROF=1` adds the 2 kHz sampler and
 doorbell-5 reports every 4 s). The ATA register reads of a whole boot can be seen per guest PC in the profiling
 firmware's `[PROF] ls pc` lines.
+
+## 17. jit/0176–0177: translation cache capacity and address-space switches (2026-12-01)
+
+Profile p2 (prof build of the jit/0175 kit, OS X 10.1 boot, MiSTer2) ranked two JIT costs that grow with OS X's
+working set:
+
+- **Translation cache bytes.** `evict` ≈ `page_destroy` (≈ 130 k by 560 s after OF `ok`): fragments run out, not
+  client pages. Translation is ~24 ARM words (97 B) per PPC instruction, so 16 MB holds ~170 k guest instructions.
+- **Context misses.** ~135 `tlb_flush`/s (300–450 s). Each miss reuses a JitcAs slot and cleared both soft-TLBs
+  (2 × 1024 entries), the ITLB and the 16384-entry IB hash in full. The host-PC histogram puts the IB clear loop
+  (`jitcMmuContext`+0x1e0) at ~2.6 % of all samples, `jitcTlbClear` 0.76 %.
+
+**jit/0176** (32 MB TC, 2048 client pages). B/BL reach ±32 MB, and fragment links and patched block links are plain
+B, so one TC can be at most 32 MB. The old 16 MB at 0x26000000 sits inside the firmware carve-out with no room to
+grow, so the TC moves to **0x38000000–0x39FFFFFF**, above the 256 MB guest RAM maximum (RAM ends at 0x38000000). No
+RTL or HPS user maps that range: Rage Pro VRAM is 0x3C000000, and g3core/g3disk stay below 0x38000000. The old
+16 MB goes to the heap (27 → 43 MB, `fw.ld` and `memmap.h`) for 2048 client pages (~26 MB). JITC_EVICT_FRAGS 4096 (2 MB,
+still 1/16 of the TC). The firmware prints `heap: N KB free` after the CPU line (prof build: 13700 KB). On Linux the TC
+is still an anonymous RWX mmap; nothing there touches 0x38000000.
+
+**jit/0177** (reset a reused context from a log of its fills). Each context logs the soft-TLB slots (256 per table)
+and IB-hash slots (512) filled while it was current, saturating at cap+1. A reused context then invalidates only the
+logged slots (and drops their IOC entries), and falls back to the full clear when a log ran over. The same reset
+serves `jitcIbFlush` and the IB-generation mismatch path. Prof builds count the resets of each kind (`[PROF] as_reset
+ib log N all N tlb log N all N`).
+
+Builds (box `~/w/tc`, rebased on main 1e64648 = kit id1): **tc1** = 0176: jitrom `cc5dfbdc`, ls `32ba5b9e`, prof
+`40bb8c41`. **tc2** = 0176 + 0177: jitrom **`2aac6100`**, ls `c8b7f923`, prof `c8f17cc8`. check_series last: 0
+offset/fuzz, 11/11, bcl/div/smc, J1-U 364, fpu_ieee 0 failures, 79 warnings. Lock-step tc2: 9.2.2 (MiSTer1) and 8.6
+(MiSTer2) 100 M clean. Linux JIT (tc2 armhf testelf, MiSTer2 `jr/diffi.sh`): jitrc diff set 60/60 and SMC ELF rc 0
+at `MACG3_JIT_HEAT` 0, 0x80000009 and 0xffffffff. MiSTer2 hung (no ping) at 07:13, right after the 0x80000009 run;
+the 0xffffffff run later passed under `ulimit -v 300 MB` with MemAvailable logged per cfg, and the board stayed up.
+MiSTer2 also hung at 00:59 and ~02:30 that night, not in our runs, so the cause is open.
+
+Profile, tc2 vs p2 (cumulative at 560 s after OF `ok`):
+
+| Counter | kit 0175 (p2) | tc2 |
+|---|---|---|
+| page_create | 130228 | 33802 |
+| evict | 129427 | **32546** (−75 %, none after 450 s) |
+| tlb_flush (context misses) | 46466 | 39268 |
+| as_reset from the log (IB / TLB) | — | 29486 of 40259 / 63650 of 78536 |
+
+A/B (kit = id1 `87572361`, warm, no restore, one board.lock per boot, all clean Shut Down):
+
+| Boot | kit | tc2 |
+|---|---|---|
+| OS X 10.1, MiSTer2 (`jr/oxp.sh`, `-v`): menu bar, s after OF `ok` (15 s shots) | 318–333, 318–333 | **258–273, 258–273** |
+| OS X: Dock | 378–393, 379–394 | **289–303, 288–303** |
+| OS X: guest Shut Down after the power key | 41, 41 s | 36, 36 s |
+| 9.2.2, MiSTer1: Finder | 176 (first boot after a power cycle), 171 s | 172, 171 s |
+| 8.6 vB1_10, MiSTer2 (after power cycle, no lock-step): Finder | 80, 79 s | 80, 80 s |
+
+So OS X reaches the Dock ~90 s sooner (−23 %) and the menu bar ~60 s sooner. 9.2.2 and 8.6 are unchanged.
+
+**Lock-step jam.** After its 100 M summary, the lock-step firmware leaves the mailbox at `state RUNNING` with a frozen
+heartbeat (161 on MiSTer1, 162 on MiSTer2) and ignores `g3core stop`. run_main.sh a3acdd70 refuses to boot while it
+says RUNNING, so every later boot failed until a power cycle (MiSTer1 03:27). `boot_lockstep.sh` now retries the stop
+for 20 s before every core load and at the end, and exits 98 with `$TAG/stop_failed.txt`. The board `jr/lsc.sh` stops
+the chain when it sees that file, which caught MiSTer2 at 08:45 before any boot ran into it. The firmware fix (state
+EXITED after the summary, or answering stop) landed as jit/0178, §18.
+
+## 18. jit/0178: lock-step firmware parks on `g3core stop` (2026-12-01)
+
+Symptom (MiSTer1 03:27, MiSTer2 08:45): after a bare-metal lock-step run (`boot_lockstep.sh`, `jitromls_*.bin`) the
+mailbox said `state RUNNING heartbeat 161/162`, `g3core stop` "did not take", and `run_main.sh` (a3acdd70) /
+`boot_lockstep.sh` refused every boot until a power cycle.
+
+Cause: the firmware never hung. A diagnostic lock-step build with dispatcher/bus breadcrumbs in the mailbox self-test
+words (MiSTer1 `jr/lsfix/d1`) kept dispatching to the end; the heartbeat moves ~4 per 20 s, so 160-162 is just where it
+stands after the 900 s window (every older `ls922_*` run ended the same way). The JIT calls `cpu_platform_poll`
+(heartbeat, doorbell) every 2^20 retired instructions: ~25 ms at full speed, ~5 s in lock-step (~0.19 M instructions/s).
+`g3core stop` waits 200 ms, then holds core #1 in reset (dmesg `did not park ... resetting core #1`), and the mailbox
+keeps the last state the firmware wrote, RUNNING. The guards read only that word. Earlier lock-step runs did the same
+forced reset; nothing checked the state after it until 2026-12-01.
+
+Fix: with `MACG3_JIT_LOCKSTEP` on bare metal the poll runs every 2^12 instructions (~20 ms in lock-step). Product,
+profiling and Linux lock-step builds keep 2^20: the standard firmware is byte-identical (be8 `ae8f5b2b`, le
+`a9e1b534` with and without the patch, same box paths). Lock-step be8 `398cc3c4` (le `9f9c1cf8`).
+
+`run_main.sh`: when the state still reads RUNNING after its `g3core stop`, it compares the heartbeat over 2 s and reads
+MPUMODRST (`g3core info`): heartbeat moving = refuse (exit 1, as before); frozen + core #1 held in reset = stale state
+from a forced stop, boot anyway; frozen and not in reset = "core #1 jammed (heartbeat frozen)", exit 2.
+
+MiSTer1 (`jr/lsfix/t1.sh`, under `board.lock`): new lock-step fw 600 s on 9.2.2 = 100 M instructions clean, parked
+STOPPED, no `did not park` in dmesg, same rate (112 M in 600 s); kit `run_main.sh` 9.2.2 boot straight after (OF ok
+8 s, guest Shut Down at the end); old `jitromls_id1` 150 s left the stale RUNNING and the new `run_main.sh` booted
+through it.
+Follow-ups: `g3core stop` (g3core.c `do_stop`) could write STOPPED to the mailbox after a forced reset; the board copy
+of `boot_lockstep.sh` (stop check, exit 98) is not in the repo yet.

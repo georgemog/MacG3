@@ -5,7 +5,7 @@ ENTRY(_start)
 MEMORY
 {
 	FW (rwx) : ORIGIN = 0x24000000, LENGTH = 4M
-	HEAP (rw) : ORIGIN = 0x24500000, LENGTH = 27M
+	HEAP (rw) : ORIGIN = 0x24500000, LENGTH = 43M	/* memmap.h G3_HEAP_SIZE (jit/0176) */
 }
 
 SECTIONS

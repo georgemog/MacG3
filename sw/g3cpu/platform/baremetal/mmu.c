@@ -41,6 +41,7 @@ void mmu_enable(void)
 	map(l1, G3_FW_BASE, G3_MBOX_BASE - G3_FW_BASE, MEM_WBWA);
 	map(l1, G3_MBOX_BASE & 0xFFF00000u, 0x100000, MEM_NC);
 	map(l1, G3_RAM_BASE, G3_RAM_SIZE_MAX, MEM_WBWA | SEC_XN);
+	map(l1, G3_JIT_BASE, G3_JIT_SIZE, MEM_WBWA);	/* jit/0176: RWX */
 	/*
 	 * Devices: only the MPCore private page 0xFFFEC000 (SCU, GIC CPU
 	 * interface, global timer, private timer/watchdog), privileged

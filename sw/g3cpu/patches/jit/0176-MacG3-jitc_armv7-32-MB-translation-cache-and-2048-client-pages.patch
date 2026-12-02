@@ -1,0 +1,58 @@
+From 00000000000000000000000000000000000000176 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Mon, 30 Nov 2026 22:56:00 +0000
+Subject: [PATCH 0176] MacG3: jitc_armv7: 32 MB translation cache and 2048 client pages
+
+The Mac OS X 10.1 boot fills the 16 MB translation cache by ~60 s and
+then evicts and re-translates 200-450 client pages a second (evict ==
+page_destroy in the profile: the cache bytes run out, not the 1024 page
+descriptors). A translated guest instruction takes ~24 ARM words, so
+16 MB held only ~170 k guest instructions.
+
+Double both: 32 MB of cache (the bare-metal firmware moves G3_JIT to
+0x38000000, after the largest guest RAM) and 2048 client pages (26 MB of
+descriptors, from the firmware heap that grows by the old 16 MB cache).
+32 MB is the most a cache can be while every branch inside it (fragment
+links, patched block links) is a B with its +-32 MB reach. An eviction
+batch stays 1/16 of the cache (2 MB), so there are half as many IB hash
+flushes per byte translated.
+---
+  src/cpu/cpu_jitc_armv7/jitc.cc    | 2 +-
+  src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 8 ++++++--
+  2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 4c79cd3..9a62a3a 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1090,7 +1090,7 @@ static TranslationCacheFragment *jitcGetFragment(JITC &jitc)
+  * translated is the most recently used one (jitcNewPC) and is never in
+  * the batch.
+  */
+-#define JITC_EVICT_FRAGS 2048
++#define JITC_EVICT_FRAGS 4096   /* jit/0176: 2 MB, still 1/16 of the (32 MB) cache */
+ 
+ static uint32 jitcPageFragments(ClientPage *cp)
+ {
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 0ab1c84..c4e5b0b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -687,8 +687,12 @@ bool ppc_cpu_init()
+ 
+ 	gCPU->jitc = (JITC *)cpu_platform_alloc(sizeof(JITC));
+ 	if (!gCPU->jitc) return false;
+-	/* 16 MB translation cache: the size of the bare-metal G3_JIT carve-out */
+-	if (!gCPU->jitc->init(1024, 16 * 1024 * 1024)) return false;
++	/* jit/0176: 32 MB translation cache (the bare-metal G3_JIT carve-out,
++	 * was 16 MB) and 2048 client pages (was 1024). In the Mac OS X 10.1
++	 * boot the 16 MB cache was full from ~60 s and 200-450 pages a second
++	 * were evicted and translated again. Not more than 32 MB: branches
++	 * inside the cache (fragment links, patched block links) are B, +-32 MB. */
++	if (!gCPU->jitc->init(2048, 32 * 1024 * 1024)) return false;
+ 
+ 	/* jit/0112: stub table for asmCALL_cpu() (was never filled: every
+ 	 * call through it jumped to address 0) */
+-- 
+2.39.5
+

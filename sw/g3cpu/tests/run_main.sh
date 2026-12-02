@@ -134,8 +134,21 @@ guest_off() {   # clean guest Shut Down (header); 0 = Cuda POWER_DOWN, else the 
 guest_off   # the guest an earlier run booted, if still up
 $G3CORE stop >/dev/null 2>&1   # no guest running during a 4 GB restore (MiSTer2 once died at the end of one)
 # core #1 must be stopped before a copy or a core load (FPGA reprogram under a running core #1: header "RESTORE=1")
-[ "$(cat /tmp/CORENAME)" = MacG3 ] && $G3CORE status | head -1 | grep -q RUNNING && \
-  { echo "core #1 still RUNNING after g3core stop: no restore / core load"; exit 1; }
+# Mailbox state RUNNING after the stop: look at the heartbeat over 2 s and at MPUMODRST (g3core info). A firmware that
+# does not read the doorbell within 200 ms (lock-step builds before jit/0178: every ~5 s) never parks, so g3core stop
+# holds core #1 in reset but the mailbox keeps the stale RUNNING (2026-12-01: every boot refused until a power cycle).
+# Heartbeat frozen + core #1 held in reset = stopped, carry on; frozen and not in reset = jammed, exit 2.
+hb() { $G3CORE status | head -1 | sed -n 's/.*heartbeat \([0-9]*\).*/\1/p'; }
+if [ "$(cat /tmp/CORENAME)" = MacG3 ] && $G3CORE status | head -1 | grep -q RUNNING; then
+  h1=$(hb); sleep 2; h2=$(hb)
+  if [ "$h1" != "$h2" ]; then
+    echo "core #1 still RUNNING after g3core stop (heartbeat $h1 -> $h2): no restore / core load"; exit 1
+  elif $G3CORE info | grep -q "cpu1 held in reset"; then
+    echo "core #1 jammed (heartbeat frozen at $h2) but held in reset by g3core stop: stale mailbox state, continuing"
+  else
+    echo "core #1 jammed (heartbeat frozen at $h2, not in reset): no restore / core load; power-cycle the board"; exit 2
+  fi
+fi
 tmpk=$(du -sk /tmp 2>/dev/null | cut -f1); avk=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 if [ "${tmpk:-0}" -gt 65536 ] || [ "${avk:-0}" -lt 163840 ]; then   # /tmp is RAM (tmpfs, no swap): header
   echo "low memory: /tmp ${tmpk} KB used, MemAvailable ${avk} KB; biggest in /tmp:"; du -sk /tmp/* 2>/dev/null | sort -n | tail -5
