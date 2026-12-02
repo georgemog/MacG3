@@ -18,7 +18,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core `8e190970` (`fd5a86eff`: main 7cb69d5 RTL = 8b78b09d + SWIM3 floppy, OSD "Floppy (1.44 MB)" insert/eject/swap, `docs/swim3.md`; installed 2026-12-02 07:20); previous `8b78b09d` in `macg3/backup/MacG3_8b78b09d.rbf`, before that `4a24ac6a` | same core `8e190970` (07:20); previous in `macg3/backup/MacG3_8b78b09d.rbf` |
 | Kit `macg3/main/run_main.sh` | `309d59d7` (lsfix 2026-12-01: RUNNING after stop -> heartbeat 2 s + MPUMODRST check; frozen + held in reset = stale, boot; frozen not in reset = "core #1 jammed", exit 2; jit_j5.md §18); previous `a3acdd70` in `macg3/backup/run_main_a3acdd70.sh`, before that `4bf8db3a`, `5f053ef2`, `1c9bec42` | same (installed 2026-12-01 21:18) |
-| Standard kit | `macg3/main` (§1a), 9.2.2 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1 |
+| Standard kit | `macg3/main` (§1a), 9.2.2; MGL core `MacG3_fd5a86eff` (8e190970, SWIM3) since 2026-12-02 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1; same MGL core |
 | Kit firmware `macg3/main/jitrom.bin` | `2aac6100` (tc2 = id1 + jit/0176-0177: 32 MB TC + context reset, OS X Dock -90 s, 8.6/9.2.2 unchanged; jit_j5.md §17; main a7ed075, `main/jr/inst_tc2ls/fw_install_tc2ls.sh`; lock-step `main/jitromls_tc2ls.bin` `112d8cef` = tc2 + jit/0178, parks on stop, §18); previous `87572361` in `macg3/backup/jitrom_87572361.bin`, before that `e27ef4e0`, `c60f9084`, `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same (installed 2026-12-01 21:18; MiSTer1 20:49) |
 | Kit `macg3/main/g3core` + `main/jr/boot_lockstep.sh` | `g3core` `14ae8b1b` (stop writes STOPPED after a forced reset; main 73ae6fc, jit_j5.md §18) and `boot_lockstep.sh` `1759f3d8` (stale-state check like run_main 309d59d7; default fw `jitromls_tc2ls.bin`, default KIT main); installed 2026-12-02 04:07 via `main/jr/g3fix/inst_g3fix.sh`; previous `backup/g3core_398b6335`, `backup/boot_lockstep_<md5>.sh`; `g3mem.ko` unchanged | same (04:07) |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
@@ -331,9 +331,11 @@ loaded uncompressed with `insmod`.
   (`rtl/swim3.v`, OSD slot 3 `SC3,IMGDSK,Floppy (1.44 MB)`): pick a raw 1.44 MB `.img`/`.dsk` in the OSD and it mounts in
   the Finder; Finder Cmd-E, OSD Backspace (eject) and OSD swap with a disk mounted work. Box fit 27,153 ALMs (65 %),
   setup ≥ +0.099 ns (emu), hold ≥ +0.249 ns. Tests (`docs/swim3.md` §6): 8.6 OSD swap 7/7 + fsck OK (MiSTer2), 9.2.2
-  floppy + clean Shut Down (MiSTer1), 8.6 floppy, OS X boot + Shut Down. The kit MGLs (`macg3_main_*.mgl`, used by
-  `run_main.sh`) still name `macg3/main/MacG3_0a009f2` (core without the floppy); `run_main.sh FLOPPY=` needs a
-  SWIM3 core (the test core is `main/fd/MacG3_fd5a86eff.rbf`).
+  floppy + clean Shut Down (MiSTer1), 8.6 floppy, OS X boot + Shut Down. Kit switched the same day (07:34, user OK):
+  `macg3_main_*.mgl` (used by `run_main.sh`) now name `macg3/main/MacG3_fd5a86eff` (8e190970, copy in `main/`); old
+  MGLs in `macg3/backup/mgl_0a009f2/`, `MacG3_0a009f2.rbf` left in `main/` for rollback (copy the MGLs back). Kit
+  boots on it: MiSTer1 9.2.2 Finder 171 s, derr 0; MiSTer2 8.6 Finder 89 s (66-73 s before; booted from the
+  `nvram_ab_false` template, cause open) + clean Shut Down. `run_main.sh FLOPPY=<image>` now works from the kit.
 - **2026-12-01: kit firmware updated to `2aac6100` (tc2) + lock-step `112d8cef` (tc2 + jit/0178) + `run_main.sh` `309d59d7`**
   (main a7ed075 + 1bbcf4e, user OK). tc2 A/B vs id1: OS X menu bar 318-333 -> 258-273 s, Dock 378-393 -> 288-303 s, Shut Down
   41 -> 36 s; 8.6 Finder 80/79 vs 80/80; 9.2.2 176/171 vs 172/171. Lock-step tc2 8.6 100 M clean; tc2ls 9.2.2 600 s clean and
