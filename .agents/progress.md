@@ -2695,3 +2695,6 @@ ran it on MiSTer2 ~22:05 and voided OF-ok run jr/oxp.sh id1d (re-queued). Run an
 2026-12-02 fd-merge: fd5a86eff osdswap run 1 STEP1 FAIL = test nav bug (browser opened inside fdosd/ since .s3 already
 there; "first" seq picked fdtwo). fdtest untouched, fdtwo fsck OK. fdtest.sh step 1 now uses "test" seq when .s3 is in
 fdosd/. Watcher had died silently: zsh does not word-split $O ssh opts -> use bash arrays. Rerun queued 05:48 (chain_m2_osdswap3.out).
+2026-12-02 fd-merge: fd5a86eff osdswap 8.6 (MiSTer2) all 7 steps PASS; swap with disk mounted: guest noticed by itself,
+fdtest VHB keeps own create date (e732f887, not FDTWO's e733a2a3), fsck both OK. mhold design confirmed. Final-core
+regression queued 06:07: MiSTer1 9.2.2 RESTORE=1 floppy, MiSTer2 8.6 floppy + OS X plain.
