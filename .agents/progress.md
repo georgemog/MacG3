@@ -2775,3 +2775,4 @@ ABBA x2 171.0 -> 166.5 s; 8.6 vB1_10 MiSTer2 81.7 -> 74.5 s (bisect: j2/0184 79-
 heat 0 and 0x80000009. Prof builds of j6 boot 8.6/OS X slower than tc2 prof (114 vs 91 s; 395/442 vs 323/368) while
 product is faster: not understood, noted in jit_j5.md §19. docs/jit_j5.md §19, HANDOFF item updated. Not merged, not
 installed (needs the user's OK via the coordinator).
+2026-12-02 jit-chain: coordinator check — branch base is current main 2caf21f (merge-base ok), kept claude/gallant-ramanujan-263eff (no claude/jit-chain switch needed). Told coordinator the brief is complete; RAS for blr deliberately skipped (rationale jit_j5 §19), offered as a separate patch + A/B if wanted.
