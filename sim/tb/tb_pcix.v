@@ -58,7 +58,9 @@ macg3_top #(.RAGEPRO_PRESENT(1)) dut (
     .audio_l(), .audio_r(), .audio_stb(), .audio_rate(),
     .pci_req(pci_req), .pci_cfg(pci_cfg), .pci_io(pci_io), .pci_we(pci_we), .pci_addr(pci_addr),
     .pci_wdata(pci_wdata), .pci_size(pci_size), .pci_rdata(pci_rdata), .pci_ack(pci_ack),
-    .pci_devsel(pci_devsel), .pci_irq(1'b0)
+    .pci_devsel(pci_devsel), .pci_irq(1'b0),
+    .net_rst_n(rst_n), .net_req(1'b0), .net_we(1'b0), .net_addr(16'h0), .net_wdata(32'h0),
+    .net_ack(), .net_rdata()
 );
 
 /* ---- fake card: takes a request, answers after lat clocks (one-clock pci_ack) ---- */

@@ -65,7 +65,7 @@ Not in Phase 3: SDRAM-board VRAM controller and arbitration (comes with the Rage
 | Off | Name | |
 |---|---|---|
 | 0x00 | ID | `0x4D473353` (`'S3GM'` LE bytes "S3GM") |
-| 0x04 | VERSION | `0x00030006` (2026-11-25: PRAM window 0x7C/0x80; `0x00030005` 2026-11-24: POWER 0x78, STATUS bits 3/4; `0x00030004` 2026-11-23: ATA_CNT 0x74; `0x00030003` 2026-11-22: ADB + block server; `0x00030002` 2026-11-21; `0x00030001` before: no 0x50–0x5C) |
+| 0x04 | VERSION | `0x00030008` (2026-12-02: BMac window LW 0x20000–0x2FFFF; `0x00030007` 2026-12-02: SWIM3 floppy registers 0x84–0x90; `0x00030006` 2026-11-25: PRAM window 0x7C/0x80; `0x00030005` 2026-11-24: POWER 0x78, STATUS bits 3/4; `0x00030004` 2026-11-23: ATA_CNT 0x74; `0x00030003` 2026-11-22: ADB + block server; `0x00030002` 2026-11-21; `0x00030001` before: no 0x50–0x5C) |
 | 0x08 | CTRL | bit0 chipset reset, bit1 DMA enable, bit2 IRQ mirror enable |
 | 0x0C | STATUS | bit0 `irq_out`, bit1 ESCC RX ready, bit2 UART TX FIFO empty, bit3 power-down, bit4 restart (v3.5, = POWER) |
 | 0x10/0x14 | RAM_BASE / RAM_SIZE | host PA / bytes of guest RAM (defaults `0x28000000` / 64 MB) |

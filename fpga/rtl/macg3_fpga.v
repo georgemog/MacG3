@@ -10,6 +10,8 @@
  *   hps_io slot 3 (Main_MiSTer) -> macg3_hpsfd  -> SWIM3 floppy (docs/swim3.md)
  *   LW 0x10000-0x1FFFF         -> macg3_blk (Linux helper g3disk; per-unit
  *                                 override of hps_io)
+ *   LW 0x20000-0x2FFFF         -> BMac frame slots / ring (rtl/bmac.v; Linux
+ *                                 daemon macg3_net bridges them to eth0)
  *   pci_* (Grackle dev 0x12)   <-> ragepro_sys (ATI Rage Pro, VRAM in DDR3 on
  *                                 the DDRAM_* f2sdram port, pixels -> sys/ video)
  *
@@ -305,7 +307,9 @@ macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
     .audio_l(audio_l), .audio_r(audio_r), .audio_stb(audio_stb), .audio_rate(audio_rate),
     .pci_req(pci_req), .pci_cfg(pci_cfg), .pci_io(pci_io), .pci_we(pci_we), .pci_addr(pci_addr),
     .pci_wdata(pci_wdata), .pci_size(pci_size),
-    .pci_rdata(pci_rdata), .pci_ack(pci_ack), .pci_devsel(pci_devsel), .pci_irq(pci_irq)
+    .pci_rdata(pci_rdata), .pci_ack(pci_ack), .pci_devsel(pci_devsel), .pci_irq(pci_irq),
+    .net_rst_n(bridge_rst_n), .net_req(sb_req && sb_sel), .net_we(sb_we), .net_addr(sb_addr),
+    .net_wdata(sb_wdata), .net_ack(net_ack), .net_rdata(net_rdata)
 );
 
 /* ------------------------------------------------------------------ */
@@ -342,9 +346,13 @@ wire        dma_stb, dma_err, dma_romwr, irqwr_stb, uart_tx_empty;
 wire        uart_rx_byte, uart_rx_ovr;
 wire [7:0]  seam_rx_char, uart_rx_char;
 wire        seam_rx_stb, uart_rx_stb;
-wire        sb_req, sb_we, sb_ack;
+wire        sb_req, sb_sel, sb_we, sb_ack;
 wire [15:0] sb_addr;
 wire [31:0] sb_wdata, sb_rdata;
+wire        blk_ack, net_ack;
+wire [31:0] blk_rdata, net_rdata;
+assign sb_ack   = blk_ack | net_ack;
+assign sb_rdata = sb_sel ? net_rdata : blk_rdata;
 
 macg3_seam u_seam (
     .clk(clk), .rst_n(bridge_rst_n),
@@ -368,7 +376,7 @@ macg3_seam u_seam (
     .adb_kbd_code(s_adb_kbd_code), .adb_kbd_stb(s_adb_kbd_stb),
     .adb_mouse_dx(s_adb_mouse_dx), .adb_mouse_dy(s_adb_mouse_dy), .adb_mouse_btn(s_adb_mouse_btn),
     .adb_mouse_stb(s_adb_mouse_stb),
-    .bk_req(sb_req), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
+    .bk_req(sb_req), .bk_sel(sb_sel), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
     .bk_ack(sb_ack), .bk_rdata(sb_rdata),
     .fd_eject(fd_eject), .fd_insert(fd_insert), .fd_speed(fd_speed),
     .fd_dbg(fd_dbg), .fd_dbg_cnt(fd_dbg_cnt),
@@ -395,8 +403,8 @@ macg3_ps2adb u_ps2adb (
 /* ------------------------------------------------------------------ */
 macg3_blk u_blk (
     .clk(clk), .rst_n(bridge_rst_n),
-    .bk_req(sb_req), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
-    .bk_ack(sb_ack), .bk_rdata(sb_rdata),
+    .bk_req(sb_req && !sb_sel), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
+    .bk_ack(blk_ack), .bk_rdata(blk_rdata),
     .present(lw_present), .wp(lw_wp), .size0(lw_size0), .size1(lw_size1), .size2(lw_size2),
     .req(lw_req), .wr(dv_wr), .lba0(dv_lba[31:0]), .lba1(dv_lba[63:32]), .lba2(dv_lba[95:64]),
     .cnt0(dv_cnt[4:0]), .cnt1(dv_cnt[9:5]), .cnt2(dv_cnt[14:10]), .ack(lw_ack),

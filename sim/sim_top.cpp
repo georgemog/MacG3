@@ -536,6 +536,24 @@ void sim_top_adb_mouse(int dx, int dy, int button)
     top->adb_mouse_stb = 0;
 }
 
+/* BMac host window (bmac.v h_*): one access, answered two clocks later */
+uint32_t sim_top_net_access(uint16_t a, int write, uint32_t v)
+{
+    if (!top) return 0;
+    top->net_addr  = a;
+    top->net_we    = write ? 1 : 0;
+    top->net_wdata = v;
+    top->net_req   = 1;
+    tick();
+    top->net_req   = 0;
+    for (int i = 0; i < 16 && !top->net_ack; ++i) tick();
+    uint32_t r = top->net_rdata;
+    tick();
+    return r;
+}
+uint32_t sim_top_net_rd(uint16_t a) { return sim_top_net_access(a, 0, 0); }
+void     sim_top_net_wr(uint16_t a, uint32_t v) { sim_top_net_access(a, 1, v); }
+
 uint64_t sim_top_audio_frames(void) { return audio_frames; }
 unsigned long sim_top_dma_bad(void) { return dma_bad; }
 uint32_t sim_top_audio_last(void) { return audio_last; }
@@ -551,11 +569,13 @@ int sim_top_init(void)
 
     /* Reset sequence */
     top->rst_n = 0;
+    top->net_rst_n = 0;
     top->clk   = 0;
     bus_idle();
     for (int i = 0; i < 8; ++i)
         tick();
     top->rst_n = 1;
+    top->net_rst_n = 1;
     tick();
     con_in = getenv("MACG3_SIM_CONSOLE_IN");
     signal(SIGINT, on_signal);

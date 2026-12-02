@@ -43,12 +43,15 @@
  *   0x8C FLOPPY_TRC read: next SWIM3 trace entry (rtl/swim3.v "Trace"), write bit0: clear and start it
  *   0x90 FLOPPY_TRN read: trace entries stored (0x2000 = full; stopped until started)
  *   0x10000-0x1FFFF block-device server (macg3_blk.v, bk_* port)  (v3.3)
+ *   0x20000-0x2FFFF BMac host window (rtl/bmac.v h_*, the same bk_* port
+ *                  with bk_sel = 1; daemon macg3_net)                (v3.8)
+ *   (0x30000-0x3FFFF aliases the block window, as before)
  * Counters clear on any write. Seam registers: single beats, bursts
  * answered beat for beat; block window: INCR bursts, one word per beat.
  * The seam registers alias in LW 0x00000-0x0FFFF (address bits 7:2).
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h00030007
+    parameter [31:0] VERSION = 32'h00030008
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -132,6 +135,7 @@ module macg3_seam #(
 
     /* block-device server window (LW 0x10000-0x1FFFF) */
     output reg         bk_req,
+    output reg         bk_sel,         /* 1: BMac window (LW 0x20000-0x2FFFF) */
     output reg         bk_we,
     output wire [15:0] bk_addr,
     output reg  [31:0] bk_wdata,
@@ -260,6 +264,7 @@ always @(posedge clk or negedge rst_n) begin
         bk_wdata   <= 32'h0;
         bk_a       <= 14'h0;
         blk        <= 1'b0;
+        bk_sel     <= 1'b0;
         bd_addr    <= 9'h0;
         bd_we      <= 1'b0;
         bd_wdata   <= 8'h0;
@@ -293,7 +298,8 @@ always @(posedge clk or negedge rst_n) begin
                 rid     <= arid;
                 reg_a   <= araddr[7:2];
                 bk_a    <= araddr[15:2];
-                blk     <= araddr[16];
+                blk     <= araddr[16] | araddr[17];
+                bk_sel  <= araddr[17] & ~araddr[16];
                 beats   <= arlen;
                 st      <= S_RW0;
             end else if (awvalid) begin
@@ -301,7 +307,8 @@ always @(posedge clk or negedge rst_n) begin
                 bid     <= awid;
                 reg_a   <= awaddr[7:2];
                 bk_a    <= awaddr[15:2];
-                blk     <= awaddr[16];
+                blk     <= awaddr[16] | awaddr[17];
+                bk_sel  <= awaddr[17] & ~awaddr[16];
                 beats   <= awlen;
                 wready  <= 1'b1;
                 st      <= S_W;

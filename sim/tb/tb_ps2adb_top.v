@@ -74,7 +74,7 @@ macg3_seam u_seam (
     .adb_kbd_code(s_kbd_code), .adb_kbd_stb(s_kbd_stb),
     .adb_mouse_dx(s_mouse_dx), .adb_mouse_dy(s_mouse_dy), .adb_mouse_btn(s_mouse_btn),
     .adb_mouse_stb(s_mouse_stb),
-    .bk_req(), .bk_we(), .bk_addr(), .bk_wdata(),
+    .bk_req(), .bk_sel(), .bk_we(), .bk_addr(), .bk_wdata(),
     .bk_ack(1'b0), .bk_rdata(32'h0),
     .fd_eject(), .fd_insert(), .fd_speed(), .fd_dbg(32'h0), .fd_dbg_cnt(32'h0),
     .fd_trc_arm(), .fd_trc_pop(), .fd_trc_q(32'h0), .fd_trc_n(14'h0)

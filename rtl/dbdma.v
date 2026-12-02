@@ -48,6 +48,13 @@
  * Device side, per channel: dev_ready[c] = the device takes (output) or has
  * (input) data now. One unit per dev_stb[c] pulse: dev_nbytes bytes, left-
  * justified in dev_wdata (output) or taken from dev_rdata[c] (input).
+ * dev_last: high with dev_stb when the unit is the last byte(s) of an
+ * OUTPUT_LAST descriptor (the end of a frame, for BMac transmit).
+ * Input end of frame: while dev_eof[c] is set, the device has only
+ * dev_rcnt[c*3+:3] (1..4) bytes left (left-justified in dev_rdata[c]); the
+ * unit is clipped to them, and once the engine has taken them the input
+ * descriptor completes early (resCount = what is left of reqCount), as the
+ * BMac receiver ends a descriptor at the end of each frame.
  * irq[c]: one-clock pulse when a descriptor's interrupt test fires (and on
  * RUN cleared with a descriptor in progress); heathrow_top latches it into
  * the PIC.
@@ -92,7 +99,10 @@ module dbdma #(
     output reg  [NCH-1:0]    dev_stb,
     output reg  [31:0]       dev_wdata,
     output reg  [2:0]        dev_nbytes,
+    output reg               dev_last,
     input  wire [NCH*32-1:0] dev_rdata,
+    input  wire [NCH-1:0]    dev_eof,
+    input  wire [NCH*3-1:0]  dev_rcnt,
     input  wire [NCH*8-1:0]  dev_s,
     input  wire [NCH*8-1:0]  dev_s_en,
 
@@ -190,6 +200,7 @@ reg [31:0] e_newptr;
 reg [2:0]  e_nb;
 reg [1:0]  e_j;
 reg [2:0]  e_qsz;
+reg        e_eof;             /* this input unit ends the device's frame */
 
 wire cpu_hit = cpu_ctl && (rch == e_c);
 wire ok      = !touched && !cpu_hit;
@@ -233,6 +244,9 @@ wire [15:0] p_rem  = d_req[pick_c] - d_done[pick_c];
 wire [1:0]  p_off  = d_addr[pick_c][1:0];
 wire [2:0]  p_n    = unit_len(p_off, p_rem);
 wire [31:0] p_din  = dev_rdata[pick_c * 32 +: 32];
+wire [2:0]  p_rcnt = dev_rcnt[pick_c * 3 +: 3];
+wire        p_eof  = dev_eof[pick_c] && (p_rcnt <= p_n);   /* the unit takes the frame's tail */
+wire [2:0]  p_ni   = p_eof ? p_rcnt : p_n;
 
 /* output unit for the current channel */
 wire [15:0] w_rem  = w_req - w_done;
@@ -259,7 +273,8 @@ always @(posedge clk or negedge rst_n) begin
         rdata <= 32'h0;
         ack   <= 1'b0;
         m_addr <= 32'h0; m_req <= 1'b0; m_we <= 1'b0; m_wdata <= 32'h0; m_be <= 4'h0;
-        dev_stb <= {NCH{1'b0}}; dev_wdata <= 32'h0; dev_nbytes <= 3'd0;
+        dev_stb <= {NCH{1'b0}}; dev_wdata <= 32'h0; dev_nbytes <= 3'd0; dev_last <= 1'b0;
+        e_eof <= 1'b0;
         irq <= {NCH{1'b0}};
         flush_pend <= {NCH{1'b0}};
         paused <= {NCH{1'b0}};
@@ -321,10 +336,11 @@ always @(posedge clk or negedge rst_n) begin
                     end else begin
                         m_addr  <= {d_addr[pick_c][31:2], 2'b00};
                         m_wdata <= p_din >> (8 * p_off);
-                        m_be    <= lane_mask(p_n) >> p_off;
+                        m_be    <= lane_mask(p_ni) >> p_off;
                         m_we    <= 1'b1;
                         m_req   <= 1'b1;
-                        e_nb    <= p_n;
+                        e_nb    <= p_ni;
+                        e_eof   <= p_eof;
                         e_st    <= E_XWR;
                     end
                 end
@@ -411,6 +427,7 @@ always @(posedge clk or negedge rst_n) begin
             if (ok && dev_ready[e_c]) begin
                 dev_wdata     <= m_rdata << (8 * w_addr[1:0]);
                 dev_nbytes    <= w_n;
+                dev_last      <= (w_cmd[15:12] == C_OUT_LAST) && (w_done + {13'h0, w_n} == w_req);
                 dev_stb[e_c]  <= 1'b1;
                 d_addr[e_c]   <= w_addr + {29'h0, w_n};
                 d_done[e_c]   <= w_done + {13'h0, w_n};
@@ -427,7 +444,7 @@ always @(posedge clk or negedge rst_n) begin
                 dev_stb[e_c]  <= 1'b1;
                 d_addr[e_c]   <= w_addr + {29'h0, e_nb};
                 d_done[e_c]   <= w_done + {13'h0, e_nb};
-                if (w_done + {13'h0, e_nb} == w_req) ph[e_c] <= PH_FIN;
+                if (w_done + {13'h0, e_nb} == w_req || e_eof) ph[e_c] <= PH_FIN;
             end
             e_st <= E_PICK;
         end

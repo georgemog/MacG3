@@ -820,3 +820,7 @@ Fix (branch `claude/jovial-turing-646636`):
   50 ms/s for everything else. A fresh boot puts it back to `SCHED_OTHER`.
 - Never busy-poll at real-time priority (`chrt -f 50` knocked MiSTer2 off the network until a power cycle).
 - Loading cores, rebooting and boot-config changes need the user's OK.
+- **2026-12-01: BMac test core (not installed).** `macg3/main/kit/bmac/MacG3_bmac1.rbf` (`b44ff1de`, branch
+  `claude/laughing-cerf-134e8d`: main 33aa18b RTL + `rtl/bmac.v`) on both boards with MGLs
+  `kit/bmac/macg3_bmac_{osx,86,922}.mgl`; A/B scripts `kit/bmac/oxb.sh` (OS X) / `m9.sh` (8.6/9.2.2). OS X, 8.6 and
+  9.2.2 boot as on the standard core, no gain (`docs/phase2.md` §12). Standard core unchanged.

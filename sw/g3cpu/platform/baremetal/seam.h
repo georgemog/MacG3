@@ -65,6 +65,8 @@
 					   writes ignored while the chipset is in reset */
 #define G3SEAM_PRAM_BYTES	260	/* file image: 256 PRAM + 4 RTC (as the sim's --bus-pram-file) */
 #define G3SEAM_VERSION_PRAM	0x00030006u
+/* VERSION >= 0x00030008: BMac host window at LW 0x20000-0x2FFFF (rtl/bmac.v, tools/macg3_net) */
+#define G3SEAM_VERSION_NET	0x00030008u
 
 /* block-device server (fpga/rtl/macg3_blk.v): LW offsets from G3SEAM_BASE */
 #define G3BLK_DATA(u)		(0x10000 + (u) * 0x2000)	/* 8 KB, byte 4k in lane 0 */
@@ -82,6 +84,35 @@
 #define G3BLK_DRIVES		0x18068	/* [2:0] present, [6:4] LW-owned, [10:8] hps_io busy, [14:12] req */
 #define G3BLK_UNITS		3	/* 0 ATA IDE0, 1 SCSI ID 0, 2 CD-ROM ID 3 */
 #define G3BLK_MAP_SIZE		0x20000
+
+/* BMac host window (rtl/bmac.v): LW offsets from G3SEAM_BASE (VERSION >= 0x00030008) */
+#define G3NET_RX_SLOT(s)	(0x20000 + (s) * 0x800)	/* 4 x 2 KB, rw, byte 4k in lane 0 */
+#define G3NET_TX_SLOT(s)	(0x22000 + (s) * 0x800)	/* 2 x 2 KB, ro */
+#define G3NET_RX_SLOTS		4
+#define G3NET_TX_SLOTS		2
+#define G3NET_ID		0x23000	/* 0x424D4E31 */
+#define G3NET_ID_VALUE		0x424D4E31u
+#define G3NET_CTRL		0x23004	/* bit0 link up, bit1 host attached */
+#define G3NET_MAC_HI		0x23008	/* [15:0] station address bytes 0..1 (byte 0 in 15:8) */
+#define G3NET_MAC_LO		0x2300C	/* bytes 2..5 (byte 2 in 31:24) */
+#define G3NET_TX_PUT		0x23010	/* [3:0] frames committed by the guest */
+#define G3NET_TX_GET		0x23014	/* [3:0] frames taken by the host */
+#define G3NET_TXLEN(s)		(0x23018 + (s) * 4)
+#define G3NET_RX_PUT		0x23020	/* [3:0] frames posted by the host */
+#define G3NET_RX_GET		0x23024	/* [3:0] frames delivered or dropped */
+#define G3NET_RXLEN(s)		(0x23028 + (s) * 4)
+#define G3NET_RXCFG		0x23040	/* guest RXCFG: 0x1 enable, 0x40 promiscuous, 0x100 FCS, 0x200 reject own */
+#define G3NET_TXCFG		0x23044
+#define G3NET_MADD01		0x23048	/* {MADD1, MADD0} */
+#define G3NET_MADD2		0x2304C
+#define G3NET_HASH_LO		0x23050	/* hash bits 31:0 */
+#define G3NET_HASH_HI		0x23054	/* hash bits 63:32 */
+#define G3NET_TX_FRAMES		0x23058
+#define G3NET_RX_FRAMES		0x2305C
+#define G3NET_RX_DROP		0x23060
+#define G3NET_TX_DROP		0x23064
+#define G3NET_STATE		0x23068	/* {INTDISABLE, STAT} */
+#define G3NET_MAP_SIZE		0x24000
 
 /* guest MMIO through the H2F bridge: host = guest PA - G3H2F_SHIFT */
 #define G3H2F_GUEST_MIN		0xC4000000u
