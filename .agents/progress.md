@@ -2754,3 +2754,6 @@ B = MacG3_ddr.rbf), both sides run from that folder with the same script, NET=0.
 + --ata-read vs dd): 730 engine copies, 0 AXI errors, but 2/5 ranges differ in 32-byte-line granular bytes: the
 engine's cacheable ACP reads allocated stale lines in the PL310 (helper writes uncached /dev/mem, past L2).
 Engine bursts -> AxCACHE 0000; tb_acp_mem flags cacheable bursts. Fit 2 running.
+2026-12-02 disk-ddr: fit 2 (AxCACHE 0000, rbf 48501ecf): 27,896 ALMs, emu setup +0.220 / hold +0.253 ns. MiSTer1
+sanity rerun: all 5 --ata-read ranges match dd (730 copies, 0 AXI errors). Guest smoke run smoke1 (9.2.2, DISK=ddr
+with RESTORE=cow so guest writes go to g3disk's RAM, image untouched) started before any write-through A/B.
