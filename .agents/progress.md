@@ -2762,3 +2762,7 @@ boot start A (kit eae4966, hps_io) 190/190/190/190 s, B (DDR) 187/187/188 s: -2.
 derr 0, 11,642 engine copies, 0 AXI errors per B run. Main_MiSTer 77 -> 54 %, g3disk 24 %, Linux idle 0 % both:
 no CPU freed. dsamp undercounts B (requests shorter than its 200 us poll) -> added RTL SVC counter (unit +0x1C,
 clocks/64 with blk_req up) and g3disk serve timing; fit 3 building. OS X + 8.6 A/B queued on MiSTer2 (48501ecf).
+2026-12-02 disk-ddr: fit 3 (SVC counters) seed 1 failed timing, emu setup -0.748 ns, but on pre-existing paths (MESH
+scsi_disk st -> DBDMA elig, DBDMA rr -> io_hit): placement variance; refit with SEED 2 (box copy of MacG3.qsf only,
+not committed). MiSTer1: polling experiment on 48501ecf (g3disk --spin-us 1e8 vs plain, logged) to see whether
+g3disk's poll latency caps the 9.2.2 gain.
