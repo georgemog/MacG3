@@ -11,7 +11,7 @@
  *     +0x034  ID, +0x038 Feature Control, +0x03C Aux Control
  *   +0x08000..+0x08FFF  DBDMA (16 channels x 0x100; engine, memory master)
  *   +0x10000..+0x10FFF  MESH SCSI (mesh.v: disk ID 0 + CD-ROM ID 3, DBDMA channel 0)
- *   +0x11000..+0x11FFF  BMac Ethernet (bmac.v: no cable, link down; DBDMA tx 2 / rx 3,
+ *   +0x11000..+0x11FFF  BMac Ethernet (bmac.v: frames to/from the host window; DBDMA tx 2 / rx 3,
  *                       PIC group 2: 10 BMac, 0/1 tx/rx DMA)
  *   +0x12000..+0x12FFF  ESCC Z85C30, legacy (compatible) addressing
  *   +0x13000..+0x13FFF  ESCC Z85C30, MacRISC addressing (same cell, escc.v)
@@ -137,7 +137,16 @@ module heathrow_top (
     output wire [15:0] audio_l,
     output wire [15:0] audio_r,
     output wire        audio_stb,
-    output wire [2:0]  audio_rate
+    output wire [2:0]  audio_rate,
+
+    /* BMac host window (see bmac.v; the board's LW 0x20000-0x2FFFF, macg3_net) */
+    input  wire        net_rst_n,
+    input  wire        net_req,
+    input  wire        net_we,
+    input  wire [15:0] net_addr,
+    input  wire [31:0] net_wdata,
+    output wire        net_ack,
+    output wire [31:0] net_rdata
 );
 
 /* ---------------- register bus arbitration (CPU / DBDMA) ---------------- */
@@ -283,7 +292,11 @@ wire [31:0] ata0_dma_rdata;
 wire        mesh_dma_ready;
 wire [31:0] mesh_dma_rdata;
 wire [7:0]  mesh_dma_s;
-wire        bmac_tx_ready;
+wire        bmac_tx_ready, bmac_tx_s5;
+wire        bmac_rx_ready, bmac_rx_eof, bmac_rx_s6;
+wire [31:0] bmac_rx_data;
+wire [2:0]  bmac_rx_rcnt;
+wire        dma_dev_last;
 
 dbdma u_dbdma (
     .clk       (clk),
@@ -301,13 +314,16 @@ dbdma u_dbdma (
     .m_be      (m_be),
     .m_rdata   (m_rdata),
     .m_ack     (m_ack),
-    .dev_ready ({4'h0, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 5'h0, bmac_tx_ready, 1'b0, mesh_dma_ready}),
+    .dev_ready ({4'h0, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 4'h0, bmac_rx_ready, bmac_tx_ready, 1'b0, mesh_dma_ready}),
     .dev_stb   (dma_dev_stb),
     .dev_wdata (dma_dev_wdata),
     .dev_nbytes(dma_dev_nbytes),
-    .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, 32'h0, awacs_in_data, {8{32'h0}}, mesh_dma_rdata}),
-    .dev_s     ({{15{8'h00}}, mesh_dma_s}),
-    .dev_s_en  ({{15{8'h00}}, 8'hE0}),
+    .dev_last  (dma_dev_last),
+    .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, 32'h0, awacs_in_data, {5{32'h0}}, bmac_rx_data, {2{32'h0}}, mesh_dma_rdata}),
+    .dev_eof   ({12'h0, bmac_rx_eof, 3'b000}),
+    .dev_rcnt  ({{12{3'b000}}, bmac_rx_rcnt, {3{3'b000}}}),
+    .dev_s     ({{12{8'h00}}, 1'b0, bmac_rx_s6, 6'h00, 2'b00, bmac_tx_s5, 5'h00, 8'h00, mesh_dma_s}),
+    .dev_s_en  ({{12{8'h00}}, 8'h40, 8'h20, 8'h00, 8'hE0}),
     .irq       (dma_irq)
 );
 
@@ -497,8 +513,26 @@ bmac u_bmac (
     .re      (i_re && cs_bmac),
     .size    (i_size),
     .ack     (bmac_ack),
+    .host_rst_n(net_rst_n),
     .tx_ready(bmac_tx_ready),
     .tx_stb  (dma_dev_stb[2]),
+    .tx_data (dma_dev_wdata),
+    .tx_nbytes(dma_dev_nbytes),
+    .tx_last (dma_dev_last),
+    .tx_s5   (bmac_tx_s5),
+    .rx_ready(bmac_rx_ready),
+    .rx_data (bmac_rx_data),
+    .rx_eof  (bmac_rx_eof),
+    .rx_rcnt (bmac_rx_rcnt),
+    .rx_stb  (dma_dev_stb[3]),
+    .rx_nbytes(dma_dev_nbytes),
+    .rx_s6   (bmac_rx_s6),
+    .h_req   (net_req),
+    .h_we    (net_we),
+    .h_addr  (net_addr),
+    .h_wdata (net_wdata),
+    .h_ack   (net_ack),
+    .h_rdata (net_rdata),
     .irq     (bmac_irq)
 );
 

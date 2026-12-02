@@ -161,7 +161,16 @@ module macg3_top #(
     input  wire [31:0] pci_rdata,
     input  wire        pci_ack,
     input  wire        pci_devsel,
-    input  wire        pci_irq        /* Rage Pro interrupt (Heathrow source 22), active high */
+    input  wire        pci_irq,       /* Rage Pro interrupt (Heathrow source 22), active high */
+
+    /* BMac host window (see bmac.v; the board's LW 0x20000-0x2FFFF, macg3_net) */
+    input  wire        net_rst_n,
+    input  wire        net_req,
+    input  wire        net_we,
+    input  wire [15:0] net_addr,
+    input  wire [31:0] net_wdata,
+    output wire        net_ack,
+    output wire [31:0] net_rdata
 );
 
 /* ------------------------------------------------------------------ */
@@ -334,7 +343,14 @@ heathrow_top u_heathrow (
     .audio_l      (audio_l),
     .audio_r      (audio_r),
     .audio_stb    (audio_stb),
-    .audio_rate   (audio_rate)
+    .audio_rate   (audio_rate),
+    .net_rst_n    (net_rst_n),
+    .net_req      (net_req),
+    .net_we       (net_we),
+    .net_addr     (net_addr),
+    .net_wdata    (net_wdata),
+    .net_ack      (net_ack),
+    .net_rdata    (net_rdata)
 );
 
 /* ------------------------------------------------------------------ */

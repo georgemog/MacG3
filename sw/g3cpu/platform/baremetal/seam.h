@@ -65,6 +65,8 @@
 					   writes ignored while the chipset is in reset */
 #define G3SEAM_PRAM_BYTES	260	/* file image: 256 PRAM + 4 RTC (as the sim's --bus-pram-file) */
 #define G3SEAM_VERSION_PRAM	0x00030006u
+/* VERSION >= 0x00030007: BMac host window at LW 0x20000-0x2FFFF (rtl/bmac.v, tools/macg3_net) */
+#define G3SEAM_VERSION_NET	0x00030007u
 
 /* block-device server (fpga/rtl/macg3_blk.v): LW offsets from G3SEAM_BASE */
 #define G3BLK_DATA(u)		(0x10000 + (u) * 0x2000)	/* 8 KB, byte 4k in lane 0 */

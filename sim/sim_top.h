@@ -73,6 +73,11 @@ uint32_t sim_top_audio_last(void);
 void sim_top_adb_key(uint8_t code);
 void sim_top_adb_mouse(int dx, int dy, int button);
 
+/* BMac host window (rtl/bmac.v: frame slots + ring registers, the board's
+   LW 0x20000-0x2FFFF). a = byte offset, 32-bit little-endian words. */
+uint32_t sim_top_net_rd(uint16_t a);
+void     sim_top_net_wr(uint16_t a, uint32_t v);
+
 /* ATA disk on IDE0, backed by a raw image file (512-byte sectors, e.g. an
    Apple-partitioned HFS/HFS+ disk). writable = 0: guest writes go to an
    in-memory overlay (the file is never changed); 1: written through.

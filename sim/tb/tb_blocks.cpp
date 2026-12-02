@@ -1424,10 +1424,11 @@ int main()
         wr(D2 + 0x0C, bswap(0x1600), 4);
         wr(D2, bswap(0xF0008000), 4);                  /* RUN */
         clocks(400);
-        CHECK(rd(D2 + 4, 4) == bswap(0x8000), "BMac tx DMA idle on STOP %08x", bswap(rd(D2 + 4, 4)));
-        CHECK(gle16(0x160E) == 0x8400 && gle16(0x160C) == 0, "tx OUTPUT_LAST done: xferStatus %04x resCount %04x",
+        /* S5 is driven by the BMac (1 = no frame bytes pending) */
+        CHECK(rd(D2 + 4, 4) == bswap(0x8020), "BMac tx DMA idle on STOP %08x", bswap(rd(D2 + 4, 4)));
+        CHECK((gle16(0x160E) & ~0x20) == 0x8400 && gle16(0x160C) == 0, "tx OUTPUT_LAST done: xferStatus %04x resCount %04x",
               gle16(0x160E), gle16(0x160C));
-        CHECK(gle16(0x161E) == 0x8400 && gle32(0x1618) == 0, "tx LOAD_QUAD STAT done, read %08x (STAT 0 then)",
+        CHECK((gle16(0x161E) & ~0x20) == 0x8400 && gle32(0x1618) == 0, "tx LOAD_QUAD STAT done, read %08x (STAT 0 then)",
               gle32(0x1618));
         CHECK(bswap(rd(0xF300001C, 4)) & 1u, "PIC levels2 bit 0 (tx DMA interrupt)");
         CHECK(sim_top_dma_bad() == bad0, "BMac tx: no DBDMA access left the RAM/register map");
@@ -1463,6 +1464,184 @@ int main()
         CHECK(!(bswap(rd(0xF300001C, 4)) & 2u), "no rx DMA interrupt");
         wr(D3, bswap(0xF0000000), 4);
         wr(0xF3000014, 0, 4);
+    }
+
+
+    /* ---- BMac frame path: host window (ID, MAC, link), transmit into the tx slots
+       (Apple's wait-on-S5 program, two segments, back-pressure with both slots full, MAC
+       disabled), receive from the rx slots (Linux INPUT_LAST, Apple's two-segment entry
+       with branch/interrupt on S6, FCS + status word, drop with RxMACEnable clear) ---- */
+    {
+        const uint32_t B = 0xF3011000, D2 = 0xF3008200, D3 = 0xF3008300;
+        auto brd = [&](uint32_t r) { uint32_t v = rd(B + r, 2); return (uint16_t)(((v & 0xFF) << 8) | ((v >> 8) & 0xFF)); };
+        auto bwr = [&](uint32_t r, uint16_t v) { wr(B + r, ((v & 0xFF) << 8) | (v >> 8), 2); };
+        auto hr  = [&](uint16_t a) { return sim_top_net_rd(a); };
+        auto hw  = [&](uint16_t a, uint32_t v) { sim_top_net_wr(a, v); };
+        auto hbyte = [&](uint16_t base, unsigned i) { return (unsigned)((hr(base + (i & ~3u)) >> (8 * (i & 3))) & 0xFF); };
+        CHECK(hr(0x3000) == 0x424D4E31, "net ID %08x", hr(0x3000));
+        CHECK(hr(0x3008) == 0x0005 && hr(0x300C) == 0x024D4733, "net default MAC %04x %08x", hr(0x3008), hr(0x300C));
+        /* per-board MAC through the SROM */
+        hw(0x3008, 0x0211); hw(0x300C, 0x22334455);
+        auto srom = [&](unsigned a) {
+            bwr(0x190, 0);
+            auto in = [&](unsigned b) { bwr(0x190, (b << 3) | 1); bwr(0x190, (b << 3) | 3); bwr(0x190, (b << 3) | 1); };
+            in(1); in(1); in(0);
+            for (int i = 5; i >= 0; --i) in((a >> i) & 1);
+            unsigned d = 0;
+            for (int i = 0; i < 16; ++i) { bwr(0x190, 3); d = (d << 1) | ((brd(0x190) >> 2) & 1); bwr(0x190, 1); }
+            bwr(0x190, 0);
+            return d;
+        };
+        auto rev8 = [](unsigned b) { unsigned r = 0; for (int i = 0; i < 8; ++i) if (b & (1u << i)) r |= 0x80u >> i; return r; };
+        unsigned char ea[6];
+        for (int i = 0; i < 3; ++i) { unsigned d = srom(10 + i); ea[2 * i] = rev8(d & 0xFF); ea[2 * i + 1] = rev8(d >> 8); }
+        CHECK(ea[0] == 0x02 && ea[1] == 0x11 && ea[2] == 0x22 && ea[3] == 0x33 && ea[4] == 0x44 && ea[5] == 0x55,
+              "SROM station address from the host MAC %02x:%02x:%02x:%02x:%02x:%02x", ea[0], ea[1], ea[2], ea[3], ea[4], ea[5]);
+        CHECK(brd(0x160) & 0x0100, "XCVRIF link fail while the host has no link");
+        hw(0x3004, 3);                                  /* link up, host attached */
+        CHECK((brd(0x160) & 0x0100) == 0, "XCVRIF link up %04x", brd(0x160));
+
+        /* guest set-up as BMacEnet: MADD, hash, TXCFG/RXCFG enable */
+        bwr(0x680, 0x0211); bwr(0x670, 0x2233); bwr(0x660, 0x4455);
+        bwr(0x700, 0x1111); bwr(0x710, 0x2222); bwr(0x720, 0x3333); bwr(0x730, 0x4444);
+        bwr(0x430, 0x0001);
+        bwr(0x630, 0x0100 | 0x0800 | 0x0200 | 0x0001);  /* CRC kept, hash filter, reject own, enable */
+        CHECK(hr(0x3040) == 0x0B01 && hr(0x3044) == 0x0001, "host sees RXCFG %04x TXCFG %04x", hr(0x3040), hr(0x3044));
+        CHECK(hr(0x3048) == 0x22330211 && hr(0x304C) == 0x4455, "host sees MADD %08x %08x", hr(0x3048), hr(0x304C));
+        CHECK(hr(0x3050) == 0x22221111 && hr(0x3054) == 0x44443333, "host sees hash %08x %08x", hr(0x3050), hr(0x3054));
+
+        /* ---- transmit ---- */
+        wr(D2 + 0x18, bswap(0x00200020), 4);           /* WaitSelect S5 (BMacEnet) */
+        for (int k = 0; k < 256; ++k) tb_ram[0x3000 + k] = (uint8_t)(k * 7 + 1);
+        desc(0x1600, 0x1002, 60, 0x3000, 0);           /* OUTPUT_LAST 60, wait while S5 clear */
+        desc(0x1610, 0x5600, 2, B + 0x200, 0);         /* LOAD_QUAD STAT */
+        desc(0x1620, 0x0000, 13, 0x3041, 0);           /* frame 2: OUTPUT_MORE 13 (unaligned) */
+        desc(0x1630, 0x1002, 51, 0x3077, 0);           /*          OUTPUT_LAST 51 */
+        desc(0x1640, 0x1002, 70, 0x3100, 0);           /* frame 3: waits for a free slot */
+        desc(0x1650, 0x7000, 0, 0, 0);
+        wr(D2 + 0x0C, bswap(0x1600), 4);
+        wr(D2, bswap(0xF0008000), 4);
+        clocks(2000);
+        CHECK(hr(0x3010) == 2, "TX_PUT %u after two frames (third held)", hr(0x3010));
+        CHECK(hr(0x3018) == 60 && hr(0x301C) == 64, "TXLEN %u %u", hr(0x3018), hr(0x301C));
+        bool ok1 = true, ok2 = true;
+        for (unsigned i = 0; i < 60; ++i) ok1 &= hbyte(0x2000, i) == tb_ram[0x3000 + i];
+        for (unsigned i = 0; i < 13; ++i) ok2 &= hbyte(0x2800, i) == tb_ram[0x3041 + i];
+        for (unsigned i = 0; i < 51; ++i) ok2 &= hbyte(0x2800, 13 + i) == tb_ram[0x3077 + i];
+        CHECK(ok1, "tx frame 1 bytes in slot 0");
+        CHECK(ok2, "tx frame 2 (two segments, unaligned) bytes in slot 1");
+        CHECK((gle16(0x160E) & 0x8400) == 0x8400 && (gle16(0x163E) & 0x8400) == 0x8400, "tx frames 1, 2 written back");
+        CHECK(gle16(0x164E) == 0 && rd(D2 + 0x0C, 4) == bswap(0x1640), "tx frame 3 stalled on full slots (cmdPtr %08x)",
+              bswap(rd(D2 + 0x0C, 4)));
+        hw(0x3014, 2);                                  /* host took both */
+        clocks(2000);
+        CHECK(hr(0x3010) == 3 && hr(0x3018) == 70, "frame 3 committed after TX_GET: TX_PUT %u TXLEN0 %u", hr(0x3010), hr(0x3018));
+        CHECK(hbyte(0x2000, 0) == tb_ram[0x3100] && hbyte(0x2000, 69) == tb_ram[0x3100 + 69], "tx frame 3 bytes");
+        CHECK(rd(D2 + 4, 4) == bswap(0x8020), "tx DMA idle on STOP %08x", bswap(rd(D2 + 4, 4)));
+        hw(0x3014, 3);
+        CHECK(hr(0x3058) == 3, "TX_FRAMES %u", hr(0x3058));
+        /* MAC disabled: the frame is dropped but the descriptor completes */
+        uint32_t txd0 = hr(0x3064);
+        bwr(0x430, 0x0000);
+        desc(0x1650, 0x1002, 60, 0x3000, 0);
+        desc(0x1660, 0x7000, 0, 0, 0);
+        wr(D2, bswap(0xF0000000), 4);
+        wr(D2 + 0x0C, bswap(0x1650), 4);
+        wr(D2, bswap(0xF0008000), 4);
+        clocks(1000);
+        CHECK(hr(0x3010) == 3 && hr(0x3064) == txd0 + 1 && (gle16(0x165E) & 0x8400) == 0x8400,
+              "tx with TxMACEnable clear: dropped (TX_DROP %u), descriptor done", hr(0x3064));
+        wr(D2, bswap(0xF0000000), 4);
+        bwr(0x430, 0x0001);
+
+        /* ---- receive ---- */
+        auto post = [&](unsigned slot, unsigned len, unsigned seed) {
+            for (unsigned i = 0; i < len; i += 4) {
+                uint32_t w = 0;
+                for (unsigned j = 0; j < 4; ++j) w |= (uint32_t)((seed + i + j) * 13 & 0xFF) << (8 * j);
+                hw(slot * 0x800 + i, w);
+            }
+            hw(0x3028 + 4 * slot, len);
+            hw(0x3020, hr(0x3020) + 1);
+        };
+        auto pbyte = [](unsigned seed, unsigned i) { return (uint8_t)((seed + i) * 13 & 0xFF); };
+        clocks(2000);
+        (void)brd(0x200);                               /* clear the last FrameSent */
+        wr(0xF3000018, bswap(1u << 10), 4);
+        bwr(0x210, (uint16_t)~0x0001);                  /* RxFrameReceived enabled */
+        wr(0xF3000014, bswap(1u << 10 | 1u << 1), 4);  /* mask2: BMac, rx DMA */
+        /* Linux bmac.c: INPUT_LAST | INTR_ALWAYS of RX_BUFLEN (1520) */
+        memset(tb_ram + 0x5000, 0xEE, 0x1000);
+        desc(0x1800, 0x3030, 1520, 0x5000, 0);
+        desc(0x1810, 0x7000, 0, 0, 0);
+        wr(D3 + 0x0C, bswap(0x1800), 4);
+        wr(D3, bswap(0xF0008000), 4);
+        post(0, 60, 1);
+        clocks(2000);
+        bool okr = true;
+        for (unsigned i = 0; i < 60; ++i) okr &= tb_ram[0x5000 + i] == pbyte(1, i);
+        CHECK(okr, "rx frame bytes in the guest buffer");
+        CHECK(gle32(0x5000 + 60) == 0 && tb_ram[0x5040] == 0x00 && tb_ram[0x5041] == 64 && tb_ram[0x5042] == 0xEE,
+              "rx FCS zeros + status word 0040 (BE), nothing after: %02x %02x %02x", tb_ram[0x5040], tb_ram[0x5041], tb_ram[0x5042]);
+        CHECK(gle16(0x180C) == 1520 - 66 && gle16(0x180E) == 0x8440, "rx INPUT_LAST ended early: resCount %u xferStatus %04x",
+              gle16(0x180C), gle16(0x180E));
+        CHECK(1520 - gle16(0x180C) - 2 - 4 == 60, "Linux length = 60");
+        CHECK(hr(0x3024) == 1 && hr(0x305C) == 1, "RX_GET %u RX_FRAMES %u", hr(0x3024), hr(0x305C));
+        CHECK(bswap(rd(0xF300001C, 4)) & 2u, "rx DMA interrupt (PIC 33)");
+        CHECK(bswap(rd(0xF3000010, 4)) & (1u << 10), "RxFrameReceived -> PIC 42");
+        uint16_t st0 = brd(0x200);
+        CHECK(st0 == 0x0001, "STAT RxFrameReceived %04x", st0);
+        wr(0xF3000018, bswap(1u << 10 | 1u << 1), 4);
+        wr(D3, bswap(0xF0000000), 4);
+
+        /* BMacEnet: entries of two segments, INPUT_MORE (interrupt + branch if S6, cmdDep = the
+           next entry) + INPUT_LAST (interrupt always); BranchSelect = InterruptSelect = S6 */
+        wr(D3 + 0x14, bswap(0x00400040), 4);
+        wr(D3 + 0x10, bswap(0x00400040), 4);
+        memset(tb_ram + 0x5000, 0xEE, 0x2000);
+        desc(0x1800, 0x2014, 100, 0x5003, 0x1820);     /* entry 0 */
+        desc(0x1810, 0x3030, 1420, 0x5100, 0);
+        desc(0x1820, 0x2014, 100, 0x5803, 0x1840);     /* entry 1 */
+        desc(0x1830, 0x3030, 1420, 0x5900, 0);
+        desc(0x1840, 0x7000, 0, 0, 0);
+        desc(0x1850, 0x6000, 0, 0, 0);
+        wr(D3 + 0x0C, bswap(0x1800), 4);
+        wr(D3, bswap(0xF0008000), 4);
+        post(1, 50, 5);                                  /* fits the first segment */
+        post(2, 200, 9);                                 /* spills into the second */
+        clocks(6000);
+        CHECK(gle16(0x180E) == (0x8400 | 0x0100 | 0x0040) && gle16(0x180C) == 44,
+              "entry 0 seg 0: BT + S6, resCount %u (xferStatus %04x)", gle16(0x180C), gle16(0x180E));
+        CHECK(gle16(0x181E) == 0, "entry 0 seg 1 skipped by the branch (%04x)", gle16(0x181E));
+        okr = true;
+        for (unsigned i = 0; i < 50; ++i) okr &= tb_ram[0x5003 + i] == pbyte(5, i);
+        unsigned n0 = 100 - gle16(0x180C);
+        CHECK(okr && ((tb_ram[0x5003 + n0 - 2] << 8) | tb_ram[0x5003 + n0 - 1]) == 54, "frame A data + status 54");
+        CHECK(gle16(0x182E) == 0x8400 && gle16(0x182C) == 0, "entry 1 seg 0 full, no branch (%04x, res %u)",
+              gle16(0x182E), gle16(0x182C));
+        CHECK(gle16(0x183E) == 0x8440 && gle16(0x183C) == 1420 - 106, "entry 1 seg 1: 106 bytes (%04x, res %u)",
+              gle16(0x183E), gle16(0x183C));
+        unsigned rfs = 100 - gle16(0x182C) + 1420 - gle16(0x183C);   /* BMacEnet receivedFrameSize */
+        std::vector<uint8_t> fb(tb_ram + 0x5803, tb_ram + 0x5803 + 100);
+        fb.insert(fb.end(), tb_ram + 0x5900, tb_ram + 0x5900 + 106);
+        unsigned st = (fb[rfs - 2] << 8) | fb[rfs - 1];
+        okr = rfs == 206 && (st & 0x3FFF) == 204 && !(st & 0x8000);
+        for (unsigned i = 0; i < 200; ++i) okr &= fb[i] == pbyte(9, i);
+        CHECK(okr, "frame B across two buffers: size %u, status %04x", rfs, st);
+        CHECK(rd(D3 + 4, 4) == bswap(0x8040) && hr(0x3024) == 3, "rx DMA stopped, S6 %08x, RX_GET %u",
+              bswap(rd(D3 + 4, 4)), hr(0x3024));
+        wr(D3, bswap(0xF0000000), 4);
+
+        /* RxMACEnable clear: posted frames are dropped */
+        bwr(0x630, 0x0100);
+        post(3, 64, 0);
+        clocks(50);
+        CHECK(hr(0x3024) == 4 && hr(0x3060) == 1, "rx dropped with the MAC disabled: RX_GET %u RX_DROP %u",
+              hr(0x3024), hr(0x3060));
+        hw(0x3004, 0);
+        wr(D3 + 0x10, 0, 4); wr(D3 + 0x14, 0, 4); wr(D2 + 0x18, 0, 4);
+        wr(0xF3000014, 0, 4);
+        bwr(0x210, 0xFFFF);
     }
 
     sim_top_done();
