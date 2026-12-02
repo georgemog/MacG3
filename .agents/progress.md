@@ -2708,3 +2708,4 @@ regression queued 06:07: MiSTer1 9.2.2 RESTORE=1 floppy, MiSTer2 8.6 floppy + OS
 2026-12-02 fd-merge: final-core regression on fd5a86eff PASS: 9.2.2 floppy MiSTer1 (Finder 176 s, Duplicate, eject,
 fsck OK, clean Shut Down), 8.6 floppy MiSTer2 (fsck OK), OS X boot + clean Shut Down (no Dock shot). docs/swim3.md
 (swap/hold semantics, OSD usage, §6 results) + HANDOFF SWIM3 item updated. Waiting for the user's OK to merge/push/install.
+2026-12-02 coordinator: swim3 merged 7cb69d5 + docs c7efdac, pushed (user OK); fd5a86eff (8e190970) = _Computer/MacG3.rbf on both boards (backup MacG3_8b78b09d.rbf). User OK'd kit switch: macg3_main_*.mgl -> macg3/main/MacG3_fd5a86eff (old MGLs backup/mgl_0a009f2/, scratchpad kit_fd.sh). Kit boots: MiSTer1 9.2.2 Finder 171 s derr 0; MiSTer2 8.6 Finder 89 s (vs 66-73) + clean Shut Down, booted from nvram_ab_false template - unexplained, asked user. boards.md kit row not yet updated.
