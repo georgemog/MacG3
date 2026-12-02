@@ -103,8 +103,8 @@ The user asked for the DDR path after all (2026-12-02). Design written before th
 ## Port: the existing F2H/ACP master, not a new f2sdram port
 
 - The core already has an FPGA→HPS master into DDR: `macg3_acp.v` on the F2H bridge, through the A9 ACP. The DBDMA
-  engine and the IRQ mirror use it (single beats, one transaction at a time). Its accesses are **coherent**
-  (AxCACHE 1111, AxUSER 00001: snooped by the SCU against both L1s, allocated in the PL310).
+  engine and the IRQ mirror use it (single beats, one transaction at a time; coherent: AxCACHE 1111, AxUSER 00001).
+  The block engine's bursts use **AxCACHE 0000** (non-cacheable, non-bufferable), see "Ordering and coherency".
 - `DDRAM_*` (the one f2sdram port in `sys/`) stays with the Rage Pro VRAM, untouched: no arbiter in front of
   `ragepro_vram.v` (an earlier change to its read handling broke 9.2.2 on the board) and no second f2sdram port in
   `sys/` (sysmem/f2sdram config, more ALMs).
@@ -158,12 +158,16 @@ The user asked for the DDR path after all (2026-12-02). Design written before th
 - `g3disk` maps the buffer through `/dev/mem`: outside Linux memory that is always a strongly-ordered (uncached)
   mapping on ARM (`docs/baseline.md` §2; ~59 MB/s writes, ~29 MB/s reads, so 8 KB in ~140 µs / ~280 µs). It reads the
   image into a cached bounce buffer, copies it into the slot, then `dsb sy` before the LW ACK store: the slot stores
-  have reached DDR before the core can see the ACK. No cached alias of the buffer exists anywhere (Linux doesn't map
-  it, the firmware doesn't, `g3mem` covers only guest RAM), so no cache clean is needed; the ACP accesses are
-  coherent anyway, so a later cached mapping would also work.
+  have reached DDR before the core can see the ACK.
+- **The engine's ACP bursts must not be cacheable.** First board check (2026-12-02, rbf be31557c, AxCACHE 1111 as the
+  DBDMA path): `--ata-read` against `dd` differed in scattered bytes, 32-byte-line granular, from the second request
+  on. A cacheable ACP read allocates the line in the PL310 L2; the CPU's uncached stores for the next request go past
+  the PL310 without updating or invalidating that line, so the next engine read hits stale data (and a cacheable
+  engine write could leave a dirty line to be written back later). Fixed with AxCACHE 0000 for engine bursts
+  (non-cacheable, non-bufferable: the write response comes from the memory side), so both sides are uncached and
+  nothing of the buffer is ever held in L1/L2. `tb_acp_mem` counts a cacheable burst as a protocol error.
 - Write requests: the engine's last write response (`bvalid`) comes back before the request shows in `PENDING`, so
-  the data is in DDR / the coherent L2 before `g3disk` can see it. `g3disk` reads it uncached after reading `PENDING`
-  (LW read → `dsb`).
+  the data is in DDR before `g3disk` can see it. `g3disk` reads it uncached after reading `PENDING` (LW read → `dsb`).
 - The drive buffer is only touched by the engine between the request and the ack; the drive waits for `blk_ack`.
 
 ## Failure behaviour

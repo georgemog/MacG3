@@ -183,7 +183,7 @@ macg3_blk u_blk (
 wire        bx_req, bx_we, bx_wvalid, bx_wtake, bx_rbeat, bx_rready, bx_done, bx_err;
 wire [31:0] bx_addr, bx_wdata, bx_rdata;
 wire [31:0] f_awaddr, f_araddr, f_wdata, f_rdata;
-wire [3:0]  f_awlen, f_arlen, f_wstrb;
+wire [3:0]  f_awlen, f_arlen, f_wstrb, f_awcache, f_arcache;
 wire [1:0]  f_bresp, f_rresp;
 wire        f_awvalid, f_awready, f_wlast, f_wvalid, f_wready, f_bvalid, f_bready;
 wire        f_arvalid, f_arready, f_rlast, f_rvalid, f_rready;
@@ -198,11 +198,11 @@ macg3_acp u_acp (
     .bx_req(bx_req), .bx_we(bx_we), .bx_addr(bx_addr), .bx_wdata(bx_wdata), .bx_wvalid(bx_wvalid),
     .bx_wtake(bx_wtake), .bx_rdata(bx_rdata), .bx_rbeat(bx_rbeat), .bx_rready(bx_rready),
     .bx_done(bx_done), .bx_err(bx_err),
-    .awid(), .awaddr(f_awaddr), .awlen(f_awlen), .awsize(), .awburst(), .awlock(), .awcache(), .awprot(),
+    .awid(), .awaddr(f_awaddr), .awlen(f_awlen), .awsize(), .awburst(), .awlock(), .awcache(f_awcache), .awprot(),
     .awvalid(f_awvalid), .awready(f_awready), .awuser(),
     .wid(), .wdata(f_wdata), .wstrb(f_wstrb), .wlast(f_wlast), .wvalid(f_wvalid), .wready(f_wready),
     .bid(8'h0), .bresp(f_bresp), .bvalid(f_bvalid), .bready(f_bready),
-    .arid(), .araddr(f_araddr), .arlen(f_arlen), .arsize(), .arburst(), .arlock(), .arcache(), .arprot(),
+    .arid(), .araddr(f_araddr), .arlen(f_arlen), .arsize(), .arburst(), .arlock(), .arcache(f_arcache), .arprot(),
     .arvalid(f_arvalid), .arready(f_arready), .aruser(),
     .rid(8'h0), .rdata(f_rdata), .rresp(f_rresp), .rlast(f_rlast), .rvalid(f_rvalid), .rready(f_rready),
     .dma_stb(), .err_stb(), .romwr_stb(), .irqwr_stb()
@@ -210,10 +210,10 @@ macg3_acp u_acp (
 
 tb_acp_mem #(.BASE(32'h3A000000)) u_mem (
     .clk(clk), .rst_n(rst_n), .jitter(x_jitter), .err_inj(x_err),
-    .awaddr(f_awaddr), .awlen(f_awlen), .awvalid(f_awvalid), .awready(f_awready),
+    .awaddr(f_awaddr), .awlen(f_awlen), .awcache(f_awcache), .awvalid(f_awvalid), .awready(f_awready),
     .wdata(f_wdata), .wstrb(f_wstrb), .wlast(f_wlast), .wvalid(f_wvalid), .wready(f_wready),
     .bresp(f_bresp), .bvalid(f_bvalid), .bready(f_bready),
-    .araddr(f_araddr), .arlen(f_arlen), .arvalid(f_arvalid), .arready(f_arready),
+    .araddr(f_araddr), .arlen(f_arlen), .arcache(f_arcache), .arvalid(f_arvalid), .arready(f_arready),
     .rdata(f_rdata), .rresp(f_rresp), .rlast(f_rlast), .rvalid(f_rvalid), .rready(f_rready),
     .m_addr(x_addr), .m_we(x_we), .m_wdata(x_wdata), .m_rdata(x_rdata),
     .perr(x_perr), .n_wbursts(x_wbursts), .n_rbursts(x_rbursts), .n_wbeats(x_wbeats), .n_rbeats(x_rbeats)

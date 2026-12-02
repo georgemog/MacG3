@@ -5,7 +5,9 @@
  * transaction at a time, INCR bursts. Pseudo-random ready / valid gaps
  * and response latency (LFSR) when jitter = 1. Protocol checks counted in
  * perr: wlast on the wrong beat, a burst crossing 4 KB, an address outside
- * the window, AW/AR while one is open. err_inj = 1 answers SLVERR.
+ * the window, AW/AR while one is open, a burst (len > 0: the block
+ * engine's) that is cacheable (AxCACHE != 0000: it must not allocate in
+ * L2, docs/disk_ddr.md). err_inj = 1 answers SLVERR.
  */
 module tb_acp_mem #(
     parameter [31:0] BASE = 32'h3A000000
@@ -17,6 +19,7 @@ module tb_acp_mem #(
 
     input  wire [31:0] awaddr,
     input  wire [3:0]  awlen,
+    input  wire [3:0]  awcache,
     input  wire        awvalid,
     output reg         awready,
     input  wire [31:0] wdata,
@@ -29,6 +32,7 @@ module tb_acp_mem #(
     input  wire        bready,
     input  wire [31:0] araddr,
     input  wire [3:0]  arlen,
+    input  wire [3:0]  arcache,
     input  wire        arvalid,
     output reg         arready,
     output reg  [31:0] rdata,
@@ -91,7 +95,8 @@ always @(posedge clk or negedge rst_n) begin
         awready <= !w_open && rnd && !(awvalid && awready);
         if (awvalid && awready) begin
             if (w_open) perr <= perr + 16'd1;
-            if (!in_win(awaddr) || ((awaddr[11:2] + awlen) >> 10) != 0) perr <= perr + 16'd1;
+            if (!in_win(awaddr) || ((awaddr[11:2] + awlen) >> 10) != 0 || (awlen != 0 && awcache != 4'b0000))
+                perr <= perr + 16'd1;
             w_open <= 1'b1; w_a <= awaddr; w_len <= awlen; w_n <= 4'h0;
             n_wbursts <= n_wbursts + 16'd1;
         end
@@ -120,7 +125,8 @@ always @(posedge clk or negedge rst_n) begin
         arready <= !r_open && rnd && !(arvalid && arready);
         if (arvalid && arready) begin
             if (r_open) perr <= perr + 16'd1;
-            if (!in_win(araddr) || ((araddr[11:2] + arlen) >> 10) != 0) perr <= perr + 16'd1;
+            if (!in_win(araddr) || ((araddr[11:2] + arlen) >> 10) != 0 || (arlen != 0 && arcache != 4'b0000))
+                perr <= perr + 16'd1;
             r_open <= 1'b1; r_a <= araddr; r_len <= arlen; r_n <= 4'h0;
             r_lat <= jitter ? lfsr[11:8] : 4'd3;
             n_rbursts <= n_rbursts + 16'd1;

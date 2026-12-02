@@ -14,7 +14,12 @@
  *      the clock bx_wtake is high); read bursts push beats on bx_rbeat
  *      (bx_rdata = rdata), throttled by bx_rready. Alternates with DBDMA
  *      (one DBDMA access, one burst) when both wait; the IRQ mirror goes
- *      first. Not gated by dma_en (the block
+ *      first. Engine bursts are NON-cacheable, non-bufferable (AxCACHE
+ *      0000): the helper writes the buffer through an uncached /dev/mem
+ *      mapping, which bypasses the PL310, so a cacheable (allocating) ACP
+ *      read leaves stale lines in L2 that later reads hit (seen on the
+ *      board, 2026-12-02: scattered 32-byte-granular differences). Not
+ *      gated by dma_en (the block
  *      server has its own enable, DDRBASE).
  *
  * Address translation of the DBDMA port (guest PA -> host PA):
@@ -131,7 +136,7 @@ assign awlen   = cur_bx ? 4'd7 : 4'd0;
 assign awsize  = 3'd2;
 assign awburst = 2'b01;
 assign awlock  = 2'b00;
-assign awcache = 4'b1111;
+assign awcache = cur_bx ? 4'b0000 : 4'b1111;   /* engine: see header */
 assign awprot  = 3'b000;
 assign awuser  = 5'b00001;
 assign wid     = 8'h00;
@@ -141,7 +146,7 @@ assign arlen   = cur_bx ? 4'd7 : 4'd0;
 assign arsize  = 3'd2;
 assign arburst = 2'b01;
 assign arlock  = 2'b00;
-assign arcache = 4'b1111;
+assign arcache = cur_bx ? 4'b0000 : 4'b1111;
 assign arprot  = 3'b000;
 assign aruser  = 5'b00001;
 assign rready  = (st == S_BR) ? bx_rready : 1'b1;
