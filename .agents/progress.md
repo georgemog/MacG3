@@ -2626,3 +2626,23 @@ ran it on MiSTer2 ~22:05 and voided OF-ok run jr/oxp.sh id1d (re-queued). Run an
 2026-12-01 coordinator (2nd): merged tc2 (a7ed075) + lsfix (1bbcf4e) into main, user OK. lsfix rebuilt from main: std 2aac6100 (= tc2), ls tc2ls 112d8cef, run_main 309d59d7; MiSTer1 ls test parked STOPPED + 9.2.2 boot clean. Installed on MiSTer1 20:49 (backups jitrom_87572361.bin, run_main_a3acdd70.sh) via main/jr/inst_tc2ls/fw_install_tc2ls.sh; MiSTer2 install queued behind swim3 under board.lock. swim3 remote OSD (uinput keys): insert/Finder eject/second insert/OSD eject pass; swap untested (nav picked wrong file); fdtest.img fails fsck_hfs after 8.6 open+eject, under investigation.
 2026-12-01 coordinator (2nd): tc2ls installed on MiSTer2 21:18 (md5 2aac6100/112d8cef/309d59d7, backups); boards.md updated; main pushed (user OK). swim3: OSD swap with disk in wrote one pending sector into the new image (fdtest got FDTWO header); fixed 402c77c (swim3 drops write with no disk, hpsfd cancels pending req on mount), tb 348/348, core rebuild running. User OK to create games/MacG3/fdosd/ on MiSTer2 with only fdtest/fdtwo copies for deterministic OSD navigation.
 2026-12-02 coordinator (2nd): pushed 39945bd (user OK). Kit check MiSTer1 (installed tc2 2aac6100 + run_main 309d59d7): 9.2.2 OF ok 8 s, Finder 171 s, derr 0, clean Shut Down, core #1 STOPPED (main/jr/kitcheck/922.out). swim3 core fd402c77c built 21:55 Dec 1 (rbf 564a397b, 65 % ALMs, slack +0.104 ns) but its swap test was never queued (watcher stalled; MiSTer2 idle overnight); nudged swim3 at 03:20 to run 8.6 MODE=osdswap.
+2026-11-30 bmac (claude/laughing-cerf-134e8d): HANDOFF §6.00 BMac item. Found: with +0x11000 reading 0, Mac OS X's
+BMacEnet (AppleBMacEthernet-1.3, read for reference) sees no MII PHY and takes the link from XCVRIF bit 8, where 0 =
+link up: en0 came up "10 Mb/s" with station address 00:00:00:00:00:00 (verbose boot: "BMacEnet: Ethernet address
+00:00:00:00:00:00"), and its tx DBDMA channel 2 never completed (no device sink). 10.1's Network startup item runs
+`ipconfig waitall`; in k2's shots (osx-rg6-prof) it returned at once (18:27:00 "Initializing network" -> SharedIP
+kextload in the 154 s shot). Note: Ethernet DBDMA is channels 2/3 (+0x8200/+0x8300), not 4/5. bmac.v (bf5e4f0):
+chip ID B0, SROM MAC 00:05:02:4D:47:33, no PHY, link down, tx sink + FrameSent, PIC 42; tb_blocks 369/369.
+2026-12-01 bmac: fit 26,202 ALMs / slack +0.420 (rbf b44ff1de, kit/bmac/MacG3_bmac1.rbf on both boards). Sim: OF
+/pci/mac-io/bmac AAPL,interrupts 2A 20 21 (PIC 42/32/33 as wired), OF reads EEPROM words 12/11/10 by word accesses
+-> local-mac-address ok; 8.6 sim past bye, no BMac access. Board A/B MiSTer2 (interleaved, warm): standard 301/356,
+301/345 vs bmac 301/344, 301/344 (menu bar/Dock s after OF ok); network startup block 29-30 s both. 9.2.2 MiSTer1
+Finder 171 s, 8.6 66 s, clean Shut Downs, DMA_ERR 0. Expected gain was ~1 s (BMacEnet dummy-packet 1 s poll): no
+measurable gain -> left unmerged per task. Script lessons: touch the mark inside the lock; key T0 on the fresh
+tty.1.log (guest_off appends to the old progress.txt before rotation); never sed -i a running sh script (sh re-read
+it and ran the flock block twice -> extra warm A run a1w).
+2026-12-01 bmac: MiSTer2 went offline ~02:30 (coordinator). My last MiSTer2 job (m86b, BMac core) ended 00:57:40 with a
+clean guest Shut Down (Cuda POWER_DOWN, core #1 stopped); c1 chain done then. Other sessions' queued jobs (kit/mp,
+kit/inst, ide1, kit/rs RESTORE-crash repro with 4 GB dd copies) had the board after that, so the BMac core was very
+likely not loaded or running at 02:30; not provable from here (board unreachable). Nothing left to run: all A/B and
+the 8.6/9.2.2 checks were complete before then.

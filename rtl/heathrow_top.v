@@ -11,7 +11,8 @@
  *     +0x034  ID, +0x038 Feature Control, +0x03C Aux Control
  *   +0x08000..+0x08FFF  DBDMA (16 channels x 0x100; engine, memory master)
  *   +0x10000..+0x10FFF  MESH SCSI (mesh.v: disk ID 0 + CD-ROM ID 3, DBDMA channel 0)
- *   +0x11000..+0x11FFF  BMac Ethernet (not modelled: ack, reads 0)
+ *   +0x11000..+0x11FFF  BMac Ethernet (bmac.v: no cable, link down; DBDMA tx 2 / rx 3,
+ *                       PIC group 2: 10 BMac, 0/1 tx/rx DMA)
  *   +0x12000..+0x12FFF  ESCC Z85C30, legacy (compatible) addressing
  *   +0x13000..+0x13FFF  ESCC Z85C30, MacRISC addressing (same cell, escc.v)
  *   +0x14000..+0x14FFF  AWACS sound codec interface
@@ -214,8 +215,9 @@ wire cs_via   = (h_off[23:13] == 11'h00B);          /* +0x16000..+0x17FFF (VIA r
 wire cs_mesh  = (h_off[23:12] == 12'h010);         /* +0x10000..+0x10FFF */
 wire cs_nvram = (h_off[23:17] == 7'h03);            /* +0x60000..+0x7FFFF */
 wire cs_ata0  = (h_off[23:12] == 12'h020);         /* +0x20000..+0x20FFF */
+wire cs_bmac  = (h_off[23:12] == 12'h011);         /* +0x11000..+0x11FFF */
 wire cs_known = cs_pic || cs_dbdma || cs_escc || cs_awacs || cs_swim3 ||
-                cs_via || cs_mesh || cs_nvram || cs_ata0;
+                cs_via || cs_mesh || cs_nvram || cs_ata0 || cs_bmac;
 
 /* Misc system registers handled here (little-endian on the chip; kept
    as raw bus values, byte-swapped where the value is defined):
@@ -244,6 +246,7 @@ wire        via_irq;
 wire        mesh_irq;
 wire        ata0_irq;
 wire        escc_irq_a, escc_irq_b;
+wire        bmac_irq;
 wire [15:0] dma_irq;              /* DBDMA interrupt pulses, by channel */
 
 heathrow_pic u_pic (
@@ -258,15 +261,15 @@ heathrow_pic u_pic (
     .src1   ({9'h0, pci_irq, 3'h0, via_irq, 1'b0, escc_irq_b, escc_irq_a, 1'b0, ata0_irq, mesh_irq, 12'h0}),
                                      /* 22 = Rage Pro (OF AAPL,interrupts 0x16), 18 = VIA/Cuda,
                                         16/15 = SCC B/A, 13 = IDE0, 12 = MESH */
-    .src2   (32'h0),
+    .src2   ({21'h0, bmac_irq, 10'h0}),  /* 42 = BMac (group 2 bit 10) */
     .dma1_set({1'b0, dma_irq[9:4], dma_irq[12:11], dma_irq[1:0]}),  /* 9..4 audio/ESCC, 3/2 IDE, 1 floppy, 0 MESH */
     .dma2_set(dma_irq[3:2]),                                   /* Ethernet rx/tx */
     .irq_out(irq_pic)
 );
 
-/* DBDMA sub-block. Device streams: MESH (channel 0), audio out (8), audio
-   in (9, silence) and IDE0 (11); the other channels stay ACTIVE on a data
-   descriptor. */
+/* DBDMA sub-block. Device streams: MESH (channel 0), BMac transmit (2, a
+   sink), audio out (8), audio in (9, silence) and IDE0 (11); the other
+   channels (BMac receive 3 among them) stay ACTIVE on a data descriptor. */
 wire [31:0] dbdma_rdata;
 wire        dbdma_ack;
 wire [15:0] dma_dev_stb;
@@ -280,6 +283,7 @@ wire [31:0] ata0_dma_rdata;
 wire        mesh_dma_ready;
 wire [31:0] mesh_dma_rdata;
 wire [7:0]  mesh_dma_s;
+wire        bmac_tx_ready;
 
 dbdma u_dbdma (
     .clk       (clk),
@@ -297,7 +301,7 @@ dbdma u_dbdma (
     .m_be      (m_be),
     .m_rdata   (m_rdata),
     .m_ack     (m_ack),
-    .dev_ready ({4'h0, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 7'h0, mesh_dma_ready}),
+    .dev_ready ({4'h0, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 5'h0, bmac_tx_ready, 1'b0, mesh_dma_ready}),
     .dev_stb   (dma_dev_stb),
     .dev_wdata (dma_dev_wdata),
     .dev_nbytes(dma_dev_nbytes),
@@ -479,6 +483,25 @@ ata u_ata0 (
     .blk_buf_rdata(disk_buf_rdata)
 );
 
+/* BMac Ethernet, no cable: transmit drains into DBDMA channel 2's sink */
+wire [31:0] bmac_rdata;
+wire        bmac_ack;
+
+bmac u_bmac (
+    .clk     (clk),
+    .rst_n   (rst_n),
+    .addr    (h_off[23:0]),
+    .wdata   (i_wdata),
+    .rdata   (bmac_rdata),
+    .we      (i_we && cs_bmac),
+    .re      (i_re && cs_bmac),
+    .size    (i_size),
+    .ack     (bmac_ack),
+    .tx_ready(bmac_tx_ready),
+    .tx_stb  (dma_dev_stb[2]),
+    .irq     (bmac_irq)
+);
+
 /* NVRAM sub-block */
 wire [31:0] nvram_rdata;
 wire        nvram_ack;
@@ -531,6 +554,7 @@ always @(posedge clk or negedge rst_n) begin
             else if (mesh_ack)  begin ib_ack <= 1'b1; ib_rdata <= mesh_rdata;  end
             else if (nvram_ack) begin ib_ack <= 1'b1; ib_rdata <= nvram_rdata; end
             else if (ata0_ack)  begin ib_ack <= 1'b1; ib_rdata <= ata0_rdata;  end
+            else if (bmac_ack)  begin ib_ack <= 1'b1; ib_rdata <= bmac_rdata;  end
         end
     end
 end
