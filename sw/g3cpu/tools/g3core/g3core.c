@@ -166,6 +166,10 @@ static void stop(int quiet)
 {
 	struct g3core_stop s = { .timeout_ms = 500 };
 	if (ioctl(fd, G3CORE_IOC_STOP, &s)) die("stop: %s", strerror(errno));
+	/* core #1 is held in reset now; a firmware that did not park left a
+	   stale RUNNING/PAUSED (g3mem.ko before this fix does not rewrite it) */
+	if (mb && (R(G3MB_STATE) == G3ST_RUNNING || R(G3MB_STATE) == G3ST_PAUSED))
+		W(G3MB_STATE, G3ST_STOPPED);
 	if (!quiet)
 		printf("stopped: state %s%s, %u us\n", state_name(s.state), s.forced ? " (forced reset)" : "",
 		       s.elapsed_us);

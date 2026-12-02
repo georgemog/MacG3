@@ -1255,5 +1255,13 @@ MiSTer1 (`jr/lsfix/t1.sh`, under `board.lock`): new lock-step fw 600 s on 9.2.2 
 STOPPED, no `did not park` in dmesg, same rate (112 M in 600 s); kit `run_main.sh` 9.2.2 boot straight after (OF ok
 8 s, guest Shut Down at the end); old `jitromls_id1` 150 s left the stale RUNNING and the new `run_main.sh` booted
 through it.
-Follow-ups: `g3core stop` (g3core.c `do_stop`) could write STOPPED to the mailbox after a forced reset; the board copy
-of `boot_lockstep.sh` (stop check, exit 98) is not in the repo yet.
+Follow-ups (done 2026-12-02, g3fix): `do_stop` in `sw/kernel/g3mem/g3core.c` writes STOPPED to the mailbox once core
+#1 is held in reset if the state still reads RUNNING/PAUSED (forced reset, or a run this module load did not start;
+BOOTING, FAULT and EXITED are left alone; the ioctl's `state` still reports what it saw before the reset). The
+`g3core` tool's `stop` does the same after the ioctl, so the new tool fixes it with the kit's older `g3mem.ko` too.
+`boot_lockstep.sh` in the repo was already the newest board version (= MiSTer1; MiSTer2 has the ec5043a one, which
+skips the start check unless the MacG3 core is loaded); its `stopped()` now does run_main's check: heartbeat frozen
+over 2 s + held in reset = stopped, frozen and not in reset = jammed (exit 98); FW optional, default
+`main/jitromls_tc2ls.bin`; KIT default the main kit (`macg3_main_922.mgl`). MiSTer1 test (`main/jr/g3fix/test.out`):
+`jitromls_id1` forced resets with kit tool+module (stale RUNNING, script counts it stopped, rc 0), new tool (STOPPED),
+new module + kit tool (STOPPED); tc2ls parks normally (STOPPED, no `did not park`).
