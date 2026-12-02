@@ -53,6 +53,8 @@
 # osx IDE0, 86/922 SCSI ID 0) and the sector data goes through the disk DDR buffer (PA 0x3A000000) and the core's ACP
 # engine instead of hps_io. Without RESTORE=cow it serves <img> itself, write-through (-w; after the RESTORE=1 copy
 # when asked); with RESTORE=cow the pristine image + RAM overlay as above. Same "no guest without its g3disk" rule.
+# Off by default (hps_io). g3disk --ddr spins 100 ms after each request (its --ddr default; G3DX="--spin-us N" overrides):
+# 9.2.2 Finder 190 s (hps_io) -> 180 s, OS X ~-18 s, at the cost of Main_MiSTer CPU (77 -> 36 % during the boot).
 # KIT=<dir> (default /media/fat/macg3/main): run from another folder with its own MGL/core/firmware (tests).
 # Old logs (tty.N.log, run.N.log, progress.txt) move to logs/<date>/ at the start. Killing the script kills its
 # background readers (EXIT/INT/TERM trap), so none keeps holding board.lock.

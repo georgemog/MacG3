@@ -237,6 +237,11 @@ A = kit core eae4966 (rbf 5da5003c) on `hps_io`; B = rbf 48501ecf + `g3disk -w -
   first blue-desktop shot after the "Mac OS X" startup panel, ±8 s; the startup panel itself appears 12 s earlier on B
   (116–117 s vs 128–129 s) and 7–8 s earlier again with spin 100 ms.
 
+### Decision (user, 2026-12-02)
+
+Merged with the DDR path **off by default** (`run_main.sh` keeps `hps_io`; `DISK=ddr` opts in), and **`--spin-us 100000`
+is `g3disk --ddr`'s default** (an explicit `--spin-us` still wins). The kit core is not changed by the merge.
+
 ### Recommendation
 
 `DISK=ddr` works and is correct on all three OSes. The gain depends on `g3disk`'s polling more than on the data path:

@@ -16,13 +16,17 @@
  *                         own part of the service time; +engine copy in DDR mode)
  *     --stats SEC         print counters every SEC seconds (default 30, 0 off)
  *     --poll-us N         sleep between polls when idle (default 100)
- *     --spin-us N         busy-poll this long after a request (default 3000)
+ *     --spin-us N         busy-poll this long after a request (default 3000;
+ *                         100000 with --ddr, docs/disk_ddr.md phase 2)
  *     --exit-after SEC    stop after SEC seconds (default: run until a signal)
  *     --ddr[=PA]          move the sector data through the disk DDR buffer
  *                         (default PA 0x3A000000, G3_DISKBUF_BASE) instead of
  *                         the LW data window: the core copies it to/from the
  *                         drives through the ACP (seam >= v3.9, docs/disk_ddr.md
  *                         phase 2). Falls back to the LW window on an older core.
+ *                         Implies --spin-us 100000 unless --spin-us is given:
+ *                         the wake-up after a sleep-poll, not the copy, is the
+ *                         cost (9.2.2 Finder 187 s with 3 ms, 180 s with 100 ms).
  *   g3disk --status       print what the drives see (hps_io mounts from the
  *                         Main_MiSTer OSD / MGL, or LW units) and exit
  *   g3disk --ata-read LBA[:N] > out.bin
@@ -315,6 +319,7 @@ int main(int argc, char **argv)
 {
 	int wp = 0, stats_s = 30;
 	long poll_us = 100, spin_us = 3000;
+	int spin_set = 0;
 	double exit_after = 0;
 	const char *logpath = NULL;
 	int want_status = 0;
@@ -337,7 +342,7 @@ int main(int argc, char **argv)
 	case O_LOG: logpath = optarg; break;
 	case O_STATS: stats_s = atoi(optarg); break;
 	case O_POLL: poll_us = atol(optarg); break;
-	case O_SPIN: spin_us = atol(optarg); break;
+	case O_SPIN: spin_us = atol(optarg); spin_set = 1; break;
 	case O_EXIT: exit_after = atof(optarg); break;
 	case O_STATUS: want_status = 1; break;
 	case O_ATARD: ata_arg = optarg; break;
@@ -373,7 +378,9 @@ int main(int argc, char **argv)
 			munmap(d, G3_DISKBUF_SIZE);
 		} else {
 			ddr = d;
-			fprintf(stderr, "g3disk: sector data through the DDR buffer at %#lx\n", ddr_pa);
+			if (!spin_set) spin_us = 100000;
+			fprintf(stderr, "g3disk: sector data through the DDR buffer at %#lx, spin %ld us after a request\n",
+				ddr_pa, spin_us);
 		}
 	}
 	for (int i = 0; i < G3BLK_UNITS; i++) {
