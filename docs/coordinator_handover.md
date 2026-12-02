@@ -59,7 +59,7 @@ Test folders kept on the boards (user: keep for now): `macg3/net/` (both), `MacO
 
 ## 4. Git
 
-- main at **`ec309c7`** locally; origin at `487470c`. **Not pushed:** `ec309c7` (boot_lockstep default j6). The
+  Nothing unpushed on main.
   user was asked "push ec309c7?" and has not answered.
 - Merged today: swim3 (7cb69d5), bmac-net (eae4966), bmac-install (8d41a6f), bmac-poll (2caf21f), jit-chain
   (487470c). Merge conflicts are almost always only `.agents/progress.md` (append-only: keep both sides, delete the
@@ -99,7 +99,7 @@ stub `claude/laughing-cerf-134e8d`).
 - Lead it found: always-spinning gains more than all the disk time, so Main_MiSTer's own busy loop slows the guest.
 
 ### 6.2 Pending questions to the user
-1. Push `ec309c7`?
+1. (done: pushed 0c9a19e)
 2. Correct the Quartus box RAM (3.9 GB) in the user's global CLAUDE.md, or as a memory note?
 3. (After 6.1) merge/push/install disk-ddr2.
 
