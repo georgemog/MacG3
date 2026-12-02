@@ -388,9 +388,6 @@ int main(int argc, char **argv)
             return bad;
         };
         check(rd(DDRBASE) == 0, "DDRBASE reset 0", rd(DDRBASE), 0);
-        uint32_t svc0 = rd(ureg(0, 0x1C));
-        for (int k = 0; k < 640; ++k) tick();
-        check(rd(ureg(0, 0x1C)) == svc0, "SVC still without a request", rd(ureg(0, 0x1C)), svc0);
         check(rd(PEND) == 0, "DDR: nothing pending");
         for (int u = 0; u < 3; ++u) { wr(ureg(u, 4), 1000000); wr(ureg(u, 0), 1); }
 
@@ -429,10 +426,6 @@ int main(int argc, char **argv)
                 if (n < 16) check(peek(u, n * 256) == 0xDEAD, "DDR read: no overrun past n sectors", peek(u, n * 256), 0xDEAD);
                 check(t->x_rbursts - rb0 == (unsigned)(n * 16), "DDR read: 16 bursts per sector", t->x_rbursts - rb0, n * 16);
                 check((rd(DDRSTAT) & 0xFFFF) == cp0 + 1, "DDRSTAT copies", rd(DDRSTAT) & 0xFFFF, cp0 + 1);
-                if (jit == 0 && c == 0) {
-                    uint32_t sv = rd(ureg(u, 0x1C));
-                    check(sv >= (uint32_t)g / 64 && sv < 100000, "SVC counts request clocks / 64", sv, g / 64);
-                }
                 if (jit == 0 && c == 0) printf("  DDR read 16 sectors: %d clocks from ACK to blk_ack\n", g);
             }
             /* write requests: buffer -> slot before PENDING shows them, plain ACK */

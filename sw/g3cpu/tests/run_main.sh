@@ -284,7 +284,7 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
   $G3CORE powerwatch 30 $PW; rc=$?
   case $rc in
     0)  [ -n "$PW" ] && $G3CORE pram save "$PRAM" > /dev/null
-        log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) svc $(devmem 0xFF21801C 32)/$(devmem 0xFF21803C 32) $($G3CORE status | head -1 | sed s/.*state//)${GD:+ $(grep -o 'overlay [0-9]*' disk.log | tail -1)}"
+        log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)${GD:+ $(grep -o 'overlay [0-9]*' disk.log | tail -1)}"
         if [ -n "$GD" ] && ! kill -0 $GD 2>/dev/null; then   # the unit would fall back to the hps_io image
           GD=; UP=; rm -f $GSTATE; log "cow: g3disk exited, g3core stop"; $G3CORE stop > /dev/null 2>&1; tail -3 disk.log; break
         fi ;;

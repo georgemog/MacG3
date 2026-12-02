@@ -19,8 +19,6 @@
  *     +0x10 ACK   wo  any write: one-clock blk_ack (ignored without req)
  *     +0x14 NREQ  ro  requests acked since reset, by either host (LW or hps_io)
  *     +0x18 DSIZE ro  size the drive sees (LW SIZE or the hps_io mount)
- *     +0x1C SVC   ro  clocks / 64 with the drive's request up (service time
- *                     by either host, since reset; v3.9)
  *   0x8060 ID        0x424C4B31 ("1KLB" LE bytes)
  *   0x8064 PENDING   [2:0] req per unit (LW-owned units), [10:8] write per unit
  *   0x8068 DRIVES    [2:0] present as the drives see it, [6:4] LW-owned,
@@ -104,8 +102,6 @@ reg [1:0]  unit;
 reg [15:0] wsave;
 reg [15:0] lo;
 reg [31:0] nreq0, nreq1, nreq2;
-reg [31:0] svc0, svc1, svc2;
-reg [5:0]  svc_pre;
 
 /* DDR block engine */
 reg  [15:0] ddr_base;
@@ -170,7 +166,6 @@ function [31:0] regrd(input [1:0] u, input [2:0] r);
             3'd3: v = lba0;
             3'd5: v = nreq0;
             3'd6: v = dev_size[31:0];
-            3'd7: v = svc0;
             default: ;
         endcase
         2'd1: case (r)
@@ -180,7 +175,6 @@ function [31:0] regrd(input [1:0] u, input [2:0] r);
             3'd3: v = lba1;
             3'd5: v = nreq1;
             3'd6: v = dev_size[63:32];
-            3'd7: v = svc1;
             default: ;
         endcase
         2'd2: case (r)
@@ -190,7 +184,6 @@ function [31:0] regrd(input [1:0] u, input [2:0] r);
             3'd3: v = lba2;
             3'd5: v = nreq2;
             3'd6: v = dev_size[95:64];
-            3'd7: v = svc2;
             default: ;
         endcase
         default: case (r)
@@ -215,7 +208,6 @@ always @(posedge clk or negedge rst_n) begin
         ack <= 3'b000;
         buf_addr <= 12'h0; buf_wdata <= 16'h0; buf_we <= 3'b000;
         nreq0 <= 32'h0; nreq1 <= 32'h0; nreq2 <= 32'h0;
-        svc0 <= 32'h0; svc1 <= 32'h0; svc2 <= 32'h0; svc_pre <= 6'd0;
         ddr_base <= 16'h0; ddr_en <= 1'b0; e_copies <= 16'h0; e_errs <= 16'h0;
         rdq <= 3'b000; hide <= 3'b000; wdone <= 3'b000;
         e_act <= 1'b0; e_dir <= 1'b0; e_unit <= 2'd0; e_nb <= 9'd0; e_bi <= 9'd0;
@@ -229,12 +221,6 @@ always @(posedge clk or negedge rst_n) begin
         if (dev_ack[0]) nreq0 <= nreq0 + 32'd1;
         if (dev_ack[1]) nreq1 <= nreq1 + 32'd1;
         if (dev_ack[2]) nreq2 <= nreq2 + 32'd1;
-        svc_pre <= svc_pre + 6'd1;
-        if (svc_pre == 6'd63) begin
-            if (dev_req[0]) svc0 <= svc0 + 32'd1;
-            if (dev_req[1]) svc1 <= svc1 + 32'd1;
-            if (dev_req[2]) svc2 <= svc2 + 32'd1;
-        end
 
         case (st)
         B_IDLE: if (bk_req) begin
