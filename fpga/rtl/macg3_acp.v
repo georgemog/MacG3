@@ -7,6 +7,20 @@
  *   2. DBDMA memory master of macg3_top: word accesses in PPC
  *      significance (dma_be[3] / dma_wdata[31:24] = byte at dma_addr+0).
  *      Guest RAM is big-endian in DDR, so that byte goes to lane 0.
+ *   3. Block engine of macg3_blk (docs/disk_ddr.md phase 2): 8-beat INCR
+ *      bursts (32 B, bx_addr 32 B aligned host PA, no translation) to and
+ *      from the disk DDR buffer. bx_req is held until the one-clock
+ *      bx_done. Write bursts pull beats with bx_wvalid / bx_wtake (taken on
+ *      the clock bx_wtake is high); read bursts push beats on bx_rbeat
+ *      (bx_rdata = rdata), throttled by bx_rready. Alternates with DBDMA
+ *      (one DBDMA access, one burst) when both wait; the IRQ mirror goes
+ *      first. Engine bursts are NON-cacheable, non-bufferable (AxCACHE
+ *      0000): the helper writes the buffer through an uncached /dev/mem
+ *      mapping, which bypasses the PL310, so a cacheable (allocating) ACP
+ *      read leaves stale lines in L2 that later reads hit (seen on the
+ *      board, 2026-12-02: scattered 32-byte-granular differences). Not
+ *      gated by dma_en (the block
+ *      server has its own enable, DDRBASE).
  *
  * Address translation of the DBDMA port (guest PA -> host PA):
  *   PA <  ram_size                      -> ram_base + PA
@@ -50,6 +64,19 @@ module macg3_acp #(
     output reg  [31:0] dma_rdata,
     output reg         dma_ack,
 
+    /* macg3_blk block engine (bursts) */
+    input  wire        bx_req,
+    input  wire        bx_we,
+    input  wire [31:0] bx_addr,
+    input  wire [31:0] bx_wdata,
+    input  wire        bx_wvalid,
+    output wire        bx_wtake,
+    output wire [31:0] bx_rdata,
+    output wire        bx_rbeat,
+    input  wire        bx_rready,
+    output reg         bx_done,
+    output reg         bx_err,
+
     /* AXI3 master (to cyclonev_hps_interface_fpga2hps, 32-bit) */
     output wire [7:0]  awid,
     output reg  [31:0] awaddr,
@@ -65,7 +92,7 @@ module macg3_acp #(
     output wire [7:0]  wid,
     output reg  [31:0] wdata,
     output reg  [3:0]  wstrb,
-    output wire        wlast,
+    output reg         wlast,
     output reg         wvalid,
     input  wire        wready,
     input  wire [7:0]  bid,
@@ -96,26 +123,39 @@ module macg3_acp #(
     output reg         irqwr_stb    /* IRQ mirror write done */
 );
 
+localparam [2:0] S_IDLE = 3'd0, S_W = 3'd1, S_B = 3'd2, S_R = 3'd3, S_ACK = 3'd4,
+                 S_BW = 3'd5, S_BR = 3'd6;
+reg [2:0] st;
+reg cur_bx;            /* current transaction is a block-engine burst */
+reg [3:0] bx_n;        /* beats loaded into wdata in this write burst */
+reg       bx_e;        /* error response in this burst */
+reg       last_bx;     /* the last DBDMA/engine grant went to the engine */
+
 assign awid    = 8'h00;
-assign awlen   = 4'h0;
+assign awlen   = cur_bx ? 4'd7 : 4'd0;
 assign awsize  = 3'd2;
 assign awburst = 2'b01;
 assign awlock  = 2'b00;
-assign awcache = 4'b1111;
+assign awcache = cur_bx ? 4'b0000 : 4'b1111;   /* engine: see header */
 assign awprot  = 3'b000;
 assign awuser  = 5'b00001;
 assign wid     = 8'h00;
-assign wlast   = 1'b1;
 assign bready  = 1'b1;
 assign arid    = 8'h00;
-assign arlen   = 4'h0;
+assign arlen   = cur_bx ? 4'd7 : 4'd0;
 assign arsize  = 3'd2;
 assign arburst = 2'b01;
 assign arlock  = 2'b00;
-assign arcache = 4'b1111;
+assign arcache = cur_bx ? 4'b0000 : 4'b1111;
 assign arprot  = 3'b000;
 assign aruser  = 5'b00001;
-assign rready  = 1'b1;
+assign rready  = (st == S_BR) ? bx_rready : 1'b1;
+
+/* block engine beats */
+wire bx_load = (st == S_BW) && bx_wvalid && !bx_n[3] && (!wvalid || wready);
+assign bx_wtake = bx_load;
+assign bx_rdata = rdata;
+assign bx_rbeat = (st == S_BR) && rvalid && bx_rready;
 
 /* DBDMA address decode */
 wire [31:0] pa       = {dma_addr[31:2], 2'b00};
@@ -131,8 +171,6 @@ reg        irq_sent;
 reg        irq_dirty;
 reg [16:0] refresh_cnt;
 
-localparam [2:0] S_IDLE = 3'd0, S_W = 3'd1, S_B = 3'd2, S_R = 3'd3, S_ACK = 3'd4;
-reg [2:0] st;
 reg       cur_irq;     /* current transaction is the IRQ mirror */
 reg       aw_done, w_done;
 
@@ -144,6 +182,13 @@ always @(posedge clk or negedge rst_n) begin
         wdata       <= 32'h0;
         wstrb       <= 4'h0;
         wvalid      <= 1'b0;
+        wlast       <= 1'b1;
+        cur_bx      <= 1'b0;
+        bx_n        <= 4'd0;
+        bx_e        <= 1'b0;
+        last_bx     <= 1'b0;
+        bx_done     <= 1'b0;
+        bx_err      <= 1'b0;
         araddr      <= 32'h0;
         arvalid     <= 1'b0;
         dma_rdata   <= 32'h0;
@@ -164,6 +209,8 @@ always @(posedge clk or negedge rst_n) begin
         err_stb   <= 1'b0;
         romwr_stb <= 1'b0;
         irqwr_stb <= 1'b0;
+        bx_done   <= 1'b0;
+        bx_err    <= 1'b0;
 
         if (irq != irq_sent) irq_dirty <= 1'b1;
         if (!irq_en) begin
@@ -179,6 +226,8 @@ always @(posedge clk or negedge rst_n) begin
         S_IDLE: begin
             if (irq_en && irq_dirty) begin
                 cur_irq   <= 1'b1;
+                cur_bx    <= 1'b0;
+                wlast     <= 1'b1;
                 irq_sent  <= irq;
                 irq_dirty <= 1'b0;
                 awaddr    <= 32'h80000000 | {2'b00, irq_addr[29:2], 2'b00};
@@ -189,8 +238,11 @@ always @(posedge clk or negedge rst_n) begin
                 aw_done   <= 1'b0;
                 w_done    <= 1'b0;
                 st        <= S_W;
-            end else if (dma_req && !dma_ack) begin
+            end else if (dma_req && !dma_ack && !(bx_req && !bx_done && !last_bx)) begin
                 cur_irq <= 1'b0;
+                cur_bx  <= 1'b0;
+                last_bx <= 1'b0;
+                wlast   <= 1'b1;
                 if (!dma_en || !(in_ram || in_rom) || (dma_we && !in_ram)) begin
                     /* outside the windows (or DMA off): complete locally */
                     dma_rdata <= 32'hFFFFFFFF;
@@ -213,6 +265,49 @@ always @(posedge clk or negedge rst_n) begin
                     arvalid <= 1'b1;
                     st      <= S_R;
                 end
+            end else if (bx_req && !bx_done) begin
+                cur_irq <= 1'b0;
+                cur_bx  <= 1'b1;
+                last_bx <= 1'b1;
+                bx_e    <= 1'b0;
+                if (bx_we) begin
+                    awaddr  <= 32'h80000000 | {2'b00, bx_addr[29:5], 5'b00000};
+                    awvalid <= 1'b1;
+                    wstrb   <= 4'hF;
+                    bx_n    <= 4'd0;
+                    st      <= S_BW;
+                end else begin
+                    araddr  <= 32'h80000000 | {2'b00, bx_addr[29:5], 5'b00000};
+                    arvalid <= 1'b1;
+                    st      <= S_BR;
+                end
+            end
+        end
+
+        /* block engine write burst: AW, 8 W beats pulled from the engine, then S_B */
+        S_BW: begin
+            if (awvalid && awready) awvalid <= 1'b0;
+            if (bx_load) begin
+                wdata  <= bx_wdata;
+                wvalid <= 1'b1;
+                wlast  <= (bx_n == 4'd7);
+                bx_n   <= bx_n + 4'd1;
+            end else if (wvalid && wready) begin
+                wvalid <= 1'b0;
+                if (wlast) st <= S_B;
+            end
+        end
+
+        /* block engine read burst: AR, 8 R beats pushed to the engine */
+        S_BR: begin
+            if (arvalid && arready) arvalid <= 1'b0;
+            if (rvalid && bx_rready) begin
+                if (rresp != 2'b00) bx_e <= 1'b1;
+                if (rlast) begin
+                    bx_done <= 1'b1;
+                    bx_err  <= bx_e || (rresp != 2'b00);
+                    st      <= S_ACK;
+                end
             end
         end
 
@@ -223,16 +318,24 @@ always @(posedge clk or negedge rst_n) begin
                 st <= S_B;
         end
 
-        S_B: if (bvalid) begin
-            err_stb <= (bresp != 2'b00);
-            if (cur_irq) begin
+        S_B: begin
+          if (awvalid && awready) awvalid <= 1'b0;
+          if (bvalid) begin
+            if (cur_bx) begin
+                bx_done <= 1'b1;
+                bx_err  <= (bresp != 2'b00);
+                st      <= S_ACK;
+            end else if (cur_irq) begin
+                err_stb   <= (bresp != 2'b00);
                 irqwr_stb <= 1'b1;
                 st        <= S_IDLE;
             end else begin
+                err_stb <= (bresp != 2'b00);
                 dma_ack <= 1'b1;
                 dma_stb <= 1'b1;
                 st      <= S_ACK;
             end
+          end
         end
 
         S_R: begin
@@ -246,7 +349,7 @@ always @(posedge clk or negedge rst_n) begin
             end
         end
 
-        /* one clock for the master to drop dma_req after the ack */
+        /* one clock for the master to drop dma_req / bx_req after the ack */
         S_ACK: st <= S_IDLE;
 
         default: st <= S_IDLE;

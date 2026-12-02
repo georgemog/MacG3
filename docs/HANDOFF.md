@@ -311,6 +311,12 @@ the core.
   free the Linux CPU (Main_MiSTer spins 85–89 % with the disk idle), and needs the already-used DDRAM port. Follow-up
   (same day): IDE0 is not slower than SCSI; its higher fit was page-cache misses on the 4 GB USB image after
   `RESTORE=1` (cold vs warm cache: 23.6 vs 18.6 s of OS X disk service).
+  **Implemented 2026-12-02 on request (branch `claude/disk-ddr2`, NOT merged; `docs/disk_ddr.md` phase 2):** block
+  engine in `macg3_blk` moves sectors between a DDR buffer (PA 0x3A000000) and the drives over the existing ACP master
+  (non-cacheable bursts), helper `g3disk --ddr`, `run_main.sh DISK=ddr`. Fit 27,896 ALMs, emu setup +0.220 ns. A/B:
+  9.2.2 Finder 190 → 187 s (g3disk default) / 180 s (`--spin-us 100000`), OS X desktop ~−10 / −18 s, 8.6 none / −3…−8 s;
+  all clean, fsck OK. Limit now `g3disk`'s polling wake-up, not the data path; Main_MiSTer's busy loop itself costs the
+  guest time (always-spin g3disk: 9.2.2 170 s).
 - **SWIM3 floppy (added 2026-11-30; done 2026-12-02, merged main 7cb69d5, core `fd5a86eff` 8e190970
   installed as `_Computer/MacG3.rbf` on both boards (`docs/boards.md` 2026-12-02); `docs/swim3.md` §6: OSD insert/eject/swap, 8.6 + 9.2.2 floppy PASS, sector-level
   `rtl/swim3.v`, DBDMA channel 1 (not 2), OSD slot 3, `run_main.sh FLOPPY=`).** The real Beige G3 has a 1.44 MB SuperDrive on a SWIM3 controller in Heathrow

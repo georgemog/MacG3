@@ -49,6 +49,14 @@
 # Cost (MiSTer2 OS X -v, 2026-11-29): ~12 min less per run (restore 682-724 s -> 9-11 s), but the boot is ~30 s
 # slower (menu bar ~400 s vs ~370 s): g3disk polls from Linux next to Main_MiSTer on one CPU. G3DNICE (default -10,
 # nice, never real time) won 10-18 s of the 35-50 s. Compare cow runs with cow runs, not with hps_io (RESTORE=1) runs.
+# DISK=ddr (default since 2026-12-02, docs/disk_ddr.md phase 2; DISK=hps: the old hps_io path): g3disk --ddr serves the
+# unit (as RESTORE=cow: osx IDE0, 86/922 SCSI ID 0) and the sector data goes through the disk DDR buffer (PA 0x3A000000)
+# and the core's ACP engine instead of hps_io (Main_MiSTer). Without RESTORE=cow it serves <img> itself, write-through
+# (-w; after the RESTORE=1 copy when asked); with RESTORE=cow the pristine image + RAM overlay as above. Same "no guest
+# without its g3disk" rule. g3disk --ddr spins 100 ms after each request (its --ddr default; G3DX="--spin-us N"
+# overrides): 9.2.2 Finder 190 s (hps_io) -> 180 s, OS X ~-18 s, at the cost of Main_MiSTer CPU (77 -> 36 % during the
+# boot). A core without the DDR engine (seam < v3.9) or no g3disk: hps_io, with a log line (older cores/MGLs still boot).
+# KIT=<dir> (default /media/fat/macg3/main): run from another folder with its own MGL/core/firmware (tests).
 # Old logs (tty.N.log, run.N.log, progress.txt) move to logs/<date>/ at the start. Killing the script kills its
 # background readers (EXIT/INT/TERM trap), so none keeps holding board.lock.
 # Clean Shut Down (SHUTDOWN=1, default): every run ends with the guest shut down the way a user would, so the next
@@ -81,11 +89,11 @@
 # the MiSTer itself, only the rest of the LAN. Stopped with the script (after the guest is off). If it cannot start
 # (no macg3_net, a core without the BMac window, the daemon exits) the run logs "net: ... no cable" and boots anyway;
 # if it dies during the run that is logged too (the guest keeps running with no frames).
-cd /media/fat/macg3/main || exit 1
+KIT=${KIT:-/media/fat/macg3/main}; cd $KIT || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
 RAM=${RAM:-0x8000000}; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
 DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
-G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=
+G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=; DISK=${DISK:-ddr}
 MACG3_NET=${MACG3_NET:-./macg3_net}; NET=${NET:-1}; ND=
 case $OS in
   922) IMG=/media/usb0/games/MacG3/macos922.img;      NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
@@ -165,9 +173,10 @@ if [ "${tmpk:-0}" -gt 65536 ] || [ "${avk:-0}" -lt 163840 ]; then   # /tmp is RA
   [ "$RESTORE" = 1 ] && { echo "RESTORE=1 refused: free /tmp first (keep dumps under /media/fat)"; exit 1; }
 fi
 [ -n "$RESTORE" ] && { [ -e $IMG.pristine ] || { echo "no $IMG.pristine"; exit 1; }; }
-if [ "$RESTORE" = cow ]; then
-  [ -x $G3DISK ] || { echo "RESTORE=cow: no $G3DISK"; exit 1; }
-  GDU=-s; [ "$OS" = osx ] && GDU=-a   # osx: ATA IDE0; 86/922: SCSI ID 0
+GDU=-s; [ "$OS" = osx ] && GDU=-a   # g3disk unit: osx ATA IDE0; 86/922 SCSI ID 0
+[ "$RESTORE" = cow ] && { [ -x $G3DISK ] || { echo "RESTORE=cow: no $G3DISK"; exit 1; }; }
+DDRWHY=; [ "$DISK" = ddr ] && [ ! -x $G3DISK ] && { DDRWHY="no $G3DISK"; DISK=hps; }   # logged after the core load
+if [ "$RESTORE" = cow ]; then :
 elif [ -n "$RESTORE" ]; then
   [ -n "$NOLOAD" ] && { echo "RESTORE=1: NOLOAD ignored, the core is reloaded after the copy"; NOLOAD=; }
   mkdir -p logs; RL=logs/restore_$(date +%Y%m%d_%H%M%S).log; rt=$(date +%s)
@@ -182,7 +191,7 @@ elif [ -n "$RESTORE" ]; then
   echo "RESTORE=1: copy rc $rc in $(( $(date +%s) - rt )) s ($RL)"; [ $rc = 0 ] || exit 1
 fi
 if [ -z "$NOLOAD" ]; then
-  echo "load_core /media/fat/macg3/main/$MGL" > /dev/MiSTer_cmd
+  echo "load_core $KIT/$MGL" > /dev/MiSTer_cmd
   sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
   sleep 5
 fi
@@ -190,29 +199,42 @@ fi
 V=$(devmem 0xFF200004 32); echo "core $(cat /tmp/CORENAME) seam $V OS $OS"
 [ $((V)) -ge $((0x00030006)) ] || { echo "need the seam v3.6 core"; exit 1; }
 [ -n "$FLOPPY" ] && [ $((V)) -lt $((0x00030007)) ] && { echo "FLOPPY: need a core with SWIM3 (seam v3.7)"; exit 1; }
+[ "$DISK" = ddr ] && [ $((V)) -lt $((0x00030009)) ] && { DDRWHY="seam $V has no DDR disk engine (< v3.9)"; DISK=hps; }
 [ "$(cat /sys/devices/system/cpu/cpu1/online)" = 0 ] || echo 0 > /sys/devices/system/cpu/cpu1/online
 lsmod | grep -q g3mem || insmod ./g3mem.ko || exit 1     # this board's own build (vermagic must match)
 stty -F /dev/ttyS1 115200 raw -echo -crtscts
 if ls tty.*.log run.*.log progress.txt >/dev/null 2>&1; then   # keep the previous run's logs
-  L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt disk.log net.log netframes.log $L/ 2>/dev/null
+  L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt disk.log disk.req net.log netframes.log $L/ 2>/dev/null
 fi
 T0=$(date +%s); CAT=; LW=; DW=; boots=0; NVS=-; [ "$NVSAVE" = 1 ] && NVS=$NVF
 # background children inherit the flock fd: never leave them; then the clean Shut Down of a guest still up
 trap 'kill $CAT $LW $DW 2>/dev/null; [ -n "$UP" ] && guest_off; cow_off; net_off' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM
 : > progress.txt
+[ -n "$DDRWHY" ] && log "disk: DISK=ddr not possible ($DDRWHY), using hps_io"
+[ "$DISK" = ddr ] || [ "$RESTORE" = cow ] || log "disk: hps_io (DISK=$DISK)"
 
 cow_off() {   # RESTORE=cow: no guest without its g3disk, then g3disk exits (overlay discarded, counters to disk.log)
   [ -n "$GD" ] || return 0
   $G3CORE status | head -1 | grep -q RUNNING && { log "cow: guest still running, g3core stop"; $G3CORE stop > /dev/null 2>&1; }
   kill $GD 2>/dev/null; wait $GD 2>/dev/null; GD=
-  log "cow: g3disk done, overlay discarded: $(grep -o 'W [0-9]* req / [0-9]* sect, overlay [0-9]*' disk.log | tail -1)"
+  log "g3disk done: $(grep -o 'R [0-9]* req / [0-9]* sect, W [0-9]* req / [0-9]* sect, overlay [0-9]*' disk.log | tail -1)$(grep -o 'ddr engine copies.*' disk.log | tail -1 | sed 's/^/, /')"
 }
-if [ "$RESTORE" = cow ]; then   # before the first boot: the ROM probes the drives at reset
-  nice -n $G3DNICE $G3DISK $GDU $IMG.pristine --stats 30 > disk.log 2>&1 & GD=$!
+if [ "$RESTORE" = cow ] || [ "$DISK" = ddr ]; then   # before the first boot: the ROM probes the drives at reset
+  GDI="$IMG.pristine"; GDW=; [ "$RESTORE" = cow ] || { GDI=$IMG; GDW=-w; }
+  GDD=; [ "$DISK" = ddr ] && GDD=--ddr
+  GDL=; [ "${G3DLOG:-0}" = 1 ] && GDL="--log disk.req"   # one line per request with g3disk's service time
+  nice -n $G3DNICE $G3DISK $GDU $GDI $GDW $GDD $GDL $G3DX --stats 30 > disk.log 2>&1 & GD=$!   # G3DX: extra args (tests)
   i=0; while ! $G3DISK --status | grep -q 'present \[LW/g3disk\]' && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
-  $G3DISK --status | grep -q 'present \[LW/g3disk\]' || { echo "RESTORE=cow: g3disk did not take the unit"; cat disk.log; exit 1; }
-  log "cow: $IMG.pristine (read only) on $([ $GDU = -a ] && echo IDE0 || echo SCSI 0) through g3disk, writes to RAM"
+  gdok=1; $G3DISK --status | grep -q 'present \[LW/g3disk\]' || gdok=; [ "$DISK" = ddr ] && ! grep -q 'DDR buffer' disk.log && gdok=
+  if [ -z "$gdok" ]; then
+    [ "$RESTORE" = cow ] && { echo "RESTORE=cow: g3disk did not take the unit$([ "$DISK" = ddr ] && echo ' / not on the DDR path')"; cat disk.log; exit 1; }
+    kill $GD 2>/dev/null; wait $GD 2>/dev/null; GD=   # its exit clears CFG/DDRBASE: the unit is back on hps_io
+    log "disk: g3disk --ddr did not start ($(tail -1 disk.log)), using hps_io"; DISK=hps
+  fi
+fi
+if [ -n "$GD" ]; then
+  log "g3disk: $GDI on $([ $GDU = -a ] && echo IDE0 || echo SCSI 0)$([ -n "$GDW" ] && echo ', write-through' || echo ', read only, writes to RAM')$([ -n "$GDD" ] && echo ', data through DDR')"
 fi
 
 net_off() {   # NET=1: after the guest is off (the daemon sets the link down as it exits)

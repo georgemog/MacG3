@@ -17,10 +17,32 @@ static int kbd_stb = 0, mouse_stb = 0;
 static uint8_t kbd_code = 0;
 static uint32_t mouse_word = 0;
 
+/* DBDMA agent on macg3_acp's dma_* port: while dq_on, writes word k to guest
+   PA 4k, reads it back, checks (traffic beside the block engine's bursts) */
+static bool dq_on = false;
+static int dq_k = 0, dq_phase = 0, dq_bad = 0, dq_ops = 0;
+static uint32_t dq_val(int k) { return 0x5EED0000u ^ (uint32_t)k * 0x9E3779B1u; }
+static void dq_drive()
+{
+    if (!dq_on && !t->d_req) return;
+    if (t->d_req) return;                     /* waiting for d_ack */
+    if (!dq_on) return;
+    t->d_addr = 4u * (uint32_t)(dq_k & 0x3FFF);
+    t->d_we = dq_phase == 0;
+    t->d_wdata = dq_val(dq_k);
+    t->d_req = 1;
+}
+
 static void tick()
 {
     t->clk = 0; t->eval();
     t->clk = 1; t->eval();
+    if (t->d_req && t->d_ack) {
+        if (!t->d_we && t->d_rdata != dq_val(dq_k)) ++dq_bad;
+        ++dq_ops;
+        if (dq_phase == 0) dq_phase = 1; else { dq_phase = 0; ++dq_k; }
+        t->d_req = 0;
+    }
     if (t->adb_kbd_stb) { ++kbd_stb; kbd_code = t->adb_kbd_code; }
     if (t->adb_mouse_stb) {
         ++mouse_stb;
@@ -29,6 +51,18 @@ static void tick()
     t->t_go = 0;
     t->pa_we = 0;
     t->m_stb = 0;
+    t->x_we = 0;
+    dq_drive();
+}
+
+/* ACP memory (tb_acp_mem): word index from host PA 0x3A000000 */
+static void xpoke(uint32_t w, uint32_t v) { t->x_addr = w; t->x_wdata = v; t->x_we = 1; tick(); }
+static uint32_t xpeek(uint32_t w) { t->x_addr = w; t->eval(); return t->x_rdata; }
+static uint32_t pat32(int u, uint32_t lba, int k)
+{
+    uint32_t v = 0;
+    for (int b = 0; b < 4; ++b) { int i = 4 * k + b; v |= (uint32_t)(uint8_t)(i * 7 + lba * 13 + u * 101 + (i >> 9)) << (8 * b); }
+    return v;
 }
 
 static void macc(uint32_t pa) { t->m_pa = pa; t->m_stb = 1; tick(); }
@@ -108,7 +142,7 @@ int main(int argc, char **argv)
 
     /* seam still there, version bumped, block ID */
     check(rd(0x00) == 0x4D473353, "seam ID", rd(0x00), 0x4D473353);
-    check(rd(0x04) == 0x00030008, "seam VERSION", rd(0x04), 0x00030008);
+    check(rd(0x04) == 0x00030009, "seam VERSION", rd(0x04), 0x00030009);
 
     /* POWER (0x78, v3.5): Cuda power request, mirrored in STATUS bits 3/4;
        read-only and not cleared by seam writes (the chipset reset clears it
@@ -334,6 +368,147 @@ int main(int argc, char **argv)
     check(t->t_size1 == 1300000 && t->t_wp == 1, "back to hps mount", t->t_size1, 1300000);
     mount(1, 0, 0);
     check(!(t->t_present & 2), "unmount", t->t_present, 0);
+
+    /* ---- DDR data path (seam v3.9, docs/disk_ddr.md phase 2) ---- */
+    {
+        const uint32_t DDRBASE = REGS + 0x6C, DDRSTAT = REGS + 0x70, PEND = REGS + 0x64;
+        const uint32_t SLOT = 0x2000 / 4;                   /* words per unit slot */
+        auto acks = [](int u) { return u == 0 ? t->t_acks0 : u == 1 ? t->t_acks1 : t->t_acks2; };
+        auto wait_ack = [&](int u, uint32_t n0) {
+            int g = 0;
+            while (acks(u) == n0 && ++g < 200000) tick();
+            return g;
+        };
+        auto bufpat_ok = [](int u, uint32_t lba, int nsec) {
+            int bad = 0;
+            for (int i = 0; i < nsec * 256; ++i) {
+                uint16_t want = (uint16_t)(pat(u, lba, 2 * i) << 8 | pat(u, lba, 2 * i + 1));
+                if (peek(u, i) != want && bad++ < 3) printf("  unit %d word %d: %04x want %04x\n", u, i, peek(u, i), want);
+            }
+            return bad;
+        };
+        check(rd(DDRBASE) == 0, "DDRBASE reset 0", rd(DDRBASE), 0);
+        check(rd(PEND) == 0, "DDR: nothing pending");
+        for (int u = 0; u < 3; ++u) { wr(ureg(u, 4), 1000000); wr(ureg(u, 0), 1); }
+
+        /* ACK|2 with the DDR path off: plain ack (old behaviour), slot not read */
+        {
+            uint32_t n0 = t->t_acks0, rb0 = t->x_rbursts;
+            t->t_go = 1; t->t_wr = 0; t->t_lba = 9; t->t_cnt = 1; tick();
+            check(rd(PEND) == 1, "DDR off: pending");
+            wr(ureg(0, 0x10), 2);
+            check(t->t_acks0 == n0 + 1 && t->x_rbursts == rb0, "ACK|2 with DDR off = plain ack", t->t_acks0, n0 + 1);
+        }
+        wr(DDRBASE, 0x3A000001);
+        check(rd(DDRBASE) == 0x3A000001, "DDRBASE readback", rd(DDRBASE), 0x3A000001);
+        wr(DDRBASE, 0x3A00FFFF);
+        check(rd(DDRBASE) == 0x3A000001, "DDRBASE low bits read 0", rd(DDRBASE), 0x3A000001);
+
+        for (int jit = 0; jit < 2; ++jit) {
+            t->x_jitter = jit;
+            /* read requests: 16, 1, 0 (= 1) and 7 sectors on units 0..2, slot filled by the "helper" */
+            const int cnts[4] = { 16, 1, 0, 7 };
+            for (int c = 0; c < 4; ++c) {
+                int u = c % 3, n = cnts[c] ? cnts[c] : 1;
+                uint32_t lba = 50000 + 1000 * jit + 37 * c;
+                for (int i = 0; i < 4096; ++i) poke(u, i, 0xDEAD);
+                for (int k = 0; k < 2048; ++k) xpoke(u * SLOT + k, k < n * 128 ? pat32(u, lba, k) : 0xBADBAD00u + k);
+                uint32_t n0 = acks(u), cp0 = rd(DDRSTAT) & 0xFFFF, rb0 = t->x_rbursts;
+                t->t_go = 1 << u; t->t_wr = 0; t->t_lba = lba; t->t_cnt = cnts[c]; tick();
+                check(rd(PEND) == (1u << u), "DDR read: pending", rd(PEND), 1u << u);
+                wr(ureg(u, 0x10), 2);
+                check(rd(PEND) == 0, "DDR read: hidden while the engine copies", rd(PEND), 0);
+                int g = wait_ack(u, n0);
+                check(acks(u) == n0 + 1 && g < 200000, "DDR read: one ack", acks(u), n0 + 1);
+                for (int k = 0; k < 8; ++k) tick();
+                check(!(t->t_req >> u & 1) && rd(PEND) == 0, "DDR read: request gone");
+                check(bufpat_ok(u, lba, n) == 0, "DDR read: buffer = slot");
+                if (n < 16) check(peek(u, n * 256) == 0xDEAD, "DDR read: no overrun past n sectors", peek(u, n * 256), 0xDEAD);
+                check(t->x_rbursts - rb0 == (unsigned)(n * 16), "DDR read: 16 bursts per sector", t->x_rbursts - rb0, n * 16);
+                check((rd(DDRSTAT) & 0xFFFF) == cp0 + 1, "DDRSTAT copies", rd(DDRSTAT) & 0xFFFF, cp0 + 1);
+                if (jit == 0 && c == 0) printf("  DDR read 16 sectors: %d clocks from ACK to blk_ack\n", g);
+            }
+            /* write requests: buffer -> slot before PENDING shows them, plain ACK */
+            const int wcnts[3] = { 16, 5, 1 };
+            for (int c = 0; c < 3; ++c) {
+                int u = (c + 1) % 3, n = wcnts[c];
+                uint32_t lba = 70000 + 1000 * jit + c;
+                for (int i = 0; i < 4096; ++i) poke(u, i, (uint16_t)(pat(u, lba, 2 * i) << 8 | pat(u, lba, 2 * i + 1)));
+                for (int k = 0; k < 2048; ++k) xpoke(u * SLOT + k, 0x11111111u);
+                uint32_t n0 = acks(u), wb0 = t->x_wbursts;
+                t->t_go = 1 << u; t->t_wr = 1; t->t_lba = lba; t->t_cnt = n; tick();
+                check(rd(PEND) == 0, "DDR write: not pending before the copy", rd(PEND), 0);
+                int g = 0; uint32_t pd;
+                while ((pd = rd(PEND)) == 0 && ++g < 20000) ;
+                check(pd == ((1u << u) | (1u << (8 + u))), "DDR write: pending after the copy", pd, (1u << u) | (1u << (8 + u)));
+                check(t->x_wbursts - wb0 == (unsigned)(n * 16), "DDR write: 16 bursts per sector", t->x_wbursts - wb0, n * 16);
+                int bad = 0;
+                for (int k = 0; k < 2048; ++k) {
+                    uint32_t want = k < n * 128 ? pat32(u, lba, k) : 0x11111111u;
+                    if (xpeek(u * SLOT + k) != want && bad++ < 3) printf("  slot %d word %d: %08x want %08x\n", u, k, xpeek(u * SLOT + k), want);
+                }
+                check(bad == 0, "DDR write: slot = buffer, nothing past n sectors", bad, 0);
+                check(acks(u) == n0, "DDR write: no ack before the helper's", acks(u), n0);
+                wr(ureg(u, 0x10), 1);
+                check(acks(u) == n0 + 1, "DDR write: plain ACK acks", acks(u), n0 + 1);
+                for (int k = 0; k < 8; ++k) tick();
+                check(rd(PEND) == 0 && !(t->t_req >> u & 1), "DDR write: gone");
+            }
+        }
+
+        /* two units at once (write on 1 copied first or later, read on 0), with DBDMA traffic */
+        {
+            t->x_jitter = 1;
+            dq_on = true;
+            uint32_t lr = 81000, lw = 82000;
+            for (int k = 0; k < 2048; ++k) xpoke(0 * SLOT + k, pat32(0, lr, k));
+            for (int i = 0; i < 4096; ++i) poke(1, i, (uint16_t)(pat(1, lw, 2 * i) << 8 | pat(1, lw, 2 * i + 1)));
+            uint32_t a0 = acks(0), a1 = acks(1);
+            t->t_go = 1; t->t_wr = 0; t->t_lba = lr; t->t_cnt = 16; tick();
+            wr(ureg(0, 0x10), 2);
+            t->t_go = 2; t->t_wr = 1; t->t_lba = lw; t->t_cnt = 16; tick();
+            /* LW data window access while the engine runs: answered (0), no hang */
+            check(rd(BLK + 0 * 0x2000) == 0, "data window reads 0 while the engine runs");
+            int g = 0; uint32_t pd;
+            while (!((pd = rd(PEND)) & 2) && ++g < 20000) ;
+            check(pd == 0x202, "concurrent: write pending", pd, 0x202);
+            wait_ack(0, a0);
+            check(acks(0) == a0 + 1 && bufpat_ok(0, lr, 16) == 0, "concurrent: read done, data");
+            int bad = 0;
+            for (int k = 0; k < 2048; ++k) if (xpeek(1 * SLOT + k) != pat32(1, lw, k)) ++bad;
+            check(bad == 0, "concurrent: write slot", bad, 0);
+            wr(ureg(1, 0x10), 1);
+            check(acks(1) == a1 + 1, "concurrent: write acked", acks(1), a1 + 1);
+            dq_on = false;
+            for (int k = 0; k < 50; ++k) tick();
+            check(dq_ops > 100 && dq_bad == 0 && !t->d_req, "DBDMA traffic beside the engine", dq_bad, 0);
+            printf("  DBDMA beside the engine: %d accesses\n", dq_ops);
+        }
+
+        /* AXI error responses: counted, the copy still completes and acks */
+        {
+            t->x_err = 1;
+            uint32_t a0 = acks(2), e0 = rd(DDRSTAT) >> 16;
+            t->t_go = 4; t->t_wr = 0; t->t_lba = 5; t->t_cnt = 1; tick();
+            wr(ureg(2, 0x10), 2);
+            wait_ack(2, a0);
+            t->x_err = 0;
+            check(acks(2) == a0 + 1, "AXI error: still acked", acks(2), a0 + 1);
+            check((rd(DDRSTAT) >> 16) == e0 + 16, "DDRSTAT errors: one per burst", rd(DDRSTAT) >> 16, e0 + 16);
+        }
+
+        /* disable: ACK|2 is a plain ack again; write requests pend at once */
+        wr(DDRBASE, 0);
+        {
+            uint32_t a1 = acks(1);
+            t->t_go = 2; t->t_wr = 1; t->t_lba = 3; t->t_cnt = 2; tick();
+            check(rd(PEND) == 0x202, "DDR off: write pends at once", rd(PEND), 0x202);
+            wr(ureg(1, 0x10), 1);
+            check(acks(1) == a1 + 1, "DDR off: write ack");
+        }
+        check(t->x_perr == 0, "ACP protocol checks (wlast, 4 KB, window, one outstanding)", t->x_perr, 0);
+        for (int u = 0; u < 3; ++u) wr(ureg(u, 0), 0);
+    }
 
     printf("tb_blk: %d/%d checks passed\n", checks - fails, checks);
     delete t;

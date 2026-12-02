@@ -2781,3 +2781,50 @@ product is faster: not understood, noted in jit_j5.md §19. docs/jit_j5.md §19,
 installed (needs the user's OK via the coordinator).
 2026-12-02 jit-chain: coordinator check — branch base is current main 2caf21f (merge-base ok), kept claude/gallant-ramanujan-263eff (no claude/jit-chain switch needed). Told coordinator the brief is complete; RAS for blr deliberately skipped (rationale jit_j5 §19), offered as a separate patch + A/B if wanted.
 2026-12-02 coordinator: j6 fw afa94aca installed both boards 20:56 (backup jitrom_2aac6100.bin), lock-step default jitromls_j6.bin (boot_lockstep 6adab45d, ec309c7 unpushed). Kit checks 9.2.2 166 s, 8.6 62 s. User: DDR stays on (kit default, spin 100 ms); disk-ddr2 preparing merge (ddr_install.sh a909e2c, not run). Wrote docs/coordinator_handover.md for a new coordinator.
+2026-12-02 disk-ddr phase 2 (claude/happy-kowalevski-30aec9): decisions: DDR path over the existing F2H/ACP master
+(macg3_acp third client, 8-beat bursts, alternating with DBDMA), not a second f2sdram port / DDRAM_* arbiter (Rage
+Pro untouched); helper = g3disk --ddr (LW handshake), not Main_MiSTer; buffer host PA 0x3A000000 64 KB (first free
+range after the carve-out, below VRAM 0x3C000000), /dev/mem uncached + dsb before the LW ACK. Seam v3.9 (DDRBASE
+0x1806C, DDRSTAT 0x18070, ACK bit 1). tb_blk 17520/17520 with an AXI slave model (jitter, SLVERR, back-to-back
+DBDMA: a fixed DBDMA > engine priority starved the engine -> alternate grants). run_main.sh DISK=ddr / KIT=<dir>,
+disk_measure.sh KIT=. Board folder /media/fat/macg3/ddr on both boards (A = MacG3_kit.rbf = eae4966 5da5003c,
+B = MacG3_ddr.rbf), both sides run from that folder with the same script, NET=0.
+2026-12-02 disk-ddr: branch renamed claude/disk-ddr2 (coordinator; base eae4966 confirmed). Fit 1 (rbf be31557c):
+27,891 ALMs (main 27,669), emu setup +0.547 / hold +0.247 ns. Board sanity (MiSTer1, no guest, g3disk --ddr on IDE0
++ --ata-read vs dd): 730 engine copies, 0 AXI errors, but 2/5 ranges differ in 32-byte-line granular bytes: the
+engine's cacheable ACP reads allocated stale lines in the PL310 (helper writes uncached /dev/mem, past L2).
+Engine bursts -> AxCACHE 0000; tb_acp_mem flags cacheable bursts. Fit 2 running.
+2026-12-02 disk-ddr: fit 2 (AxCACHE 0000, rbf 48501ecf): 27,896 ALMs, emu setup +0.220 / hold +0.253 ns. MiSTer1
+sanity rerun: all 5 --ata-read ranges match dd (730 copies, 0 AXI errors). Guest smoke run smoke1 (9.2.2, DISK=ddr
+with RESTORE=cow so guest writes go to g3disk's RAM, image untouched) started before any write-through A/B.
+2026-12-02 disk-ddr 9.2.2 A/B (MiSTer1, rbf 48501ecf, same folder/script, NET=0, warm, write-through): Finder after
+boot start A (kit eae4966, hps_io) 190/190/190/190 s, B (DDR) 187/187/188 s: -2.7 s (-1.4 %), all clean Shut Down,
+derr 0, 11,642 engine copies, 0 AXI errors per B run. Main_MiSTer 77 -> 54 %, g3disk 24 %, Linux idle 0 % both:
+no CPU freed. dsamp undercounts B (requests shorter than its 200 us poll) -> added RTL SVC counter (unit +0x1C,
+clocks/64 with blk_req up) and g3disk serve timing; fit 3 building. OS X + 8.6 A/B queued on MiSTer2 (48501ecf).
+2026-12-02 disk-ddr: fit 3 (SVC counters) seed 1 failed timing, emu setup -0.748 ns, but on pre-existing paths (MESH
+scsi_disk st -> DBDMA elig, DBDMA rr -> io_hit): placement variance; refit with SEED 2 (box copy of MacG3.qsf only,
+not committed). MiSTer1: polling experiment on 48501ecf (g3disk --spin-us 1e8 vs plain, logged) to see whether
+g3disk's poll latency caps the 9.2.2 gain.
+2026-12-02 disk-ddr polling experiment (MiSTer1 9.2.2, rbf 48501ecf): Finder after boot start plain B (spin 3 ms)
+187/186 s, g3disk always spinning (--spin-us 1e8) 171/170 s, vs A 190 s: g3disk's sleep-poll wake-up latency was
+the cap, not the data path. g3disk serve time 259 us per 16-sector read, 64 us per sector (vs hps_io 2.19 ms
+median). Cost: Main_MiSTer 13 % CPU (g3disk 71 %) while spinning; testing spin 100 ms after activity (m1/m2).
+Quartus box has 3.9 GB RAM (not ~7 GB): fit 3 seed 2 was OOM-killed (quartus_fit), retried.
+2026-12-02 disk-ddr: SVC counters dropped (fit 3 failed timing on seeds 1 and 2: -0.748 / -0.160 ns); final RTL =
+rbf 48501ecf (tested). 9.2.2 g3disk --spin-us 100000: Finder 181/180 s (Main_MiSTer 36 %, g3disk 46 %). MiSTer2
+(NET=0 both sides): 8.6 Finder A 72x4, B 73/73/68/73 (no gain: 4.3 s total disk service); OS X screenshots go black
+after login (mode change), so the end point is the first blue-desktop shot: A 240-256 s x3, B 231-247 x2 (~-10 s),
+A disk service 11.5 s to there. Running: OS X/8.6 with spin 100 ms, macos922.img host fsck copy.
+2026-12-02 disk-ddr: macos922.img (after 3 write-through B runs + the coordinator's check boot), copied under board.lock: host fsck_hfs -n OK.
+2026-12-02 disk-ddr: spin 100 ms on MiSTer2: OS X first desktop 221-239 s x2 (A 240-256, ~-18 s), 8.6 Finder 69/64 s (A 72). Results + recommendation (--spin-us 100000 for DISK=ddr; UIO interrupt wake-up and Main_MiSTer's own cost as follow-ups) written to docs/disk_ddr.md phase 2 + HANDOFF; OS X image fsck pending (first copy's fsck printed nothing, redoing).
+2026-12-02 disk-ddr: MacOSPuma2.img (after the B runs) host fsck_hfs -n: 'Incorrect number of extended attributes / ACLs (1 vs 0)', 'Volume header needs minor repair'. OS X 10.1 has no xattrs/ACLs: likely the modern fsck vs an old volume; checking the .pristine image the same way before blaming the DDR path.
+2026-12-02 disk-ddr: MacOSPuma2.img.pristine gives the identical fsck messages -> not from the DDR path. Done; reported to the coordinator, nothing merged/pushed/installed.
+2026-12-02 disk-ddr merge prep (user, via coordinator: merge, "DDR stays on", 100 ms spin): merged main 487470c
+(run_main keeps NET=1 default); g3disk --ddr defaults to --spin-us 100000; run_main.sh DISK=ddr default, DISK=hps
+opt-out, falls back to hps_io with a log line when the core has no DDR engine (seam < v3.9), there is no g3disk, or
+g3disk does not take the unit. tb_blk 17520/17520, make tb 415/415. MiSTer2 8.6 under board.lock with fw j6 afa94aca:
+n1 (DISK default, DDR core 48501ecf, NET=1): g3disk DDR + spin 100 ms, macg3_net bridging, Finder 65 s, 3517 copies,
+0 AXI errors, clean Shut Down; n2 (kit core 5da5003c): "DISK=ddr not possible (seam 0x00030008 ...), using hps_io",
+Finder 67 s, clean Shut Down. sw/g3cpu/tests/ddr_install.sh staged as /media/fat/macg3/ddr/ddrinstall.sh on both
+boards (checks pass), NOT run: kit untouched.

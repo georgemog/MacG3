@@ -11,11 +11,22 @@
  *     -w, --write         write guest writes through to the image files
  *                         (default: kept in memory, the files are opened
  *                         read only)
- *     --log FILE          one line per request: secs unit R|W lba count
+ *     --log FILE          one line per request: secs unit R|W lba count us
+ *                         (us = PENDING seen -> ACK written, i.e. g3disk's
+ *                         own part of the service time; +engine copy in DDR mode)
  *     --stats SEC         print counters every SEC seconds (default 30, 0 off)
  *     --poll-us N         sleep between polls when idle (default 100)
- *     --spin-us N         busy-poll this long after a request (default 3000)
+ *     --spin-us N         busy-poll this long after a request (default 3000;
+ *                         100000 with --ddr, docs/disk_ddr.md phase 2)
  *     --exit-after SEC    stop after SEC seconds (default: run until a signal)
+ *     --ddr[=PA]          move the sector data through the disk DDR buffer
+ *                         (default PA 0x3A000000, G3_DISKBUF_BASE) instead of
+ *                         the LW data window: the core copies it to/from the
+ *                         drives through the ACP (seam >= v3.9, docs/disk_ddr.md
+ *                         phase 2). Falls back to the LW window on an older core.
+ *                         Implies --spin-us 100000 unless --spin-us is given:
+ *                         the wake-up after a sleep-poll, not the copy, is the
+ *                         cost (9.2.2 Finder 187 s with 3 ms, 180 s with 100 ms).
  *   g3disk --status       print what the drives see (hps_io mounts from the
  *                         Main_MiSTer OSD / MGL, or LW units) and exit
  *   g3disk --ata-read LBA[:N] > out.bin
@@ -49,6 +60,7 @@
 #include <sys/stat.h>
 
 #include "seam.h"
+#include "memmap.h"
 
 static volatile uint32_t *lw;
 
@@ -64,6 +76,10 @@ static void die(const char *fmt, ...)
 	exit(1);
 }
 
+static volatile uint32_t *ddr;     /* disk DDR buffer (uncached /dev/mem mapping), NULL = LW window */
+
+static inline void dsb(void) { __asm__ volatile("dsb sy" ::: "memory"); }
+
 static inline uint32_t rd(uint32_t off) { return lw[off / 4]; }
 static inline void wr(uint32_t off, uint32_t v) { lw[off / 4] = v; }
 
@@ -77,6 +93,7 @@ struct unit {
 	struct ovl **ovl;
 	uint64_t novl;
 	uint64_t rq, rs, wq, ws, oob;
+	double svc;             /* seconds from PENDING seen to ACK written */
 };
 static struct unit units[G3BLK_UNITS] = {
 	{ .name = "ata",  .fd = -1 },
@@ -141,6 +158,12 @@ static void read_sectors(struct unit *u, uint64_t lba, unsigned n, uint8_t *buf)
 
 static void write_sectors(struct unit *u, uint64_t lba, unsigned n, const uint8_t *buf)
 {
+	if (write_through && lba + n <= u->nsect) {      /* one pwrite for the request */
+		ssize_t w = pwrite(u->fd, buf, (size_t)n * 512, (off_t)(lba * 512));
+		if (w == (ssize_t)n * 512) return;
+		fprintf(stderr, "g3disk: %s write lba %llu x%u: %s\n", u->name, (unsigned long long)lba, n,
+			w < 0 ? strerror(errno) : "short write");
+	}
 	for (unsigned k = 0; k < n; k++) {
 		if (lba + k >= u->nsect) { u->oob++; continue; }
 		if (write_through) {
@@ -155,6 +178,7 @@ static void write_sectors(struct unit *u, uint64_t lba, unsigned n, const uint8_
 static void serve(int ui)
 {
 	struct unit *u = &units[ui];
+	double t_in = now();
 	static uint32_t buf32[16 * 128];
 	uint8_t *buf = (uint8_t *)buf32;
 	uint32_t req = rd(G3BLK_REG(ui, G3BLK_REQ));
@@ -163,8 +187,29 @@ static void serve(int ui)
 	unsigned n = req & 0x1f;
 	if (n == 0) n = 1;
 	if (n > 16) n = 16;
-	volatile uint32_t *win = lw + G3BLK_DATA(ui) / 4;
 	unsigned words = n * 128;
+	if (ddr) {
+		/* DDR path: the slot is uncached (strongly ordered); word copies, dsb
+		   before the LW ACK so the data is in DDR before the core reads it */
+		volatile uint32_t *slot = ddr + ui * (G3BLK_DDR_SLOT / 4);
+		if (req & 0x100) {
+			dsb();                          /* the core wrote the slot before PENDING */
+			for (unsigned k = 0; k < words; k++) buf32[k] = slot[k];
+			write_sectors(u, lba, n, buf);
+			wr(G3BLK_REG(ui, G3BLK_ACK), 1);
+			u->wq++; u->ws += n;
+		} else {
+			read_sectors(u, lba, n, buf);
+			for (unsigned k = 0; k < words; k++) slot[k] = buf32[k];
+			dsb();
+			wr(G3BLK_REG(ui, G3BLK_ACK), G3BLK_ACK_DDR);
+			u->rq++; u->rs += n;
+		}
+		double dt = now() - t_in; u->svc += dt;
+		if (logf) fprintf(logf, "%.6f %s %c %u %u %.0f\n", t_in, u->name, req & 0x100 ? 'W' : 'R', lba, n, dt * 1e6);
+		return;
+	}
+	volatile uint32_t *win = lw + G3BLK_DATA(ui) / 4;
 	if (req & 0x100) {
 		for (unsigned k = 0; k < words; k++) buf32[k] = win[k];
 		write_sectors(u, lba, n, buf);
@@ -175,7 +220,8 @@ static void serve(int ui)
 		u->rq++; u->rs += n;
 	}
 	wr(G3BLK_REG(ui, G3BLK_ACK), 1);
-	if (logf) fprintf(logf, "%.6f %s %c %u %u\n", now(), u->name, req & 0x100 ? 'W' : 'R', lba, n);
+	double dt = now() - t_in; u->svc += dt;
+	if (logf) fprintf(logf, "%.6f %s %c %u %u %.0f\n", t_in, u->name, req & 0x100 ? 'W' : 'R', lba, n, dt * 1e6);
 }
 
 static void stats(void)
@@ -184,10 +230,14 @@ static void stats(void)
 		struct unit *u = &units[i];
 		if (u->fd < 0) continue;
 		fprintf(stderr, "[g3disk %.1fs] %-4s R %llu req / %llu sect, W %llu req / %llu sect, overlay %llu, "
-			"out of range %llu, fpga NREQ %u\n", now(), u->name,
+			"out of range %llu, fpga NREQ %u, svc %.2f s\n", now(), u->name,
 			(unsigned long long)u->rq, (unsigned long long)u->rs, (unsigned long long)u->wq,
 			(unsigned long long)u->ws, (unsigned long long)u->novl, (unsigned long long)u->oob,
-			rd(G3BLK_REG(i, G3BLK_NREQ)));
+			rd(G3BLK_REG(i, G3BLK_NREQ)), u->svc);
+	}
+	if (ddr) {
+		uint32_t d = rd(G3BLK_DDRSTAT);
+		fprintf(stderr, "[g3disk %.1fs] ddr engine copies %u (16-bit wrap), AXI errors %u\n", now(), d & 0xFFFF, d >> 16);
 	}
 	if (logf) fflush(logf);
 }
@@ -261,7 +311,7 @@ static void status(void)
 static void usage(void)
 {
 	fprintf(stderr, "usage: g3disk [-a ATA.img] [-s SCSI.img] [-c CD.iso] [--wp] [-w] [--log FILE]\n"
-			"              [--stats SEC] [--poll-us N] [--spin-us N] [--exit-after SEC]\n");
+			"              [--stats SEC] [--poll-us N] [--spin-us N] [--exit-after SEC] [--ddr[=PA]]\n");
 	exit(2);
 }
 
@@ -269,15 +319,18 @@ int main(int argc, char **argv)
 {
 	int wp = 0, stats_s = 30;
 	long poll_us = 100, spin_us = 3000;
+	int spin_set = 0;
 	double exit_after = 0;
 	const char *logpath = NULL;
 	int want_status = 0;
 	const char *ata_arg = NULL;
-	enum { O_WP = 256, O_LOG, O_STATS, O_POLL, O_SPIN, O_EXIT, O_STATUS, O_ATARD };
+	unsigned long ddr_pa = 0;
+	enum { O_WP = 256, O_LOG, O_STATS, O_POLL, O_SPIN, O_EXIT, O_STATUS, O_ATARD, O_DDR };
 	static const struct option lo[] = {
 		{ "ata", 1, 0, 'a' }, { "scsi", 1, 0, 's' }, { "cd", 1, 0, 'c' }, { "write", 0, 0, 'w' },
 		{ "wp", 0, 0, O_WP }, { "log", 1, 0, O_LOG }, { "stats", 1, 0, O_STATS },
 		{ "poll-us", 1, 0, O_POLL }, { "spin-us", 1, 0, O_SPIN }, { "exit-after", 1, 0, O_EXIT }, { "status", 0, 0, O_STATUS }, { "ata-read", 1, 0, O_ATARD },
+		{ "ddr", 2, 0, O_DDR },
 		{ 0, 0, 0, 0 } };
 	int c;
 	while ((c = getopt_long(argc, argv, "a:s:c:wh", lo, NULL)) != -1) switch (c) {
@@ -289,10 +342,13 @@ int main(int argc, char **argv)
 	case O_LOG: logpath = optarg; break;
 	case O_STATS: stats_s = atoi(optarg); break;
 	case O_POLL: poll_us = atol(optarg); break;
-	case O_SPIN: spin_us = atol(optarg); break;
+	case O_SPIN: spin_us = atol(optarg); spin_set = 1; break;
 	case O_EXIT: exit_after = atof(optarg); break;
 	case O_STATUS: want_status = 1; break;
 	case O_ATARD: ata_arg = optarg; break;
+	case O_DDR: ddr_pa = optarg ? strtoul(optarg, NULL, 0) : G3_DISKBUF_BASE;
+		if (!ddr_pa || (ddr_pa & 0xFFFF)) die("--ddr=PA: PA must be 64 KB aligned");
+		break;
 	default: usage();
 	}
 	if (optind != argc || (!want_status && !ata_arg && !units[0].path && !units[1].path && !units[2].path)) usage();
@@ -308,6 +364,25 @@ int main(int argc, char **argv)
 	if (want_status) { status(); return 0; }
 	if (ata_arg) return ata_read(ata_arg);
 
+	/* DDR path before the units appear (the ROM probes them at reset) */
+	wr(G3BLK_DDRBASE, 0);
+	if (ddr_pa && rd(G3SEAM_VERSION) < G3SEAM_VERSION_DDRDISK)
+		fprintf(stderr, "g3disk: seam %08x has no DDR disk path, using the LW data window\n", rd(G3SEAM_VERSION));
+	else if (ddr_pa) {
+		void *d = mmap(NULL, G3_DISKBUF_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, m, (off_t)ddr_pa);
+		if (d == MAP_FAILED) die("mmap DDR buffer %#lx: %s", ddr_pa, strerror(errno));
+		wr(G3BLK_DDRBASE, (uint32_t)ddr_pa | 1);
+		if (rd(G3BLK_DDRBASE) != ((uint32_t)ddr_pa | 1)) {
+			fprintf(stderr, "g3disk: DDRBASE reads %08x, using the LW data window\n", rd(G3BLK_DDRBASE));
+			wr(G3BLK_DDRBASE, 0);
+			munmap(d, G3_DISKBUF_SIZE);
+		} else {
+			ddr = d;
+			if (!spin_set) spin_us = 100000;
+			fprintf(stderr, "g3disk: sector data through the DDR buffer at %#lx, spin %ld us after a request\n",
+				ddr_pa, spin_us);
+		}
+	}
 	for (int i = 0; i < G3BLK_UNITS; i++) {
 		struct unit *u = &units[i];
 		wr(G3BLK_REG(i, G3BLK_CFG), 0);
@@ -349,6 +424,7 @@ int main(int argc, char **argv)
 		nanosleep(&nap, NULL);
 	}
 	for (int i = 0; i < G3BLK_UNITS; i++) wr(G3BLK_REG(i, G3BLK_CFG), 0);
+	wr(G3BLK_DDRBASE, 0);
 	stats();
 	if (logf) fclose(logf);
 	return 0;

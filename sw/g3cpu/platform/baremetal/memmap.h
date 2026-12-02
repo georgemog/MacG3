@@ -54,6 +54,16 @@
 #define G3_JIT_BASE		0x38000000
 #define G3_JIT_SIZE		G3_MB(32)
 
+/*
+ * Disk DDR buffer (docs/disk_ddr.md phase 2): g3disk --ddr copies sector data
+ * here (through /dev/mem, uncached) and the core moves it to/from the drives
+ * through the ACP (macg3_blk engine). 3 x 8 KB slots in 64 KB, right after
+ * the carve-out, below the Rage Pro VRAM (0x3C000000). Not mapped by the
+ * firmware or Linux.
+ */
+#define G3_DISKBUF_BASE		0x3A000000
+#define G3_DISKBUF_SIZE		0x10000
+
 #define G3_CARVE_BASE		G3_FW_BASE
 #define G3_CARVE_END		(G3_JIT_BASE + G3_JIT_SIZE)	/* 0x3A000000 */
 

@@ -119,10 +119,10 @@ tb: $(VOBJ_DIR)/tb_blocks
 # block-device hosts: LW server (fpga/rtl/macg3_blk.v behind macg3_seam.v) + hps_io adapter (macg3_hpsdisk.v)
 FPGA_DIR := ../fpga/rtl
 BLK_DIR  := $(VOBJ_DIR)/blk
-$(BLK_DIR)/Vtb_blk_top: tb/tb_blk.cpp tb/tb_blk_top.v $(FPGA_DIR)/macg3_seam.v $(FPGA_DIR)/macg3_blk.v $(FPGA_DIR)/macg3_hpsdisk.v
+$(BLK_DIR)/Vtb_blk_top: tb/tb_blk.cpp tb/tb_blk_top.v tb/tb_acp_mem.v $(FPGA_DIR)/macg3_acp.v $(FPGA_DIR)/macg3_seam.v $(FPGA_DIR)/macg3_blk.v $(FPGA_DIR)/macg3_hpsdisk.v
 	@mkdir -p $(BLK_DIR)
 	$(VERILATOR) --cc --exe --build --Mdir $(BLK_DIR) --top-module tb_blk_top -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND \
-		-o Vtb_blk_top tb/tb_blk_top.v $(FPGA_DIR)/macg3_seam.v $(FPGA_DIR)/macg3_blk.v $(FPGA_DIR)/macg3_hpsdisk.v $(CURDIR)/tb/tb_blk.cpp
+		-o Vtb_blk_top tb/tb_blk_top.v tb/tb_acp_mem.v $(FPGA_DIR)/macg3_acp.v $(FPGA_DIR)/macg3_seam.v $(FPGA_DIR)/macg3_blk.v $(FPGA_DIR)/macg3_hpsdisk.v $(CURDIR)/tb/tb_blk.cpp
 
 tb_blk: $(BLK_DIR)/Vtb_blk_top
 	$(BLK_DIR)/Vtb_blk_top
