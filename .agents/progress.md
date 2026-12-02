@@ -2780,3 +2780,4 @@ heat 0 and 0x80000009. Prof builds of j6 boot 8.6/OS X slower than tc2 prof (114
 product is faster: not understood, noted in jit_j5.md §19. docs/jit_j5.md §19, HANDOFF item updated. Not merged, not
 installed (needs the user's OK via the coordinator).
 2026-12-02 jit-chain: coordinator check — branch base is current main 2caf21f (merge-base ok), kept claude/gallant-ramanujan-263eff (no claude/jit-chain switch needed). Told coordinator the brief is complete; RAS for blr deliberately skipped (rationale jit_j5 §19), offered as a separate patch + A/B if wanted.
+2026-12-02 coordinator: j6 fw afa94aca installed both boards 20:56 (backup jitrom_2aac6100.bin), lock-step default jitromls_j6.bin (boot_lockstep 6adab45d, ec309c7 unpushed). Kit checks 9.2.2 166 s, 8.6 62 s. User: DDR stays on (kit default, spin 100 ms); disk-ddr2 preparing merge (ddr_install.sh a909e2c, not run). Wrote docs/coordinator_handover.md for a new coordinator.
