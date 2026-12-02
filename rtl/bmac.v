@@ -301,6 +301,10 @@ wire [31:0] r_word = {sbyte(pb0,          rq0, {1'b0, r_len}, r_dlen),
                       sbyte(pb0 + 12'd3,  rq3, {1'b0, r_len}, r_dlen)};
 wire [11:0] r_left = r_tot - pb0;                                   /* bytes from this word on */
 wire [2:0]  r_wn   = (r_left >= 12'd4) ? 3'd4 : r_left[2:0];
+/* only the word's valid bytes: the fifo is OR-merged, so bytes past the frame end must be 0
+   (2026-12-02 board bug: they carried the status byte into the next frame's first bytes) */
+wire [31:0] r_wmask = (r_wn == 3'd1) ? 32'hFF000000 : (r_wn == 3'd2) ? 32'hFFFF0000 :
+                      (r_wn == 3'd3) ? 32'hFFFFFF00 : 32'hFFFFFFFF;
 
 assign rx_data  = fifo[63:32];
 /* low on the clock a unit is being taken: the engine may pick again before it is consumed */
@@ -562,10 +566,10 @@ always @(posedge clk or negedge rst_n) begin
             reg [9:0]  fw;
             f = fifo; n = fifo_n; act = r_act; pend = r_pend; fw = r_fw;
             if (rx_abort) begin
-                act = 1'b0; pend = 1'b0; n = 4'd0;
+                act = 1'b0; pend = 1'b0; n = 4'd0; f = 64'h0;
             end else if (!r_act) begin
                 if (rx_avail && rxcfg[0]) begin
-                    act = 1'b1; fw = 10'd0; pend = 1'b0; n = 4'd0;
+                    act = 1'b1; fw = 10'd0; pend = 1'b0; n = 4'd0; f = 64'h0;
                     r_first <= 1'b1;
                     r_len   <= s_len;
                     r_dlen  <= s_dlen;
@@ -581,7 +585,7 @@ always @(posedge clk or negedge rst_n) begin
                     r_first <= 1'b0;
                 end
                 if (r_pend) begin
-                    f = f | ({r_word, 32'h0} >> (8 * n));
+                    f = f | ({r_word & r_wmask, 32'h0} >> (8 * n));
                     n = n + {1'b0, r_wn};
                 end
                 if (rx_end) begin

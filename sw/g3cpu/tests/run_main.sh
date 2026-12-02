@@ -71,7 +71,7 @@
 # NET=1 (seam >= v3.7, BMac core): the guest's Ethernet on the LAN. macg3_net (MACG3_NET, default ./macg3_net) writes
 # the guest MAC (NETMAC, default 02:47:33 + the last 3 bytes of eth0's MAC, so each board differs) before the first
 # boot, then bridges the BMac frame slots to eth0 with a raw packet socket (net.log: counters every 60 s; NETLOG=1 also
-# one line per frame in netframes.log). No change to eth0 (no tap, no bridge): ssh is untouched. The guest cannot reach
+# one line per frame in netframes.log, NETLOG=N > 1 also N payload bytes in hex). No change to eth0 (no tap, no bridge): ssh is untouched. The guest cannot reach
 # the MiSTer itself, only the rest of the LAN. Stopped with the script (after the guest is off).
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
@@ -203,9 +203,9 @@ net_off() {   # NET=1: after the guest is off (the daemon sets the link down as 
 if [ "$NET" = 1 ]; then   # before the first boot: OF reads the station address from the SROM
   [ -x $MACG3_NET ] || { echo "NET=1: no $MACG3_NET"; exit 1; }
   [ $(($(devmem 0xFF200004 32))) -ge $((0x00030007)) ] || { echo "NET=1: seam $(devmem 0xFF200004 32) has no BMac window"; exit 1; }
-  NM=; [ -n "$NETMAC" ] && NM="-m $NETMAC"; NL=; [ "$NETLOG" = 1 ] && NL="--log netframes.log"
+  NM=; [ -n "$NETMAC" ] && NM="-m $NETMAC"; NL=; [ -n "$NETLOG" ] && [ "$NETLOG" != 0 ] && NL="--log netframes.log"; [ "${NETLOG:-0}" -gt 1 ] 2>/dev/null && NL="$NL --log-bytes $NETLOG"
   $MACG3_NET $NM --set-mac | tee -a progress.txt || exit 1
-  $MACG3_NET $NM --stats 60 $NL > net.log 2>&1 & ND=$!
+  $MACG3_NET $NM --stats 60 $NL $NETX > net.log 2>&1 & ND=$!   # NETX: extra daemon args (tests)
   sleep 1; kill -0 $ND 2>/dev/null || { echo "NET=1: macg3_net exited"; cat net.log; exit 1; }
   log "net: macg3_net bridging the BMac to eth0 ($(head -1 net.log | sed 's/^macg3_net: //'))"
 fi

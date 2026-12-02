@@ -21,7 +21,11 @@
  *     --spin-us N         poll every 50 us this long after a frame (default 20000)
  *     --stats SEC         print counters every SEC seconds (default 60, 0 off)
  *     --log FILE          one line per frame: secs dir len dst src type
+ *     --log-bytes N       and the first N payload bytes in hex (default 0)
  *     --exit-after SEC    stop after SEC seconds (default: run until a signal)
+ *     --inject SEC        test: every SEC s post a frame to the guest MAC, ethertype 88B5,
+ *                         payload "MACG3NET" + counter + bytes i & 0xFF (length --inject-len,
+ *                         default 200), to find it in guest RAM and check how it landed
  *
  * Frames for the guest: unicast to its MAC (MADD, or --mac before the
  * driver sets MADD), broadcast, multicast while the guest has any hash bit
@@ -70,6 +74,7 @@ static volatile uint32_t *lw;
 static volatile sig_atomic_t stop;
 static FILE *logf;
 static double t0;
+static unsigned log_bytes;      /* --log-bytes: hex of the first N bytes after the header */
 
 static void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 static void die(const char *fmt, ...)
@@ -148,6 +153,12 @@ static void logframe(const char *dir, const uint8_t *f, unsigned len)
 	fprintf(logf, "%.3f %s %4u %02x:%02x:%02x:%02x:%02x:%02x %02x:%02x:%02x:%02x:%02x:%02x %02x%02x\n",
 		now() - t0, dir, len, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11],
 		f[12], f[13]);
+	if (log_bytes) {
+		unsigned n = len - 14 < log_bytes ? len - 14 : log_bytes;
+		fprintf(logf, "   ");
+		for (unsigned i = 0; i < n; i++) fprintf(logf, "%02x%s", f[14 + i], (i & 3) == 3 ? " " : "");
+		fprintf(logf, "\n");
+	}
 }
 
 static void status(void)
@@ -166,22 +177,23 @@ static void status(void)
 static void usage(void)
 {
 	fprintf(stderr, "usage: macg3_net [-i IF] [-m MAC] [--set-mac | --status] [--poll-us N] [--spin-us N]\n"
-			"                 [--stats SEC] [--log FILE] [--exit-after SEC]\n");
+			"                 [--stats SEC] [--log FILE [--log-bytes N]] [--exit-after SEC]\n");
 	exit(2);
 }
 
 int main(int argc, char **argv)
 {
-	enum { O_SETMAC = 256, O_STATUS, O_POLL, O_SPIN, O_STATS, O_LOG, O_EXIT };
+	enum { O_SETMAC = 256, O_STATUS, O_POLL, O_SPIN, O_STATS, O_LOG, O_EXIT, O_LOGB, O_INJ, O_INJL };
 	static const struct option lo[] = {
 		{ "iface", 1, 0, 'i' }, { "mac", 1, 0, 'm' }, { "set-mac", 0, 0, O_SETMAC },
 		{ "status", 0, 0, O_STATUS }, { "poll-us", 1, 0, O_POLL }, { "spin-us", 1, 0, O_SPIN },
-		{ "stats", 1, 0, O_STATS }, { "log", 1, 0, O_LOG }, { "exit-after", 1, 0, O_EXIT }, { 0, 0, 0, 0 }
+		{ "stats", 1, 0, O_STATS }, { "log", 1, 0, O_LOG }, { "exit-after", 1, 0, O_EXIT }, { "log-bytes", 1, 0, O_LOGB }, { "inject", 1, 0, O_INJ }, { "inject-len", 1, 0, O_INJL }, { 0, 0, 0, 0 }
 	};
 	const char *ifname = "eth0", *macarg = NULL, *logpath = NULL;
 	int want_setmac = 0, want_status = 0, stats_s = 60;
 	long poll_us = 1000, spin_us = 20000;
-	double exit_after = 0;
+	double exit_after = 0, inject_s = 0;
+	unsigned inject_len = 200, n_inj = 0;
 	int c;
 	while ((c = getopt_long(argc, argv, "i:m:", lo, NULL)) != -1) switch (c) {
 	case 'i': ifname = optarg; break;
@@ -193,6 +205,9 @@ int main(int argc, char **argv)
 	case O_STATS: stats_s = atoi(optarg); break;
 	case O_LOG: logpath = optarg; break;
 	case O_EXIT: exit_after = atof(optarg); break;
+	case O_LOGB: log_bytes = (unsigned)atoi(optarg); break;
+	case O_INJ: inject_s = atof(optarg); break;
+	case O_INJL: inject_len = (unsigned)atoi(optarg); break;
 	default: usage();
 	}
 	if (optind != argc) usage();
@@ -281,7 +296,7 @@ int main(int argc, char **argv)
 	uint32_t wbuf[512];
 	unsigned long n_tx = 0, n_rx = 0, n_rx_full = 0, n_rx_filt = 0, n_tx_err = 0;
 	t0 = now();
-	double t_core = t0, t_stat = t0, t_busy = 0, t_link = t0;
+	double t_core = t0, t_stat = t0, t_busy = 0, t_link = t0, t_inj = t0;
 	int core_gone = 0;
 
 	while (!stop) {
@@ -318,6 +333,28 @@ int main(int argc, char **argv)
 			} else
 				n_tx_err++;
 			busy = 1;
+		}
+
+		/* test frames */
+		if (inject_s > 0 && t - t_inj >= inject_s && (rd(G3NET_RXCFG) & 1)) {
+			t_inj = t;
+			unsigned rx_get = rd(G3NET_RX_GET) & 15, len = inject_len < 60 ? 60 : inject_len > 1514 ? 1514 : inject_len;
+			if (((rx_put - rx_get) & 15) < G3NET_RX_SLOTS) {
+				uint8_t gm[6];
+				if (!guest_madd(gm)) memcpy(gm, mac, 6);
+				memcpy(buf, gm, 6); memcpy(buf + 6, hostmac, 6); buf[12] = 0x88; buf[13] = 0xB5;
+				for (unsigned i = 14; i < len; i++) buf[i] = (uint8_t)i;
+				memcpy(buf + 14, "MACG3NET", 8);
+				buf[22] = n_inj >> 8; buf[23] = n_inj;
+				unsigned s = rx_put & 3;
+				memcpy(wbuf, buf, len);
+				for (unsigned i = 0; i < (len + 3) / 4; i++) wr(G3NET_RX_SLOT(s) + 4 * i, wbuf[i]);
+				wr(G3NET_RXLEN(s), len);
+				rx_put = (rx_put + 1) & 15;
+				wr(G3NET_RX_PUT, rx_put);
+				logframe("inj", buf, len);
+				n_inj++;
+			}
 		}
 
 		/* wire -> guest */

@@ -1555,7 +1555,8 @@ int main()
         bwr(0x430, 0x0001);
 
         /* ---- receive ---- */
-        auto post = [&](unsigned slot, unsigned len, unsigned seed) {
+        auto post = [&](unsigned, unsigned len, unsigned seed) {
+            unsigned slot = hr(0x3020) & 3;                 /* the host writes slot RX_PUT % 4 */
             for (unsigned i = 0; i < len; i += 4) {
                 uint32_t w = 0;
                 for (unsigned j = 0; j < 4; ++j) w |= (uint32_t)((seed + i + j) * 13 & 0xFF) << (8 * j);
@@ -1565,6 +1566,17 @@ int main()
             hw(0x3020, hr(0x3020) + 1);
         };
         auto pbyte = [](unsigned seed, unsigned i) { return (uint8_t)((seed + i) * 13 & 0xFF); };
+        /* a real unicast header: dst = the guest MAC 02:11:22:33:44:55 (bits that a stray byte would show) */
+        auto post_uc = [&](unsigned, unsigned len) {
+            unsigned slot = hr(0x3020) & 3;
+            uint8_t f[64];
+            const uint8_t hd[14] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x08, 0x00 };
+            for (unsigned i = 0; i < 64; ++i) f[i] = i < 14 ? hd[i] : (uint8_t)i;
+            for (unsigned i = 0; i < len; i += 4)
+                hw(slot * 0x800 + i, f[i] | f[i + 1] << 8 | f[i + 2] << 16 | (uint32_t)f[i + 3] << 24);
+            hw(0x3028 + 4 * slot, len);
+            hw(0x3020, hr(0x3020) + 1);
+        };
         clocks(2000);
         (void)brd(0x200);                               /* clear the last FrameSent */
         wr(0xF3000018, bswap(1u << 10), 4);
@@ -1632,11 +1644,33 @@ int main()
               bswap(rd(D3 + 4, 4)), hr(0x3024));
         wr(D3, bswap(0xF0000000), 4);
 
+        /* back-to-back frames: nothing of one frame's last word leaks into the next (the 0x40
+           status byte of a 60-byte frame once turned dst 02:.. into 42:..) */
+        memset(tb_ram + 0x5000, 0xEE, 0x400);
+        desc(0x1800, 0x2030, 0x100, 0x5000, 0);        /* Mac OS 9: INPUT_MORE | INTR_ALWAYS */
+        desc(0x1810, 0x2030, 0x100, 0x5100, 0);
+        desc(0x1820, 0x2030, 0x100, 0x5200, 0);
+        desc(0x1830, 0x7000, 0, 0, 0);
+        wr(D3 + 0x14, 0, 4); wr(D3 + 0x10, 0, 4);
+        wr(D3 + 0x0C, bswap(0x1800), 4);
+        wr(D3, bswap(0xF0008000), 4);
+        post_uc(0, 60); post_uc(1, 61); post_uc(2, 62);
+        clocks(6000);
+        bool okh = true;
+        const uint8_t gm[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+        for (unsigned k = 0; k < 3; ++k) for (unsigned i = 0; i < 6; ++i) okh &= tb_ram[0x5000 + 0x100 * k + i] == gm[i];
+        CHECK(okh, "back-to-back frames keep their dst MAC: %02x %02x %02x", tb_ram[0x5000], tb_ram[0x5100], tb_ram[0x5200]);
+        CHECK(tb_ram[0x5100 + 61 + 4] == 0 && tb_ram[0x5100 + 61 + 5] == 65 && tb_ram[0x5200 + 62 + 5] == 66 &&
+              gle16(0x181C) == 0x100 - 67 && gle16(0x182C) == 0x100 - 68, "odd-length frames: status 65/66, resCount %u %u",
+              gle16(0x181C), gle16(0x182C));
+        wr(D3, bswap(0xF0000000), 4);
+
         /* RxMACEnable clear: posted frames are dropped */
         bwr(0x630, 0x0100);
+        uint32_t rg0 = hr(0x3024);
         post(3, 64, 0);
         clocks(50);
-        CHECK(hr(0x3024) == 4 && hr(0x3060) == 1, "rx dropped with the MAC disabled: RX_GET %u RX_DROP %u",
+        CHECK(hr(0x3024) == ((rg0 + 1) & 15) && hr(0x3060) == 1, "rx dropped with the MAC disabled: RX_GET %u RX_DROP %u",
               hr(0x3024), hr(0x3060));
         hw(0x3004, 0);
         wr(D3 + 0x10, 0, 4); wr(D3 + 0x14, 0, 4); wr(D2 + 0x18, 0, 4);
