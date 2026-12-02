@@ -83,6 +83,12 @@
 #define G3BLK_PENDING		0x18064	/* [2:0] req per unit, [10:8] write per unit */
 #define G3BLK_DRIVES		0x18068	/* [2:0] present, [6:4] LW-owned, [10:8] hps_io busy, [14:12] req */
 #define G3BLK_UNITS		3	/* 0 ATA IDE0, 1 SCSI ID 0, 2 CD-ROM ID 3 */
+/* VERSION >= 0x00030009: disk data through a DDR buffer (docs/disk_ddr.md phase 2) */
+#define G3SEAM_VERSION_DDRDISK	0x00030009u
+#define G3BLK_DDRBASE		0x1806C	/* [31:16] host PA (64 KB aligned), bit0 enable */
+#define G3BLK_DDRSTAT		0x18070	/* [15:0] engine copies, [31:16] AXI errors */
+#define G3BLK_DDR_SLOT		0x2000	/* unit u's 8 KB slot at DDRBASE + u * 0x2000 */
+#define G3BLK_ACK_DDR		0x2	/* ACK value: read data is in the slot, copy then ack */
 #define G3BLK_MAP_SIZE		0x20000
 
 /* BMac host window (rtl/bmac.v): LW offsets from G3SEAM_BASE (VERSION >= 0x00030008) */

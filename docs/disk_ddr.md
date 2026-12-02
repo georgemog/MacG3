@@ -95,3 +95,89 @@ MiSTer2 runs, with `disk_measure.sh` now also logging the USB disk's sectors rea
   set (LBA list from a `d.req`) started at core load, while OF and BootX run. Upper bound ~5 s of OS X's ~460 s
   (~1 %), less if the prefetch competes with Main_MiSTer for the one CPU. Not worth doing on its own.
 - vosxb/vosxc have no Dock times: their Main_MiSTer screenshots came out black (scaler output, not the guest).
+
+# Phase 2: design (2026-12-02, branch `claude/happy-kowalevski-30aec9`)
+
+The user asked for the DDR path after all (2026-12-02). Design written before the code.
+
+## Port: the existing F2H/ACP master, not a new f2sdram port
+
+- The core already has an FPGA→HPS master into DDR: `macg3_acp.v` on the F2H bridge, through the A9 ACP. The DBDMA
+  engine and the IRQ mirror use it (single beats, one transaction at a time). Its accesses are **coherent**
+  (AxCACHE 1111, AxUSER 00001: snooped by the SCU against both L1s, allocated in the PL310).
+- `DDRAM_*` (the one f2sdram port in `sys/`) stays with the Rage Pro VRAM, untouched: no arbiter in front of
+  `ragepro_vram.v` (an earlier change to its read handling broke 9.2.2 on the board) and no second f2sdram port in
+  `sys/` (sysmem/f2sdram config, more ALMs).
+- `macg3_acp` gets a third client, the block engine, with **8-beat INCR bursts** (32 B, one cache line, 32 B
+  aligned, so never across a 4 KB page). Priority: the IRQ mirror first; DBDMA and the engine alternate (one DBDMA
+  access, one burst) when both wait, so DBDMA (audio, the drives' own DMA) waits at most one burst and a busy DBDMA
+  cannot starve the engine (the bench's back-to-back DBDMA agent did with a fixed DBDMA > engine priority). Read data is taken at one beat per two clocks
+  (`rready` low on the second one: the drive buffers have one 16-bit write port).
+- Bandwidth: a 16-sector request is 256 bursts. At ~0.3–0.5 µs per burst through the ACP that is ~80–130 µs, or
+  ~5–8 µs per sector, against ~130–210 µs per sector over `hps_io`.
+
+## Helper: `g3disk --ddr`, not Main_MiSTer
+
+- Main_MiSTer is not ours to change (the kit uses the stock binary; `docs/boards.md`). The request/ack handshake stays
+  on a slow link, but it is the LW block server's (`macg3_blk`, LW 0x18000), which `g3disk` already speaks. Only the
+  data moves: `g3disk` no longer copies the sectors through the LW data window (single strongly-ordered 32-bit LW
+  stores, ~2× slower than `hps_io`) but through the DDR buffer, and the core moves them between the buffer and the
+  drive's sector buffer.
+- **Fallback**: a unit is served by `g3disk` only while its LW CFG present bit is set (unchanged). Without `g3disk`
+  (or after it exits: CFG = 0, DDRBASE = 0) every unit is on `hps_io` as before. A `g3disk` without `--ddr`, or a
+  core without the DDR registers, uses the LW data window as before (`g3disk` checks DDRBASE reads back).
+
+## DDR buffer
+
+- **Host PA 0x3A000000, 64 KB** (`G3_DISKBUF_BASE` in `memmap.h`): the first free range after the carve-out
+  (`G3_CARVE_END` = 0x3A000000, end of the JIT cache 0x38000000–0x39FFFFFF), below the Rage Pro VRAM
+  (0x3C000000–0x3C5FFFFF). The 0x30000000–0x3BFFFFFF range is only used by other cores, never together with MacG3
+  (`memmap.h` header). Guest RAM (0x28000000, up to 256 MB = up to 0x37FFFFFF), the ROM copy, mailbox and JIT cache are
+  all below it. Linux never maps it (mem=511M); the firmware's page tables stop at `G3_CARVE_END`.
+- Layout: unit u's slot at base + u × 0x2000 (8 KB = 16 sectors, the drives' request limit), units 0–2. Raw disk bytes
+  in order (byte 0 at the lowest address), so `g3disk` can copy sectors in as read from the image. The engine
+  turns LE beat `{b3,b2,b1,b0}` into buffer words `{b0,b1}`, `{b2,b3}` (as the LW data window does).
+
+## Registers (macg3_blk, seam v3.9 = 0x00030009)
+
+- `0x806C DDRBASE` (rw): bits 31:16 = host PA of the buffer (64 KB aligned), bit 0 = enable. Reset 0 (bridge reset).
+  A core without it reads 0 there, which is how `g3disk` tells.
+- `0x8070 DDRSTAT` (ro): [15:0] engine copies, [31:16] AXI error responses (both since reset, wrap).
+- `ACK` (unit +0x10) with **bit 1 set** = "the read data is in my DDR slot": the engine copies `n` sectors from the slot
+  into the drive buffer, then gives the one-clock `blk_ack`. Any other ACK write acks at once (old behaviour).
+- **Write requests** with DDRBASE enabled: the engine copies the drive buffer into the slot as soon as the request
+  arrives, and only then shows the request in `PENDING` (and REQ bit 31). `g3disk` reads the sectors from the slot,
+  writes them to the image, then writes a plain ACK.
+- `PENDING` hides a unit while its engine copy runs, so `g3disk` never serves a request twice.
+- One engine, shared by the three units (requests are served one at a time anyway). It has priority over the LW data
+  window for the drive-buffer port; a data window access while it runs reads 0 / is dropped (a `g3disk --ddr` never
+  touches the window).
+
+## Ordering and coherency
+
+- `g3disk` maps the buffer through `/dev/mem`: outside Linux memory that is always a strongly-ordered (uncached)
+  mapping on ARM (`docs/baseline.md` §2; ~59 MB/s writes, ~29 MB/s reads, so 8 KB in ~140 µs / ~280 µs). It reads the
+  image into a cached bounce buffer, copies it into the slot, then `dsb sy` before the LW ACK store: the slot stores
+  have reached DDR before the core can see the ACK. No cached alias of the buffer exists anywhere (Linux doesn't map
+  it, the firmware doesn't, `g3mem` covers only guest RAM), so no cache clean is needed; the ACP accesses are
+  coherent anyway, so a later cached mapping would also work.
+- Write requests: the engine's last write response (`bvalid`) comes back before the request shows in `PENDING`, so
+  the data is in DDR / the coherent L2 before `g3disk` can see it. `g3disk` reads it uncached after reading `PENDING`
+  (LW read → `dsb`).
+- The drive buffer is only touched by the engine between the request and the ack; the drive waits for `blk_ack`.
+
+## Failure behaviour
+
+- `g3disk` not running / not started with `--ddr` / old core: old paths, as above.
+- `g3disk` killed with SIGKILL: CFG stays set, the unit's requests wait forever (as today with the LW server).
+  `run_main.sh` keeps the "no guest without its g3disk" rule of `RESTORE=cow`.
+- AXI error response: counted in DDRSTAT; the copy still completes and acks (the data may be wrong). `g3disk`
+  prints DDRSTAT errors in its stats line.
+- Chipset reset during a copy: the engine finishes its bursts (AXI must complete) and only acks if the request is
+  still there.
+
+## Board use
+
+`run_main.sh` gets `DISK=ddr`: `g3disk -w --ddr` serves the OS's unit (osx: IDE0, 86/922: SCSI ID 0) from the image
+itself, write-through (after the `RESTORE=1` copy when asked). `KIT=<dir>` runs the script from another folder (this
+work: `/media/fat/macg3/ddr/`), so the kit itself is not touched.

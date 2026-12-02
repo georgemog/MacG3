@@ -45,13 +45,15 @@
  *   0x10000-0x1FFFF block-device server (macg3_blk.v, bk_* port)  (v3.3)
  *   0x20000-0x2FFFF BMac host window (rtl/bmac.v h_*, the same bk_* port
  *                  with bk_sel = 1; daemon macg3_net)                (v3.8)
+ *                  block server DDRBASE / DDRSTAT at 0x1806C / 0x18070,
+ *                  ACK bit 1: disk data through the DDR buffer       (v3.9)
  *   (0x30000-0x3FFFF aliases the block window, as before)
  * Counters clear on any write. Seam registers: single beats, bursts
  * answered beat for beat; block window: INCR bursts, one word per beat.
  * The seam registers alias in LW 0x00000-0x0FFFF (address bits 7:2).
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h00030008
+    parameter [31:0] VERSION = 32'h00030009
 ) (
     input  wire        clk,
     input  wire        rst_n,

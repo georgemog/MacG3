@@ -4,7 +4,8 @@
  *
  *   H2F  (0xC0000000, 32-bit)  -> macg3_h2f  -> macg3_top CPU bus
  *   LW   (0xFF200000)          -> macg3_seam (control, counters, console)
- *   F2H  (ACP window)          <- macg3_acp  <- DBDMA master + IRQ mirror
+ *   F2H  (ACP window)          <- macg3_acp  <- DBDMA master + IRQ mirror +
+ *                                 macg3_blk engine (disk DDR buffer)
  *   ESCC ch A                  <-> macg3_uart (UART_TXD/RXD -> /dev/ttyS1)
  *   hps_io sd_* (Main_MiSTer)  -> macg3_hpsdisk -> ATA / SCSI / CD drives
  *   hps_io slot 3 (Main_MiSTer) -> macg3_hpsfd  -> SWIM3 floppy (docs/swim3.md)
@@ -401,6 +402,11 @@ macg3_ps2adb u_ps2adb (
 /* ------------------------------------------------------------------ */
 /* Block-device server                                                  */
 /* ------------------------------------------------------------------ */
+/* block engine bursts to/from the disk DDR buffer through the ACP master
+   (docs/disk_ddr.md phase 2) */
+wire        bx_req, bx_we, bx_wvalid, bx_wtake, bx_rbeat, bx_rready, bx_done, bx_err;
+wire [31:0] bx_addr, bx_wdata, bx_rdata;
+
 macg3_blk u_blk (
     .clk(clk), .rst_n(bridge_rst_n),
     .bk_req(sb_req && !sb_sel), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
@@ -411,7 +417,10 @@ macg3_blk u_blk (
     .buf_addr(lw_baddr), .buf_wdata(lw_bwdata), .buf_we(lw_bwe),
     .rdata0(dv_rdata[15:0]), .rdata1(dv_rdata[31:16]), .rdata2(dv_rdata[47:32]),
     .dev_present(dv_present), .dev_size(dv_size), .dev_req(dv_req), .dev_ack(dv_ack),
-    .hps_busy(hps_busy)
+    .hps_busy(hps_busy),
+    .bx_req(bx_req), .bx_we(bx_we), .bx_addr(bx_addr), .bx_wdata(bx_wdata), .bx_wvalid(bx_wvalid),
+    .bx_wtake(bx_wtake), .bx_rdata(bx_rdata), .bx_rbeat(bx_rbeat), .bx_rready(bx_rready),
+    .bx_done(bx_done), .bx_err(bx_err)
 );
 
 macg3_hpsdisk u_hpsdisk (
@@ -437,6 +446,9 @@ macg3_acp u_acp (
     .irq_addr(irq_addr), .irq(irq),
     .dma_addr(dma_addr), .dma_req(dma_req), .dma_we(dma_we), .dma_wdata(dma_wdata),
     .dma_be(dma_be), .dma_rdata(dma_rdata), .dma_ack(dma_ack),
+    .bx_req(bx_req), .bx_we(bx_we), .bx_addr(bx_addr), .bx_wdata(bx_wdata), .bx_wvalid(bx_wvalid),
+    .bx_wtake(bx_wtake), .bx_rdata(bx_rdata), .bx_rbeat(bx_rbeat), .bx_rready(bx_rready),
+    .bx_done(bx_done), .bx_err(bx_err),
     .awid(f_awid), .awaddr(f_awaddr), .awlen(f_awlen), .awsize(f_awsize), .awburst(f_awburst),
     .awlock(f_awlock), .awcache(f_awcache), .awprot(f_awprot), .awvalid(f_awvalid),
     .awready(f_awready), .awuser(f_awuser),
