@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000185 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:21:39 +0000
+Subject: [PATCH 0185] MacG3: jitc_armv7: a changed DBAT keeps the code tables, an
+ IBAT the data ones
+
+A DBAT translates data only and an IBAT code only, but any changed BAT
+dropped every address-space context (jitcTlbFlush): soft-TLBs, IB hash
+and the dispatcher's code TLB. The Mac OS 9.2.2 boot changes a BAT ~66
+times a second (tc2 profile, tlb_flush with no other cause), and
+refilling the IB hashes after each was ~24,000 C dispatcher entries a
+second, 31 % of all of them (ib_empty). Now jitcBatChanged(dbat):
+a DBAT drops the data soft-TLBs of every context (from their fill logs,
+jit/0177) and keeps the IB hashes and code TLBs; an IBAT drops the code
+TLBs and IB hashes and keeps the soft-TLBs. The contexts themselves
+stay. SDR1 and tlbia still drop everything. The untranslated
+(MSR[IR/DR] = 0) tables do not depend on the BATs. Profiling builds
+count the changed IBAT/DBAT writes ([PROF] bat_changed).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 32 ++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h      |  2 ++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  3 +++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc  |  4 ++--
+ 4 files changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 679e768..5aca8f0 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -621,6 +621,38 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 
+ /* jit/0159: tlbia, SDR1, BATs, reset, state load: every context goes
+  * (cleared when reused); the current one is resolved again */
++/*
++ * jit/0185: a BAT changed. A DBAT translates data only and an IBAT code
++ * only, so a changed DBAT now drops the data soft-TLBs of every context
++ * (from their fill logs, jit/0177) and keeps their IB hashes and code
++ * TLBs, and a changed IBAT does the opposite; the contexts stay. Before,
++ * either dropped every context (jitcTlbFlush): the Mac OS 9.2.2 boot
++ * changes a BAT ~66 times a second, and refilling the IB hashes after
++ * each was ~24,000 C dispatcher entries a second (31 % of them). The
++ * untranslated (MSR[IR/DR] = 0) tables do not depend on the BATs.
++ */
++#ifdef MACG3_JIT_PROF
++extern "C" { uint32 gJpBat[2]; }   /* changed IBAT, DBAT */
++#endif
++extern "C" void jitcBatChanged(bool dbat)
++{
++	if (!gJitcIbReal) return;
++#ifdef MACG3_JIT_PROF
++	gJpBat[dbat ? 1 : 0]++;
++#endif
++	for (int n = 0; n < JITC_AS_N; n++) {
++		JitcAs &a = gJitcAs[n];
++		if (!a.used) continue;
++		if (dbat) {
++			jitcAsTlbReset(&a, 0);
++			jitcAsTlbReset(&a, 1);
++		} else {
++			jitcItlbClear(a.itlb);
++			if (a.ibgen == gJitcIbGen) jitcAsIbReset(&a);   /* else cleared before use anyway */
++		}
++	}
++}
++
+ extern "C" void jitcTlbFlush()
+ {
+ 	if (!gJitcIbReal) return;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index d63b93e..a50a5cf 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -540,6 +540,8 @@ extern "C" JitcTlbEntry *gJitcTlb;
+ #define JITC_AS_TLOG 256   /* jit/0177: soft-TLB fills noted per table */
+ #define JITC_AS_ILOG 512   /* jit/0177: IB hash fills noted */
+ extern "C" void jitcTlbFlush();
++/* jit/0185: a BAT changed: drop the data (dbat) or code tables of every context */
++extern "C" void jitcBatChanged(bool dbat);
+ /* jit/0146: select the soft-TLB and IB hash of this MSR's context */
+ extern "C" void jitcMmuContext(uint32 msr);
+ /* jit/0159: a segment register changed (mtsr, mtsrin) / may have (state load) */
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 9c9182b..de50b05 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -121,6 +121,9 @@ void jprof_ls_finish();
+ /* jit/0179: asmDispatchHash exits by kind (JITC_EXIT_*): [k] IB hash hits, [8 + k] slow paths (miss or link limit) */
+ #define JP_EXIT 1
+ extern uint32 gJpExit[16];
++/* jit/0185: changed IBAT / DBAT writes */
++#define JP_BAT 1
++extern uint32 gJpBat[2];
+ }
+ #define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))
+ #define JPROF(i) (gJitProf[(i)]++)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 1e67762..d5d6db1 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1488,7 +1488,7 @@ static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx,
+ {
+     JPROF(JP_BAT_SDR1);
+     /* jit/0154: rewriting a BAT with its value changes no translation */
+-    if (changed) ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
++    if (changed) jitcBatChanged(dbat);   /* jit/0122: soft-TLB; jit/0185: data or code tables only */
+     if (dbat) {
+         aCPU.dbat_bl[idx] = ((~aCPU.dbatu[idx] << 15) & 0xfffe0000);
+         aCPU.dbat_nbl[idx] = ~aCPU.dbat_bl[idx];
+@@ -1504,7 +1504,7 @@ static inline void ppc_opc_batl_helper(PPC_CPU_State &aCPU, bool dbat, int idx,
+ {
+     JPROF(JP_BAT_SDR1);
+     /* jit/0154: rewriting a BAT with its value changes no translation */
+-    if (changed) ppc_mmu_tlb_invalidate(aCPU);   /* jit/0122: soft-TLB */
++    if (changed) jitcBatChanged(dbat);   /* jit/0122: soft-TLB; jit/0185: data or code tables only */
+     if (dbat) {
+         aCPU.dbat_brpn[idx] = (aCPU.dbatl[idx] & aCPU.dbat_bl[idx]);
+     } else {
+-- 
+2.54.0 (Apple Git-157)
+

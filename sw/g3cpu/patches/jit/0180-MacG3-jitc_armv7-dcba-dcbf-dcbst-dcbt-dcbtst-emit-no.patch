@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000180 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:11:51 +0000
+Subject: [PATCH 0180] MacG3: jitc_armv7: dcba, dcbf, dcbst, dcbt, dcbtst emit no
+ code
+
+Their interpreter functions return 0 without translating the EA or
+touching memory, so each one cost a whole interpreter fallback (pc, npc
+and opcode stores, the call, the npc check, the r10 reload) for nothing:
+in the Mac OS X 10.1 boot ~20 M dcbt and ~6 M dcbst fallbacks per boot
+(tc2 profile). The translator now emits nothing for them. Same
+architected state and instruction count as before (the interpreter that
+lock-step replays against does the same nothing).
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 14fe225..8a748db 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3804,15 +3804,25 @@ JITCFlow ppc_opc_gen_isync(JITC &jitc)
+ 
+ JITCFlow ppc_opc_gen_eieio(JITC &jitc) { return flowContinue; }
+ 
+-GEN_INTERPRET(dcba)
++/*
++ * jit/0180: the cache hints emit no code. Their interpreter functions
++ * (ppc_mmu.cc) return 0 without translating the EA or touching memory,
++ * so each was a whole fallback (pc/npc/opcode stores, call, npc check,
++ * r10 reload) for nothing: in the Mac OS X 10.1 boot ~20 M dcbt and
++ * ~6 M dcbst per boot. Same architected state, same instruction count.
++ */
++#define GEN_NOP(name) \
++    JITCFlow ppc_opc_gen_##name(JITC &jitc) { (void)jitc; return flowContinue; }
++
++GEN_NOP(dcba)
+ 
+-GEN_INTERPRET(dcbf)
++GEN_NOP(dcbf)
+ 
+-GEN_INTERPRET(dcbst)
++GEN_NOP(dcbst)
+ 
+-GEN_INTERPRET(dcbt)
++GEN_NOP(dcbt)
+ 
+-GEN_INTERPRET(dcbtst)
++GEN_NOP(dcbtst)
+ 
+ /*
+  *	tlbia		Translation Lookaside Buffer Invalidate All
+-- 
+2.54.0 (Apple Git-157)
+

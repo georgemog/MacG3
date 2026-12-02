@@ -328,6 +328,34 @@ the core.
   the ROM and the Mac OS floppy driver see a 1.44 MB drive; insert/eject via the MiSTer OSD; tests: ROM probe,
   Mac OS 8.6/9.2.2 mount + read/write + eject, OS X if supported. Cost: RTL + HPS image glue + core build + board
   tests (days). Refs: MAME `swim3.cpp`/`mac.cpp` and the Heathrow notes in `docs/phase2.md`.
+- **JIT speed, next round (added 2026-12-02, user; first round done 2026-12-02, branch `claude/gallant-ramanujan-263eff`,
+  not merged/installed).** Items 1 + 4 as jit/0179–0189 (`docs/jit_j5.md` §19): dispatcher returns IB-hash hits
+  directly, two-way IB hash, link budget, direct exits out of the page link through a per-site cache validated by IB
+  table tags, BAT changes drop only the affected tables, cache hints no code, divw/divwu helper, interpreter word
+  accesses via the soft-TLB, mtmsr POW inline (item 4's imm12, IB context mask and debug-log fixes were already in
+  0170–0172; code-page stores already go through 0167's jitcLsFast). fw j6 `afa94aca` (ls `c0b22faa`, prof
+  `bcf753f6`) vs kit `2aac6100`: **9.2.2 171.0 → 166.5 s, 8.6 vB1_10 81.7 → 74.5 s, OS X menu bar/Dock −28.5 s
+  (257/287 → 229/259)**; lock-step 100 M clean on 9.2.2 and 8.6, Linux JIT diff set 60/60 + SMC. No RAS for blr
+  (no cheaper than the hash here, §19). Install needs the user's OK. Original text: Kit fw `2aac6100` (tc2). Candidates from the
+  profiles in `docs/jit_j5.md` (§12 "Next", §13, §15 ranked list, §17), biggest first:
+  1. **Dispatcher / block chaining**: `jitcNewPC` ~10 % of core #1 on 9.2.2 (55 k entries/s, 46 % IB-hash hits).
+     Link translated blocks directly (patch exit stubs, unlink on SMC drop / eviction / context reset), a small
+     return-address stack for `blr`, a larger or better IB hash. Est. 5-10 % on every OS.
+  2. **MMU context cost (OS X)**: `jitcMmuContext` + `ppc_effective_to_physical` + `jitcTlbInvalidatePage` ~8 %;
+     under tc2 still ~39 k soft-TLB flushes from context misses and ~30 k of 40 k IB resets from address-space
+     switches. Keep entries for more contexts (tag, don't flush), per-context fill cache. Est. -10 to -20 s OS X.
+  3. **Short-lived 68k-emulator code (8.6/9.2.2)**: ~4,900 freshly written ~11-word blocks/s; translation is ~28 %
+     of core #1 on 8.6 (§13). A cheap first-pass translator, or tune rg6's heat threshold (`gJitcHeatN`) per page.
+  4. Small fixes (hours each, a few s per boot): `arm_try_encode_imm12` in O(1) (`asmMOV` 4.8 %; patch
+     `jit-smc-retrans_0170_imm12.patch` host-checked, not on a board); inline the `mtmsr` slow path, `lwarx`/`stwcx.`,
+     `dcbt` (no-op), `divwu`, `icbi`, `dcbst` fallbacks (~2-3 %); stores to data words on code pages (~86 k/s) via
+     jit/0167's code-page store path; `jitcIbDropWords` per-page context mask instead of 9 table probes per word;
+     early return in `jitcDebugLogNewInstruction`/`jitcDebugLogAdd` when logging is off (0.5 %).
+  5. Longer term: better code generation (lazy CR flags, guest registers kept in ARM registers across blocks;
+     translated code is still ~50-55 % of core #1); PL310 L2 lockdown/partition for core #1 (shares the 512 KB L2
+     with Linux + Main_MiSTer at 80-89 % CPU; untested).
+  Suggested first round: 1 + all of 4, one A/B on 9.2.2 (MiSTer1), 8.6 (several runs: 66-90 s spread) and OS X
+  (MiSTer2), lock-step 100 M clean on 8.6 and 9.2.2.
 
 ### 6.0 Housekeeping
 

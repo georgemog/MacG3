@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000189 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:48:52 +0000
+Subject: [PATCH 0189] MacG3: jitc_armv7: a changed IBAT drops only the code entries
+ of its old and new block
+
+A BAT translates only the EAs of its block (BEPI, BL; Vs or Vp set) and
+wins over the page table, so a changed IBAT can change the translation
+of EAs in its old block and its new one, nothing else. jit/0185 still
+reset every context's IB hash and code TLB for a changed IBAT, and the
+Mac OS 9.2.2 boot changes one ~90 times a second (as many DBAT changes:
+the profiling build counts both, 18,547 each to the Finder); the IB
+refills were ~10,000 C dispatcher entries a second (ib_empty). Now each
+used context drops the IB entries in either block (going through its
+fill log, jit/0177, or the whole table when the log ran over) and the
+code TLB entries in either block, and its IB tag changes (jit/0188).
+The mtspr cases pass the IBAT's value from before the write; a lower
+word change keeps the block and changes its mapping.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 54 +++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h     |  3 ++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 57 ++++++++++++++++++++-----------
+ 3 files changed, 94 insertions(+), 20 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 0403c24..85a1eeb 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -724,6 +724,60 @@ extern "C" void jitcBatChanged(bool dbat)
+ 	}
+ }
+ 
++/*
++ * jit/0189: a changed IBAT affects only the EAs of its old and its new
++ * block (BEPI, BL; valid when Vs or Vp is set; BAT translation wins over
++ * the page table, so EAs outside both blocks translate as before). The
++ * Mac OS 9.2.2 boot changes an IBAT ~90 times a second (and a DBAT as
++ * often), and resetting every context's IB hash for each kept ~10,000
++ * C dispatcher entries a second refilling it (ib_empty). Now each used
++ * context drops only the IB entries (from its fill log; the whole table
++ * when the log ran over) and code TLB entries in either block, and its
++ * tag changes (jit/0188).
++ */
++static inline bool jitcBatBlock(uint32 batu, uint32 &bepi, uint32 &mask)
++{
++	if (!(batu & 3)) return false;   /* Vs = Vp = 0: no block */
++	mask = ~((((batu >> 2) & 0x7ff) + 1) * 0x20000 - 1);
++	bepi = batu & mask;
++	return true;
++}
++
++extern "C" void jitcIbatChanged(uint32 oldu, uint32 newu)
++{
++	if (!gJitcIbReal) return;
++#ifdef MACG3_JIT_PROF
++	gJpBat[0]++;
++#endif
++	uint32 b0 = 0, m0 = 0, b1 = 0, m1 = 0;
++	bool v0 = jitcBatBlock(oldu, b0, m0), v1 = jitcBatBlock(newu, b1, m1);
++	if (!v0 && !v1) return;
++	if (!v0) { b0 = b1; m0 = m1; }
++	if (!v1) { b1 = b0; m1 = m0; }
++#define JITC_IN_BAT(ea) ((((ea) & m0) == b0) || (((ea) & m1) == b1))
++	for (int n = 0; n < JITC_AS_N; n++) {
++		JitcAs &a = gJitcAs[n];
++		if (!a.used) continue;
++		for (int i = 0; i < 2 * JITC_ITLB_ENTRIES; i++)
++			if (a.itlb[i].tag != 1 && JITC_IN_BAT(a.itlb[i].tag)) a.itlb[i].tag = 1;
++		if (a.ibgen != gJitcIbGen) continue;   /* cleared before use anyway */
++		JitcIbEntry *t = a.ib;
++		if (a.nib > JITC_AS_ILOG) {
++			for (int k = 0; k < JITC_IB_ENTRIES; k++)
++				if (t[k].ea != JITC_IB_INVALID && JITC_IN_BAT(t[k].ea)) t[k].ea = JITC_IB_INVALID;
++		} else {
++			for (uint32 i = 0; i < a.nib; i++) {
++				uint32 k = a.iblog[i];
++				if (t[k].ea != JITC_IB_INVALID && JITC_IN_BAT(t[k].ea)) t[k].ea = JITC_IB_INVALID;
++				if (t[k + 1].ea != JITC_IB_INVALID && JITC_IN_BAT(t[k + 1].ea)) t[k + 1].ea = JITC_IB_INVALID;
++			}
++		}
++		jitcAsTagBump(&a);
++	}
++#undef JITC_IN_BAT
++	jitcIbTagSync();
++}
++
+ extern "C" void jitcTlbFlush()
+ {
+ 	if (!gJitcIbReal) return;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index d6a52eb..abe5e82 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -550,6 +550,9 @@ extern "C" JitcTlbEntry *gJitcTlb;
+ extern "C" void jitcTlbFlush();
+ /* jit/0185: a BAT changed: drop the data (dbat) or code tables of every context */
+ extern "C" void jitcBatChanged(bool dbat);
++/* jit/0189: an IBAT changed from upper word oldu to newu: drop the code
++ * entries in either block */
++extern "C" void jitcIbatChanged(uint32 oldu, uint32 newu);
+ /* jit/0146: select the soft-TLB and IB hash of this MSR's context */
+ extern "C" void jitcMmuContext(uint32 msr);
+ /* jit/0159: a segment register changed (mtsr, mtsrin) / may have (state load) */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index d5d6db1..5bb24f0 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1484,11 +1484,16 @@ extern void readDEC(PPC_CPU_State &aCPU);
+ extern void FASTCALL writeTBL(PPC_CPU_State &aCPU, uint32 val);
+ extern void FASTCALL writeTBU(PPC_CPU_State &aCPU, uint32 val);
+ 
+-static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx, bool changed)
++/* jit/0189: old = the IBAT's value before the write (an IBAT change drops
++ * only the code entries in the old and the new block) */
++static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx, bool changed, uint32 old = 0)
+ {
+     JPROF(JP_BAT_SDR1);
+     /* jit/0154: rewriting a BAT with its value changes no translation */
+-    if (changed) jitcBatChanged(dbat);   /* jit/0122: soft-TLB; jit/0185: data or code tables only */
++    if (changed) {   /* jit/0122: soft-TLB; jit/0185: data or code tables only */
++        if (dbat) jitcBatChanged(true);
++        else jitcIbatChanged(old, aCPU.ibatu[idx]);
++    }
+     if (dbat) {
+         aCPU.dbat_bl[idx] = ((~aCPU.dbatu[idx] << 15) & 0xfffe0000);
+         aCPU.dbat_nbl[idx] = ~aCPU.dbat_bl[idx];
+@@ -1500,11 +1505,15 @@ static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx,
+     }
+ }
+ 
+-static inline void ppc_opc_batl_helper(PPC_CPU_State &aCPU, bool dbat, int idx, bool changed)
++static inline void ppc_opc_batl_helper(PPC_CPU_State &aCPU, bool dbat, int idx, bool changed, uint32 old = 0)
+ {
+     JPROF(JP_BAT_SDR1);
++    (void)old;
+     /* jit/0154: rewriting a BAT with its value changes no translation */
+-    if (changed) jitcBatChanged(dbat);   /* jit/0122: soft-TLB; jit/0185: data or code tables only */
++    if (changed) {   /* jit/0122: soft-TLB; jit/0185: data or code tables only */
++        if (dbat) jitcBatChanged(true);
++        else jitcIbatChanged(aCPU.ibatu[idx], aCPU.ibatu[idx]);   /* jit/0189: same block, new mapping */
++    }
+     if (dbat) {
+         aCPU.dbat_brpn[idx] = (aCPU.dbatl[idx] & aCPU.dbat_bl[idx]);
+     } else {
+@@ -3573,58 +3582,66 @@ int ppc_opc_mtspr(PPC_CPU_State &aCPU)
+         switch (spr1) {
+         case 16:
+             {
+-                bool chg = aCPU.ibatu[0] != aCPU.gpr[rS];   /* jit/0154 */
++                uint32 old = aCPU.ibatu[0];   /* jit/0189 */
++                bool chg = old != aCPU.gpr[rS];   /* jit/0154 */
+                 aCPU.ibatu[0] = aCPU.gpr[rS];
+-                ppc_opc_batu_helper(aCPU, false, 0, chg);
++                ppc_opc_batu_helper(aCPU, false, 0, chg, old);
+             }
+             return 0;
+         case 17:
+             {
+-                bool chg = aCPU.ibatl[0] != aCPU.gpr[rS];   /* jit/0154 */
++                uint32 old = aCPU.ibatl[0];   /* jit/0189 */
++                bool chg = old != aCPU.gpr[rS];   /* jit/0154 */
+                 aCPU.ibatl[0] = aCPU.gpr[rS];
+-                ppc_opc_batl_helper(aCPU, false, 0, chg);
++                ppc_opc_batl_helper(aCPU, false, 0, chg, old);
+             }
+             return 0;
+         case 18:
+             {
+-                bool chg = aCPU.ibatu[1] != aCPU.gpr[rS];   /* jit/0154 */
++                uint32 old = aCPU.ibatu[1];   /* jit/0189 */
++                bool chg = old != aCPU.gpr[rS];   /* jit/0154 */
+                 aCPU.ibatu[1] = aCPU.gpr[rS];
+-                ppc_opc_batu_helper(aCPU, false, 1, chg);
++                ppc_opc_batu_helper(aCPU, false, 1, chg, old);
+             }
+             return 0;
+         case 19:
+             {
+-                bool chg = aCPU.ibatl[1] != aCPU.gpr[rS];   /* jit/0154 */
++                uint32 old = aCPU.ibatl[1];   /* jit/0189 */
++                bool chg = old != aCPU.gpr[rS];   /* jit/0154 */
+                 aCPU.ibatl[1] = aCPU.gpr[rS];
+-                ppc_opc_batl_helper(aCPU, false, 1, chg);
++                ppc_opc_batl_helper(aCPU, false, 1, chg, old);
+             }
+             return 0;
+         case 20:
+             {
+-                bool chg = aCPU.ibatu[2] != aCPU.gpr[rS];   /* jit/0154 */
++                uint32 old = aCPU.ibatu[2];   /* jit/0189 */
++                bool chg = old != aCPU.gpr[rS];   /* jit/0154 */
+                 aCPU.ibatu[2] = aCPU.gpr[rS];
+-                ppc_opc_batu_helper(aCPU, false, 2, chg);
++                ppc_opc_batu_helper(aCPU, false, 2, chg, old);
+             }
+             return 0;
+         case 21:
+             {
+-                bool chg = aCPU.ibatl[2] != aCPU.gpr[rS];   /* jit/0154 */
++                uint32 old = aCPU.ibatl[2];   /* jit/0189 */
++                bool chg = old != aCPU.gpr[rS];   /* jit/0154 */
+                 aCPU.ibatl[2] = aCPU.gpr[rS];
+-                ppc_opc_batl_helper(aCPU, false, 2, chg);
++                ppc_opc_batl_helper(aCPU, false, 2, chg, old);
+             }
+             return 0;
+         case 22:
+             {
+-                bool chg = aCPU.ibatu[3] != aCPU.gpr[rS];   /* jit/0154 */
++                uint32 old = aCPU.ibatu[3];   /* jit/0189 */
++                bool chg = old != aCPU.gpr[rS];   /* jit/0154 */
+                 aCPU.ibatu[3] = aCPU.gpr[rS];
+-                ppc_opc_batu_helper(aCPU, false, 3, chg);
++                ppc_opc_batu_helper(aCPU, false, 3, chg, old);
+             }
+             return 0;
+         case 23:
+             {
+-                bool chg = aCPU.ibatl[3] != aCPU.gpr[rS];   /* jit/0154 */
++                uint32 old = aCPU.ibatl[3];   /* jit/0189 */
++                bool chg = old != aCPU.gpr[rS];   /* jit/0154 */
+                 aCPU.ibatl[3] = aCPU.gpr[rS];
+-                ppc_opc_batl_helper(aCPU, false, 3, chg);
++                ppc_opc_batl_helper(aCPU, false, 3, chg, old);
+             }
+             return 0;
+         case 24:
+-- 
+2.54.0 (Apple Git-157)
+

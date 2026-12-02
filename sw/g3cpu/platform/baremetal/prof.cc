@@ -195,6 +195,18 @@ void prof_report()
 	/* jit/0177: context table resets from the fill log / whole table */
 	fw_printf("[PROF] as_reset ib log %u all %u tlb log %u all %u\n", gJpAsLog[0], gJpAsLog[1], gJpAsLog[2], gJpAsLog[3]);
 #endif
+#ifdef JP_EXIT
+	/* jit/0179: IB hash exits by kind: hits, slow paths (miss or link limit) */
+	{
+		static const char *const kn[8] = { "other", "xpage", "pageend", "blr", "bctr", "isync", "npc", "abs" };
+		for (int k = 0; k < 8; k++)
+			if (gJpExit[k] || gJpExit[8 + k] || gJpExit[16 + k])
+				fw_printf("[PROF] exit %-7s hit %u slow %u link %u\n", kn[k], gJpExit[k], gJpExit[8 + k], gJpExit[16 + k]);
+	}
+#endif
+#ifdef JP_BAT
+	fw_printf("[PROF] bat_changed ibat %u dbat %u\n", gJpBat[0], gJpBat[1]);   /* jit/0185 */
+#endif
 	/* top 32 fallback opcodes (selection, the table is 64K) */
 	static uint32 used[32];
 	for (int k = 0; k < 32; k++) {

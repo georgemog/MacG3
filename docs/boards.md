@@ -16,9 +16,12 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | Kernel cmdline | stock: `… mem=511M memmap=513M$511M …` | same |
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
-| `_Computer/MacG3.rbf` | core `8e190970` (`fd5a86eff`: main 7cb69d5 RTL = 8b78b09d + SWIM3 floppy, OSD "Floppy (1.44 MB)" insert/eject/swap, `docs/swim3.md`; installed 2026-12-02 07:20); previous `8b78b09d` in `macg3/backup/MacG3_8b78b09d.rbf`, before that `4a24ac6a` | same core `8e190970` (07:20); previous in `macg3/backup/MacG3_8b78b09d.rbf` |
-| Kit `macg3/main/run_main.sh` | `309d59d7` (lsfix 2026-12-01: RUNNING after stop -> heartbeat 2 s + MPUMODRST check; frozen + held in reset = stale, boot; frozen not in reset = "core #1 jammed", exit 2; jit_j5.md §18); previous `a3acdd70` in `macg3/backup/run_main_a3acdd70.sh`, before that `4bf8db3a`, `5f053ef2`, `1c9bec42` | same (installed 2026-12-01 21:18) |
-| Standard kit | `macg3/main` (§1a), 9.2.2; MGL core `MacG3_fd5a86eff` (8e190970, SWIM3) since 2026-12-02 | `macg3/main` (§1a), 8.6 + Mac OS X 10.1; same MGL core |
+| `_Computer/MacG3.rbf` | core **`5da5003c`** (main eae4966 = fd5a86eff + BMac Ethernet, seam v3.8, `docs/phase2.md` §13; installed 2026-12-02 09:07, also `macg3/main/MacG3_eae4966.rbf`); previous `8e190970` (fd5a86eff, SWIM3) in `macg3/backup/MacG3_8e190970.rbf`, before that `8b78b09d`, `4a24ac6a` | same core `5da5003c` (installed 09:35 by the coordinator, same script); previous `8e190970` in `macg3/backup/MacG3_8e190970.rbf` |
+| Kit `macg3/main/run_main.sh` | **`036f1285`** (2026-12-02 09:07: `NET=1` default = guest Ethernet on the LAN through `macg3_net`, `NET=0` = no cable, a daemon that cannot start = no cable + log line; `IMGOVR`; branch claude/bmac-install 3d78f98); previous `309d59d7` in `macg3/backup/run_main_309d59d7.sh`. Before: `309d59d7` (lsfix 2026-12-01: RUNNING after stop -> heartbeat 2 s + MPUMODRST check; frozen + held in reset = stale, boot; frozen not in reset = "core #1 jammed", exit 2; jit_j5.md §18); previous `a3acdd70` in `macg3/backup/run_main_a3acdd70.sh`, before that `4bf8db3a`, `5f053ef2`, `1c9bec42` | same `036f1285` (09:35); previous `backup/run_main_309d59d7.sh` |
+| Kit `macg3/main/macg3_net` | `20cf317d` (static armhf, `sw/g3cpu/tools/macg3_net`; guest MAC 02:47:33:ce:fa:25 = 02:47:33 + eth0's last 3 bytes; guest lease 192.168.1.152) | same `20cf317d` (09:35; guest MAC 02:47:33:2b:47:6c, OS X lease 192.168.1.5) |
+| Standard kit | `macg3/main` (§1a), 9.2.2; MGL core `MacG3_eae4966` (5da5003c, SWIM3 + BMac) since 2026-12-02 09:07 (old MGLs in `backup/mgl_fd5a86eff/`) | `macg3/main` (§1a), 8.6 + Mac OS X 10.1; same MGL core `MacG3_eae4966` (09:35) |
+| bmac-net test files (kept, user 2026-12-02) | `macg3/net/` (MacG3_net2-4 rbfs, test MGLs, macg3_net, run_main copies, run logs) | `macg3/net/` (same + `macg3_net_osxn.mgl`), `/media/usb0/games/MacG3/MacOSPuma2_net.img` (4 GB: the old pristine + the DHCP service, superseded by the patched shared image) |
+| `MacOSPuma2.img` / `.pristine` | | **`6cf42b8a`** / **`7ca459ff`** since 2026-12-02 (was `e044815f` / `2730464b`): Built-in Ethernet DHCP service added to `/private/var/db/SystemConfiguration/preferences.xml` (user OK), in place (1600 B in the file's one allocation block at image offset `0x57cff000` + catalog logicalSize 902 → 1600 at `0xc62a9fe`); originals in `macg3/backup/preferences.xml.MacOSPuma2.img*.24823836…`; `fsck_hfs -n` on both: only the two findings the unpatched image already had (extended-attribute count, volume header minor repair: a 10.1 volume under a modern fsck) |
 | Kit firmware `macg3/main/jitrom.bin` | `2aac6100` (tc2 = id1 + jit/0176-0177: 32 MB TC + context reset, OS X Dock -90 s, 8.6/9.2.2 unchanged; jit_j5.md §17; main a7ed075, `main/jr/inst_tc2ls/fw_install_tc2ls.sh`; lock-step `main/jitromls_tc2ls.bin` `112d8cef` = tc2 + jit/0178, parks on stop, §18); previous `87572361` in `macg3/backup/jitrom_87572361.bin`, before that `e27ef4e0`, `c60f9084`, `c120a8c7`, `e509014c`, `b4c8e730`, `59cedabd`, `025bf5f6`, `43e2112c`, `91f6db19`, `a45f4354` | same (installed 2026-12-01 21:18; MiSTer1 20:49) |
 | Kit `macg3/main/g3core` + `main/jr/boot_lockstep.sh` | `g3core` `14ae8b1b` (stop writes STOPPED after a forced reset; main 73ae6fc, jit_j5.md §18) and `boot_lockstep.sh` `1759f3d8` (stale-state check like run_main 309d59d7; default fw `jitromls_tc2ls.bin`, default KIT main); installed 2026-12-02 04:07 via `main/jr/g3fix/inst_g3fix.sh`; previous `backup/g3core_398b6335`, `backup/boot_lockstep_<md5>.sh`; `g3mem.ko` unchanged | same (04:07) |
 | Other core #1 kits | `macg3/p922`, `p1b`, `p3b`, `j3`, … | `macg3/core1` (§3), `puma`, `p3d`, `p922` |
@@ -338,6 +341,22 @@ loaded uncompressed with `insmod`.
   regression: 8.6 boots on MiSTer2 that day (all `nvram_ab_false`, no RESTORE, all with one `retry-cr` at OF) ran
   66-90 s with no pattern by core or drive state: kit fd5a86eff empty drive 89/90/73 s, with `FLOPPY=` 73 s, old
   core 0a009f2 79 s, bmac-net cores 73/83 s, swim3 runs (floppy in) 66-67 s (logs `main/jr/kitcheck/`, `net/r86_*`). `run_main.sh FLOPPY=<image>` now works from the kit.
+- **2026-12-02: BMac Ethernet in the standard kit (MiSTer1; user OK "Install it on mister1").** Core `5da5003c` (main
+  eae4966 = fd5a86eff + BMac, `docs/phase2.md` §13; box fit 27,669 ALMs (66 %), emu setup +0.410 ns, hold +0.255) as
+  `_Computer/MacG3.rbf` and `main/MacG3_eae4966.rbf`, kit MGLs → `MacG3_eae4966`, `main/macg3_net` `20cf317d`,
+  `main/run_main.sh` `036f1285` (`NET=1` default, user "Yes, on"; `NET=0` = no cable), via `net/netinstall.sh` under
+  `board.lock` (temp copy + md5 + rename; backups `backup/MacG3_8e190970.rbf`, `backup/mgl_fd5a86eff/`,
+  `backup/run_main_309d59d7.sh`, `backup/README.txt` line). Kit check: plain 9.2.2 (NET=1) Finder 182 s, DHCP lease
+  192.168.1.152, ping from the LAN 10/10, clean Shut Down; `NET=0` Finder 171 s, "no cable", BMac link bit 0, clean Shut
+  Down; eth0/ssh fine throughout. (182 vs 171 s is one pair; earlier net-core 9.2.2 boots gave 176-178 s: an A/B to see
+  whether the daemon's polling costs the hps_io disk path anything is still to do.) MiSTer2 installed 09:35 (the
+  coordinator, user "Run it here", same `netinstall.sh`, same md5s). MiSTer2 kit check (NET=1 default): 8.6 Finder
+  72 s, clean Shut Down (8.6 sends no frames: its Open Transport is not on Ethernet); OS X on the patched shared image:
+  BMacEnet up at 84 s, DHCP at 154 s, lease 192.168.1.5, ping 10/10, clean Shut Down (36 s); eth0/ssh fine. Before the
+  install, the patched image also booted on the fd5a86eff kit core (no BMac) to a clean Shut Down.
+- **2026-12-02: `MacOSPuma2.img` + `.pristine` (MiSTer2) got a Built-in Ethernet / DHCP network service** (user OK):
+  the stock image had none (installed while the port was dead), so OS X never started DHCP. In-place patch of the one
+  file (row above), md5s `6cf42b8a` / `7ca459ff`.
 - **2026-12-01: kit firmware updated to `2aac6100` (tc2) + lock-step `112d8cef` (tc2 + jit/0178) + `run_main.sh` `309d59d7`**
   (main a7ed075 + 1bbcf4e, user OK). tc2 A/B vs id1: OS X menu bar 318-333 -> 258-273 s, Dock 378-393 -> 288-303 s, Shut Down
   41 -> 36 s; 8.6 Finder 80/79 vs 80/80; 9.2.2 176/171 vs 172/171. Lock-step tc2 8.6 100 M clean; tc2ls 9.2.2 600 s clean and
