@@ -234,8 +234,9 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
 `docs/boards.md` §1a and the 2026-11-29 entries.
 **2026-12-02:** both boards' `_Computer/MacG3.rbf` is now core **`8e190970`** (8b78b09d + SWIM3 floppy with OSD
 insert/eject/swap, `docs/swim3.md`); the kit MGLs used by `run_main.sh`
-name it too (`macg3/main/MacG3_fd5a86eff`; old MGLs in `macg3/backup/mgl_0a009f2/`). Open: MiSTer2 8.6 kit
-boot 89 s on it vs 66-73 s before (nvram_ab_false template boot; cause not known).
+name it too (`macg3/main/MacG3_fd5a86eff`; old MGLs in `macg3/backup/mgl_0a009f2/`). MiSTer2 8.6 kit boot
+times vary 66-90 s run to run on any core or drive state (boards.md 2026-12-02), so the first 89 s was noise, not
+the core.
 
 | Boot (`run_main.sh`, fresh core load) | Now | Before |
 |---|---|---|

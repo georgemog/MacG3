@@ -334,8 +334,10 @@ loaded uncompressed with `insmod`.
   floppy + clean Shut Down (MiSTer1), 8.6 floppy, OS X boot + Shut Down. Kit switched the same day (07:34, user OK):
   `macg3_main_*.mgl` (used by `run_main.sh`) now name `macg3/main/MacG3_fd5a86eff` (8e190970, copy in `main/`); old
   MGLs in `macg3/backup/mgl_0a009f2/`, `MacG3_0a009f2.rbf` left in `main/` for rollback (copy the MGLs back). Kit
-  boots on it: MiSTer1 9.2.2 Finder 171 s, derr 0; MiSTer2 8.6 Finder 89 s (66-73 s before; booted from the
-  `nvram_ab_false` template, cause open) + clean Shut Down. `run_main.sh FLOPPY=<image>` now works from the kit.
+  boots on it: MiSTer1 9.2.2 Finder 171 s, derr 0; MiSTer2 8.6 Finder 89 s + clean Shut Down. Not a core
+  regression: 8.6 boots on MiSTer2 that day (all `nvram_ab_false`, no RESTORE, all with one `retry-cr` at OF) ran
+  66-90 s with no pattern by core or drive state: kit fd5a86eff empty drive 89/90/73 s, with `FLOPPY=` 73 s, old
+  core 0a009f2 79 s, bmac-net cores 73/83 s, swim3 runs (floppy in) 66-67 s (logs `main/jr/kitcheck/`, `net/r86_*`). `run_main.sh FLOPPY=<image>` now works from the kit.
 - **2026-12-01: kit firmware updated to `2aac6100` (tc2) + lock-step `112d8cef` (tc2 + jit/0178) + `run_main.sh` `309d59d7`**
   (main a7ed075 + 1bbcf4e, user OK). tc2 A/B vs id1: OS X menu bar 318-333 -> 258-273 s, Dock 378-393 -> 288-303 s, Shut Down
   41 -> 36 s; 8.6 Finder 80/79 vs 80/80; 9.2.2 176/171 vs 172/171. Lock-step tc2 8.6 100 M clean; tc2ls 9.2.2 600 s clean and
