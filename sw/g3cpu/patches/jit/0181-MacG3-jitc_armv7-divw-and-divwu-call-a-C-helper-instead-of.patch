@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000181 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:12:31 +0000
+Subject: [PATCH 0181] MacG3: jitc_armv7: divw and divwu call a C helper instead of
+ the interpreter
+
+The Cortex-A9 has no integer divide, so divwux/divwx were interpreter
+fallbacks (~10 M divwu per Mac OS X 10.1 boot, 1.6 M in 9.2.2). The OE = 0
+forms now load rA and rB into r0/r1 and call jitc_divwu/jitc_divw, which
+give the interpreter's results (rD = 0 for divwu by zero; 0 or -1 by the
+dividend's sign for divw by zero and 0x80000000 / -1, phase2/0026 and
+jit/0129); Rc = 1 updates CR0 inline as the other native ALU ops do.
+divwuox/divwox (OE = 1) stay in the interpreter.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 43 ++++++++++++++++++++++++++++---
+ 1 file changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 8a748db..4c64756 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1224,10 +1224,47 @@ JITCFlow ppc_opc_gen_srawx(JITC &jitc)
+ 
+ /* divwux, divwx: the Cortex-A9 has no UDIV/SDIV (ARMv7-A IDIV is optional
+  * and absent on the A9), and OE/divide-by-zero/0x80000000/-1 need the
+- * interpreter's XER handling anyway (jit/0113). */
+-GEN_INTERPRET(divwux)
++ * interpreter's XER handling anyway (jit/0113).
++ * jit/0181: the OE = 0 forms (divwuox/divwox stay in the interpreter) call
++ * a C helper with the operands in r0, r1 instead of a whole interpreter
++ * fallback (~10 M divwu per Mac OS X 10.1 boot, 1.6 M in 9.2.2): same
++ * results as ppc_opc_divwux/divwx, including rD for a zero divisor and
++ * 0x80000000 / -1 (phase2/0026, jit/0129); Rc = 1 sets CR0 from rD with
++ * XER[SO], as ppc_update_cr0 does. */
++extern "C" uint32 jitc_divwu(uint32 a, uint32 b)
++{
++    return b ? a / b : 0;
++}
++
++extern "C" uint32 jitc_divw(uint32 a, uint32 b)
++{
++    sint32 x = (sint32)a, y = (sint32)b;
++    if (y == 0 || (x == (sint32)0x80000000 && y == -1)) return x < 0 ? 0xffffffff : 0;
++    return (uint32)(x / y);
++}
++
++static JITCFlow gen_div(JITC &jitc, NativeAddress helper)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
++    jitc.asmLDRw_cpu(W0, GPR_OFS(rA));
++    jitc.asmLDRw_cpu(W1, GPR_OFS(rB));
++    jitc.asmCALL(helper);   /* AAPCS: r4-r11 kept */
++    jitc.asmMOV(W16, W0);
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    RC_UPDATE(W16);
++    return flowContinue;
++}
+ 
+-GEN_INTERPRET(divwx)
++JITCFlow ppc_opc_gen_divwux(JITC &jitc)
++{
++    return gen_div(jitc, (NativeAddress)jitc_divwu);
++}
++
++JITCFlow ppc_opc_gen_divwx(JITC &jitc)
++{
++    return gen_div(jitc, (NativeAddress)jitc_divw);
++}
+ 
+ /* orcx rA, rS, rB — OR with Complement */
+ JITCFlow ppc_opc_gen_orcx(JITC &jitc)
+-- 
+2.54.0 (Apple Git-157)
+

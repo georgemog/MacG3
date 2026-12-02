@@ -1,0 +1,384 @@
+From 0000000000000000000000000000000000000188 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:36:30 +0000
+Subject: [PATCH 0188] MacG3: jitc_armv7: direct exits out of the page link through
+ a cache in the site
+
+A direct branch to another page, and the page end, left through the IB
+hash probe every time: in the tc2 profiles ~1 M such exits a second in
+the 8.6 and 9.2.2 boots (one per ~22 guest instructions), each a probe
+of the current 128 KB table. The site now carries three literal words
+after its exit, {EA, IB tag, native code}, and jumps straight to the
+cached code (ldr pc) when the target EA (current_code_base + ofs: it
+depends on the EA the page runs at) and the current IB table's tag both
+match. Otherwise it probes the hash as before and, on a hit, refreshes
+the literals with plain data stores (they are only ever loaded, so no
+I-cache maintenance) and jumps; a miss goes to the dispatcher.
+
+Tags: every IB table (the untranslated one, each context's) gets a new
+tag whenever it may lose an entry: cleared, reset from its fill log, a
+page's or run's slots dropped, tlbie, a context reset or reuse, a flush,
+an IBAT change (jitcIbTagBump); gCPU->jit_ib_tag holds the current
+table's (0 for the null table, never filled). A cached entry is used
+only while the table it was copied from could not have dropped it, so
+the cache is as valid as the hash. Nothing outside the site points at
+its literals, so nothing has to unlink anything when either page goes.
+Should the 32-bit tag clock ever wrap (~4 G bumps, days), the next
+dispatcher entry drops every translation (jitcTagSafePoint).
+Lock-step builds keep the slow exit only. Profiling builds count the
+cache hits by exit kind ([PROF] exit ... link).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 185 ++++++++++++++++++++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc.h      |   8 ++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |   5 +-
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc  |   1 +
+ src/cpu/cpu_jitc_armv7/ppc_cpu.h   |   4 +
+ 5 files changed, 200 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index b147760..0403c24 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -215,6 +215,7 @@ struct JitcAs {
+ 	uint32 sr[16];
+ 	uint32 used;              /* LRU stamp; 0 = free (contents stale) */
+ 	uint32 ibgen;             /* gJitcIbGen when the IB hash was last cleared */
++	uint32 tag;               /* jit/0188: the IB hash's tag */
+ 	JitcTlbEntry *tlb[2];     /* by MSR[PR] */
+ 	JitcIbEntry *ib;
+ 	JitcItlbEntry *itlb;      /* [PR * JITC_ITLB_ENTRIES + index] */
+@@ -250,11 +251,63 @@ void jprof_interp(uint32 key)
+ }
+ #endif
+ 
++/*
++ * jit/0188: IB hash table tags. Every table (the untranslated one, each
++ * context's) has a tag that is replaced by a new value whenever the table
++ * may lose an entry (cleared, reset from its fill log, a page's or a
++ * run's slots dropped, tlbie), and gCPU->jit_ib_tag holds the current
++ * table's. A direct exit's link cache (asmDispatchRel) copies an entry
++ * of the current table together with the tag, so it is used only while
++ * that entry could not have gone. The null table's tag is 0 and a cache
++ * starts with no EA.
++ */
++static uint32 gJitcIbTagClock = 1, gJitcIbRealTag = 2;
++/* the clock wrapped (after ~4 G bumps, days): old caches could match a
++ * reused value, so the dispatcher drops all translations (jitcTagSafePoint) */
++extern "C" { bool gJitcTagWrapPending = false; }
++static void jitcTagWrap()
++{
++	gJitcIbTagClock = 2;
++	gJitcTagWrapPending = true;
++}
++
++static void jitcIbTagSync()
++{
++	if (!gCPU) return;
++	JitcIbEntry *t = gJitcIbHash;
++	uint32 v = 0;
++	if (t && t == gJitcIbReal) v = gJitcIbRealTag;
++	else if (t && t != gJitcIbNull) {
++		for (int n = 0; n < JITC_AS_N; n++)
++			if (gJitcAs[n].ib == t) { v = gJitcAs[n].tag; break; }
++	}
++	gCPU->jit_ib_tag = v;
++}
++
++static void jitcIbTagBump(const JitcIbEntry *t)
++{
++	if (!t || t == gJitcIbNull) return;
++	if (++gJitcIbTagClock == 0) jitcTagWrap();
++	uint32 v = gJitcIbTagClock;
++	if (t == gJitcIbReal) gJitcIbRealTag = v;
++	else for (int n = 0; n < JITC_AS_N; n++)
++		if (gJitcAs[n].ib == t) gJitcAs[n].tag = v;
++	if (t == gJitcIbHash) jitcIbTagSync();
++}
++
++/* a context's table, the caller syncs gCPU->jit_ib_tag */
++static inline void jitcAsTagBump(JitcAs *a)
++{
++	if (++gJitcIbTagClock == 0) jitcTagWrap();
++	a->tag = gJitcIbTagClock;
++}
++
+ static void jitcIbClear(JitcIbEntry *t)
+ {
+ 	if (!t) return;
+ 	JPROF(JP_IB_FLUSH);
+ 	for (int i = 0; i < JITC_IB_ENTRIES; i++) t[i].ea = JITC_IB_INVALID;
++	jitcIbTagBump(t);   /* jit/0188 */
+ }
+ 
+ static void jitcAsIbReset(JitcAs *a);   /* jit/0177 */
+@@ -342,6 +395,7 @@ static void jitcAsIbReset(JitcAs *a)
+ 			a->ib[a->iblog[i]].ea = JITC_IB_INVALID;
+ 			a->ib[a->iblog[i] + 1].ea = JITC_IB_INVALID;
+ 		}
++		jitcIbTagBump(a->ib);   /* jit/0188 */
+ 	}
+ 	a->nib = 0;
+ }
+@@ -416,6 +470,7 @@ static void jitcAsSelect(uint32 msr)
+ 	gJitcTlb = !(msr & MSR_DR) ? gJitcTlbReal : a ? a->tlb[(msr & MSR_PR) ? 1 : 0] : gJitcTlbNull;
+ 	gJitcIbHash = !(msr & MSR_IR) ? gJitcIbReal : a ? a->ib : gJitcIbNull;
+ 	gJitcItlb = a ? a->itlb : gJitcItlbNull;
++	jitcIbTagSync();   /* jit/0188 */
+ }
+ 
+ extern "C" void jitcMmuContext(uint32 msr)
+@@ -512,6 +567,7 @@ static void jitcIbDropGroup(JitcIbEntry *t, uint32 pg)
+ 	uint32 g = jitcIbIndex(pg) & ~0x3ffu;
+ 	for (uint32 k = g; k < g + 1024; k++)
+ 		if ((t[k].ea & 0xfffff000) == pg) t[k].ea = JITC_IB_INVALID;
++	jitcIbTagBump(t);   /* jit/0188 */
+ }
+ 
+ /* jit/0168: the IB hash slots of words w0..w1 of a client page only (a
+@@ -542,6 +598,7 @@ static void jitcIbDropWords(ClientPage *cp, uint32 w0, uint32 w1)
+ 			}
+ 		}
+ 	}
++	for (int j = 0; j < nt; j++) jitcIbTagBump(t[j]);   /* jit/0188 */
+ }
+ 
+ /* jit/0164: a client page goes away: its IB hash slots in the untranslated
+@@ -628,7 +685,9 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 		JitcIbEntry *t = a.ib;
+ 		for (uint32 k = g; k < g + 1024; k++)
+ 			if (!((t[k].ea ^ ea) & 0x0ffff000)) t[k].ea = JITC_IB_INVALID;
++		jitcAsTagBump(&a);   /* jit/0188 */
+ 	}
++	jitcIbTagSync();
+ }
+ 
+ /* jit/0159: tlbia, SDR1, BATs, reset, state load: every context goes
+@@ -1024,6 +1083,16 @@ extern "C" void jitcDestroyAndFreeClientPage(JITC &jitc, ClientPage *cp)
+ 	jitcEvictClientPage(jitc, cp, true);
+ }
+ 
++/* jit/0188: from the dispatcher (no translated code running): the tag
++ * clock wrapped, drop every translation and with it every link cache */
++extern "C" void jitcTagSafePoint()
++{
++	JITC &jitc = *gCPU->jitc;
++	gJitcTagWrapPending = false;
++	while (jitc.LRUpage) jitcEvictClientPage(jitc, jitc.LRUpage, false);
++	jitcIbFlush();
++}
++
+ static void jitcDestroyAndTouchClientPage(JITC &jitc, ClientPage *cp);
+ 
+ extern "C" void jitcInvalidatePA(uint32 pa)
+@@ -2071,7 +2140,7 @@ void JITC::asmJumpRel(uint32 target)
+  */
+ #ifdef MACG3_JIT_PROF
+ /* jit/0179: ++gJpExit[k] (5 words, clobbers r1, r2) */
+-extern "C" { uint32 gJpExit[16]; }
++extern "C" { uint32 gJpExit[24]; }
+ static void jprofExitCount(JITC &j, uint32 k)
+ {
+ 	uint32 a = (uint32)(uintptr_t)&gJpExit[k];
+@@ -2135,6 +2204,39 @@ void JITC::asmDispatchHash()
+ 	asmCALL_cpu(PPC_STUB_NEW_PC);
+ }
+ 
++/*
++ * jit/0188: a direct branch out of the page, and the page end, link to
++ * their target through a cache in the site itself: three literal words
++ * after the exit, {EA, IB tag, native code}. The target EA is
++ * current_code_base + ofs, so it depends on the EA the page runs at; the
++ * tag (gCPU->jit_ib_tag, see jitcIbTagBump) names the current IB hash
++ * table and changes whenever that table loses an entry for any reason
++ * (a page or run drop, tlbie, a context reset or reuse, a flush, an IBAT
++ * change), i.e. whenever an entry the cache was copied from may be gone.
++ * EA and tag equal: jump to the cached code, as the hash would have.
++ * Else the usual hash probe; on a hit it refreshes the literals (data
++ * stores: the words are only ever loaded, so no I-cache maintenance) and
++ * jumps; a miss goes to the dispatcher as before. Nothing outside the
++ * site points at the literals, so nothing has to unlink them when either
++ * page goes. In the tc2 profiles these exits were ~1 M a second in the
++ * 8.6 and 9.2.2 boots (about one per 22 guest instructions), each a
++ * probe of the 128 KB table.
++ *
++ *    ldr r1, [r11, #ccb] ; movw/movt r0, #ofs ; add r0, r0, r1
++ *    movw r1, #(pc + 4) ; sub r1, r1, r8 ; ldr r2, [r11, #budget] ; subs r2, r2, r1, lsr #2 ; ble slow
++ *    ldr r3, [pc, #litEA] ; cmp r3, r0 ; ldreq r3, [pc, #litTag] ; ldreq r1, [r11, #jit_ib_tag] ; cmpeq r3, r1
++ *    bne probe
++ *    str r2, [r11, #budget] ; ubfx r8, r0, #0, #12 ; sub r3, r0, r8 ; str r3, [r11, #ccb]
++ *    ldr pc, [pc, #litCode]
++ * probe: (asmDispatchHash's probe) ... bne slow
++ *    str r2, [r11, #budget] ; ldr r12, [r12, #4]
++ *    ldr r1, [r11, #jit_ib_tag] ; adr r3, lits ; str r0, [r3] ; str r1, [r3, #4] ; str r12, [r3, #8]
++ *    ubfx r8, r0, #0, #12 ; sub r3, r0, r8 ; str r3, [r11, #ccb] ; bx r12
++ * slow: ldr ip, [r11, #stubs[NEW_PC]] ; blx ip ; .word pc
++ * lits: .word 1 (no EA), 0, 0
++ *
++ * Under lock-step (a dispatcher call per block) only the slow part.
++ */
+ void JITC::asmDispatchRel(uint32 ofs)
+ {
+ 	if (exitKind == JITC_EXIT_OTHER) exitKind = ofs == 4096 ? JITC_EXIT_PAGEEND : JITC_EXIT_XPAGE;   /* jit/0179 */
+@@ -2143,7 +2245,88 @@ void JITC::asmDispatchRel(uint32 ofs)
+ 	emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)ofs));
+ 	emit32(arm_movt(ARM_CC_AL, REG_r0, (uint16)(ofs >> 16)));
+ 	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 0));
++#ifdef MACG3_JIT_LOCKSTEP
+ 	asmDispatchHash();
++#else
++	NativeAddress start = currentPage->tcp - 16;
++	uint32 kind = exitKind;
++	exitKind = JITC_EXIT_OTHER;
++	const uint32 ccb = offsetof(PPC_CPU_State, current_code_base);
++	const uint32 bud = offsetof(PPC_CPU_State, jit_link_budget);
++	const uint32 tag = offsetof(PPC_CPU_State, jit_ib_tag);
++	uint32 tbl = (uint32)(uintptr_t)&gJitcIbHash;
++	emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)(pc + 4)));
++	emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r1, REG_r1, REG_r8, ARM_SHIFT_LSL, 0));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r11, bud));
++	emit32(arm_sub_reg(ARM_CC_AL, 1, REG_r2, REG_r2, REG_r1, ARM_SHIFT_LSR, 2));   /* subs */
++	NativeAddress bleSlow = asmBccFixup(CC_LE);
++	/* the cache */
++	NativeAddress ldrEA = asmHERE();
++	emit32(0);                                                                      /* ldr r3, [pc, #litEA] */
++	emit32(arm_cmp_reg(ARM_CC_AL, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
++	NativeAddress ldrTag = asmHERE();
++	emit32(0);                                                                      /* ldreq r3, [pc, #litTag] */
++	emit32(arm_ldr_imm(ARM_CC_EQ, REG_r1, REG_r11, tag));
++	emit32(arm_cmp_reg(ARM_CC_EQ, REG_r3, REG_r1, ARM_SHIFT_LSL, 0));
++	NativeAddress bneProbe = asmBccFixup(CC_NE);
++	emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r11, bud));
++	emit32(arm_ubfx(ARM_CC_AL, REG_r8, REG_r0, 0, 12));
++	emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r3, REG_r0, REG_r8, ARM_SHIFT_LSL, 0));
++	emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r11, ccb));
++#ifdef MACG3_JIT_PROF
++	jprofExitCount(*this, 16 + kind);   /* link hit: r1, r2 free */
++#endif
++	NativeAddress ldrPc = asmHERE();
++	emit32(0);                                                                      /* ldr pc, [pc, #litCode] */
++	/* the hash probe (asmDispatchHash) */
++	asmResolveFixup(bneProbe);
++	emit32(arm_movw(ARM_CC_AL, REG_r12, (uint16)tbl));
++	emit32(arm_movt(ARM_CC_AL, REG_r12, (uint16)(tbl >> 16)));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r12, 0));
++	emit32(arm_eor_reg(ARM_CC_AL, 0, REG_r3, REG_r0, REG_r0, ARM_SHIFT_LSR, 12));
++	emit32(arm_ubfx(ARM_CC_AL, REG_r3, REG_r3, 3, JITC_IB_BITS - 1));
++	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r12, REG_r12, REG_r3, ARM_SHIFT_LSL, 4));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r12, 0));
++	emit32(arm_cmp_reg(ARM_CC_AL, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
++	emit32(arm_ldr_imm(ARM_CC_NE, REG_r3, REG_r12, 8) | INSN_TO_LE(1u << 21));   /* ldrne r3, [r12, #8]! */
++	emit32(arm_cmp_reg(ARM_CC_NE, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
++	NativeAddress bneSlow = asmBccFixup(CC_NE);
++	emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r11, bud));
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r12, 4));
++	/* refresh the cache */
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r11, tag));
++	NativeAddress adr = asmHERE();
++	emit32(0);                                                                      /* add r3, pc, #(lits - .) */
++	emit32(arm_str_imm(ARM_CC_AL, REG_r0, REG_r3, 0));
++	emit32(arm_str_imm(ARM_CC_AL, REG_r1, REG_r3, 4));
++	emit32(arm_str_imm(ARM_CC_AL, REG_r12, REG_r3, 8));
++	emit32(arm_ubfx(ARM_CC_AL, REG_r8, REG_r0, 0, 12));
++	emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r3, REG_r0, REG_r8, ARM_SHIFT_LSL, 0));
++	emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r11, ccb));
++#ifdef MACG3_JIT_PROF
++	jprofExitCount(*this, kind);   /* hash hit */
++#endif
++	emit32(arm_bx(ARM_CC_AL, REG_r12));
++	asmResolveFixup(bleSlow);
++	asmResolveFixup(bneSlow);
++#ifdef MACG3_JIT_PROF
++	jprofExitCount(*this, 8 + kind);   /* slow: r0 = EA, r1-r3 free */
++#endif
++	asmCALL_cpu(PPC_STUB_NEW_PC);
++	NativeAddress lits = asmHERE();
++	emitData32(JITC_IB_INVALID);   /* EA: never matches (targets are word aligned) */
++	emitData32(0);
++	emitData32(0);
++	uint32 enc;
++	*(uint32 *)ldrEA = arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r15, (int)(lits - (ldrEA + 8)));
++	*(uint32 *)ldrTag = arm_ldr_imm(ARM_CC_EQ, REG_r3, REG_r15, (int)(lits + 4 - (ldrTag + 8)));
++	*(uint32 *)ldrPc = arm_ldr_imm(ARM_CC_AL, REG_r15, REG_r15, (int)(lits + 8 - (ldrPc + 8)));
++	if (!arm_try_encode_imm12((uint32)(lits - (adr + 8)), &enc))
++		ppc_fatal("[JITC] asmDispatchRel literal distance %d\n", (int)(lits - (adr + 8)));
++	*(uint32 *)adr = arm_add_imm(ARM_CC_AL, 0, REG_r3, REG_r15, enc);
++	if (currentPage->tcp - start != asmDispatchRel_size)
++		ppc_fatal("[JITC] asmDispatchRel size %d\n", (int)(currentPage->tcp - start));
++#endif
+ }
+ 
+ void JITC::asmB(NativeAddress to)
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 8e44f72..d6a52eb 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -354,7 +354,13 @@ public:
+ #endif
+ 	/* r0 = current_code_base + ofs, then asmDispatchHash() (fixed size) */
+ 	void asmDispatchRel(uint32 ofs);
++#ifdef MACG3_JIT_LOCKSTEP
+ 	static constexpr uint asmDispatchRel_size = 4 * 4 + asmDispatchHash_size;
++#elif defined(MACG3_JIT_PROF)
++	static constexpr uint asmDispatchRel_size = (42 + 15) * 4 + asmCALL_cpu_size + 3 * 4;   /* jit/0188 */
++#else
++	static constexpr uint asmDispatchRel_size = 42 * 4 + asmCALL_cpu_size + 3 * 4;   /* jit/0188: + the link cache */
++#endif
+ 
+ 	void asmAssertHERE(NativeAddress expected, const char * /*label*/)
+ 	{
+@@ -464,6 +470,8 @@ public:
+ };
+ 
+ extern "C" void jitcDestroyAndFreeClientPage(JITC &aJITC, ClientPage *cp);
++extern "C" bool gJitcTagWrapPending;   /* jit/0188 */
++extern "C" void jitcTagSafePoint();
+ extern "C" NativeAddress jitcNewPC(JITC &aJITC, uint32 entry);
+ /* jit/0174: interpret an untranslated entry on an SMC-hit page for its
+  * first gJitcHeatN arrivals (0 = translate at once; the bare-metal loader
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index de50b05..5b66706 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -118,9 +118,10 @@ extern uint32 gJpInterp[4];
+ #define JP_AS_LOG 1
+ extern uint32 gJpAsLog[4];
+ void jprof_ls_finish();
+-/* jit/0179: asmDispatchHash exits by kind (JITC_EXIT_*): [k] IB hash hits, [8 + k] slow paths (miss or link limit) */
++/* jit/0179: asmDispatchHash exits by kind (JITC_EXIT_*): [k] IB hash hits, [8 + k] slow paths (miss or link limit);
++ * jit/0188: [16 + k] link cache hits (asmDispatchRel) */
+ #define JP_EXIT 1
+-extern uint32 gJpExit[16];
++extern uint32 gJpExit[24];
+ /* jit/0185: changed IBAT / DBAT writes */
+ #define JP_BAT 1
+ extern uint32 gJpBat[2];
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 9f18a21..09a5ddc 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -570,6 +570,7 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment, const uint32 *sl
+ 	 * before any interrupt */
+ 	uint32 retired = ppc_jitc_retire_block(segment);
+ 	jitcLockstepBlockEnd(ea, retired);
++	if (__builtin_expect(gJitcTagWrapPending, 0)) jitcTagSafePoint();   /* jit/0188 */
+ 	JPROF(JP_DISPATCH);
+ 	if (!segment) JPROF(JP_DISP_LINK);
+ #ifndef MACG3_JIT_LOCKSTEP
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.h b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+index 106e222..44c004c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+@@ -132,6 +132,10 @@ struct PPC_CPU_State {
+      * dispatcher at <= 0 (one load and compare less per exit) */
+     uint32 jit_link_budget;
+     uint32 jit_link_limit;
++    /* jit/0188: tag of the current IB hash table (jitc.cc
++     * jitcIbTagBump); a direct exit's link cache is valid while it holds
++     * this value. 0: the null table, never filled */
++    uint32 jit_ib_tag;
+ 
+     uint32 tlb_code_eff[TLB_ENTRIES];
+     uint32 tlb_data_read_eff[TLB_ENTRIES];
+-- 
+2.54.0 (Apple Git-157)
+

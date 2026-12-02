@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000186 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:25:55 +0000
+Subject: [PATCH 0186] MacG3: jitc_armv7: two-way IB hash
+
+The indirect-branch hash was direct-mapped (16384 slots): conflicts
+were ~23 % of the C dispatcher entries in the 8.6 and 9.2.2 boots (tc2
+profiles: 9.9 k/s of 41 k/s, 17.7 k/s of 77 k/s). Same table size, now
+8192 sets of two slots (16 bytes, one cache line): jitcIbIndex gives the
+set's first slot k (bits 3-15 of ea ^ ea >> 12); the inline probe tries
+k, then k + 1 (ldrne r3, [r12, #8]! ; cmpne: two more instructions on
+every probe, asmDispatchHash 23 -> 25 words); a fill refreshes the way
+that already has the EA, else puts it in way 0 and moves way 0's entry
+to way 1. A page's slots are still one aligned group of 1024, so the
+page and tlbie drops scan the same group; the per-word drop and the
+context reset from the fill log (which notes the set) clear both ways.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 38 ++++++++++++++++++++++---------
+ src/cpu/cpu_jitc_armv7/jitc.h     | 13 ++++++++---
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc |  8 ++++---
+ 3 files changed, 42 insertions(+), 17 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 5aca8f0..f8dee9f 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -338,7 +338,10 @@ static void jitcAsIbReset(JitcAs *a)
+ 		jitcIbClear(a->ib);
+ 	} else {
+ 		JP_ASLOG(0);
+-		for (uint32 i = 0; i < a->nib; i++) a->ib[a->iblog[i]].ea = JITC_IB_INVALID;
++		for (uint32 i = 0; i < a->nib; i++) {   /* jit/0186: the set's two ways */
++			a->ib[a->iblog[i]].ea = JITC_IB_INVALID;
++			a->ib[a->iblog[i] + 1].ea = JITC_IB_INVALID;
++		}
+ 	}
+ 	a->nib = 0;
+ }
+@@ -473,9 +476,16 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ #ifndef MACG3_JIT_LOCKSTEP
+ 	if (gJitcIbHash == gJitcIbNull) return;   /* jit/0159: unresolved */
+ 	uint32 k = jitcIbIndex(ea);
+-	JitcIbEntry &e = gJitcIbHash[k];
+-	e.ea = ea;
+-	e.code = code;
++	JitcIbEntry *e = &gJitcIbHash[k];
++	/* jit/0186: refresh the way that has ea, else new in way 0 and way 0's
++	 * entry to way 1 (way 1's goes) */
++	if (e[1].ea == ea) {
++		e[1].code = code;
++	} else {
++		if (e[0].ea != ea) e[1] = e[0];
++		e[0].ea = ea;
++		e[0].code = code;
++	}
+ 	if (gJitcIbHash != gJitcIbReal) {   /* jit/0177 */
+ 		JitcAs *a = jitcAsOfIb(gJitcIbHash);
+ 		if (a) jitcAsNoteIb(a, k);
+@@ -526,8 +536,10 @@ static void jitcIbDropWords(ClientPage *cp, uint32 w0, uint32 w1)
+ 	for (uint32 i = 0; i < cp->ibn; i++) {
+ 		for (uint32 w = w0; w <= w1; w++) {
+ 			uint32 ea = cp->ibea[i] + 4 * w, k = jitcIbIndex(ea);
+-			for (int j = 0; j < nt; j++)
++			for (int j = 0; j < nt; j++) {
+ 				if (t[j][k].ea == ea) t[j][k].ea = JITC_IB_INVALID;
++				if (t[j][k + 1].ea == ea) t[j][k + 1].ea = JITC_IB_INVALID;   /* jit/0186 */
++			}
+ 		}
+ 	}
+ }
+@@ -2049,8 +2061,8 @@ void JITC::asmJumpRel(uint32 target)
+  *    ldr  r2, [r11, #jit_linked_ops] ; add r2, r2, r1, lsr #2
+  *    ldr  r3, [r11, #jit_link_limit] ; cmp r2, r3 ; bhs slow
+  *    movw/movt r12, #&gJitcIbHash ; ldr r12, [r12]     (jit/0146)
+- *    eor r3, r0, r0, lsr #12 ; ubfx r3, r3, #2, #12 ; add r12, r12, r3, lsl #3
+- *    ldr  r3, [r12] ; cmp r3, r0 ; bne slow
++ *    eor r3, r0, r0, lsr #12 ; ubfx r3, r3, #3, #13 ; add r12, r12, r3, lsl #4
++ *    ldr  r3, [r12] ; cmp r3, r0 ; ldrne r3, [r12, #8]! ; cmpne r3, r0 ; bne slow   (jit/0186)
+  *    str  r2, [r11, #jit_linked_ops]
+  *    ldr  r12, [r12, #4]
+  *    ubfx r8, r0, #0, #12 ; sub r3, r0, r8
+@@ -2089,18 +2101,22 @@ void JITC::asmDispatchHash()
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r11, offsetof(PPC_CPU_State, jit_link_limit)));
+ 	emit32(arm_cmp_reg(ARM_CC_AL, REG_r2, REG_r3, ARM_SHIFT_LSL, 0));
+ #ifdef MACG3_JIT_PROF
+-	emit32(arm_b(ARM_CC_CS, 21));                                   /* bhs slow (+ the hit counter) */
++	emit32(arm_b(ARM_CC_CS, 23));                                   /* bhs slow (+ the hit counter) */
+ #else
+-	emit32(arm_b(ARM_CC_CS, 16));                                   /* bhs slow */
++	emit32(arm_b(ARM_CC_CS, 18));                                   /* bhs slow */
+ #endif
+ 	emit32(arm_movw(ARM_CC_AL, REG_r12, (uint16)tbl));
+ 	emit32(arm_movt(ARM_CC_AL, REG_r12, (uint16)(tbl >> 16)));
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r12, 0));
+ 	emit32(arm_eor_reg(ARM_CC_AL, 0, REG_r3, REG_r0, REG_r0, ARM_SHIFT_LSR, 12));
+-	emit32(arm_ubfx(ARM_CC_AL, REG_r3, REG_r3, 2, JITC_IB_BITS));
+-	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r12, REG_r12, REG_r3, ARM_SHIFT_LSL, 3));
++	/* jit/0186: set = bits 3..15 of (ea ^ ea >> 12), 16 bytes a set */
++	emit32(arm_ubfx(ARM_CC_AL, REG_r3, REG_r3, 3, JITC_IB_BITS - 1));
++	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r12, REG_r12, REG_r3, ARM_SHIFT_LSL, 4));
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r12, 0));
+ 	emit32(arm_cmp_reg(ARM_CC_AL, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
++	/* way 0 missed: ldrne r3, [r12, #8]! (r12 = way 1); cmpne */
++	emit32(arm_ldr_imm(ARM_CC_NE, REG_r3, REG_r12, 8) | INSN_TO_LE(1u << 21));
++	emit32(arm_cmp_reg(ARM_CC_NE, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
+ #ifdef MACG3_JIT_PROF
+ 	emit32(arm_b(ARM_CC_NE, 12));                                   /* bne slow */
+ #else
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index a50a5cf..9719aef 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -348,9 +348,9 @@ public:
+ #ifdef MACG3_JIT_LOCKSTEP
+ 	static constexpr uint asmDispatchHash_size = asmCALL_cpu_size;
+ #elif defined(MACG3_JIT_PROF)
+-	static constexpr uint asmDispatchHash_size = (23 + 10) * 4 + asmCALL_cpu_size;
++	static constexpr uint asmDispatchHash_size = (25 + 10) * 4 + asmCALL_cpu_size;
+ #else
+-	static constexpr uint asmDispatchHash_size = 23 * 4 + asmCALL_cpu_size;
++	static constexpr uint asmDispatchHash_size = 25 * 4 + asmCALL_cpu_size;   /* jit/0186: 2-way, was 23 */
+ #endif
+ 	/* r0 = current_code_base + ofs, then asmDispatchHash() (fixed size) */
+ 	void asmDispatchRel(uint32 ofs);
+@@ -595,7 +595,14 @@ struct JitcIbEntry {
+ extern "C" JitcIbEntry *gJitcIbHash;
+ extern "C" void jitcIbFlush();
+ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code);   /* jit/0164: + pa */
+-static inline uint32 jitcIbIndex(uint32 ea) { return ((ea ^ (ea >> 12)) >> 2) & (JITC_IB_ENTRIES - 1); }
++/* jit/0186: two-way: an EA's set is the two slots k, k + 1 from
++ * jitcIbIndex (k even), 16 bytes in one cache line; the probe tries k,
++ * then k + 1; a fill puts the new entry in k and moves k's to k + 1. A
++ * page's slots are still one aligned group of 1024 (the set's low 9
++ * bits come from page offset bits 3-11). The direct-mapped table had
++ * ~23 % of the C dispatcher entries as conflicts in the 8.6 and 9.2.2
++ * boots. */
++static inline uint32 jitcIbIndex(uint32 ea) { return (((ea ^ (ea >> 12)) >> 3) & (JITC_IB_ENTRIES / 2 - 1)) << 1; }
+ 
+ #include "jitc_prof.h"   /* jit/0145 */
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 65e3105..d489a9b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -623,7 +623,8 @@ again:   /* jit/0174: after an interpreted block */
+ 	 * jitcNewPC finds. Never under lock-step (no IB hash fills).
+ 	 */
+ 	{
+-		const JitcIbEntry &e = gJitcIbHash[jitcIbIndex(ea)];
++		const JitcIbEntry *s2 = &gJitcIbHash[jitcIbIndex(ea)];
++		const JitcIbEntry &e = s2[s2[0].ea == ea ? 0 : 1];   /* jit/0186: 2-way */
+ 		if (e.ea == ea &&
+ 		    (!slot || *slot == arm_b(ARM_CC_AL, (sint32)(((const byte *)e.code - (const byte *)slot) / 4)))) {
+ 			JPROF(JP_IB_HIT);
+@@ -655,8 +656,9 @@ again:   /* jit/0174: after an interpreted block */
+ 			NativeAddress code = jitcNewPC(*c.jitc, pa);
+ #ifdef MACG3_JIT_PROF
+ 			{
+-				uint32 old = gJitcIbHash[jitcIbIndex(ea)].ea;
+-				JPROF(old == ea ? JP_IB_HIT : old == JITC_IB_INVALID ? JP_IB_EMPTY : JP_IB_CONFLICT);
++				const JitcIbEntry *s2 = &gJitcIbHash[jitcIbIndex(ea)];   /* jit/0186: 2-way */
++				JPROF(s2[0].ea == ea || s2[1].ea == ea ? JP_IB_HIT :
++				      s2[0].ea == JITC_IB_INVALID || s2[1].ea == JITC_IB_INVALID ? JP_IB_EMPTY : JP_IB_CONFLICT);
+ 			}
+ #endif
+ 			jitcIbFill(ea, pa, code);   /* jit/0127, jit/0164 */
+-- 
+2.54.0 (Apple Git-157)
+

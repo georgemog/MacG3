@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000179 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Wed, 2 Dec 2026 15:10:10 +0000
+Subject: [PATCH 0179] MacG3: jitc_armv7: profiling builds count IB hash exits by
+ kind
+
+Profiling builds (MACG3_JIT_PROF) count each asmDispatchHash exit by
+what it leaves for (JITC::exitKind: a direct branch to another page,
+the page end, blr, bctr, isync, an npc dispatch, an absolute branch):
+gJpExit[k] the IB hash hits, gJpExit[8 + k] the slow paths into the C
+dispatcher (miss or link limit). The doorbell DUMP_STATE report prints
+them ([PROF] exit). Product and lock-step builds emit the same code.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 31 ++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h      |  9 +++++++++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  3 +++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc  |  7 +++++++
+ 4 files changed, 50 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 648a178..679e768 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2029,6 +2029,20 @@ void JITC::asmJumpRel(uint32 target)
+  *
+  * Under lock-step (one dispatcher call per block) only the slow part.
+  */
++#ifdef MACG3_JIT_PROF
++/* jit/0179: ++gJpExit[k] (5 words, clobbers r1, r2) */
++extern "C" { uint32 gJpExit[16]; }
++static void jprofExitCount(JITC &j, uint32 k)
++{
++	uint32 a = (uint32)(uintptr_t)&gJpExit[k];
++	j.emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)a));
++	j.emit32(arm_movt(ARM_CC_AL, REG_r1, (uint16)(a >> 16)));
++	j.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
++	j.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r2, REG_r2, 1));
++	j.emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
++}
++#endif
++
+ void JITC::asmDispatchHash()
+ {
+ 	emitAssure(asmDispatchHash_size);
+@@ -2042,7 +2056,11 @@ void JITC::asmDispatchHash()
+ 	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r2, REG_r2, REG_r1, ARM_SHIFT_LSR, 2));
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r11, offsetof(PPC_CPU_State, jit_link_limit)));
+ 	emit32(arm_cmp_reg(ARM_CC_AL, REG_r2, REG_r3, ARM_SHIFT_LSL, 0));
++#ifdef MACG3_JIT_PROF
++	emit32(arm_b(ARM_CC_CS, 21));                                   /* bhs slow (+ the hit counter) */
++#else
+ 	emit32(arm_b(ARM_CC_CS, 16));                                   /* bhs slow */
++#endif
+ 	emit32(arm_movw(ARM_CC_AL, REG_r12, (uint16)tbl));
+ 	emit32(arm_movt(ARM_CC_AL, REG_r12, (uint16)(tbl >> 16)));
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r12, 0));
+@@ -2051,13 +2069,24 @@ void JITC::asmDispatchHash()
+ 	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r12, REG_r12, REG_r3, ARM_SHIFT_LSL, 3));
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r12, 0));
+ 	emit32(arm_cmp_reg(ARM_CC_AL, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
++#ifdef MACG3_JIT_PROF
++	emit32(arm_b(ARM_CC_NE, 12));                                   /* bne slow */
++#else
+ 	emit32(arm_b(ARM_CC_NE, 7));                                    /* bne slow */
++#endif
+ 	emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r11, offsetof(PPC_CPU_State, jit_linked_ops)));
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r12, 4));
+ 	emit32(arm_ubfx(ARM_CC_AL, REG_r8, REG_r0, 0, 12));
+ 	emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r3, REG_r0, REG_r8, ARM_SHIFT_LSL, 0));
+ 	emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r11, offsetof(PPC_CPU_State, current_code_base)));
++#ifdef MACG3_JIT_PROF
++	jprofExitCount(*this, exitKind);   /* jit/0179: r1, r2 free here */
++#endif
+ 	emit32(arm_bx(ARM_CC_AL, REG_r12));
++#ifdef MACG3_JIT_PROF
++	jprofExitCount(*this, 8 + exitKind);   /* slow: r0 = EA, r1-r3 free */
++#endif
++	exitKind = JITC_EXIT_OTHER;
+ 	if (currentPage->tcp - start != asmDispatchHash_size - asmCALL_cpu_size)
+ 		ppc_fatal("[JITC] asmDispatchHash size %d\n", (int)(currentPage->tcp - start));
+ #endif
+@@ -2066,6 +2095,7 @@ void JITC::asmDispatchHash()
+ 
+ void JITC::asmDispatchRel(uint32 ofs)
+ {
++	if (exitKind == JITC_EXIT_OTHER) exitKind = ofs == 4096 ? JITC_EXIT_PAGEEND : JITC_EXIT_XPAGE;   /* jit/0179 */
+ 	emitAssure(asmDispatchRel_size);
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, current_code_base)));
+ 	emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)ofs));
+@@ -2603,6 +2633,7 @@ static void jitcEmitAddr(JITC &jitc, NativeReg r, const void *p)
+ 
+ static void ppc_opc_gen_leave_hash(JITC &jitc)
+ {
++	jitc.exitKind = JITC_EXIT_ISYNC;   /* jit/0179 */
+ 	ppc_opc_gen_reload_tlb(jitc);
+ #ifndef MACG3_JIT_LOCKSTEP
+ 	/* fixed distances to the slow call at the end of asmDispatchHash */
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 9c4f16d..d63b93e 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -160,6 +160,10 @@ enum RegisterState {
+ 	rsDirty  = 2,
+ };
+ 
++/* jit/0179: exit kinds (JITC::exitKind) */
++enum { JITC_EXIT_OTHER, JITC_EXIT_XPAGE, JITC_EXIT_PAGEEND, JITC_EXIT_BLR, JITC_EXIT_BCTR,
++       JITC_EXIT_ISYNC, JITC_EXIT_NPC, JITC_EXIT_ABS, JITC_EXIT_N = 8 };
++
+ #define NATIVE_REG        (2 << 8)
+ #define NATIVE_REG_PREFER (4 << 8)
+ #define NATIVE_REGS_ALL   0
+@@ -338,8 +342,13 @@ public:
+ 	static constexpr uint asmJumpRel_size = 14 * 4;
+ 	/* jit/0127: leave the block for EA r0 through the indirect-branch hash */
+ 	void asmDispatchHash();
++	/* jit/0179: what the next asmDispatchHash() leaves for (profiling
++	 * builds count its hash hits and slow paths by kind, gJpExit) */
++	uint8 exitKind;
+ #ifdef MACG3_JIT_LOCKSTEP
+ 	static constexpr uint asmDispatchHash_size = asmCALL_cpu_size;
++#elif defined(MACG3_JIT_PROF)
++	static constexpr uint asmDispatchHash_size = (23 + 10) * 4 + asmCALL_cpu_size;
+ #else
+ 	static constexpr uint asmDispatchHash_size = 23 * 4 + asmCALL_cpu_size;
+ #endif
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 5d6a44e..9c9182b 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -118,6 +118,9 @@ extern uint32 gJpInterp[4];
+ #define JP_AS_LOG 1
+ extern uint32 gJpAsLog[4];
+ void jprof_ls_finish();
++/* jit/0179: asmDispatchHash exits by kind (JITC_EXIT_*): [k] IB hash hits, [8 + k] slow paths (miss or link limit) */
++#define JP_EXIT 1
++extern uint32 gJpExit[16];
+ }
+ #define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))
+ #define JPROF(i) (gJitProf[(i)]++)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index b1d98fc..14fe225 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -330,6 +330,7 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+ 
+     if (aa) {
+         jitc.asmMOV(W0, (uint32)li);
++        jitc.exitKind = JITC_EXIT_ABS;      /* jit/0179 */
+         jitc.asmDispatchHash();             /* jit/0127 */
+     } else if (jitc.pc + li < 4096) {
+         jitc.asmJumpRel(jitc.pc + li);      /* jit/0121: same page, linkable */
+@@ -351,6 +352,7 @@ static void gen_bc_target(JITC &jitc, bool aa, uint32 BD)
+ {
+     if (aa) {
+         jitc.asmMOV(W0, (uint32)BD);
++        jitc.exitKind = JITC_EXIT_ABS;      /* jit/0179 */
+         jitc.asmDispatchHash();
+     } else if (jitc.pc + BD < 4096) {
+         jitc.asmJumpRel(jitc.pc + BD);
+@@ -371,6 +373,7 @@ static void gen_dispatch_npc(JITC &jitc)
+     // Same approach as x86 JIT — no same-page fast path, no conditional branch.
+     // This avoids conditional branch range overflow when fragments are far apart.
+     jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, npc));
++    jitc.exitKind = JITC_EXIT_NPC;   /* jit/0179 */
+     jitc.asmDispatchHash();   /* jit/0127 */
+ }
+ 
+@@ -487,6 +490,7 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+     if (ctr_ok_always && cond_ok_always) {
+         jitc.clobberAll();
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, lr));
++        jitc.exitKind = JITC_EXIT_BLR;   /* jit/0179 */
+         if (lk) {
+             jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
+             jitc.asmMOV(W17, jitc.pc + 4);
+@@ -514,6 +518,7 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+         /* the dispatcher clears the low two bits (jit/0113: the AND here
+          * was two instructions, not the one dispatch_size assumed) */
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, lr));
++        jitc.exitKind = JITC_EXIT_BLR;   /* jit/0179 */
+         jitc.asmDispatchHash();
+         return flowContinue;
+     }
+@@ -542,6 +547,7 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, ctr));
++        jitc.exitKind = JITC_EXIT_BCTR;   /* jit/0179 */
+         jitc.asmDispatchHash();   /* jit/0127 */
+         return flowEndBlockUnreachable;
+     }
+@@ -564,6 +570,7 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+         jitc.asmTSTw_val(W16, 1u << (31 - BI));
+         jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, dispatch_size);
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, ctr));
++        jitc.exitKind = JITC_EXIT_BCTR;   /* jit/0179 */
+         jitc.asmDispatchHash();
+         return flowContinue;
+     }
+-- 
+2.54.0 (Apple Git-157)
+

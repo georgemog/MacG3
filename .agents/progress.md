@@ -2750,3 +2750,22 @@ fsck OK, clean Shut Down), 8.6 floppy MiSTer2 (fsck OK), OS X boot + clean Shut 
 2026-12-02 coordinator: merged claude/bmac-install 0492a8b -> main 8d41a6f, pushed (repo run_main = installed 036f1285). Both boards on 5da5003c NET=1 default; MiSTer2 8.6 72 s, OS X shared image lease .5. Asked bmac-net for NET=1/NET=0 ABAB on MiSTer1 (182 vs 171 s pair). disk-ddr2: fit 2 timing-clean, cache fix, 9.2.2 A/B on MiSTer1, OS X/8.6 A/B on MiSTer2, fit 3 (service counter) building.
 2026-12-02 coordinator: bmac-net A/B (8 boots, MiSTer1 9.2.2): NET=1 costs +11 s to Finder and +10 s at Shut Down, no spread; controls point at the board daemon (spin polling), new macg3_net 309c5587 (--poll-us/--spin-us) under test, kit binary unchanged. disk-ddr2 fit 3 seed 1 failed timing on existing MESH/DBDMA paths, refit seed 2.
 2026-12-02 bmac-poll: NET=1 cost was all the daemon's polling (1 ms poll + spin after every rx frame) on a 100 %-busy Linux CPU: control on eth1 (no link) 176-177 s; poll 10 ms + no spin 171 s. Fix on branch claude/bmac-poll: 10 ms idle poll, spin only after guest tx (macg3_net 309c5587): Finder 172/171 s, Shut Down 26 s, ping incl. 50/s x 1000 B fine. Not installed (kit change needs the user's OK).
+2026-12-02 jit-chain (claude/gallant-ramanujan-263eff, worktree beautiful-gates-6f3e6a): HANDOFF §6.00 "JIT speed, next round" items 1 + 4.
+Findings before coding: item 4's imm12 O(1) (jit/0170), jitcIbDropWords context mask (jit/0171 ibctx) and the debug-log early
+return (jit/0172) are already in main; the "86 k/s code-page stores via ppc_effective_to_physical" note (§12) predates jit/0167
+(jitcLsFast tag_x CODE_W), to be confirmed by the 8.6 profile. jitcNewPC's ~10 % (§9 p1) included the translator (inlined);
+tc2 OS X profile (jr/ox/tc2p): dispatcher C ~6 %, 45 k entries/s = 52 % ib_empty (context resets) + 40 % ib_hit (limit/MSR/exc).
+Board work from /media/fat/macg3/jc (copies of kit files; repo sw/g3cpu/tests/jc/{setup,step,ab}.sh), A = jc/fw/jitrom_K.bin
+(copy of kit 2aac6100), NET=0, 8.6 = nv/vB1_10.bin as in §12-§17. Box tree ~/Development/MacG3-jc, builds ~/w/jc/<v>.
+jit/0179 (prof only): IB-hash exits by kind ([PROF] exit) to size block chaining / RAS before writing them.
+2026-12-02 jit-chain: tc2 profiles (prof c8f17cc8, jc/r/*_base_0pK): 9.2.2 77 k dispatches/s (46 % already in the IB hash,
+23 % conflicts, 31 % empty), dispatcher C ~9.5 %; 8.6 41 k/s (73 % hit, 24 % conflict). j1 exit counters ([PROF] exit): the
+hash takes ~1 M direct cross-page/page-end exits/s and ~0.8-1 M blr/s (one exit per ~11 guest instructions), bctr ~0.1 M/s.
+9.2.2's empties = the 66/s changed BATs dropping every context (as_hit 0). Code-page data stores (B3) already go through
+jitcLsFast (ls_fast_code 48.7 k/s on 8.6, no EA->PA walk): nothing to do. Patches (box ~/w/jc, wt in scratchpad):
+0180 cache hints no code, 0181 divw/divwu C helper, 0182 interpreter word accesses via soft-TLB (lwarx/stwcx.), 0183 mtmsr
+POW inline, 0184 dispatcher returns IB hits w/o jitcNewPC + ppc_link_c no fragment walk when linked, 0185 DBAT/IBAT change
+drops only data/code tables, 0186 2-way IB hash, 0187 link budget countdown, 0188 cross-page direct exits link through a
+per-site literal cache {EA, IB tag, code} validated by per-table IB tags (no unlink bookkeeping, refresh on hash hit).
+RAS for blr not done: with the call's return point not translated after an unconditional bl, a RAS needs the same
+probe-and-refresh as the hash (no fewer instructions); blr stays on the 2-way hash. check_series (to 0186) pass, 79 warnings.
