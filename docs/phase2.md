@@ -86,7 +86,7 @@ sim/sim_top.cpp  → Vmacg3_top (rtl/macg3_top.v)
         ├─ +0x16000 cuda_via (VIA + Cuda MCU model, PRAM/RTC backdoor port, ADB keyboard 2 + mouse 3, autopoll)
         ├─ +0x60000 nvram (8 KB, one byte per 16)
         ├─ +0x20000 ata (one ATA disk, DBDMA ch 11, IRQ 13)
-        ├─ +0x11000 bmac (Ethernet, no cable: link down, DBDMA ch 2 tx sink, ch 3 rx idle, IRQ 42; §12)
+        ├─ +0x11000 bmac (Ethernet: DBDMA ch 2 tx / ch 3 rx <-> host frame slots, IRQ 42; §12, §13)
         └─ other cells (ATA 1 +0x21000): ack, read 0
 ```
 
@@ -564,3 +564,55 @@ instructions, after the System/extension loading); no hang.
 - Fit (box `~/Development/MacG3-bmac`, main 33aa18b + bmac, seed 1): 26,202 ALMs (63 %), worst setup slack
   +0.420 ns (HDMI PLL), emu clock +0.711 ns. rbf `b44ff1de` on both boards as `macg3/main/kit/bmac/MacG3_bmac1.rbf`
   (MGLs `kit/bmac/macg3_bmac_{osx,86,922}.mgl`); the standard core is unchanged.
+
+## 13. BMac with a frame path to the host (2026-12-02, branch `claude/cool-kare-21a9a8`)
+
+The stub of §12 became a working network port: frames the guest sends land in block-RAM slots that a host (the
+board's `macg3_net` daemon, or the bench) reads through a window, and frames the host posts are received by the guest.
+The hardware contract was taken from Apple's `BMacEnet` (AppleBMacEthernet-1.3) and Linux `bmac.c` (both read for
+reference; nothing copied):
+
+- **Transmit** (DBDMA 2): BMacEnet's entry is `OUTPUT_LAST` (wait if false, WaitSelect = S5) + `LOAD_QUAD` of STAT
+  (key 6), Linux's `OUTPUT_LAST | INTR_ALWAYS | WAIT_IFCLR` with `wait_sel 0x00200020`: the BMac drives S5 of the
+  channel, 1 = the frame has been taken. The model sets S5 when no bytes are pending in its holding register, so the
+  wait never holds for long. `dbdma.v` now flags the unit that ends an `OUTPUT_LAST` (`dev_last`): that commits the
+  frame to a slot (`TXLEN`, `TX_PUT`), if `TXCFG` bit 0 (TxMACEnable) is set and the host is attached, else it is
+  dropped (counted). With both slots waiting for the host `tx_ready` is low and the channel stalls. TxFrameSent is set
+  1024 clocks after the frame, as before.
+- **Receive** (DBDMA 3): BMacEnet's entries are `INPUT_MORE` (interrupt if true, branch if true, cmdDep = next entry)
+  + `INPUT_LAST` (interrupt always), with BranchSelect = InterruptSelect = S6; Linux uses one `INPUT_LAST |
+  INTR_ALWAYS` of 1520 bytes. The chip writes the frame, 4 FCS bytes (both drivers set RXCFG `0x100`; the model writes
+  zeros), then a 2-byte status, big-endian, `[13:0]` = frame + FCS bytes, bit 15 abort; the descriptor holding the
+  last byte completes early (resCount = the rest). S6 is 1 from the end of a frame to the first byte of the next, so
+  BMacEnet's first segment branches over the second when the frame fits. `dbdma.v`: `dev_eof`/`dev_rcnt` (the device
+  has only n bytes left; the unit is clipped and the input descriptor ends after it). Linux: `nb = RX_BUFLEN -
+  resCount - 2 - 4`; BMacEnet: size from the status word.
+- **Link**: the Beige G3's BMac has its own 10BASE-T transceiver (no MII PHY; MIFCSR data-in stays 1), so both drivers
+  take the link from XCVRIF bit 8 (0 = up), now driven by the host's CTRL bit 0.
+- **Station address**: the SROM words 10–12 come from the host's MAC register (default 00:05:02:4D:47:33), so each
+  board can have its own.
+- **Bench race found**: the engine can pick a channel again on the clock its own `dev_stb` is in flight, before the
+  device has consumed the unit, and re-read the same data (the first word of a frame came out twice). `bmac.v` holds
+  `rx_ready`/`tx_ready` low while its strobe is high.
+
+Host window (LW `0x20000`–`0x2FFFF` on the board, seam v3.7 routes it with `bk_sel`; `sim_top_net_rd/wr` in the sim;
+map in the `bmac.v` header and `seam.h` `G3NET_*`): rx slots 0–3 at `+0x0000`, tx slots 0–1 at `+0x2000` (byte 4k of
+a slot in lane 0 of word k), registers at `+0x3000`: ID `424D4E31`, CTRL (link, attached), MAC, TX_PUT/TX_GET,
+TXLEN0/1, RX_PUT/RX_GET, RXLEN0–3, the guest's RXCFG/TXCFG/MADD/hash (for filtering), counters. The host side is on
+the bridge reset, so a chipset reset never leaves a host access unanswered and the ring indices survive it.
+
+Bench (`make -C sim tb`, 404 checks, 35 new): host ID/MAC/link, SROM from the host MAC, the guest's RXCFG/MADD/hash
+seen by the host; transmit with BMacEnet's wait on S5 (frame 1), two segments at odd addresses (frame 2), a third
+frame stalled until the host frees a slot, a frame dropped with TxMACEnable clear; receive with Linux's descriptor
+(data, FCS zeros, status `0040`, resCount 1454, xferStatus `8440`, PIC 33, RxFrameReceived → PIC 42), BMacEnet's
+two-segment entries (a 50-byte frame in the first segment with BT + S6 and the second skipped, a 200-byte frame across
+both, status 204), and a frame dropped with RxMACEnable clear.
+
+Board side: `sw/g3cpu/tools/macg3_net` (static armhf) bridges the window to `eth0` with a raw packet socket: a NIC
+unicast filter for the guest MAC (default 02:47:33 + eth0's last three bytes, written before the boot with
+`--set-mac`), all multicast; it delivers unicast to the guest, broadcast, all multicast while the guest has any hash
+bit set (Apple 1.3 and Linux number the hash bits differently), everything in promiscuous mode, and drops the guest's
+own frames when it asks (RXCFG `0x200`). It polls TX_PUT (50 µs for 20 ms after a frame, else 1 ms) and only touches
+the bridge while `/tmp/CORENAME` is MacG3. No tap and no bridge on eth0, so ssh is never at risk; the price is that the
+guest cannot talk to the MiSTer itself (a packet socket sends to the wire, not to the local stack). `run_main.sh
+NET=1` starts it.
