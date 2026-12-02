@@ -2757,3 +2757,8 @@ Engine bursts -> AxCACHE 0000; tb_acp_mem flags cacheable bursts. Fit 2 running.
 2026-12-02 disk-ddr: fit 2 (AxCACHE 0000, rbf 48501ecf): 27,896 ALMs, emu setup +0.220 / hold +0.253 ns. MiSTer1
 sanity rerun: all 5 --ata-read ranges match dd (730 copies, 0 AXI errors). Guest smoke run smoke1 (9.2.2, DISK=ddr
 with RESTORE=cow so guest writes go to g3disk's RAM, image untouched) started before any write-through A/B.
+2026-12-02 disk-ddr 9.2.2 A/B (MiSTer1, rbf 48501ecf, same folder/script, NET=0, warm, write-through): Finder after
+boot start A (kit eae4966, hps_io) 190/190/190/190 s, B (DDR) 187/187/188 s: -2.7 s (-1.4 %), all clean Shut Down,
+derr 0, 11,642 engine copies, 0 AXI errors per B run. Main_MiSTer 77 -> 54 %, g3disk 24 %, Linux idle 0 % both:
+no CPU freed. dsamp undercounts B (requests shorter than its 200 us poll) -> added RTL SVC counter (unit +0x1C,
+clocks/64 with blk_req up) and g3disk serve timing; fit 3 building. OS X + 8.6 A/B queued on MiSTer2 (48501ecf).
