@@ -232,6 +232,8 @@ both run core **`8b78b09d`** and kit firmware **`59cedabd`** (`jit/0160–0164`:
 per-page IB-hash drop; lock-step `9075e115`), with `run_main.sh` `1c9bec42` **`DFA=1`** by default (`dfa_alert.py`
 reads the frame buffer from VRAM and presses Return on the finished Disk First Aid alert). Details and backups:
 `docs/boards.md` §1a and the 2026-11-29 entries.
+**2026-12-02:** both boards' `_Computer/MacG3.rbf` is now core **`8e190970`** (8b78b09d + SWIM3 floppy with OSD
+insert/eject/swap, `docs/swim3.md`); the kit MGLs used by `run_main.sh` still name the core without the floppy.
 
 | Boot (`run_main.sh`, fresh core load) | Now | Before |
 |---|---|---|
@@ -300,8 +302,8 @@ reads the frame buffer from VRAM and presses Return on the finished Disk First A
   free the Linux CPU (Main_MiSTer spins 85–89 % with the disk idle), and needs the already-used DDRAM port. Follow-up
   (same day): IDE0 is not slower than SCSI; its higher fit was page-cache misses on the 4 GB USB image after
   `RESTORE=1` (cold vs warm cache: 23.6 vs 18.6 s of OS X disk service).
-- **SWIM3 floppy (added 2026-11-30; done 2026-12-02 on `claude/bold-cannon-079bb3`, core `fd5a86eff` 8e190970,
-  pending the user's OK to merge/install; `docs/swim3.md` §6: OSD insert/eject/swap, 8.6 + 9.2.2 floppy PASS, sector-level
+- **SWIM3 floppy (added 2026-11-30; done 2026-12-02, merged main 7cb69d5, core `fd5a86eff` 8e190970
+  installed as `_Computer/MacG3.rbf` on both boards (`docs/boards.md` 2026-12-02); `docs/swim3.md` §6: OSD insert/eject/swap, 8.6 + 9.2.2 floppy PASS, sector-level
   `rtl/swim3.v`, DBDMA channel 1 (not 2), OSD slot 3, `run_main.sh FLOPPY=`).** The real Beige G3 has a 1.44 MB SuperDrive on a SWIM3 controller in Heathrow
   (+0x15000, DBDMA channel 2, interrupt from the floppy). The core has only `rtl/swim3_stub.v`: every read returns 0,
   so the ROM and Mac OS see no drive. Goal: a working SWIM3 with a disk image (`.img`/`.dsk`, 1.44 MB MFM; 800 K GCR
