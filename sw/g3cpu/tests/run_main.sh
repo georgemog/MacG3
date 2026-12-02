@@ -73,17 +73,20 @@
 # else happening before it closes itself (2026-11-29: ~100 of the 487 s to the Finder). DFA=1 (default) watches for that
 # finished alert (dfa_alert.py reads the frame buffer from VRAM, only while the disk is idle and before the menu bar)
 # and presses Return; progress.txt logs "DFA alert dismissed". DFA=0: leave it.
-# NET=1 (seam >= v3.8, BMac core): the guest's Ethernet on the LAN. macg3_net (MACG3_NET, default ./macg3_net) writes
+# NET=1 (default since 2026-12-02; NET=0 turns it off: the guest then sees its Ethernet port with no cable): the guest's
+# Ethernet on the LAN (seam >= v3.8, BMac core). macg3_net (MACG3_NET, default ./macg3_net) writes
 # the guest MAC (NETMAC, default 02:47:33 + the last 3 bytes of eth0's MAC, so each board differs) before the first
 # boot, then bridges the BMac frame slots to eth0 with a raw packet socket (net.log: counters every 60 s; NETLOG=1 also
 # one line per frame in netframes.log, NETLOG=N > 1 also N payload bytes in hex). No change to eth0 (no tap, no bridge): ssh is untouched. The guest cannot reach
-# the MiSTer itself, only the rest of the LAN. Stopped with the script (after the guest is off).
+# the MiSTer itself, only the rest of the LAN. Stopped with the script (after the guest is off). If it cannot start
+# (no macg3_net, a core without the BMac window, the daemon exits) the run logs "net: ... no cable" and boots anyway;
+# if it dies during the run that is logged too (the guest keeps running with no frames).
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
 RAM=${RAM:-0x8000000}; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
 DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
 G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=
-MACG3_NET=${MACG3_NET:-./macg3_net}; NET=${NET:-0}; ND=
+MACG3_NET=${MACG3_NET:-./macg3_net}; NET=${NET:-1}; ND=
 case $OS in
   922) IMG=/media/usb0/games/MacG3/macos922.img;      NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
   86)  IMG=/media/usb0/games/MacG3/macos86_scsi.img;  NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
@@ -216,14 +219,20 @@ net_off() {   # NET=1: after the guest is off (the daemon sets the link down as 
   [ -n "$ND" ] || return 0
   kill $ND 2>/dev/null; wait $ND 2>/dev/null; ND=; log "net: macg3_net stopped: $(tail -1 net.log)"
 }
-if [ "$NET" = 1 ]; then   # before the first boot: OF reads the station address from the SROM
-  [ -x $MACG3_NET ] || { echo "NET=1: no $MACG3_NET"; exit 1; }
-  [ $(($(devmem 0xFF200004 32))) -ge $((0x00030008)) ] || { echo "NET=1: seam $(devmem 0xFF200004 32) has no BMac window"; exit 1; }
+net_on() {   # before the first boot: OF reads the station address from the SROM. Never fatal: no cable instead.
+  [ -x $MACG3_NET ] || { log "net: no $MACG3_NET, booting with no cable"; return 1; }
+  [ $(($(devmem 0xFF200004 32))) -ge $((0x00030008)) ] || { log "net: seam $(devmem 0xFF200004 32) has no BMac window, booting with no cable"; return 1; }
   NM=; [ -n "$NETMAC" ] && NM="-m $NETMAC"; NL=; [ -n "$NETLOG" ] && [ "$NETLOG" != 0 ] && NL="--log netframes.log"; [ "${NETLOG:-0}" -gt 1 ] 2>/dev/null && NL="$NL --log-bytes $NETLOG"
-  $MACG3_NET $NM --set-mac | tee -a progress.txt || exit 1
+  m=$($MACG3_NET $NM --set-mac 2>&1) || { log "net: macg3_net --set-mac failed ($m), booting with no cable"; return 1; }
+  log "net: $(echo "$m" | sed 's/^macg3_net: //')"
   $MACG3_NET $NM --stats 60 $NL $NETX > net.log 2>&1 & ND=$!   # NETX: extra daemon args (tests)
-  sleep 1; kill -0 $ND 2>/dev/null || { echo "NET=1: macg3_net exited"; cat net.log; exit 1; }
+  sleep 1; kill -0 $ND 2>/dev/null || { ND=; log "net: macg3_net exited ($(tail -1 net.log)), booting with no cable"; return 1; }
   log "net: macg3_net bridging the BMac to eth0 ($(head -1 net.log | sed 's/^macg3_net: //'))"
+}
+if [ "$NET" = 1 ]; then net_on
+else   # link down even if an earlier daemon died with it up (BMac window CTRL, LW 0x23004)
+  [ $(($(devmem 0xFF200004 32))) -ge $((0x00030008)) ] && devmem 0xFF223004 32 0
+  log "net: NET=$NET, the guest sees no cable"
 fi
 
 lowwatch() {   # OS 8/9: first "app=Finder mbar=20" after the menu bar has been away (old guest RAM survives reloads)
@@ -273,6 +282,7 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
   case $rc in
     0)  [ -n "$PW" ] && $G3CORE pram save "$PRAM" > /dev/null
         log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)${GD:+ $(grep -o 'overlay [0-9]*' disk.log | tail -1)}"
+        [ -n "$ND" ] && ! kill -0 $ND 2>/dev/null && { ND=; log "net: macg3_net exited during the run ($(tail -1 net.log)); no frames from now on"; }
         if [ -n "$GD" ] && ! kill -0 $GD 2>/dev/null; then   # the unit would fall back to the hps_io image
           GD=; UP=; rm -f $GSTATE; log "cow: g3disk exited, g3core stop"; $G3CORE stop > /dev/null 2>&1; tail -3 disk.log; break
         fi ;;
