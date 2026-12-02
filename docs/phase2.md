@@ -635,4 +635,19 @@ pick in one clock; the geometry is now latched at frame start and the channel fl
   ping from a Mac on the LAN: 20/20 (3.9–196 ms, avg 20.7), 1472-byte pings 10/10, 200 × 1000 bytes at 50/s
   0 % loss (avg 5.3 ms). Finder 177–178 s (kit 171 s on 2026-12-01, other boards' noise is ±5 s: an A/B is still to
   do), DERR 0, clean Shut Down every run, eth0 and ssh unaffected (raw socket, no tap/bridge).
-- Not yet tested: OS X 10.1 (its image is on MiSTer2), Mac OS 8.6, file transfer / throughput, an A/B boot.
+
+**Fit 4 = main `7cb69d5` (SWIM3) + BMac (`4e49e90`, rbf `5da5003c`)**: 27,669 ALMs (66 %), 166 RAM blocks, emu setup
++0.410 ns, HDMI +0.431, emu hold +0.255. SWIM3 took seam `0x00030007`, so the BMac window is seam v3.8.
+
+- **Mac OS X 10.1 (MiSTer2)**: the stock `MacOSPuma2.img` has **no network service** (`/private/var/db/SystemConfiguration/
+  preferences.xml`: `NetworkServices` and `ServiceOrder` empty, installed when the port was dead), so `configd` never
+  starts DHCP: BMacEnet attaches, sends its 64-byte dummy frame at enable, link up, then silence (run 8). A test copy
+  `MacOSPuma2_net.img` (pristine + a "Built-in Ethernet" / DHCP service, written on a Mac through `hdiutil`), booted
+  with `run_main.sh IMGOVR=…` and its own MGL: DHCP at 179 s, lease 192.168.1.5, ping 20/20, 1472-byte pings 10/10,
+  200 × 1000 B at 50/s no loss; clean Shut Down. The standard image needs the same prefs change (or Network
+  preferences opened once in the guest) for OS X networking.
+- **Mac OS 8.6 (MiSTer2)**: no frames at all (its Open Transport is not set to Ethernet); networking not tested there.
+  A/B, empty floppy drive, no RESTORE, same MGL contents: net core NET=1 Finder 73 s, kit `fd5a86eff` 73 s, net core
+  NET=0 83 s (the board's spread: the kit core gave 89–90 s in other runs today); all clean Shut Downs, DERR 0. No
+  measurable cost.
+- Not yet tested: a file transfer / TCP throughput (needs GUI input in the guest), 8.6 with OT on Ethernet.
