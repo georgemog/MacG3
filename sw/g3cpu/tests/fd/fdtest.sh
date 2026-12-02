@@ -192,7 +192,7 @@ if [ "$MODE" = osdswap ] && [ $FOK = 1 ]; then
   OK=1
   step() { [ $OK = 1 ] || return 1; }
   # 1 OSD insert fdtest (empty drive)
-  rmark; log "1 OSD insert fdtest"; osq first; sleep 25; fl "1"; shot 1_insert
+  rmark; log "1 OSD insert fdtest"; if s3 | grep -q "fdosd/"; then osq test; else osq first; fi; sleep 25; fl "1"; shot 1_insert
   s3ok fdtest.img && fdin && log "STEP1 PASS" || { log "STEP1 FAIL"; OK=0; }
   # 2 Finder: open, close, Cmd-E
   if step; then typeit fdtest; sleep 1; cmdkey 0x1F; sleep 8; shot 2_window; cmdkey 0x0D; sleep 3
