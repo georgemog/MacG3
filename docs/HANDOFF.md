@@ -233,7 +233,9 @@ per-page IB-hash drop; lock-step `9075e115`), with `run_main.sh` `1c9bec42` **`D
 reads the frame buffer from VRAM and presses Return on the finished Disk First Aid alert). Details and backups:
 `docs/boards.md` §1a and the 2026-11-29 entries.
 **2026-12-02:** both boards' `_Computer/MacG3.rbf` is now core **`8e190970`** (8b78b09d + SWIM3 floppy with OSD
-insert/eject/swap, `docs/swim3.md`); the kit MGLs used by `run_main.sh` still name the core without the floppy.
+insert/eject/swap, `docs/swim3.md`); the kit MGLs used by `run_main.sh`
+name it too (`macg3/main/MacG3_fd5a86eff`; old MGLs in `macg3/backup/mgl_0a009f2/`). Open: MiSTer2 8.6 kit
+boot 89 s on it vs 66-73 s before (nvram_ab_false template boot; cause not known).
 
 | Boot (`run_main.sh`, fresh core load) | Now | Before |
 |---|---|---|
