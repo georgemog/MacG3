@@ -269,8 +269,11 @@ int main(int argc, char **argv)
         CHECK(swap_fired, "swap: mount pulse not sent");
         CHECK(swap_wreq == 0, "swap: %d host write clocks after the mount pulse", swap_wreq);
         CHECK(!memcmp(before.data(), &img[lba * 512], 512), "swap: sector written to the image");
-        run_us(250);
-        CHECK(sense(8) == 0, "swap: disk back in after SWAP_US");
+        // (release 2: the guest's eject command; no disk-in-place read before it)
+        run_us(500);
+        CHECK(sense(3) == 1, "swap: switched while held");
+        action(7); run_us(250);
+        CHECK(sense(8) == 0, "swap: disk in after the guest's eject");
     }
 
     // timer
@@ -289,13 +292,18 @@ int main(int argc, char **argv)
 
     // 720 KB image: DD media sense, 9 sectors per track
     img.resize(1440 * 512);
-    // mounted while the 1.44 MB disk is in (OSD swap): out for SWAP_US (200 us here, -G), switched, then in
+    // mounted while the 1.44 MB disk is in (OSD swap): out, switched, and the drive stays empty until the
+    // guest ejects; SWAP_US (200 us here, -G) after that eject the new disk is in
+    // (release 1: the guest reads disk-in-place and sees it empty; sense(8) is such a read)
     m->img_sectors = 1440; m->img_mounted = 1; tick();
-    CHECK(sense(8) == 1, "swap: old disk out first");
     CHECK(sense(3) == 1, "swap: disk switched");
     action(12);
+    run_us(500);
+    CHECK(sense(8) == 1, "swap: still empty until the guest looks");
+    run_us(100);
+    CHECK(sense(8) == 1, "swap: empty right after the guest saw it empty");
     run_us(250);
-    CHECK(sense(8) == 0, "swap: new disk in after SWAP_US");
+    CHECK(sense(8) == 0, "swap: new disk in SWAP_US after the guest saw the drive empty");
     CHECK(sense(15) == 1, "DD media (DD sense high)");
     action(2);
     wr(PHASES, 4); rd(INTR); wr(SECT1, 0x80); wr(IMASK, 0x04);

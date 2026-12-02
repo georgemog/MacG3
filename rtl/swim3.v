@@ -52,13 +52,14 @@
  *   request: [31] 1, [30] write, [29:18] LBA, [17:0] time
  *
  * Media: img_mounted (pulse) with img_sectors 2880 / 1440 inserts the disk; any other size, or
- * 0, removes it. Mounted while a disk is in (an OSD swap): the old disk is out for SWAP_US (2 s)
- * before the new one goes in. ctl_eject / ctl_insert (seam) eject / re-insert the mounted image.
+ * 0, removes it. Mounted or unmounted while a disk is in (OSD swap / eject): the disk goes out and the
+ * drive stays empty until the guest ejects (command 7), then the mounted image goes in SWAP_US (2 s)
+ * later. ctl_eject / ctl_insert (seam) eject / re-insert the mounted image (and drop mhold).
  */
 `include "macg3_bus.vh"
 
 module swim3 #(
-    parameter integer SWAP_US = 2000000,      /* OSD swap: disk out this long before the new one is in */
+    parameter integer SWAP_US = 2000000,      /* OSD swap: after the guest's eject, the new disk goes in this much later */
     parameter integer CLK_HZ = 66666667
 ) (
     input  wire        clk,
@@ -143,7 +144,8 @@ reg  [3:0]  st;
 reg  [6:0]  cyl;
 reg         dir, motor, disk_in, dskchg_n, mfm, mounted, hd, wp;
 localparam [20:0] SWAP_N = SWAP_US;
-reg  [20:0] swap_us;                 /* > 0: an OSD swap is pending, insert when it reaches 1 */
+reg  [20:0] swap_us;                 /* > 0: insert the mounted image when it reaches 1 */
+reg         mhold;                    /* the host took the disk out under the guest: wait for its eject */
 wire        drv1 = mode[1];
 wire        head = mode[5];
 wire [4:0]  spt  = hd ? 5'd18 : 5'd9;
@@ -301,7 +303,7 @@ always @(posedge clk or negedge rst_n) begin
         ctrack <= 8'h0; csect <= 8'h0; gap <= 8'h0; sect1 <= 8'hFF; xfer <= 8'h0; err <= 8'h0;
         timer <= 8'h0; phases <= 4'h0; st <= ST_IDLE;
         cyl <= 7'd0; dir <= 1'b0; motor <= 1'b0; disk_in <= 1'b0; dskchg_n <= 1'b1; mfm <= 1'b0;
-        mounted <= 1'b0; hd <= 1'b1; wp <= 1'b0; swap_us <= 21'd0;
+        mounted <= 1'b0; hd <= 1'b1; wp <= 1'b0; swap_us <= 21'd0; mhold <= 1'b0;
         us_cnt <= 7'd0; rot_us <= 16'd0; pos <= 5'd0; sec_tick <= 1'b0; tach_us <= 11'd0; tach <= 1'b0;
         wait_us <= 8'd0;
         q <= 48'h0; qn <= 3'd0; rd_words <= 9'd0; rd_pend <= 1'b0; in_left <= 18'd0;
@@ -340,27 +342,29 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         /* ---- media ---- */
-        /* An image mounted while a disk is in (OSD swap): take the old disk out for SWAP_US first, so
-         * the guest's disk-in-place poll sees it go (like a manual eject), then insert the new one. */
+        /* A host mount or unmount while a disk is in (OSD swap / OSD eject): the disk goes out and the drive
+         * stays empty (mhold) until the guest has seen it empty (a status read with disk-in-place selected) or
+         * ejects (drive command 7); SWAP_US later the mounted image goes in. Mac OS does not poll a
+         * mounted drive for removal, so a timed gap is not enough: on MiSTer2 (2026-12-01/02) the old
+         * volume's next header flush went into the newly inserted image. */
         if (img_mounted) begin
             mounted  <= (img_sectors == 32'd2880) || (img_sectors == 32'd1440);
             hd       <= (img_sectors != 32'd1440);
             wp       <= img_wp;
-            if (disk_in) begin
+            swap_us  <= 21'd0;
+            if (disk_in || mhold) begin
                 disk_in  <= 1'b0;
                 dskchg_n <= 1'b0;
-                swap_us  <= ((img_sectors == 32'd2880) || (img_sectors == 32'd1440)) ? SWAP_N : 21'd0;
-            end else begin
+                mhold     <= 1'b1;
+            end else
                 disk_in  <= (img_sectors == 32'd2880) || (img_sectors == 32'd1440);
-                swap_us  <= 21'd0;
-            end
         end else if (ctl_eject) begin
-            disk_in <= 1'b0; dskchg_n <= 1'b0; swap_us <= 21'd0;
+            disk_in <= 1'b0; dskchg_n <= 1'b0; swap_us <= 21'd0; mhold <= 1'b0;
         end else if (ctl_insert && mounted) begin
-            disk_in <= 1'b1; swap_us <= 21'd0;
+            disk_in <= 1'b1; swap_us <= 21'd0; mhold <= 1'b0;
         end else if (us_tick && swap_us != 21'd0) begin
             swap_us <= swap_us - 21'd1;
-            if (swap_us == 21'd1 && mounted) disk_in <= 1'b1;
+            if (swap_us == 21'd1 && mounted && !mhold) disk_in <= 1'b1;
         end
 
         /* ---- DBDMA side of the queues ---- */
@@ -391,7 +395,12 @@ always @(posedge clk or negedge rst_n) begin
                     4'h4: rdata <= {28'h0, phases};
                     4'h5: rdata <= {24'h0, setup};
                     4'h6: rdata <= {24'h0, mode};
-                    4'h7: rdata <= {24'h0, hshake};
+                    4'h7: begin
+                        rdata <= {24'h0, hshake};
+                        /* the guest reads disk-in-place and sees the drive empty: it has noticed the host's
+                         * removal, so the held image may go in (the other release is its eject command) */
+                        if (mhold && drv1 && dreg == 4'h8 && !disk_in) begin mhold <= 1'b0; swap_us <= SWAP_N; end
+                    end
                     4'h8: begin rdata <= {24'h0, intr}; iclr = 1'b1; end
                     4'h9: rdata <= {24'h0, stepn};
                     4'hA: rdata <= {24'h0, ctrack};
@@ -419,7 +428,10 @@ always @(posedge clk or negedge rst_n) begin
                                       else if (dir && cyl != 7'd0) cyl <= cyl - 7'd1;
                                 4'h2: motor <= 1'b1;
                                 4'h6: motor <= 1'b0;
-                                4'h7: begin disk_in <= 1'b0; dskchg_n <= 1'b0; motor <= 1'b0; end
+                                4'h7: begin
+                                    disk_in <= 1'b0; dskchg_n <= 1'b0; motor <= 1'b0;
+                                    if (mhold) begin mhold <= 1'b0; swap_us <= SWAP_N; end  /* the guest let go: insert the mounted image */
+                                end
                                 4'h9: mfm <= 1'b1;
                                 4'hD: mfm <= 1'b0;
                                 4'hC: dskchg_n <= 1'b1;
