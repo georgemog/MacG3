@@ -343,9 +343,9 @@ the core.
   flush), tlbie scans only contexts/eighths of a page that had IB entries, interpret-first threshold 8 → 32, prof
   counters (0190). fw t6 `885d553e` (ls `11314a7a`, prof `291165ea`) vs kit j6 `afa94aca`: **9.2.2 161.7 → 155.3 s,
   8.6 vB1_10 77.0 → 72.0 s, OS X menu bar/Dock −15.5 s (236.5/268.5 → 221/253)**; lock-step 100 M clean on 9.2.2
-  (t6) and 8.6 (t2); Linux JIT diff set 60/60 + SMC. Open: 8.6 lock-step now stops at ROM `ff80b5e8` with t6 *and*
-  the kit's j6 lock-step fw since the Internet tools went onto the 8.6 disk (likely tlbie congruence-class semantics,
-  §20); tlbie still 2.0 % on OS X; VSID-tagged fill cache. Original text: Kit fw `2aac6100` (tc2). Candidates from the
+  and 8.6 (t6); Linux JIT diff set 60/60 + SMC. Open: 8.6 lock-step sometimes stops at ROM `ff80b5e8` (kit j6
+  lock-step fw too, intermittent) since the Internet tools went onto the 8.6 disk (likely tlbie congruence-class
+  semantics, §20); tlbie still 2.0 % on OS X; VSID-tagged fill cache. Original text: Kit fw `2aac6100` (tc2). Candidates from the
   profiles in `docs/jit_j5.md` (§12 "Next", §13, §15 ranked list, §17), biggest first:
   1. **Dispatcher / block chaining**: `jitcNewPC` ~10 % of core #1 on 9.2.2 (55 k entries/s, 46 % IB-hash hits).
      Link translated blocks directly (patch exit stubs, unlink on SMC drop / eviction / context reset), a small

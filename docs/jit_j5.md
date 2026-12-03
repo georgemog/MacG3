@@ -1523,21 +1523,22 @@ was a one-off (36 s on the second K boot).
 | `check_series.sh last` (0190–0198) | 0 offset/fuzz, 11/11, bcl/div/smc PASS, J1-U 364, fpu_ieee 60000/0, 81 `-Wall` warnings (the 2 above §19's 79 are in 0187/0188's `asmDispatchRel`/encoder, not this series) |
 | `boot_lockstep.sh` t2 (0190–0194) 9.2.2 / 8.6 | 100 M instructions, 32.35 M / 32.36 M blocks, clean |
 | `boot_lockstep.sh` t6 9.2.2 (MiSTer1) | 100 M, 32.35 M blocks, clean, parked STOPPED |
-| `boot_lockstep.sh` t6 8.6 (MiSTer2) | **stopped at block 22.74 M, 73 M instructions: the same mismatch with the kit's lock-step fw j6 `c0b22faa`** (below) |
+| `boot_lockstep.sh` t6 8.6 (MiSTer2) | first run stopped at block 22.74 M (73 M instructions), as did the kit's j6 lock-step fw `c0b22faa` at the same block (below); **re-run 100 M, 32.35 M blocks, clean**; t2 on the same disk also 100 M clean |
 | Linux armhf JIT t2 and t6 (`js/diffi.sh`, MiSTer2) | jitrc diff set **60/60** at `MACG3_JIT_HEAT` 0 and 0x80000009; SMC ELF rc 0 at both |
 | A/B and profile boots (9.2.2 ×17, 8.6 ×16, OS X ×11) | clean Shut Down, no fault (the one t2 prof fault was the prof-only report bug, fixed in 0192) |
 
-**8.6 lock-step mismatch (pre-existing).** Between the t2 lock-step (clean, 13:58) and the t6 one (16:21) the user
-installed Apple's Internet tools on the 8.6 disk (`macos86_scsi.img`), which changes the boot. With that disk both t6
-and the kit's j6 lock-step firmware stop at the same ROM block (`ff80b5e8`, IR = DR = 1, 73 M instructions in): the
-interpreter takes an ISI (SRR1 0x40000000, no PTE) fetching the block, while the JIT's dispatcher still has a code
+**8.6 lock-step mismatch (pre-existing, intermittent).** Between the t2 lock-step (clean, 13:58) and the t6 one
+(16:21) the user installed Apple's Internet tools on the 8.6 disk (`macos86_scsi.img`), which changes the boot. With
+that disk the t6 run and the kit's j6 lock-step firmware stopped at the same ROM block, while t2 (16:41) and a second
+t6 run (16:57) ran 100 M clean; it depends on timing. The stop (`ff80b5e8`, IR = DR = 1, 73 M instructions in): the
+interpreter took an ISI (SRR1 0x40000000, no PTE) fetching the block, while the JIT's dispatcher still had a code
 translation for page `ff80b000`. Likely cause, not checked: the 750's `tlbie` invalidates a whole TLB congruence
 class (EA bits 14–19; Mac OS flushes its TLB with a 64-page `tlbie` loop), while the JIT's `tlbie` drops only the
 exact EA page from the soft-TLBs, code TLBs and IB hashes, so a translation can outlive its PTE. Follow-up (HANDOFF).
 
 ### Next
 
-- tlbie congruence-class semantics (the 8.6 lock-step stop above): drop the class from the soft-TLBs and code TLBs
+- tlbie congruence-class semantics (the intermittent 8.6 lock-step stop above): drop the class from the soft-TLBs and code TLBs
   (16 + 4 slots a context), and IB entries of the class, without a 128 KB scan per tlbie.
 - OS X: the per-context first fills of shared kernel code (72 % of the IB empties left, ~0.9 %), tlbie's kernel-entry
   drops for user pages (2.0 %), and a VSID-tagged second-level fill cache for `ppc_effective_to_physical` (~1 %).
