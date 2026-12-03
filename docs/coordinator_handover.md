@@ -43,7 +43,7 @@ history), `docs/HANDOFF.md` §6.00 (to-do list) and the tail of `.agents/progres
 |---|---|---|
 | Core `_Computer/MacG3.rbf` = `main/MacG3_eae4966.rbf` | `5da5003c` (main eae4966: SWIM3 floppy + BMac Ethernet, seam v3.8) | `MacG3_8e190970.rbf` (SWIM3 only) |
 | Kit MGLs `main/macg3_main_*.mgl` | name `macg3/main/MacG3_eae4966` | `mgl_fd5a86eff/` |
-| Firmware `main/jitrom.bin` | **`afa94aca` (j6, jit/0179-0189, main 487470c)**, installed 20:56 | `jitrom_2aac6100.bin` (tc2) |
+| Firmware `main/jitrom.bin` | **`885d553e` (t6, jit/0190-0198, merged into main 2026-12-03)**, installed 2026-12-03 (user OK); lock-step `jitromls_t6.bin` `11314a7a` | `jitrom_afa94aca.bin` (j6), `jitrom_2aac6100.bin` (tc2) |
 | Lock-step fw | `main/jitromls_j6.bin` `c0b22faa` (default of `boot_lockstep.sh`) | `jitromls_tc2ls.bin` `112d8cef` still in `main/` |
 | `main/jr/boot_lockstep.sh` | `6adab45d` (default fw jitromls_j6.bin) | `boot_lockstep_1759f3d8.sh` |
 | `main/run_main.sh` | `036f1285` (NET=1 default, NET=0 = no cable) | `run_main_309d59d7.sh` |

@@ -336,7 +336,17 @@ the core.
   0170–0172; code-page stores already go through 0167's jitcLsFast). fw j6 `afa94aca` (ls `c0b22faa`, prof
   `bcf753f6`) vs kit `2aac6100`: **9.2.2 171.0 → 166.5 s, 8.6 vB1_10 81.7 → 74.5 s, OS X menu bar/Dock −28.5 s
   (257/287 → 229/259)**; lock-step 100 M clean on 9.2.2 and 8.6, Linux JIT diff set 60/60 + SMC. No RAS for blr
-  (no cheaper than the hash here, §19). Install needs the user's OK. Original text: Kit fw `2aac6100` (tc2). Candidates from the
+  (no cheaper than the hash here, §19). Install needs the user's OK. **Round 2 done 2026-12-03 (branch
+  `claude/jit-speed2`, merged into main and installed 2026-12-03), jit/0190–0198 (`docs/jit_j5.md` §20):** BATs part of the context key
+  (9.2.2's IBAT/DBAT0/1 off/on toggles become context switches), 16 contexts, a context miss retargets the LRU victim
+  per segment (xnu's kernel code survives), TC eviction drops only the evicted pages' IB entries (no more global IB
+  flush), tlbie scans only contexts/eighths of a page that had IB entries, interpret-first threshold 8 → 32, prof
+  counters (0190). **Installed on both boards 2026-12-03 (user OK; backup `main/jitrom_afa94aca.bin`, lock-step
+  default `main/jitromls_t6.bin`).** fw t6 `885d553e` (ls `11314a7a`, prof `291165ea`) vs kit j6 `afa94aca`: **9.2.2 161.7 → 155.3 s,
+  8.6 vB1_10 77.0 → 72.0 s (before the Internet tools went onto the 8.6 disk; with them 77 = 77 s), OS X menu bar/Dock −15.5 s (236.5/268.5 → 221/253)**; lock-step 100 M clean on 9.2.2
+  and 8.6 (t6); Linux JIT diff set 60/60 + SMC. Open: 8.6 lock-step sometimes stops at ROM `ff80b5e8` (kit j6
+  lock-step fw too, intermittent) since the Internet tools went onto the 8.6 disk (likely tlbie congruence-class
+  semantics, §20); tlbie still 2.0 % on OS X; VSID-tagged fill cache. Original text: Kit fw `2aac6100` (tc2). Candidates from the
   profiles in `docs/jit_j5.md` (§12 "Next", §13, §15 ranked list, §17), biggest first:
   1. **Dispatcher / block chaining**: `jitcNewPC` ~10 % of core #1 on 9.2.2 (55 k entries/s, 46 % IB-hash hits).
      Link translated blocks directly (patch exit stubs, unlink on SMC drop / eviction / context reset), a small

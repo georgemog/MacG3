@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000198 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 3 Dec 2026 14:57:36 +0000
+Subject: [PATCH 0198] MacG3: jitc_armv7: tlbie and page drops scan only the
+ eighths of a page that had IB entries
+
+Once evictions no longer flush every IB hash (jit/0196), the contexts
+keep their entries for long, and in the Mac OS X 10.1 boot tlbie went
+back to 2.8 % of core #1 (profiling build, 600 k group scans for 77 k
+tlbie by 450 s after OF ok, 20 % of them dropping an entry): xnu's
+kernel code sits at low EAs in segment 0 and user text at low EAs in
+its own segment 0, tlbie must ignore the segment (any VSID), so a tlbie
+of a user page finds the kernel's entries of the same EA page bits
+12-27 in every kernel context, and each scan read the page's whole
+1024-slot (8 KB) group.
+
+The entries of page offsets r * 512 .. r * 512 + 511 of an EA page sit
+in 128 consecutive slots of the group (set bits 6-8 = EA bits 9-11 ^ EA
+bits 21-23; jitcIbEighth). The per-context EA page filter (jit/0191,
+0197) keeps a byte per hashed page with a bit per eighth that got an
+entry; tlbie and the per-page drop of an evicted page (jit/0196) scan
+only those 1 KB pieces. The filter is 16 KB a context, cleared with
+the IB hash (rare since jit/0194, 0196).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 36 +++++++++++++++++++---------------
+ src/cpu/cpu_jitc_armv7/jitc.h  |  4 ++++
+ 2 files changed, 24 insertions(+), 16 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 9e5a9c1..1f3894e 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -257,7 +257,7 @@ struct JitcAs {
+ 	uint16 iblog[JITC_AS_ILOG];
+ 	/* jit/0191: EA pages (bits 12-27, hashed) the IB hash may hold entries
+ 	 * of; set by jitcIbFill, cleared when the table is emptied */
+-	uint32 ibpf[JITC_IBPF_BITS / 32];
++	uint8 ibpf[JITC_IBPF_BITS];   /* jit/0198: per EA page, bit r = entries in the page's eighth r */
+ 	/* jit/0194: segments (EA bits 28-31) filled since the table was
+ 	 * last all invalid: soft-TLB by PR, IB hash */
+ 	uint32 tlbsegs[2], ibsegs;
+@@ -734,8 +734,7 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ 		JitcAs *a = jitcAsOfIb(gJitcIbHash);
+ 		if (a) {
+ 			jitcAsNoteIb(a, k);
+-			uint32 b = jitcIbpfBit(ea);   /* jit/0191 */
+-			a->ibpf[b >> 5] |= 1u << (b & 31);
++			a->ibpf[jitcIbpfBit(ea)] |= (uint8)(1u << ((ea >> 9) & 7));   /* jit/0191, 0198 */
+ 			a->ibsegs |= 1u << (ea >> 28);   /* jit/0194 */
+ 		}
+ 	}
+@@ -755,12 +754,16 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ 
+ /* jit/0164: the slots of EA page pg sit in one aligned group of 1024
+  * (jitcIbIndex: the low 10 bits come from the page offset) */
+-static void jitcIbDropGroup(JitcIbEntry *t, uint32 pg)
++static void jitcIbDropGroup(JitcIbEntry *t, uint32 pg, uint32 eighths = 0xff)
+ {
+ 	if (!t) return;
+ 	uint32 g = jitcIbIndex(pg) & ~0x3ffu;
+-	for (uint32 k = g; k < g + 1024; k++)
+-		if ((t[k].ea & 0xfffff000) == pg) t[k].ea = JITC_IB_INVALID;
++	for (uint32 r = 0; r < 8; r++) {   /* jit/0198 */
++		if (!(eighths & (1u << r))) continue;
++		uint32 k0 = g + jitcIbEighth(pg, r);
++		for (uint32 k = k0; k < k0 + 128; k++)
++			if ((t[k].ea & 0xfffff000) == pg) t[k].ea = JITC_IB_INVALID;
++	}
+ 	jitcIbTagBump(t);   /* jit/0188 */
+ }
+ 
+@@ -809,8 +812,8 @@ static void jitcIbDropPage(ClientPage *cp)
+ 		uint32 b = jitcIbpfBit(pg);   /* jit/0196: contexts that filled entries of the EA page */
+ 		for (int n = 0; n < JITC_AS_N; n++) {
+ 			JitcAs &a = gJitcAs[n];
+-			if ((cp->ibctx & (1u << n)) && a.used && a.ibgen == gJitcIbGen && (a.ibpf[b >> 5] & (1u << (b & 31))))
+-				jitcIbDropGroup(a.ib, pg);
++			if ((cp->ibctx & (1u << n)) && a.used && a.ibgen == gJitcIbGen && a.ibpf[b])
++				jitcIbDropGroup(a.ib, pg, a.ibpf[b]);   /* jit/0198: the eighths with entries */
+ 		}
+ 	}
+ }
+@@ -888,18 +891,19 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 			a.itlb[p * JITC_ITLB_ENTRIES + it].tag = 1;
+ 		}
+ 		if (a.ibgen != gJitcIbGen) continue;   /* cleared before use anyway */
+-		if (!(a.ibpf[pb >> 5] & (1u << (pb & 31)))) continue;   /* jit/0191: no entries of the page */
++		uint32 m = a.ibpf[pb];   /* jit/0191: no entries of the page: skip */
++		if (!m) continue;
+ 		JitcIbEntry *t = a.ib;
+ 		JP_CTXC(JP_CTX_TLBIE_SCAN);   /* jit/0190 */
+-#ifdef MACG3_JIT_PROF
+ 		bool hit = false;
+-		for (uint32 k = g; k < g + 1024; k++)
+-			if (!((t[k].ea ^ ea) & 0x0ffff000)) { t[k].ea = JITC_IB_INVALID; hit = true; }
+-#else
+-		for (uint32 k = g; k < g + 1024; k++)
+-			if (!((t[k].ea ^ ea) & 0x0ffff000)) t[k].ea = JITC_IB_INVALID;
+-#endif
++		for (uint32 r = 0; r < 8; r++) {   /* jit/0198: only the eighths that had entries */
++			if (!(m & (1u << r))) continue;
++			uint32 k0 = g + jitcIbEighth(ea, r);
++			for (uint32 k = k0; k < k0 + 128; k++)
++				if (!((t[k].ea ^ ea) & 0x0ffff000)) { t[k].ea = JITC_IB_INVALID; hit = true; }
++		}
+ 		JP_CTXC_IF(hit, JP_CTX_TLBIE_HIT);
++		(void)hit;
+ 		/* jit/0188: even with no entry left to drop: a link cache may
+ 		 * hold one a later fill pushed out of its set (the bit stays) */
+ 		jitcAsTagBump(&a);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 14995d0..456bcd4 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -617,6 +617,10 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code);   /* jit/0164: + pa *
+  * ~23 % of the C dispatcher entries as conflicts in the 8.6 and 9.2.2
+  * boots. */
+ static inline uint32 jitcIbIndex(uint32 ea) { return (((ea ^ (ea >> 12)) >> 3) & (JITC_IB_ENTRIES / 2 - 1)) << 1; }
++/* jit/0198: the entries of the page offsets r * 512 .. r * 512 + 511 of
++ * an EA page sit in 128 consecutive slots of the page's 1024-slot group:
++ * set bits 6-8 = EA bits 9-11 ^ EA bits 21-23 */
++static inline uint32 jitcIbEighth(uint32 ea, uint32 r) { return ((r ^ (ea >> 21)) & 7) << 7; }
+ 
+ #include "jitc_prof.h"   /* jit/0145 */
+ 

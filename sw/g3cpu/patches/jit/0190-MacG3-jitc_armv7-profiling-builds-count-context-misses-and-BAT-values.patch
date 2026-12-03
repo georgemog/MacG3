@@ -1,0 +1,206 @@
+From 0000000000000000000000000000000000000190 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 3 Dec 2026 12:40:38 +0000
+Subject: [PATCH 0190] MacG3: jitc_armv7: profiling builds count context misses
+ and BAT values
+
+Profiling builds only. To size the next round on the address-space
+contexts (jit/0159, 0177) and the BAT changes (jit/0185, 0189):
+- each IB hash miss of the dispatcher (empty or conflict) checks whether
+  another live context holds the EA with the same segment register
+  (a per-segment shared table would have served it);
+- each context miss counts whether the SR set was seen before (evicted)
+  or is new, and how many of its 16 segment registers match the closest
+  cached context;
+- tlbie counts the per-context IB group scans and those that dropped an
+  entry;
+- jitcIbFlush and IB generation resets of a context are counted;
+- each changed BAT word is noted with its new value (64 distinct values
+  with counts).
+The doorbell report prints them, and the SR sets of the live contexts.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 77 ++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h | 13 +++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc  |  6 +++
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc  |  2 +
+ 4 files changed, 98 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 85a1eeb..30100c9 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -236,6 +236,70 @@ JitcItlbEntry *gJitcItlb = NULL;
+ JitcItlbEntry gJitcItlbNull[2 * JITC_ITLB_ENTRIES];
+ }
+ 
++#ifdef MACG3_JIT_PROF
++/* jit/0190: context statistics (jitc_prof.h) */
++extern "C" {
++uint32 gJpCtx[JP_CTX_N];
++uint32 gJpBatV[JP_BATV][3];
++static uint32 gJpSeen[1024];   /* hashes of SR sets seen (0 = free) */
++static uint32 jprof_sr_hash(const uint32 *sr)
++{
++	uint32 h = 2166136261u;
++	for (int i = 0; i < 16; i++) h = (h ^ sr[i]) * 16777619u;
++	return h | 1;
++}
++/* a missed SR set: seen before (evicted) or new; best per-segment match */
++static void jprof_as_miss(const uint32 *sr)
++{
++	uint32 h = jprof_sr_hash(sr), i = h & 1023, k;
++	for (k = 0; k < 1024; k++, i = (i + 1) & 1023) {
++		if (gJpSeen[i] == h) { gJpCtx[JP_CTX_MISS_SEEN]++; break; }
++		if (!gJpSeen[i]) { gJpSeen[i] = h; gJpCtx[JP_CTX_MISS_NEW]++; gJpCtx[JP_CTX_SEEN_SETS]++; break; }
++	}
++	int best = 0;
++	for (int n = 0; n < JITC_AS_N; n++) {
++		if (!gJitcAs[n].used) continue;
++		int eq = 0;
++		for (int s = 0; s < 16; s++) eq += gJitcAs[n].sr[s] == sr[s];
++		if (eq > best) best = eq;
++	}
++	gJpCtx[JP_CTX_HIST + best]++;
++}
++void jprof_bat(uint32 key, uint32 value)
++{
++	for (int i = 0; i < JP_BATV; i++) {
++		if (gJpBatV[i][2] && gJpBatV[i][0] == key && gJpBatV[i][1] == value) { gJpBatV[i][2]++; return; }
++		if (!gJpBatV[i][2]) { gJpBatV[i][0] = key; gJpBatV[i][1] = value; gJpBatV[i][2] = 1; return; }
++	}
++}
++/* the dispatcher missed ea in the current IB hash: does another context
++ * hold it with the same segment register? */
++void jprof_ib_miss(uint32 ea, bool empty)
++{
++	gJpCtx[empty ? JP_CTX_EMPTY : JP_CTX_CONFL]++;
++	if (!gJitcAsCur || gJitcIbHash != gJitcAsCur->ib) return;
++	uint32 s = ea >> 28, k = jitcIbIndex(ea);
++	for (int n = 0; n < JITC_AS_N; n++) {
++		JitcAs &a = gJitcAs[n];
++		if (&a == gJitcAsCur || !a.used || a.ibgen != gJitcIbGen || a.sr[s] != gJitcAsCur->sr[s]) continue;
++		if (a.ib[k].ea == ea || a.ib[k + 1].ea == ea) {
++			gJpCtx[empty ? JP_CTX_EMPTY_SHARE : JP_CTX_CONFL_SHARE]++;
++			return;
++		}
++	}
++}
++bool jprof_as_sr(int n, uint32 *sr)
++{
++	if (n < 0 || n >= JITC_AS_N || !gJitcAs[n].used) return false;
++	memcpy(sr, gJitcAs[n].sr, sizeof gJitcAs[n].sr);
++	return true;
++}
++}
++#define JP_CTXC(i) (gJpCtx[(i)]++)
++#else
++#define JP_CTXC(i) ((void)0)
++#endif
++
+ #ifdef MACG3_JIT_PROF
+ /* jit/0145: event counters (jitc_prof.h) */
+ extern "C" {
+@@ -317,6 +381,7 @@ static void jitcAsIbReset(JitcAs *a);   /* jit/0177 */
+  * current (jit/0159) */
+ extern "C" void jitcIbFlush()
+ {
++	JP_CTXC(JP_CTX_IBFLUSH);   /* jit/0190 */
+ 	jitcIbClear(gJitcIbReal);
+ 	gJitcIbGen++;
+ 	if (gJitcAsCur) {
+@@ -443,6 +508,9 @@ static void jitcAsResolve()
+ 		/* a new address space (or one evicted earlier): what every
+ 		 * changed mtsr used to cost */
+ 		JPROF(JP_TLB_FLUSH);
++#ifdef MACG3_JIT_PROF
++		jprof_as_miss(sr);   /* jit/0190 */
++#endif
+ 		a = victim;
+ 		memcpy(a->sr, sr, sizeof a->sr);
+ 		jitcAsTlbReset(a, 0);   /* jit/0177 */
+@@ -452,6 +520,7 @@ static void jitcAsResolve()
+ 		a->ibgen = gJitcIbGen;
+ 	}
+ 	if (a->ibgen != gJitcIbGen) {   /* a client page went away meanwhile */
++		JP_CTXC(JP_CTX_IBGEN_RESET);   /* jit/0190 */
+ 		jitcAsIbReset(a);
+ 		a->ibgen = gJitcIbGen;
+ 	}
+@@ -683,8 +752,16 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 		}
+ 		if (a.ibgen != gJitcIbGen) continue;   /* cleared before use anyway */
+ 		JitcIbEntry *t = a.ib;
++		JP_CTXC(JP_CTX_TLBIE_SCAN);   /* jit/0190 */
++#ifdef MACG3_JIT_PROF
++		bool hit = false;
++		for (uint32 k = g; k < g + 1024; k++)
++			if (!((t[k].ea ^ ea) & 0x0ffff000)) { t[k].ea = JITC_IB_INVALID; hit = true; }
++		if (hit) JP_CTXC(JP_CTX_TLBIE_HIT);
++#else
+ 		for (uint32 k = g; k < g + 1024; k++)
+ 			if (!((t[k].ea ^ ea) & 0x0ffff000)) t[k].ea = JITC_IB_INVALID;
++#endif
+ 		jitcAsTagBump(&a);   /* jit/0188 */
+ 	}
+ 	jitcIbTagSync();
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 5b66706..3924790 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -125,6 +125,19 @@ extern uint32 gJpExit[24];
+ /* jit/0185: changed IBAT / DBAT writes */
+ #define JP_BAT 1
+ extern uint32 gJpBat[2];
++/* jit/0190: address-space contexts (jitc.cc): gJpCtx[JP_CTX_*]; per-segment
++ * equality of a missed SR set with the best cached context (hist 0..16);
++ * distinct BAT writes {key = dbat << 4 | idx << 1 | lower, value, count} */
++#define JP_CTX 1
++enum { JP_CTX_EMPTY, JP_CTX_EMPTY_SHARE, JP_CTX_CONFL, JP_CTX_CONFL_SHARE, JP_CTX_MISS_NEW, JP_CTX_MISS_SEEN,
++       JP_CTX_TLBIE_SCAN, JP_CTX_TLBIE_HIT, JP_CTX_SEEN_SETS, JP_CTX_IBFLUSH, JP_CTX_IBGEN_RESET,
++       JP_CTX_HIST, JP_CTX_N = JP_CTX_HIST + 17 };
++extern uint32 gJpCtx[JP_CTX_N];
++#define JP_BATV 64
++extern uint32 gJpBatV[JP_BATV][3];
++void jprof_bat(uint32 key, uint32 value);
++void jprof_ib_miss(uint32 ea, bool empty);
++bool jprof_as_sr(int n, uint32 *sr);   /* the n-th context's SRs, false if unused */
+ }
+ #define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))
+ #define JPROF(i) (gJitProf[(i)]++)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 5bb24f0..a716749 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1491,6 +1491,9 @@ static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx,
+     JPROF(JP_BAT_SDR1);
+     /* jit/0154: rewriting a BAT with its value changes no translation */
+     if (changed) {   /* jit/0122: soft-TLB; jit/0185: data or code tables only */
++#ifdef MACG3_JIT_PROF
++        jprof_bat((dbat ? 16 : 0) | idx << 1, dbat ? aCPU.dbatu[idx] : aCPU.ibatu[idx]);   /* jit/0190 */
++#endif
+         if (dbat) jitcBatChanged(true);
+         else jitcIbatChanged(old, aCPU.ibatu[idx]);
+     }
+@@ -1511,6 +1514,9 @@ static inline void ppc_opc_batl_helper(PPC_CPU_State &aCPU, bool dbat, int idx,
+     (void)old;
+     /* jit/0154: rewriting a BAT with its value changes no translation */
+     if (changed) {   /* jit/0122: soft-TLB; jit/0185: data or code tables only */
++#ifdef MACG3_JIT_PROF
++        jprof_bat((dbat ? 16 : 0) | idx << 1 | 1, dbat ? aCPU.dbatl[idx] : aCPU.ibatl[idx]);   /* jit/0190 */
++#endif
+         if (dbat) jitcBatChanged(true);
+         else jitcIbatChanged(aCPU.ibatu[idx], aCPU.ibatu[idx]);   /* jit/0189: same block, new mapping */
+     }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 09a5ddc..f2e63a7 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -660,6 +660,8 @@ again:   /* jit/0174: after an interpreted block */
+ 				const JitcIbEntry *s2 = &gJitcIbHash[jitcIbIndex(ea)];   /* jit/0186: 2-way */
+ 				JPROF(s2[0].ea == ea || s2[1].ea == ea ? JP_IB_HIT :
+ 				      s2[0].ea == JITC_IB_INVALID || s2[1].ea == JITC_IB_INVALID ? JP_IB_EMPTY : JP_IB_CONFLICT);
++				if (s2[0].ea != ea && s2[1].ea != ea)   /* jit/0190 */
++					jprof_ib_miss(ea, s2[0].ea == JITC_IB_INVALID || s2[1].ea == JITC_IB_INVALID);
+ 			}
+ #endif
+ 			jitcIbFill(ea, pa, code);   /* jit/0127, jit/0164 */

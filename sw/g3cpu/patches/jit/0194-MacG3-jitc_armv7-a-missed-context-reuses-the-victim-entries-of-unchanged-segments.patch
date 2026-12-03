@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000194 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 3 Dec 2026 12:58:13 +0000
+Subject: [PATCH 0194] MacG3: jitc_armv7: a missed context reuses the victim's
+ entries of unchanged segments
+
+A context miss (jit/0159) reset the victim's soft-TLBs, code TLB and IB
+hash (from the fill logs, jit/0177). In the Mac OS X 10.1 boot the
+kernel runs with its own SR0-3, SR7 shared, the current process's
+segments in SR4-15 and the copy-in window in SR14, so most new contexts
+differ from the victim in a few segment registers only: the profiling
+build (jit/0190) counted 15 of 16 SRs equal to the closest cached
+context in 66 % of the misses, 12 in 18 %; and 56 % of the IB hash
+empties were EAs another live context held with the same SR (the
+kernel's code in segment 0, refilled through the C dispatcher for every
+kernel context).
+
+When the victim was live and its BAT words equal the new key's, only
+the entries in the segments whose SR differs are dropped: soft-TLB
+entries (tag_r, tag_w, tag_x each by its own EA) and I/O entries of both
+PR tables, code TLB entries, IB hash entries (bumping the IB tag,
+jit/0188). Each context keeps a mask of the segments it filled per
+table since the table was last all invalid, so a segment with no fills
+costs nothing; otherwise the drop walks the fill log, or the whole table
+when the log ran over (the log stays a superset of the filled slots).
+A free or flushed victim, or one with other BATs, is reset as before.
+Profiling builds count retargets and those that dropped IB entries.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 95 ++++++++++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  1 +
+ 2 files changed, 90 insertions(+), 6 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 76d5f12..0356c6f 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -255,6 +255,9 @@ struct JitcAs {
+ 	/* jit/0191: EA pages (bits 12-27, hashed) the IB hash may hold entries
+ 	 * of; set by jitcIbFill, cleared when the table is emptied */
+ 	uint32 ibpf[JITC_IBPF_BITS / 32];
++	/* jit/0194: segments (EA bits 28-31) filled since the table was
++	 * last all invalid: soft-TLB by PR, IB hash */
++	uint32 tlbsegs[2], ibsegs;
+ };
+ static JitcAs gJitcAs[JITC_AS_N];
+ static JitcAs *gJitcAsCur = NULL;
+@@ -485,6 +488,7 @@ static inline void jitcAsNoteTlb(JitcAs *a, int p, uint32 k)
+ static void jitcAsIbReset(JitcAs *a)
+ {
+ 	memset(a->ibpf, 0, sizeof a->ibpf);   /* jit/0191 */
++	a->ibsegs = 0;   /* jit/0194 */
+ 	if (a->nib > JITC_AS_ILOG) {
+ 		JP_ASLOG(1);
+ 		jitcIbClear(a->ib);
+@@ -502,6 +506,7 @@ static void jitcAsIbReset(JitcAs *a)
+ static void jitcAsTlbReset(JitcAs *a, int p)
+ {
+ 	JitcTlbEntry *t = a->tlb[p];
++	a->tlbsegs[p] = 0;   /* jit/0194 */
+ 	if (a->ntlb[p] > JITC_AS_TLOG) {
+ 		JP_ASLOG(3);
+ 		jitcTlbClear(t);
+@@ -523,6 +528,65 @@ static void jitcItlbClear(JitcItlbEntry *t)
+ 	for (int i = 0; i < 2 * JITC_ITLB_ENTRIES; i++) t[i].tag = 1;   /* never matches */
+ }
+ 
++/*
++ * jit/0194: a context missed; the victim's key differs from the new one
++ * only in the segment registers of the segments in diff (bit s = EA
++ * segment s), BATs equal. Its entries outside those segments translate
++ * as before, so drop only the entries in diff (from the fill logs, or
++ * the whole table when a log ran over; skipped where the segment masks
++ * show no fill) and keep the rest. In the Mac OS X 10.1 boot the kernel
++ * runs in SR0-3 with the current process's segments in SR4-15 (SR14 the
++ * copy-in window), so a kernel context reused for another process or
++ * another SR14 keeps the kernel's code (segment 0) in its IB hash: the
++ * profiling build (jit/0190) found 56 % of the IB empties to be EAs that
++ * another live context held with the same segment register.
++ */
++static inline bool jitcSegIn(uint32 diff, uint32 ea)
++{
++	return (diff >> (ea >> 28)) & 1;
++}
++
++static void jitcIocDropSegs(JitcTlbEntry *t, uint32 diff);
++
++static void jitcAsTlbDropSegs(JitcAs *a, int p, uint32 diff)
++{
++	JitcTlbEntry *t = a->tlb[p];
++	if (a->tlbsegs[p] & diff) {
++		uint32 n = a->ntlb[p] > JITC_AS_TLOG ? JITC_TLB_ENTRIES : a->ntlb[p];
++		for (uint32 i = 0; i < n; i++) {
++			JitcTlbEntry &e = t[a->ntlb[p] > JITC_AS_TLOG ? i : a->tlblog[p][i]];
++			if (e.tag_r != JITC_TLB_INVALID && jitcSegIn(diff, e.tag_r)) e.tag_r = JITC_TLB_INVALID;
++			if (e.tag_w != JITC_TLB_INVALID && jitcSegIn(diff, e.tag_w)) e.tag_w = JITC_TLB_INVALID;
++			if (e.tag_x != JITC_TLB_INVALID && jitcSegIn(diff, e.tag_x)) e.tag_x = JITC_TLB_INVALID;
++		}
++		a->tlbsegs[p] &= ~diff;
++	}
++	jitcIocDropSegs(t, diff);
++}
++
++static void jitcAsRetarget(JitcAs *a, uint32 diff)
++{
++	jitcAsTlbDropSegs(a, 0, diff);
++	jitcAsTlbDropSegs(a, 1, diff);
++	for (int i = 0; i < 2 * JITC_ITLB_ENTRIES; i++)
++		if (a->itlb[i].tag != 1 && jitcSegIn(diff, a->itlb[i].tag)) a->itlb[i].tag = 1;
++	if (a->ibgen != gJitcIbGen || !(a->ibsegs & diff)) return;   /* reset below / nothing to drop */
++	JitcIbEntry *t = a->ib;
++	if (a->nib > JITC_AS_ILOG) {
++		for (int k = 0; k < JITC_IB_ENTRIES; k++)
++			if (t[k].ea != JITC_IB_INVALID && jitcSegIn(diff, t[k].ea)) t[k].ea = JITC_IB_INVALID;
++	} else {
++		for (uint32 i = 0; i < a->nib; i++) {
++			uint32 k = a->iblog[i];
++			if (t[k].ea != JITC_IB_INVALID && jitcSegIn(diff, t[k].ea)) t[k].ea = JITC_IB_INVALID;
++			if (t[k + 1].ea != JITC_IB_INVALID && jitcSegIn(diff, t[k + 1].ea)) t[k + 1].ea = JITC_IB_INVALID;
++		}
++	}
++	a->ibsegs &= ~diff;
++	jitcAsTagBump(a);   /* jit/0188: link caches of the dropped entries */
++	JP_CTXC(JP_CTX_RETARGET_IB);
++}
++
+ /* jit/0159: find or make the context of the current segment registers */
+ static void jitcAsResolve()
+ {
+@@ -547,12 +611,20 @@ static void jitcAsResolve()
+ 		jprof_as_miss(sr);   /* jit/0190 */
+ #endif
+ 		a = victim;
++		uint32 diff = 0;   /* jit/0194: segments whose SR differs */
++		for (int i = 0; i < 16; i++)
++			if (a->sr[i] != sr[i]) diff |= 1u << i;
++		if (a->used && diff != 0xffff && !memcmp(a->sr + 16, sr + 16, (JITC_AS_KEY - 16) * 4)) {
++			JP_CTXC(JP_CTX_RETARGET);
++			jitcAsRetarget(a, diff);
++		} else {
++			jitcAsTlbReset(a, 0);   /* jit/0177 */
++			jitcAsTlbReset(a, 1);
++			jitcItlbClear(a->itlb);
++			jitcAsIbReset(a);
++			a->ibgen = gJitcIbGen;
++		}
+ 		memcpy(a->sr, sr, sizeof a->sr);
+-		jitcAsTlbReset(a, 0);   /* jit/0177 */
+-		jitcAsTlbReset(a, 1);
+-		jitcItlbClear(a->itlb);
+-		jitcAsIbReset(a);
+-		a->ibgen = gJitcIbGen;
+ 	}
+ 	if (a->ibgen != gJitcIbGen) {   /* a client page went away meanwhile */
+ 		JP_CTXC(JP_CTX_IBGEN_RESET);   /* jit/0190 */
+@@ -661,6 +733,7 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ 			jitcAsNoteIb(a, k);
+ 			uint32 b = jitcIbpfBit(ea);   /* jit/0191 */
+ 			a->ibpf[b >> 5] |= 1u << (b & 31);
++			a->ibsegs |= 1u << (ea >> 28);   /* jit/0194 */
+ 		}
+ 	}
+ 	ClientPage *cp = gCPU->jitc->clientPages[jitcPageIndex(pa & 0xfffff000)];
+@@ -764,6 +837,13 @@ static void jitcIocDrop(JitcTlbEntry *t)
+ 		if (gJitcIoc[i].tbl == t) gJitcIoc[i].tbl = NULL;
+ }
+ 
++/* jit/0194: the I/O entries of table t in the segments of diff */
++static void jitcIocDropSegs(JitcTlbEntry *t, uint32 diff)
++{
++	for (int i = 0; i < JITC_IOC_ENTRIES; i++)
++		if (gJitcIoc[i].tbl == t && jitcSegIn(diff, gJitcIoc[i].tag)) gJitcIoc[i].tbl = NULL;
++}
++
+ static void jitcTlbClear(JitcTlbEntry *t)
+ {
+ 	for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+@@ -907,7 +987,10 @@ static inline void jitcTlbNoteFill(uint32 ea)
+ 	if (gJitcTlb == gJitcTlbReal) return;
+ 	int p;
+ 	JitcAs *a = jitcAsOfTlb(gJitcTlb, &p);
+-	if (a) jitcAsNoteTlb(a, p, (ea >> 12) & (JITC_TLB_ENTRIES - 1));
++	if (a) {
++		jitcAsNoteTlb(a, p, (ea >> 12) & (JITC_TLB_ENTRIES - 1));
++		a->tlbsegs[p] |= 1u << (ea >> 28);   /* jit/0194 */
++	}
+ }
+ 
+ void jitcTlbFillR(uint32 ea, uint32 pa)
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 3924790..ab0abe6 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -131,6 +131,7 @@ extern uint32 gJpBat[2];
+ #define JP_CTX 1
+ enum { JP_CTX_EMPTY, JP_CTX_EMPTY_SHARE, JP_CTX_CONFL, JP_CTX_CONFL_SHARE, JP_CTX_MISS_NEW, JP_CTX_MISS_SEEN,
+        JP_CTX_TLBIE_SCAN, JP_CTX_TLBIE_HIT, JP_CTX_SEEN_SETS, JP_CTX_IBFLUSH, JP_CTX_IBGEN_RESET,
++       JP_CTX_RETARGET, JP_CTX_RETARGET_IB,   /* jit/0194 */
+        JP_CTX_HIST, JP_CTX_N = JP_CTX_HIST + 17 };
+ extern uint32 gJpCtx[JP_CTX_N];
+ #define JP_BATV 64

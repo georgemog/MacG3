@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000195 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 3 Dec 2026 13:43:54 +0000
+Subject: [PATCH 0195] MacG3: jitc_armv7: interpret new code on SMC-hit pages
+ 32 times first
+
+jit/0174 runs an untranslated entry on a page an SMC or icbi drop has hit
+in the interpreter for its first gJitcHeatN arrivals (default 8) and
+translates it at the next, so the Mac OS 8/9 68k emulator's short-lived
+code cache blocks are not translated only to be overwritten. With j6
+(jit/0179-0189) the Mac OS 8.6 boot (vB1_10 NVRAM, kit fw afa94aca,
+heat set through mailbox cfg 0xA8, MiSTer2) reached the Finder after
+77/77 s at 8, 72/71 s at 32 and 72/72 s at 64: the profiling build
+counts most killed runs at 4-63 entries (runkill b3-b6, 49 k of 76 k to
+the Finder), i.e. translated after 8 interpreted arrivals and dropped a
+few dozen runs later. The default becomes 32; mailbox cfg 0xA8 and
+MACG3_JIT_HEAT still override it.
+---
+ src/cpu/cpu_jitc_armv7/jitc.h | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index a08cb84..14995d0 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -476,7 +476,10 @@ extern "C" NativeAddress jitcNewPC(JITC &aJITC, uint32 entry);
+ /* jit/0174: interpret an untranslated entry on an SMC-hit page for its
+  * first gJitcHeatN arrivals (0 = translate at once; the bare-metal loader
+  * sets it with mailbox cfg G3MB_CFG_JIT_HEAT; its bit 31 sets gJitcInterpAll) */
+-#define JITC_HEAT_DEFAULT 8
++/* jit/0195: 32 (was 8): Mac OS 8.6 vB1_10 Finder 77/77 s at 8, 72/71 s
++ * at 32, 72/72 s at 64 (kit fw, mailbox cfg); most runs SMC kills were
++ * entered 4-63 times (profiling build, runkill b3-b6) */
++#define JITC_HEAT_DEFAULT 32
+ extern "C" uint32 gJitcHeatN;
+ extern "C" bool gJitcInterpAll;   /* test (cfg bit 31): interpret first on every RAM page */
+ extern "C" bool jitcInterpFirst(uint32 pa);
