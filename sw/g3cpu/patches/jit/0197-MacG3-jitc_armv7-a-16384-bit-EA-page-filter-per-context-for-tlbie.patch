@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000197 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 3 Dec 2026 14:33:06 +0000
+Subject: [PATCH 0197] MacG3: jitc_armv7: a 16384-bit EA page filter per
+ context for tlbie
+
+With 16 contexts (jit/0193) and contexts that keep their entries across
+retargets (jit/0194), the 4096-bit filter of jit/0191 filled up: the
+Mac OS X 10.1 profiling build (jit/0190) counted 387 k IB group scans
+for 84 k tlbie by 450 s after OF ok (4.6 contexts a tlbie, 27 % of them
+with an entry to drop) and jitcTlbInvalidatePage at 1.8 % of core #1.
+The filter is now 16384 bits (2 KB a context, cleared with the IB hash):
+EA page bits 12-25 index it directly, bits 26-27 are folded in.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 8fb6b05..9e5a9c1 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -220,11 +220,14 @@ extern "C" { JitcIbEntry *gJitcIbHash = NULL; }
+  * hashed EA page it filled IB entries for; tlbie scans (and bumps the tag
+  * of) only the contexts whose bit is set. A stale bit costs a scan.
+  */
+-#define JITC_IBPF_BITS 4096
++/* jit/0197: 16384 bits (was 4096): with 16 contexts (jit/0193) the Mac OS
++ * X 10.1 boot still scanned 4.6 contexts per tlbie, 27 % of them with an
++ * entry to drop; EA page bits 12-25, bits 26-27 folded in */
++#define JITC_IBPF_BITS 16384
+ static inline uint32 jitcIbpfBit(uint32 ea)
+ {
+ 	uint32 p = (ea >> 12) & 0xffff;
+-	return (p ^ (p >> 4)) & (JITC_IBPF_BITS - 1);
++	return (p ^ (p >> 14)) & (JITC_IBPF_BITS - 1);
+ }
+ 
+ /* jit/0192: a context's key: the 16 segment registers, then the IBATs

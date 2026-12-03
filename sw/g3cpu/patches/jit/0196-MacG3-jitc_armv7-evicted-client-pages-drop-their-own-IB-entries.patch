@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000196 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 3 Dec 2026 14:30:09 +0000
+Subject: [PATCH 0196] MacG3: jitc_armv7: evicted client pages drop their own
+ IB entries
+
+When the translation cache runs out of fragments (jit/0176: a batch of
+LRU pages worth JITC_EVICT_FRAGS fragments) or of client pages (five
+LRU pages, jit/0161), the evicted pages were destroyed without dropping
+their IB hash entries and jitcIbFlush followed: it clears the
+untranslated IB hash and bumps the IB generation, so every context's
+IB hash resets itself at its next use. With 16 contexts (jit/0193) that
+became the main source of the IB empties left in the Mac OS X 10.1
+boot: ~0.75 evictions a second, 4,843 context IB resets by 450 s after
+OF ok, and 61 % of the IB empties were EAs another live context still
+held, i.e. code that had not gone (profiling build jit/0190).
+
+Each evicted page now drops its own entries (jitcIbDropPage: the tables
+its ibctx names, jit/0171, and in a context only when its EA page bit
+is set, jit/0191; each drop bumps the table's IB tag, jit/0188, so link
+caches into the page go too). A page with unknown EAs (more than
+JITC_CP_IBEA_N) still makes the batch end in one jitcIbFlush.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 50 ++++++++++++++++++++++++++++------
+ 1 file changed, 41 insertions(+), 9 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 0356c6f..8fb6b05 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -803,13 +803,17 @@ static void jitcIbDropPage(ClientPage *cp)
+ 	for (uint32 i = 0; i < cp->ibn; i++) {
+ 		uint32 pg = cp->ibea[i];
+ 		if (cp->ibctx & (1u << JITC_AS_N)) jitcIbDropGroup(gJitcIbReal, pg);   /* jit/0171 */
++		uint32 b = jitcIbpfBit(pg);   /* jit/0196: contexts that filled entries of the EA page */
+ 		for (int n = 0; n < JITC_AS_N; n++) {
+ 			JitcAs &a = gJitcAs[n];
+-			if ((cp->ibctx & (1u << n)) && a.used && a.ibgen == gJitcIbGen) jitcIbDropGroup(a.ib, pg);
++			if ((cp->ibctx & (1u << n)) && a.used && a.ibgen == gJitcIbGen && (a.ibpf[b >> 5] & (1u << (b & 31))))
++				jitcIbDropGroup(a.ib, pg);
+ 		}
+ 	}
+ }
+ 
++
++
+ /*
+  * jit/0167: I/O pages for jitcLsFast, apart from the soft-TLB: an I/O
+  * entry in the slot itself (first version) evicted the RAM page of the
+@@ -1540,20 +1544,44 @@ static uint32 jitcPageFragments(ClientPage *cp)
+ 	return n;
+ }
+ 
++/*
++ * jit/0196: translation cache eviction (fragments or client pages ran
++ * out) destroyed a batch of LRU pages and then called jitcIbFlush, which
++ * empties the untranslated IB hash and makes every context's reset
++ * itself at its next use. With 16 contexts (jit/0193) that was the main
++ * source of IB empties left in the Mac OS X 10.1 boot (~0.75 evictions a
++ * second, 4,843 context IB resets by 450 s after OF ok; 61 % of the IB
++ * empties were EAs another context still held, i.e. code that had not
++ * gone). Now each evicted page drops only its own IB entries (in the
++ * tables its ibctx names, filtered by the per-context EA page bits,
++ * jit/0191); a page whose EAs are unknown (more than JITC_CP_IBEA_N) still
++ * flushes, once per batch.
++ */
++static bool jitcEvictDrop(JITC &jitc, ClientPage *cp)
++{
++	bool flush = cp->ibn > JITC_CP_IBEA_N;
++	if (!flush) jitcIbDropPage(cp);
++	jitc.destroy_write++;
++	jitcDestroyClientPage(jitc, cp, false);
++	jitcFreeClientPage(jitc, cp);
++	return flush;
++}
++
+ static TranslationCacheFragment *jitcAllocFragment(JITC &jitc)
+ {
+ 	if (!jitc.freeFragmentsList) {
+ 		uint32 freed = 0;
++		bool flush = false;   /* jit/0196 */
+ 		while (freed < JITC_EVICT_FRAGS && jitc.LRUpage && jitc.LRUpage != jitc.MRUpage) {
+ 			jitc.destroy_write--;
+ 			jitc.destroy_ootc++;
+ 			JPROF(JP_EVICT);
+ 			ClientPage *cp = jitc.LRUpage;
+ 			freed += jitcPageFragments(cp);
+-			jitcEvictClientPage(jitc, cp, false);
++			flush |= jitcEvictDrop(jitc, cp);   /* jit/0196 */
+ 		}
+ 		if (freed) {
+-			jitcIbFlush();
++			if (flush) jitcIbFlush();
+ 		} else {   /* one page holds every fragment: as before */
+ 			jitc.destroy_write--;
+ 			jitc.destroy_ootc++;
+@@ -1607,12 +1635,16 @@ static ClientPage *jitcCreateClientPage(JITC &jitc, uint32 baseaddr)
+ 	} else {
+ 		cp = jitc.LRUpage;
+ 		JPROF(JP_EVICT);
+-		jitcDestroyAndTouchClientPage(jitc, cp);
+-		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+-		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+-		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+-		if (jitc.LRUpage) jitcDestroyAndTouchClientPage(jitc, jitc.LRUpage);
+-		jitcIbFlush();   /* jit/0161: once for the five */
++		/* jit/0196: each page drops its own IB entries; flush (once
++		 * for the five, jit/0161) only for a page with unknown EAs */
++		bool flush = false;
++		for (int i = 0; i < 5 && jitc.LRUpage; i++) {
++			ClientPage *x = jitc.LRUpage;
++			if (x->ibn > JITC_CP_IBEA_N) flush = true;
++			else jitcIbDropPage(x);
++			jitcDestroyAndTouchClientPage(jitc, x);
++		}
++		if (flush) jitcIbFlush();
+ 	}
+ 	jitc.clientPages[jitcPageIndex(baseaddr)] = cp;
+ 	JPROF(JP_PAGE_CREATE);
