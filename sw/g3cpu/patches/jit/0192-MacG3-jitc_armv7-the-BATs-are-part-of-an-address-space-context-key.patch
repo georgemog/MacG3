@@ -1,0 +1,252 @@
+From 0000000000000000000000000000000000000192 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 3 Dec 2026 12:55:14 +0000
+Subject: [PATCH 0192] MacG3: jitc_armv7: the BATs are part of an address-space
+ context's key
+
+jit/0185 dropped the data soft-TLBs of every context for a changed DBAT,
+jit/0189 the IB hash and code TLB entries of the old and new block of a
+changed IBAT. The Mac OS 9.2.2 NanoKernel turns IBAT0/1 and DBAT0/1
+(the ROM at FFC00000, the 68k emulator at 68000000) off and back on to
+the same values ~16 times a second (profiling build jit/0190: 1,689
+times to the Finder, eight BAT words each way, IBAT and DBAT alike).
+Each time the 68k emulator's and the ROM's IB entries went and came back
+through the C dispatcher (most of 9.2.2's ~16,000 ib_empty/s), every
+context's soft-TLBs were reset from their fill logs (80,470 resets to
+the Finder), and jitcIbatChanged's scans of the IB logs and code TLBs
+were 1.7 % of core #1.
+
+A context's key (jitcAsKey) is now the 16 segment registers plus the 8
+IBAT and 8 DBAT words. A changed BAT leaves the context as a changed
+mtsr does (jitcAsLeave: the translated pointers go to the null tables,
+the interpreter fallback of mtspr reloads r10, jit/0162), and the next
+translated access resolves the context of the new SR + BAT values:
+turning the BATs back on finds the previous context with its tables
+intact, and the window with the BATs off gets a context of its own.
+jitcSrCheck (lock-step state restore) compares the whole key. 9.2.2 uses
+3 SR sets in the boot, so the 2 BAT states fit in the 8 contexts; Mac
+OS X and 8.6 change BATs a few hundred times a boot.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 128 +++++++++++++--------------------
+ src/cpu/cpu_jitc_armv7/jitc.h  |   8 +--
+ 2 files changed, 55 insertions(+), 81 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index c1becf1..720f330 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -227,8 +227,20 @@ static inline uint32 jitcIbpfBit(uint32 ea)
+ 	return (p ^ (p >> 4)) & (JITC_IBPF_BITS - 1);
+ }
+ 
++/* jit/0192: a context's key: the 16 segment registers, then the IBATs
++ * and DBATs (upper and lower words), as they were when it was made */
++#define JITC_AS_KEY 32
++static inline void jitcAsKey(uint32 *k)
++{
++	memcpy(k, gCPU->sr, 16 * 4);
++	memcpy(k + 16, gCPU->ibatu, 4 * 4);
++	memcpy(k + 20, gCPU->ibatl, 4 * 4);
++	memcpy(k + 24, gCPU->dbatu, 4 * 4);
++	memcpy(k + 28, gCPU->dbatl, 4 * 4);
++}
++
+ struct JitcAs {
+-	uint32 sr[16];
++	uint32 sr[JITC_AS_KEY];   /* jit/0192: the key, sr[0..15] the segment registers */
+ 	uint32 used;              /* LRU stamp; 0 = free (contents stale) */
+ 	uint32 ibgen;             /* gJitcIbGen when the IB hash was last cleared */
+ 	uint32 tag;               /* jit/0188: the IB hash's tag */
+@@ -310,7 +322,7 @@ void jprof_ib_miss(uint32 ea, bool empty)
+ bool jprof_as_sr(int n, uint32 *sr)
+ {
+ 	if (n < 0 || n >= JITC_AS_N || !gJitcAs[n].used) return false;
+-	memcpy(sr, gJitcAs[n].sr, sizeof gJitcAs[n].sr);
++	memcpy(sr, gJitcAs[n].sr, 16 * 4);   /* the segment registers (jit/0192: the key is longer) */
+ 	return true;
+ }
+ }
+@@ -514,7 +526,8 @@ static void jitcItlbClear(JitcItlbEntry *t)
+ /* jit/0159: find or make the context of the current segment registers */
+ static void jitcAsResolve()
+ {
+-	const uint32 *sr = gCPU->sr;
++	uint32 sr[JITC_AS_KEY];   /* jit/0192 */
++	jitcAsKey(sr);
+ 	JitcAs *a = NULL, *victim = &gJitcAs[0];
+ 	for (int i = 0; i < JITC_AS_N; i++) {
+ 		JitcAs *x = &gJitcAs[i];
+@@ -581,20 +594,30 @@ extern "C" void jitcMmuContext(uint32 msr)
+  * switch to another (or a new one) at the next translated access. The
+  * translated pointers go to the null tables now, so the rest of the
+  * block (r10 is reloaded after mtsr) and the IB probes miss. */
++static void jitcAsLeave();   /* jit/0192 */
+ extern "C" void jitcSrChanged()
+ {
+ 	JPROF(JP_SR_CHANGE);
++	jitcAsLeave();
++}
++
++static void jitcAsLeave()
++{
+ 	if (!gJitcAsCur) return;
+ 	gJitcAsCur = NULL;
+ 	gJitcCtxKey = ~0u;
+ 	if (gJitcIbReal) jitcAsSelect(gCPU->msr);
+ }
+ 
+-/* jit/0159: the segment registers were loaded wholesale (lock-step state
+- * restore): leave the context if they no longer match it */
++/* jit/0159: the segment registers (jit/0192: and BATs) were loaded
++ * wholesale (lock-step state restore): leave the context if they no
++ * longer match it */
+ extern "C" void jitcSrCheck()
+ {
+-	if (gJitcAsCur && memcmp(gJitcAsCur->sr, gCPU->sr, sizeof gJitcAsCur->sr)) jitcSrChanged();
++	if (!gJitcAsCur) return;
++	uint32 k[JITC_AS_KEY];   /* jit/0192: and the BATs */
++	jitcAsKey(k);
++	if (memcmp(gJitcAsCur->sr, k, sizeof k)) jitcSrChanged();
+ }
+ 
+ /*
+@@ -797,17 +820,22 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 	jitcIbTagSync();
+ }
+ 
+-/* jit/0159: tlbia, SDR1, BATs, reset, state load: every context goes
+- * (cleared when reused); the current one is resolved again */
+ /*
+- * jit/0185: a BAT changed. A DBAT translates data only and an IBAT code
+- * only, so a changed DBAT now drops the data soft-TLBs of every context
+- * (from their fill logs, jit/0177) and keeps their IB hashes and code
+- * TLBs, and a changed IBAT does the opposite; the contexts stay. Before,
+- * either dropped every context (jitcTlbFlush): the Mac OS 9.2.2 boot
+- * changes a BAT ~66 times a second, and refilling the IB hashes after
+- * each was ~24,000 C dispatcher entries a second (31 % of them). The
+- * untranslated (MSR[IR/DR] = 0) tables do not depend on the BATs.
++ * jit/0192: BAT changes. jit/0185 dropped the data soft-TLBs of every
++ * context for a changed DBAT, jit/0189 the IB and code TLB entries of
++ * the old and new block of a changed IBAT. The Mac OS 9.2.2 NanoKernel
++ * turns IBAT0/1 and DBAT0/1 (ROM at FFC00000, the 68k emulator at
++ * 68000000) off and back on to the same values ~16 times a second (1,689
++ * times to the Finder, 8 BAT words each way, IBAT and DBAT alike): each
++ * time the 68k emulator's and the ROM's IB entries went and came back
++ * through the C dispatcher (most of the 9.2.2 ib_empty), every context's
++ * soft-TLBs were reset (as_reset tlb log 80,470), and jitcIbatChanged's
++ * scans were 1.7 % of core #1. The BATs are now part of a context's key
++ * (jitcAsKey), like the segment registers: a changed BAT leaves the
++ * context as mtsr does (jitcSrChanged), and the next translated access
++ * switches to the context of the new SR + BAT values, so turning the
++ * BATs back on finds the old context with its tables intact. Mac OS X
++ * and 8.6 change BATs rarely (some hundred times a boot).
+  */
+ #ifdef MACG3_JIT_PROF
+ extern "C" { uint32 gJpBat[2]; }   /* changed IBAT, DBAT */
+@@ -817,74 +845,20 @@ extern "C" void jitcBatChanged(bool dbat)
+ 	if (!gJitcIbReal) return;
+ #ifdef MACG3_JIT_PROF
+ 	gJpBat[dbat ? 1 : 0]++;
++#else
++	(void)dbat;
+ #endif
+-	for (int n = 0; n < JITC_AS_N; n++) {
+-		JitcAs &a = gJitcAs[n];
+-		if (!a.used) continue;
+-		if (dbat) {
+-			jitcAsTlbReset(&a, 0);
+-			jitcAsTlbReset(&a, 1);
+-		} else {
+-			jitcItlbClear(a.itlb);
+-			if (a.ibgen == gJitcIbGen) jitcAsIbReset(&a);   /* else cleared before use anyway */
+-		}
+-	}
+-}
+-
+-/*
+- * jit/0189: a changed IBAT affects only the EAs of its old and its new
+- * block (BEPI, BL; valid when Vs or Vp is set; BAT translation wins over
+- * the page table, so EAs outside both blocks translate as before). The
+- * Mac OS 9.2.2 boot changes an IBAT ~90 times a second (and a DBAT as
+- * often), and resetting every context's IB hash for each kept ~10,000
+- * C dispatcher entries a second refilling it (ib_empty). Now each used
+- * context drops only the IB entries (from its fill log; the whole table
+- * when the log ran over) and code TLB entries in either block, and its
+- * tag changes (jit/0188).
+- */
+-static inline bool jitcBatBlock(uint32 batu, uint32 &bepi, uint32 &mask)
+-{
+-	if (!(batu & 3)) return false;   /* Vs = Vp = 0: no block */
+-	mask = ~((((batu >> 2) & 0x7ff) + 1) * 0x20000 - 1);
+-	bepi = batu & mask;
+-	return true;
++	jitcAsLeave();
+ }
+ 
+ extern "C" void jitcIbatChanged(uint32 oldu, uint32 newu)
+ {
+-	if (!gJitcIbReal) return;
+-#ifdef MACG3_JIT_PROF
+-	gJpBat[0]++;
+-#endif
+-	uint32 b0 = 0, m0 = 0, b1 = 0, m1 = 0;
+-	bool v0 = jitcBatBlock(oldu, b0, m0), v1 = jitcBatBlock(newu, b1, m1);
+-	if (!v0 && !v1) return;
+-	if (!v0) { b0 = b1; m0 = m1; }
+-	if (!v1) { b1 = b0; m1 = m0; }
+-#define JITC_IN_BAT(ea) ((((ea) & m0) == b0) || (((ea) & m1) == b1))
+-	for (int n = 0; n < JITC_AS_N; n++) {
+-		JitcAs &a = gJitcAs[n];
+-		if (!a.used) continue;
+-		for (int i = 0; i < 2 * JITC_ITLB_ENTRIES; i++)
+-			if (a.itlb[i].tag != 1 && JITC_IN_BAT(a.itlb[i].tag)) a.itlb[i].tag = 1;
+-		if (a.ibgen != gJitcIbGen) continue;   /* cleared before use anyway */
+-		JitcIbEntry *t = a.ib;
+-		if (a.nib > JITC_AS_ILOG) {
+-			for (int k = 0; k < JITC_IB_ENTRIES; k++)
+-				if (t[k].ea != JITC_IB_INVALID && JITC_IN_BAT(t[k].ea)) t[k].ea = JITC_IB_INVALID;
+-		} else {
+-			for (uint32 i = 0; i < a.nib; i++) {
+-				uint32 k = a.iblog[i];
+-				if (t[k].ea != JITC_IB_INVALID && JITC_IN_BAT(t[k].ea)) t[k].ea = JITC_IB_INVALID;
+-				if (t[k + 1].ea != JITC_IB_INVALID && JITC_IN_BAT(t[k + 1].ea)) t[k + 1].ea = JITC_IB_INVALID;
+-			}
+-		}
+-		jitcAsTagBump(&a);
+-	}
+-#undef JITC_IN_BAT
+-	jitcIbTagSync();
++	(void)oldu; (void)newu;
++	jitcBatChanged(false);
+ }
+ 
++/* jit/0159: tlbia, SDR1, reset, state load: every context goes (cleared
++ * when reused); the current one is resolved again */
+ extern "C" void jitcTlbFlush()
+ {
+ 	if (!gJitcIbReal) return;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index abe5e82..487a26b 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -542,16 +542,16 @@ extern "C" JitcTlbEntry *gJitcTlb;
+  * access (dispatch with IR or DR = 1, soft-TLB fill) switches to the
+  * context of the new SRs, clearing a table set only for an SR set not
+  * cached. Like the 750's VSID-tagged TLB, tlbie drops a page in every
+- * context; tlbia, SDR1 and BAT writes drop every context.
++ * context; tlbia and SDR1 drop every context. jit/0192: the key includes
++ * the BATs, and a BAT write leaves the context as mtsr does.
+  */
+ #define JITC_AS_N 8
+ #define JITC_AS_TLOG 256   /* jit/0177: soft-TLB fills noted per table */
+ #define JITC_AS_ILOG 512   /* jit/0177: IB hash fills noted */
+ extern "C" void jitcTlbFlush();
+-/* jit/0185: a BAT changed: drop the data (dbat) or code tables of every context */
++/* jit/0185, 0189: a BAT changed. jit/0192: the BATs are part of a
++ * context's key, so this leaves the context like mtsr (jitcSrChanged) */
+ extern "C" void jitcBatChanged(bool dbat);
+-/* jit/0189: an IBAT changed from upper word oldu to newu: drop the code
+- * entries in either block */
+ extern "C" void jitcIbatChanged(uint32 oldu, uint32 newu);
+ /* jit/0146: select the soft-TLB and IB hash of this MSR's context */
+ extern "C" void jitcMmuContext(uint32 msr);

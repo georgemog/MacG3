@@ -207,6 +207,28 @@ void prof_report()
 #ifdef JP_BAT
 	fw_printf("[PROF] bat_changed ibat %u dbat %u\n", gJpBat[0], gJpBat[1]);   /* jit/0185 */
 #endif
+#ifdef JP_CTX
+	/* jit/0190: contexts, IB misses another context could have served, tlbie, BAT values */
+	fw_printf("[PROF] ctx ib_empty %u share %u ib_conflict %u share %u\n", gJpCtx[JP_CTX_EMPTY],
+		  gJpCtx[JP_CTX_EMPTY_SHARE], gJpCtx[JP_CTX_CONFL], gJpCtx[JP_CTX_CONFL_SHARE]);
+	fw_printf("[PROF] ctx miss new %u seen %u (sets %u) ibflush %u ibgen_reset %u tlbie scans %u hit %u\n",
+		  gJpCtx[JP_CTX_MISS_NEW], gJpCtx[JP_CTX_MISS_SEEN], gJpCtx[JP_CTX_SEEN_SETS], gJpCtx[JP_CTX_IBFLUSH],
+		  gJpCtx[JP_CTX_IBGEN_RESET], gJpCtx[JP_CTX_TLBIE_SCAN], gJpCtx[JP_CTX_TLBIE_HIT]);
+	fw_printf("[PROF] ctx retarget %u ib %u\n", gJpCtx[JP_CTX_RETARGET], gJpCtx[JP_CTX_RETARGET_IB]);   /* jit/0194 */
+	fw_printf("[PROF] ctx miss same-SR hist");
+	for (int i = 0; i <= 16; i++) fw_printf(" %u", gJpCtx[JP_CTX_HIST + i]);
+	fw_printf("\n");
+	for (int n = 0; n < 64; n++) {
+		uint32 sr[16];
+		if (!jprof_as_sr(n, sr)) { if (n >= 8) break; continue; }
+		fw_printf("[PROF] ctx %u sr", n);
+		for (int i = 0; i < 16; i++) fw_printf(" %x", sr[i]);
+		fw_printf("\n");
+	}
+	for (int i = 0; i < JP_BATV && gJpBatV[i][2]; i++)
+		fw_printf("[PROF] batv %c%u%c %08x: %u\n", (gJpBatV[i][0] & 16) ? 'D' : 'I', (gJpBatV[i][0] >> 1) & 7,
+			  (gJpBatV[i][0] & 1) ? 'L' : 'U', gJpBatV[i][1], gJpBatV[i][2]);
+#endif
 	/* top 32 fallback opcodes (selection, the table is 64K) */
 	static uint32 used[32];
 	for (int k = 0; k < 32; k++) {

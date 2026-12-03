@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000193 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 3 Dec 2026 12:57:06 +0000
+Subject: [PATCH 0193] MacG3: jitc_armv7: 16 address-space contexts
+
+The Mac OS X 10.1 boot misses the 8 cached contexts (jit/0159) ~70
+times a second, and the profiling build (jit/0190) shows that 94 % of
+the misses are SR sets seen before and evicted (6,328 of 6,753 by 300 s
+after OF ok, 425 distinct sets): xnu's kernel runs with its own SR0-3,
+SR7 shared, and the current process's segments in SR4-15, and SR14 is
+the copy-in window, so each process has a user context and one or more
+kernel contexts. Twice as many contexts (each: two 16 KB soft-TLBs, a
+128 KB IB hash, a 4 KB code TLB; ~1.3 MB more of the firmware heap,
+which had 13.7 MB free).
+
+The per-page write-entry masks (jit/0175) had a bit per table, 1 + 2n +
+p, which does not fit 16 contexts in a word; a context's two tables now
+share bit 1 + n and the purge scans both.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 21 +++++++++++----------
+ src/cpu/cpu_jitc_armv7/jitc.h  |  2 +-
+ 2 files changed, 12 insertions(+), 11 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 720f330..76d5f12 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -126,7 +126,7 @@ static void jitcDestroyFragments(JITC &jitc, TranslationCacheFragment *tcf)
+ 
+ byte *gJitcCodePage = NULL;
+ /* jit/0175: per RAM page, the soft-TLBs that may hold a write entry for
+- * it (bit 0 = gJitcTlbReal, 1 + 2n + p = gJitcAs[n].tlb[p]); set by
++ * it (bit 0 = gJitcTlbReal, jit/0193: 1 + n = either of gJitcAs[n].tlb[]); set by
+  * jitcTlbFillW, read and cleared by jitcTlbPurgeWrites. A stale bit (the
+  * entry was overwritten or the table cleared since) only costs a scan. */
+ static uint32 *gJitcTlbWMask = NULL;
+@@ -964,11 +964,10 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ 	e->addend = addend;
+ 	e->tag_w = ea & 0xfffff000;
+ 	/* jit/0175: remember which table holds a write entry for the page */
+-	uint32 bit = 0x1ffffu;   /* not found (cannot happen): every table */
++	uint32 bit = ~0u;   /* not found (cannot happen): every table */
+ 	if (gJitcTlb == gJitcTlbReal) bit = 1;
+ 	else for (int n = 0; n < JITC_AS_N; n++) {
+-		if (gJitcTlb == gJitcAs[n].tlb[0]) { bit = 2u << (2 * n); break; }
+-		if (gJitcTlb == gJitcAs[n].tlb[1]) { bit = 4u << (2 * n); break; }
++		if (gJitcTlb == gJitcAs[n].tlb[0] || gJitcTlb == gJitcAs[n].tlb[1]) { bit = 2u << n; break; }   /* jit/0193 */
+ 	}
+ 	gJitcTlbWMask[pa >> 12] |= bit;
+ #else
+@@ -1112,13 +1111,15 @@ static void jitcTlbPurgeWrites(uint32 pa_page)
+ 	uint32 host = (uint32)(uintptr_t)(gMemory + pa_page);
+ 	uint32 mask = gJitcTlbWMask[pa_page >> 12];
+ 	gJitcTlbWMask[pa_page >> 12] = 0;
+-	for (int t = 0; mask; t++, mask >>= 1) {   /* jit/0146: every context */
++	for (int t = 0; mask && t <= JITC_AS_N; t++, mask >>= 1) {   /* jit/0146: every context */
+ 		if (!(mask & 1)) continue;
+-		JitcTlbEntry *tbl = t == 0 ? gJitcTlbReal : gJitcAs[(t - 1) >> 1].tlb[(t - 1) & 1];
+-		if (t && !gJitcAs[(t - 1) >> 1].used) continue;   /* jit/0159: cleared before use */
+-		for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+-			JitcTlbEntry &e = tbl[i];
+-			if (e.tag_w != JITC_TLB_INVALID && e.tag_w + e.addend == host) e.tag_w = JITC_TLB_INVALID;
++		if (t && !gJitcAs[t - 1].used) continue;   /* jit/0159: cleared before use */
++		for (int p = 0; p < (t ? 2 : 1); p++) {   /* jit/0193: one bit for both PR tables */
++			JitcTlbEntry *tbl = t == 0 ? gJitcTlbReal : gJitcAs[t - 1].tlb[p];
++			for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
++				JitcTlbEntry &e = tbl[i];
++				if (e.tag_w != JITC_TLB_INVALID && e.tag_w + e.addend == host) e.tag_w = JITC_TLB_INVALID;
++			}
+ 		}
+ 	}
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 487a26b..a08cb84 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -545,7 +545,7 @@ extern "C" JitcTlbEntry *gJitcTlb;
+  * context; tlbia and SDR1 drop every context. jit/0192: the key includes
+  * the BATs, and a BAT write leaves the context as mtsr does.
+  */
+-#define JITC_AS_N 8
++#define JITC_AS_N 16   /* jit/0193: was 8 (Mac OS X 10.1: 94 % of the context misses were SR sets seen before) */
+ #define JITC_AS_TLOG 256   /* jit/0177: soft-TLB fills noted per table */
+ #define JITC_AS_ILOG 512   /* jit/0177: IB hash fills noted */
+ extern "C" void jitcTlbFlush();

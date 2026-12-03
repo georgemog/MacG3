@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000191 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Thu, 3 Dec 2026 12:48:22 +0000
+Subject: [PATCH 0191] MacG3: jitc_armv7: tlbie scans only the contexts that
+ filled IB entries of the page
+
+tlbie (jit/0153, 0159) invalidated the EA page's soft-TLB and code TLB
+slots in every live context (cheap) and scanned the page's 1024-slot IB
+group in each and bumped each IB tag (jit/0188). Since jit/0185 and
+0189 keep the contexts across BAT changes, all eight are live most of
+the time and the scans were 2.6 % of core #1 in the Mac OS X 10.1 boot
+(~120 tlbie/s; 1.2 % in 9.2.2), mostly for data pages.
+
+Each context now keeps a 4096-bit filter of the (hashed) EA pages, bits
+12-27, it filled IB entries for (jitcIbFill), cleared whenever its IB
+hash is emptied (jitcAsIbReset). tlbie scans the group and bumps the tag
+only in the contexts whose bit is set. The tag is bumped even when the
+scan found nothing: a link cache (jit/0188) may still hold an entry of
+the page that a later fill pushed out of its set; the bit stays set
+until the table is emptied, so the filter covers those too.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 36 +++++++++++++++++++++++++++++++---
+ 1 file changed, 33 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 30100c9..c1becf1 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -211,6 +211,22 @@ extern "C" { JitcIbEntry *gJitcIbHash = NULL; }
+  * (jitcAsResolve); meanwhile the translated pointers aim at the null
+  * tables, which are never filled and so always miss.
+  */
++/*
++ * jit/0191: tlbie scanned the EA page's 1024-slot IB group in every live
++ * context and bumped every context's IB tag (jit/0188). Once contexts
++ * survived the BAT changes (jit/0185, 0189) that was 2.6 % of core #1 in
++ * the Mac OS X 10.1 boot (~120 tlbie/s x 8 contexts x 8 KB) and 1.2 % in
++ * 9.2.2, and most tlbies are of data pages. Each context keeps a bit per
++ * hashed EA page it filled IB entries for; tlbie scans (and bumps the tag
++ * of) only the contexts whose bit is set. A stale bit costs a scan.
++ */
++#define JITC_IBPF_BITS 4096
++static inline uint32 jitcIbpfBit(uint32 ea)
++{
++	uint32 p = (ea >> 12) & 0xffff;
++	return (p ^ (p >> 4)) & (JITC_IBPF_BITS - 1);
++}
++
+ struct JitcAs {
+ 	uint32 sr[16];
+ 	uint32 used;              /* LRU stamp; 0 = free (contents stale) */
+@@ -224,6 +240,9 @@ struct JitcAs {
+ 	uint32 ntlb[2], nib;
+ 	uint16 tlblog[2][JITC_AS_TLOG];
+ 	uint16 iblog[JITC_AS_ILOG];
++	/* jit/0191: EA pages (bits 12-27, hashed) the IB hash may hold entries
++	 * of; set by jitcIbFill, cleared when the table is emptied */
++	uint32 ibpf[JITC_IBPF_BITS / 32];
+ };
+ static JitcAs gJitcAs[JITC_AS_N];
+ static JitcAs *gJitcAsCur = NULL;
+@@ -296,8 +315,10 @@ bool jprof_as_sr(int n, uint32 *sr)
+ }
+ }
+ #define JP_CTXC(i) (gJpCtx[(i)]++)
++#define JP_CTXC_IF(c, i) ((c) ? (void)gJpCtx[(i)]++ : (void)0)
+ #else
+ #define JP_CTXC(i) ((void)0)
++#define JP_CTXC_IF(c, i) ((void)0)
+ #endif
+ 
+ #ifdef MACG3_JIT_PROF
+@@ -451,6 +472,7 @@ static inline void jitcAsNoteTlb(JitcAs *a, int p, uint32 k)
+ 
+ static void jitcAsIbReset(JitcAs *a)
+ {
++	memset(a->ibpf, 0, sizeof a->ibpf);   /* jit/0191 */
+ 	if (a->nib > JITC_AS_ILOG) {
+ 		JP_ASLOG(1);
+ 		jitcIbClear(a->ib);
+@@ -612,7 +634,11 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ 	}
+ 	if (gJitcIbHash != gJitcIbReal) {   /* jit/0177 */
+ 		JitcAs *a = jitcAsOfIb(gJitcIbHash);
+-		if (a) jitcAsNoteIb(a, k);
++		if (a) {
++			jitcAsNoteIb(a, k);
++			uint32 b = jitcIbpfBit(ea);   /* jit/0191 */
++			a->ibpf[b >> 5] |= 1u << (b & 31);
++		}
+ 	}
+ 	ClientPage *cp = gCPU->jitc->clientPages[jitcPageIndex(pa & 0xfffff000)];
+ 	if (cp) {
+@@ -739,6 +765,7 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 	 * index's low 10 bits come from the page offset, the rest from EA
+ 	 * bits 12-15 and 24-27 (jitcIbIndex) */
+ 	uint32 g = jitcIbIndex(ea & 0x0ffff000) & ~0x3ffu;
++	uint32 pb = jitcIbpfBit(ea);   /* jit/0191 */
+ 	for (int n = 0; n < JITC_AS_N; n++) {
+ 		JitcAs &a = gJitcAs[n];
+ 		if (!a.used) continue;
+@@ -751,18 +778,21 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 			a.itlb[p * JITC_ITLB_ENTRIES + it].tag = 1;
+ 		}
+ 		if (a.ibgen != gJitcIbGen) continue;   /* cleared before use anyway */
++		if (!(a.ibpf[pb >> 5] & (1u << (pb & 31)))) continue;   /* jit/0191: no entries of the page */
+ 		JitcIbEntry *t = a.ib;
+ 		JP_CTXC(JP_CTX_TLBIE_SCAN);   /* jit/0190 */
+ #ifdef MACG3_JIT_PROF
+ 		bool hit = false;
+ 		for (uint32 k = g; k < g + 1024; k++)
+ 			if (!((t[k].ea ^ ea) & 0x0ffff000)) { t[k].ea = JITC_IB_INVALID; hit = true; }
+-		if (hit) JP_CTXC(JP_CTX_TLBIE_HIT);
+ #else
+ 		for (uint32 k = g; k < g + 1024; k++)
+ 			if (!((t[k].ea ^ ea) & 0x0ffff000)) t[k].ea = JITC_IB_INVALID;
+ #endif
+-		jitcAsTagBump(&a);   /* jit/0188 */
++		JP_CTXC_IF(hit, JP_CTX_TLBIE_HIT);
++		/* jit/0188: even with no entry left to drop: a link cache may
++		 * hold one a later fill pushed out of its set (the bit stays) */
++		jitcAsTagBump(&a);
+ 	}
+ 	jitcIbTagSync();
+ }
