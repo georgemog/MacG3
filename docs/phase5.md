@@ -448,3 +448,10 @@ HDMI **+0.120 ns**, h2f_user0 +3.919 ns; hold >= +0.245 ns; rbf **`a122f61c`**. 
 the 7 probe positions, arrow clipped correctly in the corner:
 ![before / after](phase5a/board-86-cursor-topleft-before-after.png)
 
+Mac OS 9.2.2 (MiSTer1, same probe, kit core then the fixed core, kit fw): its ATI driver never uses the vertical
+offset. At the top edge `CUR_OFFSET` stays 0x08 and `VERT_OFF` stays 0, with only `HORZ_OFF` at the left edge (x 1 at
+(0,0), x 9 at (-1,-1)). So 9.2.2 shows no line on either core: Finder 161 s on the kit core, 156 s on the fixed one,
+both clean at all 7 positions. OS X 10.1 was not probed (its driver is different again). Gotcha from this work: do
+not copy a new version of a shell script over one that is still running, because `sh` reads it as it goes
+(MiSTer2's `t1.sh` died at its tail; the guest had already shut down cleanly).
+
