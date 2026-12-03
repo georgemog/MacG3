@@ -330,7 +330,8 @@ for `ok` on ttyS1, VRAM dump, `bye`, VRAM dump after `SECS`. VRAM dumps: `memdum
    model's engine semantics against real mach64 behaviour there (e.g. `DP_MONO_SRC` vs the model's
    frgd=host/bkgd≠host mono rule, `SC_LEFT_RIGHT`/`SC_TOP_BOTTOM` packed writes, `DST_X/Y` update after an op).
 4. Pixel clock from the PLL registers (now a fixed `clk*9/20`: VBLANK rate depends on the mode's totals).
-5. Cursor bit order to be confirmed on a screen with the arrow drawn by the OS.
+5. ~~Cursor bit order to be confirmed on a screen with the arrow drawn by the OS.~~ Confirmed on the board (8.6 arrow
+   in VRAM, 2026-12-03); vertical offset semantics fixed, § "Cursor at the top edge" below.
 
 ## 2D word path and direct registers (2026-11-24)
 
@@ -405,4 +406,45 @@ rows with and without source, overlapping in the safe direction, overlap fallbac
 bench (`check_int_direct`, RTL only): during a run of fills, a CRTC register read, a cursor colour write + read
 back and a DAC mask byte write + read complete with the engine still busy; a CRTC_GEN_CNTL write returns only once
 the card is quiet. `make tb` 292/292, `tb_pcix` 13/13.
+
+## Cursor at the top edge: white line under the pointer (2026-12-03, branch `claude/rp-cursor-line`)
+
+User screenshot (MiSTer2, Mac OS 8.6 Finder, kit core `48501ecf`, fw t6 `885d553e`,
+`/media/fat/screenshots/macG3/20261203_181640-screen.png`): a white line, 62 px wide, at x 0-61, y 60-61, with the
+pointer in the top-left corner. It is there only while the pointer is within 1 px of the top edge, and it moves
+with the pointer (user: "if you move the pointer into the top left corner then the line is created").
+
+**Cause: `ragepro_crtc.v` applied `CUR_HORZ_VERT_OFF`'s vertical offset twice.** To clip the cursor at the top edge
+the Mac OS ATI driver advances `CUR_OFFSET` by 2 (16 bytes = one 64-pixel 2 bpp row) per hidden row itself and puts
+the same count in `CUR_HORZ_VERT_OFF[21:16]`, which on mach64 only shortens the cursor to 64 - n rows (Linux
+`atyfb` does the same: `CUR_OFFSET = base + 2*yoff`, `VERT_OFF = 64 - h + yoff`). The CRTC also added n to the row
+index, so it skipped n more rows and its last n rows came from past the 1 KB image. On 8.6 those bytes are zero
+(code 0 = `CUR_CLR0` = white): n white rows at the bottom of the 64-row cursor box. The horizontal offset is not
+pre-applied by the driver (`CUR_OFFSET` unchanged at the left edge) and was already right. The arrow itself was
+also drawn one row too high in the clipped case. Both `tb_ragepro` and the model (`ragepro_fb.cc`) had the same rule,
+so the lock-step bench could not see it.
+
+Evidence (MiSTer2, kit core, `sw/g3cpu/tests/rpline/probe.sh`: pointer parked with `g3core adb mouse`, registers read
+live with `devmem 0xC27FFC00+off` (byte-swapped), Main_MiSTer screenshot each time):
+
+| Pointer (`Mouse`) | `CUR_OFFSET` | `CUR_HORZ_VERT_OFF` (y, x) | `CUR_HORZ_VERT_POSN` | Kit core | Fixed core |
+|---|---|---|---|---|---|
+| (25,25) | 0x08 (image at VRAM 0x40) | 0, 0 | (24,24) | clean | clean |
+| (-1,-1) | 0x0C = 0x08 + 2 rows | 2, 2 | (0,0) | white rows 60-61, x 0-61 | — |
+| (0,0) | 0x0A = 0x08 + 1 row | 1, 1 | (0,0) | white row 62, x 0-62 | clean |
+| (21,0) | 0x0A | 1, 0 | (20,0) | white row 62, x 20-83 | clean |
+| (0,21) | 0x08 | 0, 1 | (0,20) | clean | clean |
+
+VRAM (read from the HPS at PA `0x3C000000`): the 64x64 cursor image at 0x40-0x43F holds the 8.6 arrow (the bit
+order assumed above is right: 0 = `CUR_CLR0` white outline, 1 = `CUR_CLR1` black fill, 2 = transparent), and
+0x440 onwards is zero; the frame buffer has no line in it. So it is scanout only, not guest VRAM, and not the JIT
+(the guest writes the right registers; no firmware A/B needed).
+
+**Fix** (`rtl/ragepro_crtc.v`, model the same): row index = line - `CUR_HORZ_VERT_POSN` y; `VERT_OFF` only limits the
+height to 64 - n. `tb_ragepro` (seeds 1, 2) PASS. Core: box `~/Development/MacG3-rpcur` (`git archive` of this
+branch's `fpga rtl` = main RTL + this change), Quartus 17.0: **28,080 ALMs (67 %)**, setup clk_sys **+1.016 ns**,
+HDMI **+0.120 ns**, h2f_user0 +3.919 ns; hold >= +0.245 ns; rbf **`a122f61c`**. Board (MiSTer2, 8.6, kit fw
+`885d553e`, `MGL=../rpline/macg3_rpcur_86.mgl`, files in `/media/fat/macg3/rpline/`): Finder 63 s, no line at any of
+the 7 probe positions, arrow clipped correctly in the corner:
+![before / after](phase5a/board-86-cursor-topleft-before-after.png)
 
