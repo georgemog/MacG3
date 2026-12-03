@@ -343,7 +343,7 @@ the core.
   flush), tlbie scans only contexts/eighths of a page that had IB entries, interpret-first threshold 8 → 32, prof
   counters (0190). **Installed on both boards 2026-12-03 (user OK; backup `main/jitrom_afa94aca.bin`, lock-step
   default `main/jitromls_t6.bin`), branch not merged yet.** fw t6 `885d553e` (ls `11314a7a`, prof `291165ea`) vs kit j6 `afa94aca`: **9.2.2 161.7 → 155.3 s,
-  8.6 vB1_10 77.0 → 72.0 s, OS X menu bar/Dock −15.5 s (236.5/268.5 → 221/253)**; lock-step 100 M clean on 9.2.2
+  8.6 vB1_10 77.0 → 72.0 s (before the Internet tools went onto the 8.6 disk; with them 77 = 77 s), OS X menu bar/Dock −15.5 s (236.5/268.5 → 221/253)**; lock-step 100 M clean on 9.2.2
   and 8.6 (t6); Linux JIT diff set 60/60 + SMC. Open: 8.6 lock-step sometimes stops at ROM `ff80b5e8` (kit j6
   lock-step fw too, intermittent) since the Internet tools went onto the 8.6 disk (likely tlbie congruence-class
   semantics, §20); tlbie still 2.0 % on OS X; VSID-tagged fill cache. Original text: Kit fw `2aac6100` (tc2). Candidates from the

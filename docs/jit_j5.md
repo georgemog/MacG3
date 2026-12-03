@@ -1461,8 +1461,9 @@ prof); fixed in 0192 (product and lock-step builds never had that code).
 
 The 16/128 runs came ~1 h after the 8/32/64 ones. Re-check after the user installed the Internet tools on the 8.6
 disk (16:14, which changes the boot): kit K@32 77/77 s vs K 76/77 s (`86_heat3`), i.e. no gain from the threshold on
-that disk; a K/t6 re-run on it (`86_ab7`) got one K boot (77 s) before MiSTer2 went unreachable. The 8.6 result
-below is for the disk before the install; whether t6 still saves time on 8.6 with the new disk is open.
+that disk; K/t6 on it (`86_ab7`, `86_ab8`, MiSTer2 hung once in between and was power-cycled): K 77, t6 77, t6 77, K 77 s.
+The 8.6 result below (−5 s) is for the disk before the install; with the Internet tools installed t6 and the kit
+reach the Finder at the same time.
 
 ### Profiles after (prof builds; OS X to t = 440 s after OF `ok`, counters at the 450 s doorbell; 9.2.2 to the Finder)
 
