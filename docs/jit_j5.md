@@ -1391,3 +1391,154 @@ runs them, hash and link cache included, with exact instruction counts) and the 
 - blr (~0.8–1 M/s) and bctr stay on the hash; HANDOFF item 2 (OS X context misses) and 3 (68k emulator retranslation)
   are the larger costs now. Translated code is 75–78 % of core #1.
 - Why the profiling builds boot 8.6 and OS X slower with j6 than with tc2 (product builds are faster) is open.
+
+## 20. jit/0190–0198: address-space contexts, BATs, tlbie, interpret-first threshold (2026-12-03)
+
+HANDOFF §6.00 "JIT speed, next round", round 2: OS X context cost (item 2), tlbie, 9.2.2's IBAT toggles, the 68k
+emulator's short-lived code (item 3). Branch `claude/jit-speed2`, base main 5eea18b (kit fw j6 `afa94aca`, core
+`48501ecf`). Box tree `~/Development/MacG3-js`, builds `~/w/js/<v>` (`build_js.sh` = §19's `build_jc.sh` with the
+paths changed). Board folder `/media/fat/macg3/js/` on both boards (`sw/g3cpu/tests/js/`: §19's jc scripts; `step.sh`
+now passes `KIT=/media/fat/macg3/js`, since `run_main.sh` runs from `$KIT`; `HEAT=n` / `ab.sh` `K@n` set the
+interpret-first threshold through mailbox cfg 0xA8). A side `js/fw/jitrom_K.bin` = copy of kit `afa94aca`, same
+folder, script and core for both sides, `DISK=ddr` (run_main default), NET=0, 8.6 from `nv/vB1_10.bin` as in §12–§19.
+
+### What the profiles said (j6 prof `bcf753f6` of §19, and jit/0190's counters)
+
+j6, OS X 10.1 to t = 440 s after OF `ok` (Dock ~442 s in the prof build): C 26.5 % of core #1; `jitcTlbInvalidatePage`
+2.6 %, `ppc_new_pc_common` 2.4 %, `ppc_effective_to_physical` 1.4 %, `jitcMmuContext` 0.9 %, `jitcIbFill` 0.6 %,
+`jitcIbClear` 0.4 %; 25.6 k IB-hash empties a second against 67 context misses a second. 9.2.2 to the Finder:
+`jitcIbatChanged` 1.7 %, `jitcTlbInvalidatePage` 1.2 %, 15.8 k IB empties/s. 8.6 vB1_10 to the Finder: translation
+~3.5 % and SMC handling ~2 % of core #1 (§13's 28 % went with jit/0172–0174).
+
+jit/0190 (prof builds only) adds: for each IB miss of the dispatcher, whether another live context holds the EA with
+the same segment register; for each context miss, whether its SR set was seen before and how many SRs the closest
+cached context shares; tlbie scans and the scans that dropped something; each changed BAT word with its value.
+Prof d1 (`1bf34136`):
+
+- **9.2.2**: only 3–4 SR sets. The NanoKernel turns **IBAT0/1 and DBAT0/1 off (0/0) and back on to the same values**
+  (I/D BAT0 `ffc0007f`/`ffc00043` = the ROM at FFC00000, I/D BAT1 `6800001f`/`fff00003` = the 68k emulator at
+  68000000) 1,689 times to the Finder (~16/s), 8 BAT words each way. Each write dropped the 68k emulator's and the
+  ROM's IB entries (most of the IB empties) and reset every context's soft-TLBs (80,470 log resets).
+- **OS X** (450 s): 38.6 k context misses, **94 % of them SR sets seen before** (evicted; 1,024+ distinct sets).
+  The closest cached context shared **15 of 16 SRs in 66 %** of the misses, 12 in 18 %: xnu runs the kernel with its
+  own SR0–3, SR7 shared, the current process's segments in SR4–15 and the copy-in window in SR14. **56 % of the
+  14.6 M IB empties were EAs another live context held with the same SR** (the kernel's code in segment 0, refilled
+  for every kernel context). tlbie: 551 k IB group scans, 10 % with an entry to drop.
+
+### Changes
+
+| Patch | What |
+|---|---|
+| 0190 | prof builds: context-miss classes, IB misses another context could serve, tlbie scans/hits, BAT values (`[PROF] ctx …`, `[PROF] batv …`, `[PROF] ctx retarget`) |
+| 0191 | tlbie scans the IB group and bumps the IB tag only in contexts whose **EA page filter** has the page (set by `jitcIbFill`, cleared with the table; bumped even with no hit: a link cache may hold an entry a fill pushed out) |
+| 0192 | **the BATs are part of a context's key** (16 SRs + 8 IBAT + 8 DBAT words): a BAT write leaves the context as mtsr does; turning BATs back on finds the old context intact. Replaces 0185/0189's per-write drops |
+| 0193 | **16 contexts** (was 8; ~1.3 MB of the 13.7 MB free heap); the jit/0175 write-entry mask has one bit per context |
+| 0194 | a context miss **retargets the LRU victim**: with equal BATs only the entries of segments whose SR differs are dropped (soft-TLBs, I/O entries, code TLB, IB hash, from the fill logs; per-table segment masks skip segments with no fill) |
+| 0195 | interpret-first threshold (jit/0174) **8 → 32** |
+| 0196 | **TC eviction drops the evicted pages' own IB entries** instead of `jitcIbFlush` (which reset every context's IB hash at its next use) |
+| 0197 | EA page filter 4096 → 16384 bits |
+| 0198 | the filter keeps a bit per **eighth of the page**: tlbie and evict drops scan only those 128-slot (1 KB) pieces of the page's 1024-slot group (set bits 6–8 = EA bits 9–11 ^ 21–23, `jitcIbEighth`) |
+
+Not done: a VSID-tagged second-level fill cache for `ppc_effective_to_physical` (OS X: 48 k soft-TLB fills/s, 93 %
+of them cold in the context, not conflicts; the walk + PTE reads are ~1.5 % of core #1); a cheap first-pass
+translator for the 68k emulator's code (0195's threshold took the measurable part, below).
+
+### Builds
+
+`~/w/js/<v>` on main 5eea18b: d1 = 0190 (prof `1bf34136`); t2 = 0190–0194 (jitrom `53ea9d41`, ls `c839e611`, prof
+`481fcdfa`); t3 = + 0195 (`76592e45`); t4 = + 0196 (`cdad998d`); t5 = + 0197 (`c4f070ec`); **t6 = 0190–0198: jitrom
+`885d553e`, ls `11314a7a`, prof `291165ea`** (armhf testelf alongside). The prof-only `jprof_as_sr` copied 0192's
+32-word key into the report's 16-word buffer (host prefetch abort in `prof_report` at the OS X 60 s doorbell, t2
+prof); fixed in 0192 (product and lock-step builds never had that code).
+
+### Interpret-first threshold (kit fw `afa94aca`, heat through mailbox cfg 0xA8, one board.lock per boot)
+
+| Mac OS 8.6 vB1_10, MiSTer2, Finder (s) | 8 | 32 | 64 | 8 | 32 | 64 | 16 | 128 | 16 | 128 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `js/r/86_heat_*`, `86_heat2_*` | 77 | 72 | 72 | 77 | 71 | 72 | 77 | 77 | 78 | 77 |
+
+9.2.2 (MiSTer1, kit fw): heat 32 162, 162 s vs 161 s at 8: no effect. jit/0195 sets 32.
+
+The 16/128 runs came ~1 h after the 8/32/64 ones; an interleaved re-check (`86_heat3`: K@32 K K@32 K) is below.
+
+### Profiles after (prof builds; OS X to t = 440 s after OF `ok`, counters at the 450 s doorbell; 9.2.2 to the Finder)
+
+| OS X 10.1 (MiSTer2) | j6 + 0190 (d1) | t3 (to 0195) | t4 (+ 0196) | t6 (to 0198) |
+|---|---|---|---|---|
+| context misses (`tlb_flush`) | 38,609 | 17,739 | 17,395 | **16,099** (16,055 retargets) |
+| IB empties | 14.60 M | 7.93 M | 5.25 M | **4.98 M** |
+| … of them held by another context, same SR | 56 % | 61 % | 72 % | 72 % |
+| global IB flushes / context IB resets (`ibgen`) | 353 / 925 | 340 / 4,843 | 0 / 0 | **0 / 0** |
+| C dispatcher entries | 25.6 M | 19.2 M | 16.7 M | **16.2 M** |
+| tlbie IB scans (hits) | 551 k (53 k) | 387 k (104 k) | 789 k (130 k) | 564 k (111 k) |
+| guest instructions by 450 s | 10.22 G | 10.45 G | 10.76 G | **11.08 G** |
+| C share of core #1, t < 440 s | 26.5 % (j6) | 24.3 % | — | **21.6 %** |
+
+OS X t6, C functions (t < 440 s): `jitcTlbInvalidatePage` 2.0 % (j6 2.6 %), `ppc_new_pc_common` 1.3 % (2.4 %),
+`ppc_effective_to_physical` 1.1 % (1.4 %), `jitcMmuContext` 0.8 % (0.9 %), `jitcIbClear` gone (0.4 %), `jprof_ib_miss`
+1.2 % (jit/0190's own cost, prof builds only). The empties left are mostly the first use of the kernel's code in each
+kernel context (tables are per context); each costs one C dispatcher round trip (~0.9 % of core #1 in all).
+tlbie: xnu's kernel code and user text share EA bits 12–27, so a tlbie of a user page still drops the kernel's
+entries of that EA page in every kernel context (architecturally it must ignore the segment).
+
+| Mac OS 9.2.2 to the Finder (MiSTer1) | d1 | t2 (to 0194) | t6 |
+|---|---|---|---|
+| IB empties | 1.41 M | 0.30 M | **0.13 M** |
+| soft-TLB log resets (BAT writes) | 80,470 | 10 | 10 |
+| tlbie IB scans | 130,561 | 8,820 | 4,864 |
+| C dispatcher entries | 10.43 M | 9.27 M | 9.91 M (+ heat 32's interpreted blocks) |
+| `jitcIbatChanged` / `jitcTlbInvalidatePage` | 1.2 % / 1.1 % | — | — |
+| C share of core #1 | 24.6 % | 22.1 % | 22.8 % |
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, no RESTORE)
+
+A = `js/fw/jitrom_K.bin` (kit j6 `afa94aca`), B = t6 `885d553e` (t2/t5 where marked). Every boot ended in a clean
+guest Shut Down (Cuda POWER_DOWN).
+
+| Mac OS 9.2.2, MiSTer1, Finder (s) | t6 | K | K | t6 | t6 | K | mean |
+|---|---|---|---|---|---|---|---|
+| `js/r/922_ab6_*` | 155 | 162 | 161 | 156 | 155 | 162 | K **161.7**, t6 **155.3** |
+
+**−6.3 s (−3.9 %).** Same day, same board: K 167/162 vs t2 157/154 (`922_ab2`), K 163 vs t5 156/156 (`922_ab5`).
+
+| Mac OS 8.6 `nv/vB1_10.bin`, MiSTer2, Finder (s) | K | t6 | K | t6 | K | t6 | mean |
+|---|---|---|---|---|---|---|---|
+| `js/r/86_ab6_*` | 77 | 72 | 77 | 72 | 77 | 72 | K **77.0**, t6 **72.0** |
+
+**−5 s (−6.5 %)**, all of it jit/0195 (kit fw at heat 32: 72/71 s, above).
+
+| Mac OS X 10.1, MiSTer2 (`-v`, ~15 s shots, s after OF `ok`, `osx_mbdock.py`) | K | t6 | t6 | K |
+|---|---|---|---|---|
+| menu bar | 236 | 222 | 220 | 237 |
+| Dock | 268 | 254 | 252 | 269 |
+| guest Shut Down after the power key (s) | 98 | 37 | 36 | 36 |
+
+**−15.5 s to the menu bar and to the Dock (−5.8 %)** (shots every ~15 s; both pairs agree). The kit's 98 s Shut Down
+was a one-off (36 s on the second K boot).
+
+### Correctness
+
+| Check | Result |
+|---|---|
+| `check_series.sh last` (0190–0198) | 0 offset/fuzz, 11/11, bcl/div/smc PASS, J1-U 364, fpu_ieee 60000/0, 81 `-Wall` warnings (the 2 above §19's 79 are in 0187/0188's `asmDispatchRel`/encoder, not this series) |
+| `boot_lockstep.sh` t2 (0190–0194) 9.2.2 / 8.6 | 100 M instructions, 32.35 M / 32.36 M blocks, clean |
+| `boot_lockstep.sh` t6 9.2.2 (MiSTer1) | 100 M, 32.35 M blocks, clean, parked STOPPED |
+| `boot_lockstep.sh` t6 8.6 (MiSTer2) | **stopped at block 22.74 M, 73 M instructions: the same mismatch with the kit's lock-step fw j6 `c0b22faa`** (below) |
+| Linux armhf JIT t2 and t6 (`js/diffi.sh`, MiSTer2) | jitrc diff set **60/60** at `MACG3_JIT_HEAT` 0 and 0x80000009; SMC ELF rc 0 at both |
+| A/B and profile boots (9.2.2 ×17, 8.6 ×16, OS X ×11) | clean Shut Down, no fault (the one t2 prof fault was the prof-only report bug, fixed in 0192) |
+
+**8.6 lock-step mismatch (pre-existing).** Between the t2 lock-step (clean, 13:58) and the t6 one (16:21) the user
+installed Apple's Internet tools on the 8.6 disk (`macos86_scsi.img`), which changes the boot. With that disk both t6
+and the kit's j6 lock-step firmware stop at the same ROM block (`ff80b5e8`, IR = DR = 1, 73 M instructions in): the
+interpreter takes an ISI (SRR1 0x40000000, no PTE) fetching the block, while the JIT's dispatcher still has a code
+translation for page `ff80b000`. Likely cause, not checked: the 750's `tlbie` invalidates a whole TLB congruence
+class (EA bits 14–19; Mac OS flushes its TLB with a 64-page `tlbie` loop), while the JIT's `tlbie` drops only the
+exact EA page from the soft-TLBs, code TLBs and IB hashes, so a translation can outlive its PTE. Follow-up (HANDOFF).
+
+### Next
+
+- tlbie congruence-class semantics (the 8.6 lock-step stop above): drop the class from the soft-TLBs and code TLBs
+  (16 + 4 slots a context), and IB entries of the class, without a 128 KB scan per tlbie.
+- OS X: the per-context first fills of shared kernel code (72 % of the IB empties left, ~0.9 %), tlbie's kernel-entry
+  drops for user pages (2.0 %), and a VSID-tagged second-level fill cache for `ppc_effective_to_physical` (~1 %).
+- 9.2.2: IB conflicts (0.65 M to the Finder) now outnumber empties (0.13 M).
