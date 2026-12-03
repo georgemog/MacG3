@@ -328,6 +328,16 @@ loaded uncompressed with `insmod`.
   `main/rt/fw_install_rt6.sh` under `board.lock`, md5 checked against the box build: `main/jitrom.bin` `e509014c`,
   `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
   `run_main.sh` unchanged.
+- **2026-12-03: disk data through DDR in the standard kit (both boards, user OK "Yes, install DDR").** `ddrinstall.sh`
+  (repo `sw/g3cpu/tests/ddr_install.sh`, `49e28ad5`) under board.lock at 12:32: `_Computer/MacG3.rbf` and
+  `main/MacG3_bbb1504.rbf` = **`48501ecf`** (main 5eea18b: eae4966 RTL + disk DDR block engine, seam v3.9, DDR buffer
+  PA `0x3A000000`); kit MGLs `main/macg3_main_*.mgl` name `macg3/main/MacG3_bbb1504`; `main/g3disk` `e7f62edb`
+  (`--ddr`, spin 100 ms); `main/run_main.sh` `d34c658e` (**`DISK=ddr` default**, `DISK=hps` = old hps_io path; older
+  cores fall back to hps_io with a log line). Backups in `backup/`: `MacG3_5da5003c.rbf`, `mgl_eae4966/`,
+  `run_main_036f1285.sh`, `g3disk.pre_ddr`, README line. Kit checks (fw j6 `afa94aca`, NET=1, logs
+  `main/jr/kitcheck/ddr_*.out`): MiSTer1 9.2.2 Finder **162 s** (166 before), Shut Down 26 s, 11,661 DDR copies;
+  MiSTer2 8.6 Finder **64 s**, Shut Down 21 s; OS X (`BARGS=-v`) boots and shuts down cleanly (41 s), 21,409 copies,
+  net tx 46 / rx 4398. AXI errors 0 and derr 0 in all three.
 - **2026-12-02: standard core updated to `8e190970` (`fd5a86eff`, SWIM3 floppy, main 7cb69d5)** on both boards as
   `_Computer/MacG3.rbf` (`main/fd/fd_install.sh`, under `board.lock`, no core loaded; md5 checked after the copy;
   previous `8b78b09d` in `macg3/backup/MacG3_8b78b09d.rbf`, line in `backup/README.txt`). Adds the SWIM3 floppy
