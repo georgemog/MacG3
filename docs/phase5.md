@@ -455,3 +455,14 @@ both clean at all 7 positions. OS X 10.1 was not probed (its driver is different
 not copy a new version of a shell script over one that is still running, because `sh` reads it as it goes
 (MiSTer2's `t1.sh` died at its tail; the guest had already shut down cleanly).
 
+Re-check after merging main ca090e1 (2026-12-04): the box tree that built `a122f61c` is byte-identical to main's
+`fpga rtl` apart from `ragepro_crtc.v` (the fix) and the qsf's Quartus version stamp, so the core already carries the
+disk DDR block engine (seam v3.9, as kit core `48501ecf`); no rebuild. Both boards on the current kit (fw t6,
+MMIDLE=20, DISK=ddr default), fixed core via the test MGLs in `rpline/`: MiSTer2 8.6 (`m86`) Finder 65 s, MiSTer1
+9.2.2 (`m922`) Finder 155 s; both "data through DDR", AXI errors 0, clean Shut Down (Cuda POWER_DOWN). A white-run
+scan of the probe shots (rows 22-110, x < 140, run >= 30 px of 255,255,255) finds the line in all three top-edge
+shots of the old kit core (`a86`: rows 60-61 at (-1,-1), row 62 at (0,0) and (21,0)) and in none of the fixed-core
+shots (`b86fix2`, `m86`, `m922`). Install script staged, not run: `sw/g3cpu/tests/rpline/rpcur_install.sh` (copied to
+`/media/fat/macg3/rpline/` on both boards; md5 checks, backs up `48501ecf` and the kit MGLs to `backup/`, installs
+as `main/MacG3_c833ec0.rbf` + `_Computer/MacG3.rbf`).
+

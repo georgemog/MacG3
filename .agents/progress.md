@@ -2871,3 +2871,9 @@ binary and inittab untouched; a reboot gives stock until the next run_main.sh. B
 chain_fd.sh defaulted to RBF=fd/MacG3_swim3 (5587a268, 11-30 core without the 5a86eff swap fix); the 12-02 7/7 run had
 RBF set to fd5a86eff. Kit core 48501ecf + installed shim, MiSTer2 8.6: osdswap 7/7 PASS, both images fsck_hfs OK.
 Scripts now default to the kit MGL's core and log its md5; board copies on both boards updated (fd/*.bak old).
+2026-12-04 rp-cursor-line: coordinator asked to take the fix to merge + install. Merged main ca090e1 (progress.md
+conflict, both sides kept). Fix core a122f61c = main RTL (DDR engine, seam v3.9) + ragepro_crtc.v fix (box tree
+md5-compared to main: only crtc + qsf version stamp differ) -> no rebuild. Current kit (t6, MMIDLE=20, DISK=ddr):
+MiSTer2 8.6 Finder 65 s, MiSTer1 9.2.2 Finder 155 s, data through DDR, AXI 0, clean Shut Downs, no line at the 7
+probe positions (white-run scan validated on the old core's a86 shots). Staged rpline/rpcur_install.sh on both
+boards, NOT run; merge/push/install wait for the user.
