@@ -157,7 +157,7 @@ hdiutil attach -imagekey diskimage-class=CRawDiskImage fd.img     # copy files i
 ## 4. Board tests
 
 `sw/g3cpu/tests/fd/fdtest.sh` (board: `/media/fat/macg3/main/fd/`, under `board.lock`): boots `OS` with
-`fd/run_main.sh FLOPPY=` from the test core `fd/MacG3_swim3.rbf` and a fresh copy of `fdtest.img.pristine` (1.44 MB
+`fd/run_main.sh FLOPPY=` from the kit MGL's core (`RBF=` for another; until 2026-12-04 the default was the 11-30 test core `fd/MacG3_swim3.rbf`) and a fresh copy of `fdtest.img.pristine` (1.44 MB
 HFS+, `README.txt` + a 300,000-byte `random.bin`, md5 6d5b8bbe…). The ROM ejects it at startup (no boot blocks), so
 after the Finder (+ `SETTLE` s: 90 on 9.2.2, 20 on 8.6) the script inserts it again (seam FLOPPY bit 1), starts the
 SWIM3 trace, and drives the Finder by ADB keys: type-select FDTEST, Cmd-O, type-select random.bin, Cmd-D, Cmd-W,
@@ -211,4 +211,11 @@ Unit bench `make tb_swim3` PASS (incl. swap release by eject and by sense, mid-w
 
 Earlier runs on the intermediate cores (`402c77c`) failed the swap step and corrupted the new image; see
 `.agents/progress.md` fd-merge entries.
+
+2026-12-04 (main-mister): `MODE=osdswap` on the **kit core** `MacG3_bbb1504` (`48501ecf`, DDR disk line, includes
+`5a86eff`) with Main_MiSTer under the `mmidle.so` shim (kit default since 12-04, `docs/main_mister.md`): **7/7 PASS**
+on MiSTer2 8.6, STEP4 swap noticed by the guest by itself, both images `fsck_hfs` OK. Four osdswap runs on 12-03
+failed STEP4 (stock and shim alike) only because `fdtest.sh`/`chain_fd.sh` still defaulted to `RBF=fd/MacG3_swim3`
+(`5587a268`, 11-30 test core, no swap fix); the 12-02 7/7 run had set `RBF` to `fd/MacG3_fd5a86eff`. Both scripts
+now default to the core the kit MGL names and log its md5 (board copies updated, old ones `fd/*.bak`).
 
