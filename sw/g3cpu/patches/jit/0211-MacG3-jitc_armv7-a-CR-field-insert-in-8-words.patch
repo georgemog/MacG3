@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000211 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 08:52:17 +0000
+Subject: [PATCH 0211] MacG3: jitc_armv7: a CR field insert in 8 words
+
+cmp, cmpi, cmpl, cmpli and every Rc = 1 integer op build the CR field
+from the compare's NZCV flags and insert it into cpu->cr. The helper
+came from the AArch64 port: cset (two conditional moves on A32), csinc
+(two more), mov #2, a shift by the index, then SO, load, bfi, store:
+11 words after the compare. In the 9.2.2 boot's translated code (prof
+fw t6, tools/tcprof.py over a translation cache dump) these sequences
+took ~4 % of core #1 and another ~3 % went to the CR/XER loads and
+stores around them.
+
+Now mov #2, movlt #8, movgt #4 (unsigned: lo, hi), then SO from XER,
+load, bfi, store: 8 words, same result, flags untouched.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 59 ++++++++++---------------------
+ 1 file changed, 19 insertions(+), 40 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index a716749..76ff6d9 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -148,47 +148,35 @@ static void ppc_opc_gen_check_privilege(JITC &jitc)
+ }
+ 
+ /*
+- *  Native AArch64 codegen for ALU opcodes.
++ *  Helper: build a CR field from the NZCV flags of a compare and insert it
++ *  into cpu->cr. Clobbers W0, W1; the flags are left as the compare set
++ *  them. LT(8) GT(4) EQ(2) | SO(1) from XER.
+  *
+- *  Helper: build CR nibble from already-set NZCV flags and insert into CR.
+- *  Clobbers W0, W1.  NZCV must reflect a signed comparison.
+- *  Nibble: LT(8) GT(4) EQ(2) | SO(1) from XER.
+- *
+- *  Uses CSET+CSINC to build a 2-bit index (EQ→0, GT→1, LT→2), then
+- *  shifts 2 << index to get 2/4/8 — 4 instructions instead of 5.
+- *  SO is folded in via ADD Wd, Wn, Wm, LSR #31 — 2 instructions instead of 3.
++ *  jit/0211: mov #2 / movlt #8 / movgt #4 (unsigned: lo, hi) and the SO
++ *  bit added: 8 words after the compare, were 11 (cset and csinc as two
++ *  conditional moves each, then mov #2 and a shift by the index). Every
++ *  cmp, cmpi, cmpl, cmpli and Rc = 1 integer op runs this.
+  */
+-void gen_cr_insert_signed(JITC &jitc, int crfD)
++static void gen_cr_insert(JITC &jitc, int crfD, bool sgn)
+ {
+-    /* Build CR field nibble from current NZCV after a signed CMP. */
+-    jitc.asmCSETw(W0, A64_NE);
+-    jitc.asmCSINCw(W0, W0, W0, A64_GE);
+-    jitc.asmMOV(W1, (uint32)2);
+-    jitc.asmLSLVw(W0, W1, W0);
++    jitc.emit32(arm_mov_imm(ARM_CC_AL, 0, W0, 2));
++    jitc.emit32(arm_mov_imm(sgn ? CC_LT : CC_CC, 0, W0, 8));
++    jitc.emit32(arm_mov_imm(sgn ? CC_GT : CC_HI, 0, W0, 4));
+     jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, xer));
+     jitc.asmADDw_lsr(W0, W0, W1, 31);
+-    int cr_shift = (7 - crfD) * 4;
+     jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+-    jitc.asmBFIw(W1, W0, cr_shift, 4);
++    jitc.asmBFIw(W1, W0, (7 - crfD) * 4, 4);
+     jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+ }
+ 
+-/*
+- *  Same as gen_cr_insert_signed but for unsigned comparison.
+- *  Uses CC (unsigned <) instead of LT, and CS (unsigned >=) instead of GE.
+- */
++void gen_cr_insert_signed(JITC &jitc, int crfD)
++{
++    gen_cr_insert(jitc, crfD, true);
++}
++
+ void gen_cr_insert_unsigned(JITC &jitc, int crfD)
+ {
+-    jitc.asmCSETw(W0, A64_NE);
+-    jitc.asmCSINCw(W0, W0, W0, A64_CS);
+-    jitc.asmMOV(W1, (uint32)2);
+-    jitc.asmLSLVw(W0, W1, W0);
+-    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, xer));
+-    jitc.asmADDw_lsr(W0, W0, W1, 31);
+-    int cr_shift = (7 - crfD) * 4;
+-    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+-    jitc.asmBFIw(W1, W0, cr_shift, 4);
+-    jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
++    gen_cr_insert(jitc, crfD, false);
+ }
+ 
+ /*
+@@ -198,17 +186,8 @@ void gen_cr_insert_unsigned(JITC &jitc, int crfD)
+  */
+ static void gen_update_cr0(JITC &jitc, NativeReg resultReg = W16)
+ {
+-    /* Eager CR0 update: build nibble from result, BFI into cpu->cr[31:28]. */
+     jitc.asmCMPw(resultReg, (uint32)0);
+-    jitc.asmCSETw(W0, A64_NE);
+-    jitc.asmCSINCw(W0, W0, W0, A64_GE);
+-    jitc.asmMOV(W1, (uint32)2);
+-    jitc.asmLSLVw(W0, W1, W0);
+-    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, xer));
+-    jitc.asmADDw_lsr(W0, W0, W1, 31);
+-    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+-    jitc.asmBFIw(W1, W0, 28, 4);
+-    jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
++    gen_cr_insert(jitc, 0, true);
+ }
+ 
+ /*

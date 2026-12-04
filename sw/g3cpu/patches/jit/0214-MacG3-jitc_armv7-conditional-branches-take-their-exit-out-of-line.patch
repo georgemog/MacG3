@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000214 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 09:01:02 +0000
+Subject: [PATCH 0214] MacG3: jitc_armv7: conditional branches take their exit
+ out of line
+
+A conditional branch emitted its taken exit inline and the not-taken
+path jumped over it: for a bc out of the page the jit/0188 link-cache
+exit with its hash probe, refresh and literals (48 words), in the page
+the linkable jump (12), for bclr/bcctr the hash exit (26). So every
+not-taken conditional branch was a taken branch on the fall-through
+path, and the exits' words sat between the run's instructions, in the
+I-cache lines of code that runs (jit/0210 for why that matters).
+
+bc (CR or CTR only), bclr and bcctr (CR only) now branch on the taken
+condition to a stub in the run's cold code (JITC::ColdStub with an emit
+function, written by coldFlush after the run's last exit) that holds
+the same exit; the not-taken path falls through. Exits leave the run
+and do not come back, so the stub needs no branch back; the J5 cache is
+written back before the branch (jit/0213), so memory is exact there.
+COLD_MAX goes to 128 entries; a run with more emits the rest inline as
+before.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    |  4 ++
+ src/cpu/cpu_jitc_armv7/jitc.h     |  7 ++-
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 72 +++++++++++++++++++++++++------
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc |  1 +
+ 4 files changed, 69 insertions(+), 15 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 465c7ae..26cf913 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -3188,6 +3188,10 @@ void JITC::coldFlush()
+ 		emitAssure(4);
+ 		asmResolveFixup(s.fix);
+ 		jitcFlushFixup(*this, s.fix);
++		if (s.emit) {   /* jit/0214 */
++			s.emit(*this, s);
++			continue;
++		}
+ #ifdef MACG3_JIT_PROF
+ 		asmMOV(REG_r2, s.profKey);
+ 		asmCALL((NativeAddress)jprof_ls);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 3b6a5c4..6b4e9d0 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -273,8 +273,13 @@ struct JITC {
+ 		uint8 nReload;
+ 		sint8 reloadSlot[RC_SLOTS];
+ 		sint8 reloadGpr[RC_SLOTS];
++		/* jit/0214: a conditional branch's taken exit: emit != NULL
++		 * writes it (no way back: exits leave the run) */
++		void (*emit)(JITC &, ColdStub &);
++		uint32 bd, src;
++		uint8 aa, xk;
+ 	};
+-	static constexpr int COLD_MAX = 64;
++	static constexpr int COLD_MAX = 128;
+ 	ColdStub cold[COLD_MAX];
+ 	int nCold;
+ 	void coldFlush();
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index b863558..c135bea 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -199,17 +199,52 @@ static int gen_cr_flags_cond(JITC &jitc, uint32 BI)
+     }
+ }
+ 
+-/* jit/0212: skip the taken path unless the bit has the value BO asks for */
+-static void gen_cr_test_skip(JITC &jitc, uint32 BO, uint32 BI, int fc, uint skip)
++/* jit/0212: the condition under which the branch is taken (BO & 8: when
++ * the CR bit is set), from the flags or from a test of cpu->cr */
++static A32Cond gen_cr_take_cond(JITC &jitc, uint32 BO, uint32 BI, int fc)
+ {
+-    if (fc >= 0) {
+-        /* branch if set (BO & 8): skip when the condition fails */
+-        jitc.asmBccForward((A32Cond)((BO & 8) ? (fc ^ 1) : fc), skip);
+-        return;
+-    }
++    if (fc >= 0) return (A32Cond)((BO & 8) ? fc : (fc ^ 1));
+     jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
+     jitc.asmTSTw_val(W16, 1u << (31 - BI));
+-    jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, skip);
++    return (BO & 8) ? CC_NE : CC_EQ;
++}
++
++/*
++ * jit/0214: a conditional branch's taken exit goes to the run's cold code
++ * (JITC::ColdStub, emitted after the run by coldFlush) behind a b<take>;
++ * the not-taken path falls through. Was: b<not take> over the exit, i.e.
++ * a taken branch on the fall-through path and the exit's words (48 for a
++ * branch out of the page with the jit/0188 link cache, 12 in the page,
++ * 26 for bclr/bcctr) between the run's instructions. false: no room in
++ * the cold list, emit it inline as before.
++ */
++static void gen_bc_target(JITC &jitc, bool aa, uint32 BD);
++static void cold_bc_target(JITC &jitc, JITC::ColdStub &s)
++{
++    gen_bc_target(jitc, s.aa, s.bd);
++}
++static void cold_hash_exit(JITC &jitc, JITC::ColdStub &s)
++{
++    jitc.asmLDRw_cpu(W0, s.src);
++    jitc.exitKind = s.xk;
++    jitc.asmDispatchHash();
++}
++static bool gen_cold_exit(JITC &jitc, A32Cond take, void (*emit)(JITC &, JITC::ColdStub &),
++                          bool aa, uint32 BD, uint32 src, int xk)
++{
++    if (jitc.nCold >= JITC::COLD_MAX) return false;
++    JITC::ColdStub &s = jitc.cold[jitc.nCold++];
++    s.fix = jitc.asmBccFixup(take);
++    s.done = NULL;
++    s.pc = jitc.pc;
++    s.opc = jitc.current_opc;
++    s.emit = emit;
++    s.aa = aa;
++    s.bd = BD;
++    s.src = src;
++    s.xk = (uint8)xk;
++    s.nReload = 0;
++    return true;
+ }
+ 
+ void gen_cr_insert_signed(JITC &jitc, int crfD)
+@@ -463,11 +498,13 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+         jitc.asmSUBSw(W16, W16, 1);
+         jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, ctr));
+ 
++        /* bdz (BO&2=1): branch if Z=1 */
++        A32Cond take = (BO & 2) ? CC_EQ : CC_NE;
++        if (gen_cold_exit(jitc, take, cold_bc_target, aa, BD, 0, 0)) return flowContinue;   /* jit/0214 */
+         /* asmBccForward() skips <skip> bytes after itself (jit/0113: was
+          * 4 + dispatch_size, landing one instruction past the dispatch) */
+         uint skip = dispatch_size;
+-        /* bdz (BO&2=1): branch if Z=1; skip if Z=0 */
+-        jitc.asmBccForward((BO & 2) ? CC_NE : CC_EQ, skip);
++        jitc.asmBccForward((A32Cond)(take ^ 1), skip);
+ 
+         gen_bc_target(jitc, aa, BD);
+         return flowContinue;
+@@ -479,11 +516,12 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+         int fc = lk ? -1 : gen_cr_flags_cond(jitc, BI);   /* jit/0212 */
+         jitc.emitAssure(12 + dispatch_size);
+ 
++        A32Cond take = gen_cr_take_cond(jitc, BO, BI, fc);
++        if (gen_cold_exit(jitc, take, cold_bc_target, aa, BD, 0, 0)) return flowContinue;   /* jit/0214 */
+         /* asmBccForward() skips <skip> bytes after itself (jit/0113: was
+          * 4 + dispatch_size, landing one instruction past the dispatch) */
+         uint skip = dispatch_size;
+-        /* Branch if SET (BO&8): skip if CLEAR (Z=1) */
+-        gen_cr_test_skip(jitc, BO, BI, fc, skip);
++        jitc.asmBccForward((A32Cond)(take ^ 1), skip);
+ 
+         gen_bc_target(jitc, aa, BD);
+         return flowContinue;
+@@ -531,7 +569,10 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+         /* asmBccForward() skips <skip> bytes after itself (jit/0113: was
+          * 4 + dispatch_size, landing one instruction past the dispatch) */
+         uint skip = dispatch_size;
+-        gen_cr_test_skip(jitc, BO, BI, fc, skip);
++        A32Cond take = gen_cr_take_cond(jitc, BO, BI, fc);
++        if (gen_cold_exit(jitc, take, cold_hash_exit, false, 0, offsetof(PPC_CPU_State, lr), JITC_EXIT_BLR))
++            return flowContinue;   /* jit/0214 */
++        jitc.asmBccForward((A32Cond)(take ^ 1), skip);
+ 
+         /* the dispatcher clears the low two bits (jit/0113: the AND here
+          * was two instructions, not the one dispatch_size assumed) */
+@@ -585,7 +626,10 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+             jitc.asmADDw(W16, W16, W17);
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+-        gen_cr_test_skip(jitc, BO, BI, fc, dispatch_size);
++        A32Cond take = gen_cr_take_cond(jitc, BO, BI, fc);
++        if (gen_cold_exit(jitc, take, cold_hash_exit, false, 0, offsetof(PPC_CPU_State, ctr), JITC_EXIT_BCTR))
++            return flowContinue;   /* jit/0214 */
++        jitc.asmBccForward((A32Cond)(take ^ 1), dispatch_size);
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, ctr));
+         jitc.exitKind = JITC_EXIT_BCTR;   /* jit/0179 */
+         jitc.asmDispatchHash();
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 10b2ea5..a9d70c1 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2336,6 +2336,7 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+         s.opc = jitc.current_opc;
+         s.info = lsInfo;
+         s.slow = slow;
++        s.emit = NULL;
+         {
+             uint32 op = jitc.current_opc, pri = op >> 26;
+             uint32 key = (pri << 10) | (pri == 31 ? (op >> 1) & 0x3ff : 0);

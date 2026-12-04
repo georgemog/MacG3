@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000213 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 08:55:14 +0000
+Subject: [PATCH 0213] MacG3: jitc_armv7: conditional branches keep the GPR
+ cache
+
+Every op outside the J5 cache's lists (jit/0151, 0155) started with
+rcFlush(): the dirty cache registers were stored and the cache
+forgotten, so the ops after it loaded their operands from gCPU again.
+Conditional branches are the commonest such op in straight-line code
+(a run goes on after a not-taken bc), and the 68k emulator's handlers
+are short runs of ALU ops and loads between them.
+
+bc, bclr and bcctr without LK now store the dirty registers
+(rcWriteBack) and keep the cache: clobberAll() leaves it alone while
+JITC::rcKeep is set. Memory is exact when the branch leaves through an
+exit or the dispatcher, or runs its interpreter fallback (which reads
+CR and CTR only), and the not-taken path falls through with r4-r7, r9
+unchanged (exits leave the run, C calls preserve them). A branch that
+ends the run forgets the cache with no code (nothing is dirty). LK
+forms (which write LR and may be the get-PC idiom) still flush.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    |  3 ++-
+ src/cpu/cpu_jitc_armv7/jitc.h     |  1 +
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 17 +++++++++++++++++
+ 3 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index e55ca33..465c7ae 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2083,7 +2083,7 @@ void JITC::clobberAll()
+ 	/* jit/0151: helpers and the interpreter read gCPU. jit/0155: not
+ 	 * inside an inline load/store, whose dirty registers were stored
+ 	 * before its code (the slow path is a conditional part of it) */
+-	if (!rcMemOp) rcFlush();
++	if (!rcMemOp && !rcKeep) rcFlush();
+ 	for (uint i = 0; i < sizeof nativeReg / sizeof nativeReg[0]; i++) {
+ 		nativeReg[i]      = PPC_REG_NO;
+ 		nativeRegState[i] = rsUnused;
+@@ -2192,6 +2192,7 @@ void JITC::rcReset()
+ 	rcActive = false;
+ 	rcMemOp = false;
+ 	rcMemWrites = 0;
++	rcKeep = false;
+ }
+ 
+ void JITC::rcWriteBack()
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index eb63d98..3b6a5c4 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -242,6 +242,7 @@ struct JITC {
+ 	 * registers the interpreter wrote (rcReloadAfterSlow) */
+ 	bool   rcMemOp;
+ 	uint32 rcMemWrites;		/* GPRs the load/store writes (rD, rA if update) */
++	bool   rcKeep;		/* jit/0213: inside a branch: clobberAll keeps the (written back) cache */
+ 	void rcWriteBack();		/* store dirty registers, keep the cache */
+ 	void rcReloadAfterSlow();
+ 	void rcReset();			/* forget the cache (no code) */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index ed30159..8f0782e 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -1358,6 +1358,23 @@ JITCFlow FASTCALL ppc_gen_opc(JITC &aJITC)
+             if (f != flowContinue) aJITC.rcFlush();
+             return f;
+         }
++        uint32 opc = aJITC.current_opc, pri = opc >> 26, xo = (opc >> 1) & 0x3ff;
++        if (!(opc & PPC_OPC_LK) && (pri == 16 || (pri == 19 && (xo == 16 || xo == 528)))) {
++            /* jit/0213: bc, bclr, bcctr without LK. Memory must be exact
++             * when the branch leaves (or its interpreter fallback runs), so
++             * the dirty registers are stored first; the not-taken path
++             * falls through with the registers unchanged (the exits and
++             * the dispatcher calls leave the run, the interpreter reads
++             * no GPR), so the cache stays (was: stored and forgotten, and
++             * the ops after the branch loaded their operands again) */
++            aJITC.rcWriteBack();
++            aJITC.rcKeep = true;
++            uint32 mainopc = PPC_OPC_MAIN(opc);
++            JITCFlow f = ppc_opc_table_gen_main[mainopc](aJITC);
++            aJITC.rcKeep = false;
++            if (f != flowContinue) aJITC.rcReset();   /* nothing dirty: no code */
++            return f;
++        }
+         if (!rcOperands(aJITC.current_opc, rd, wr)) {
+             aJITC.rcFlush();
+         } else {

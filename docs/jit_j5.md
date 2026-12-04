@@ -1655,3 +1655,78 @@ log-append fix; old copy `jr/boot_lockstep_077806cb.sh`). The kit `run_main.sh` 
 - The class walks: 1.1 M walks (16 a tlbie after the shared memo) dropped ~0.1 % of the pages; a cheaper check
   (e.g. a page-table write watch) could skip most of them.
 - §20's list: per-context first fills of shared kernel code, VSID-tagged fill cache.
+## 22. jit/0210–0215: code density, CR flags, the GPR cache across branches (2026-12-04)
+
+HANDOFF §6.00 "JIT speed", round 3: the 68k emulator's short-lived code (item 3), code generation (item 5), and why 8.6
+on its current disk (Internet tools installed, `nv/vB1_10.bin`) gained nothing from round 2. Branch
+`claude/funny-boyd-46667d`, base main ca090e1 (kit fw t6 `885d553e`, core `48501ecf`). Box tree `~/Development/MacG3-s3`,
+builds `~/w/s3/<v>` (`build_s3.sh` = §20's `build_js.sh`, paths changed). Board folder **`/media/fat/macg3/s3/`** on both
+boards (not `j3/`: MiSTer1 has an unrelated one); scripts `sw/g3cpu/tests/s3/` = §20's js scripts plus: `step.sh` OS
+**`86t`** (8.6 with the kit's NVRAM template instead of vB1_10), a **FINDER2** time (s after OF `ok`, `lowmem` every 0.5 s
+as in `docs/main_mister.md`; run_main's FINDER is a 5 s tick), and profiling boots **dump the 32 MB translation cache**
+(`memdump 38000000 2000000` → `tc_finder.bin`) at the Finder doorbell. A side `s3/fw/jitrom_K.bin` = kit t6, same folder,
+script and core both sides, DISK=ddr, NET=0, MMIDLE=20 (kit default). Patch numbers from 0210 (the JIT tlbie session
+keeps 0199–0209).
+
+### Measuring translated code: `tools/tcprof.py`
+
+The profiler samples the host PC; with the TC dumped at the same moment each JIT-code sample can be decoded to the ARM
+word it hit. `tcprof.py <prefix> <tc.bin>` classifies them (guest GPR / CR / XER / LR / CTR / other CPU-state loads and
+stores off r11, soft-TLB, guest memory, literals, branches, ALU), `--dis N` prints the hottest windows. A sequence-level
+pass (the working script, not committed) attributes samples to the known emitted sequences (CR insert, hash exit,
+interpreter fallback, inline load/store, link budget, the profiling counters).
+
+t6 prof (`291165ea`), 9.2.2 to the Finder (MiSTer1, t 5–195 s), share of core #1:
+
+| | t6 |
+|---|---|
+| translated code | 76 % |
+| … profiling builds' own in-code counters (run entries, exit kinds) | **~13 %** |
+| … CR field inserts + `bc` CR reload/tst + other CR/XER loads/stores | ~7 % |
+| … other guest GPR loads/stores (J5 cache misses, flushes) | ~9 % |
+| … IB-hash exits (blr, bctr, xpage slow probe) | ~7 % |
+| … interpreter-fallback code (mostly load/store slow paths after soft-TLB conflicts) | ~6 % |
+
+- The profiling builds' counters are ~13 % of core #1 by themselves: why prof boots reach the Finder later than product
+  builds (§19's open question).
+- Samples spread evenly over rarely-run words (slow paths, the interpreter prologue), as code fetched from L2/DDR does:
+  translated code is bound by I-cache and L2 misses, so its size matters as much as its instruction count. Each inline
+  load/store carried ~25 words of slow path between its fast path and the next instruction, each conditional branch its
+  whole taken exit (48 words for a branch out of the page with §19's link cache), each compare an 11-word CR insert.
+- 9.2.2's soft-TLB is direct-mapped on EA bits 12–21, so RAM at 0x00xxxxxx, the 68k emulator at 0x68xxxxxx and the DR
+  emulator's code cache at 0x69xxxxxx alias: 1.9 M conflicts to the Finder, each a load/store through the interpreter.
+  Not changed here (the tlbie session's 0199 works on the same slots); follow-up.
+
+### Short-lived code and the 8.6 question (targets 1 and 3)
+
+t6 prof, 8.6 vB1_10 (MiSTer2, Finder 88 s prof, t 5–85 s): JIT code 70 %; guest time in the 68k emulator (0x68000000)
+62 %, the DR emulator's code cache (0x69010000–0x6901E000, §12) 14 %. Short-lived code costs **~11 % of core #1**:
+translation 3.9 %, SMC bookkeeping 1.5 %, interpret-first ~5–6 % (2.89 M blocks / 24 M instructions to the Finder,
+mostly inside `ppc_new_pc_common`'s interpreter loop). The 9.2.2 boot spends ~2 % on it.
+
+Why 8.6 gained nothing from round 2: the boot is CPU-bound (the prof build, ~13 % slower, reaches the Finder ~11 s later;
+no wall-clock wait, no single spin; disk service 0.57 s for 3,441 requests), but round 2's work (contexts, BATs, tlbie)
+is 9.2.2 and OS X work, and the interpret-first threshold that gave the old disk −5 s is flat on the new one (heat 8/32
+77/77 s, §20). Its time is in translated 68k-emulator code, which this round's code-generation changes speed up (below).
+A cheaper first-pass translator for the DR emulator's blocks is still worth ~half of the 11 %; not attempted.
+
+### Changes
+
+| Patch | What |
+|---|---|
+| 0210 | **load/store slow paths out of line**: gen_ls records the slow path (`JITC::ColdStub`) and the run's translation emits all of them after its last exit (`coldFlush`); the fast path falls through, the slow path branches back. A patched miss branch in a fragment the translation already left is synced on its own (`jitcFlushFixup`) |
+| 0211 | CR field insert in 8 words (mov #2 / movlt #8 / movgt #4, SO, bfi), was 11 |
+| 0212 | bc / bclr / bcctr (CR only, no LK) right after a compare of the same field branch on the host flags (no cpu->cr reload + tst); the field is still stored |
+| 0213 | bc / bclr / bcctr without LK write the J5 GPR cache back and **keep it** (was: flushed and forgotten, the ops after a not-taken branch reloaded their operands) |
+| 0214 | **conditional branches take their exit out of line**: b<taken> to a cold stub with the exit (link cache / linkable jump / hash exit); the not-taken path falls through |
+| 0215 | interpreter fallbacks through a C helper (`jitcInterp`): 14 words per site, were 23 |
+
+Not done: keeping guest registers in host registers across blocks of a linked chain (needs a register convention at
+block entries and every exit, the dispatcher and the link cache); fully lazy CR (0212 covers the common cmp + bc pair);
+native lwarx / stwcx. (~1.7 M each to the 9.2.2 Finder, value-based reservation; ~1 %); a 2-way or hashed soft-TLB.
+
+**Mistake caught on the board**: the first 0210 builds (a1–a5) hung the 9.2.2 ROM boot before OF `ok` while the Linux
+JIT diff set passed 60/60 at both heats. `jitcFlushAdd` syncs a finished piece of the translation as soon as it moves to
+a fragment more than 1 KB away, so a miss branch patched later by `coldFlush` kept its unpatched word (a branch to
+itself) in the I-cache. The Linux tests' runs stay within one fragment, and the lock-step build ran clean too (a5 8.6,
+100 M); only a product boot showed it. Fixed in 0210 (`jitcFlushFixup`).
