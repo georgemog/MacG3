@@ -395,6 +395,12 @@ the core.
   6. Long term: guest registers across linked blocks.
   Suggested next session: 1 and 2 (each with a product 9.2.2 boot first for any code-layout change), A/B 9.2.2 + OS X,
   lock-step 100 M on 9.2.2 and 8.6.
+  **Done 2026-12-04 (items 1–3, branch `claude/jit-speed4-05f64c`, not merged; `docs/jit_j5.md` §23):** jit/0216 link
+  budget in r8 + table pointer off r11, 0217 code-page stores in asm (per-line map), 0218 `jitcLsFast` refills soft-TLB
+  misses. Candidate **b3 jitrom `9ccb9028`** (lock-step `9566c5d1`, prof `97246e9a`; boards `s4/fw/`). 9.2.2 FINDER2
+  122.4 → 118.0 s (**−3.6 %**, 4 K + 4 b3, two K x x K chains), 8.6 vB1_10 flat (−0.35 s), OS X same shots. check_series
+  pass, diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots clean Shut Down. Awaiting user OK to
+  merge and install.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
   never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the

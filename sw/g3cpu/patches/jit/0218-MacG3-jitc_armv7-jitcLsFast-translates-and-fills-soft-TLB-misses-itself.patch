@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000218 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 16:01:25 +0000
+Subject: [PATCH 0218] MacG3: jitc_armv7: jitcLsFast translates and fills
+ soft-TLB misses itself
+
+An inline load or store that misses the soft-TLB (an empty slot, or one
+held by another page) called jitcLsFast, which only knew I/O pages and
+code-page stores, and then fell back to the interpreter: jitcInterp, the
+op, ppc_*_effective_*, the EA -> PA walk, the soft-TLB fill and the
+physical access. In the a8 profile 2.2 M of them to the 9.2.2 Finder
+(1.5 M conflicts, 0.7 M empty slots) and 7.8 M in the OS X boot to 450 s
+(mostly empty slots after context switches).
+
+jitcLsFast now translates the EA itself with
+ppc_effective_to_physical(PPC_MMU_NO_EXC): on success the same walk and
+R/C update the interpreter op does, then jitcTlbFillR/W and the access
+through ppc_read/write_physical_*, as ppc_*_effective_* do; on failure
+nothing has changed and it returns 1, so the interpreter op runs and
+raises the DSI as before. Accesses that cross a page still go to the
+interpreter. A fill that resolves a context after mtsr leaves r10 on the
+null table for the rest of the block, whose accesses then keep missing
+into jitcLsFast, as correct as before.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 30 ++++++++++++++++++++++++------
+ 1 file changed, 24 insertions(+), 6 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index be8ae94..e7d3cad 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1295,7 +1295,14 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+  * 0 = done: an I/O load/store or a store into a page with translated code
+  * whose page translation is cached in tag_x (jitc.h); the GPRs are written
+  * in gCPU (the slow path reloads its cache registers). 1 = not handled
+- * (anything else, an access that crosses the page): the interpreter. Same
++ * (an access that crosses the page, one the MMU refuses): the interpreter.
++ * jit/0218: a RAM or ROM page the soft-TLB misses is translated here too
++ * (ppc_effective_to_physical with PPC_MMU_NO_EXC: on success the same walk
++ * and R/C update as the interpreter's, on failure nothing, and the
++ * interpreter op then raises the DSI), filled (jitcTlbFillR/W) and
++ * accessed as the interpreter op does: 2.2 M such misses to the 9.2.2
++ * Finder, 7.8 M in the OS X boot to 450 s, each went through jitcInterp,
++ * the op and ppc_*_effective_*. Same
+  * semantics as the interpreter ops (ppc_mmu.cc) minus the EA->PA walk, the
+  * physical access is the same ppc_read/write_physical_* (SMC check,
+  * lock-step hooks, bus_read/bus_write, whose result the interpreter op
+@@ -1310,15 +1317,24 @@ extern "C" uint32 jitcLsFast(uint32 ea, uint32 info)
+ 	bool store = info & JITC_LSF_STORE;
+ 	if ((ea & 0xfff) > 0x1000 - size) return 1;
+ 	uint32 pa;
+-	bool code = false;
++	bool code = false, miss = false;
++	(void)miss;
+ 	if (store && !((x ^ ea) & 0xfffff000) && (x & JITC_TLBX_CODE_W)) {
+ 		pa = ea + e->addend - (uint32)(uintptr_t)gMemory;
+ 		code = true;
+ 	} else {
+ 		const JitcIocEntry &io = gJitcIoc[jitcIocIndex(ea)];
+ 		if (io.tbl != gJitcTlb || ((io.tag ^ ea) & 0xfffff000) ||
+-		    !(io.tag & (store ? JITC_TLBX_IO_W : JITC_TLBX_IO_R))) return 1;
+-		pa = ea + io.addend;
++		    !(io.tag & (store ? JITC_TLBX_IO_W : JITC_TLBX_IO_R))) {
++			/* jit/0218: a miss: translate, fill, then the access below */
++			if (ppc_effective_to_physical(*gCPU, ea, (store ? PPC_MMU_WRITE : PPC_MMU_READ) | PPC_MMU_NO_EXC, pa)
++			    != PPC_MMU_OK) return 1;
++			if (store) jitcTlbFillW(ea, pa);
++			else jitcTlbFillR(ea, pa);
++			miss = true;
++		} else {
++			pa = ea + io.addend;
++		}
+ 	}
+ 	PPC_CPU_State &c = *gCPU;
+ 	uint32 rd = info & 31, ra = (info >> 5) & 31;
+@@ -1355,8 +1371,10 @@ extern "C" uint32 jitcLsFast(uint32 ea, uint32 info)
+ 		}
+ 	}
+ #ifdef MACG3_JIT_PROF
+-	JPROF(code ? JP_LS_FAST_CODE : JP_LS_FAST_IO);
+-	JPROF_LSOUT(code ? JP_LSOUT_FCODE : JP_LSOUT_FIO, pa);
++	if (!miss) {   /* jit/0218: a miss counts as what the fill found (gJpLsOut) */
++		JPROF(code ? JP_LS_FAST_CODE : JP_LS_FAST_IO);
++		JPROF_LSOUT(code ? JP_LSOUT_FCODE : JP_LSOUT_FIO, pa);
++	}
+ 	jprof_ls_finish();
+ #endif
+ 	return 0;

@@ -1,0 +1,308 @@
+From 0000000000000000000000000000000000000217 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 15:58:29 +0000
+Subject: [PATCH 0217] MacG3: jitc_armv7: stores into code-page lines without
+ translated words in asm
+
+A RAM page with translated code (or a client page counting
+interpret-first arrivals) has no tag_w in the soft-TLB, so every store to
+it left the inline path for jitcLsFast (C), ppc_write_physical_* and
+jitcSmcStore. In the a8 profile that is 16.7 M stores to the 9.2.2
+Finder (~110 k a second, the 68k emulator's data next to its code), about
+3 % of core #1; most of them hit words no translation was made from.
+
+gJitcLineMap holds a bit per 32-byte line of guest RAM, set while the
+line, or the first word of the next line (a misaligned store may reach
+it), holds a word that is translated (ClientPage::xlated) or counted for
+interpret-first (heat != 0). Bits are set when a word is translated or
+first counted, recomputed for the words a partial drop or a store's heat
+reset cleared, and cleared with the page; a stale set bit only sends a
+store the old way.
+
+The gen_ls slow path of a store now calls jitcLsStore_asm (jitc_mmu.S)
+with the same arguments: it does the store itself when the slot's tag_x
+names the page of the store's last byte with JITC_TLBX_CODE_W, the page
+still is a code page and the line's bit is clear (rS from gCPU, swapped
+as gen_ls does, rA = EA for the update forms; no SMC check needed, no
+translated word changes and there is no heat to reset). Anything else
+goes on to jitcLsFast as before. Profiling builds count these stores as
+ls_fast_code as before (jitcLsStoreProf).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 78 ++++++++++++++++++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc.h     |  3 ++
+ src/cpu/cpu_jitc_armv7/jitc_mmu.S | 89 +++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc |  2 +-
+ 4 files changed, 170 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 0916735..be8ae94 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -158,6 +158,60 @@ static inline void jitcHeatReset(ClientPage *cp, uint32 w0, uint32 w1)
+ 	memset(&cp->heat[w0], 0, w1 - w0 + 1);
+ }
+ 
++/*
++ * jit/0217: stores into code pages. A RAM page with translated code (or
++ * with a client page that counts interpret-first arrivals) has no tag_w,
++ * so every store to it left the inline path for jitcLsFast, the physical
++ * write and jitcSmcStore: 16.7 M to the 9.2.2 Finder (~110 k/s, ~3 % of
++ * core #1), the 68k emulator's data next to its code. Most of them hit
++ * words no translation was made from. gJitcLineMap has a bit per 32-byte
++ * line of guest RAM: set while the line, or the first word of the next
++ * one (a misaligned store may reach it), holds a word that is translated
++ * (ClientPage::xlated) or counted for interpret-first (heat != 0). A store
++ * through tag_x (JITC_TLBX_CODE_W) to a line whose bit is clear is done
++ * by jitcLsStore_asm (jitc_mmu.S) itself: no SMC check is needed, since no
++ * translated word changes, and no heat to reset. Bits are set when a word
++ * is translated or first counted, recomputed when a partial drop or a
++ * store clears words, and cleared with the page; a stale set bit only
++ * sends a store the old way.
++ */
++byte *gJitcLineMap = NULL;
++extern "C" { uint32 gJitcCodeStore[3]; }   /* gMemory, gJitcCodePage, gJitcLineMap (jitc_mmu.S) */
++
++static inline void jitcLineBit(uint32 l, bool on)
++{
++	if (on) gJitcLineMap[l >> 3] |= (byte)(1u << (l & 7));
++	else gJitcLineMap[l >> 3] &= (byte)~(1u << (l & 7));
++}
++
++/* word w of cp was translated or counted */
++static inline void jitcLineMarkWord(const ClientPage *cp, uint32 w)
++{
++	if (cp->baseaddress >= gMemorySize) return;   /* ROM */
++	uint32 l = (cp->baseaddress >> 5) + (w >> 3);
++	jitcLineBit(l, true);
++	if ((w & 7) == 0 && w) jitcLineBit(l - 1, true);
++}
++
++static inline bool jitcWordSlow(const ClientPage *cp, uint32 w)
++{
++	return ((cp->xlated[w >> 5] >> (w & 31)) & 1) || cp->heat[w];
++}
++
++/* the bits of the lines over words w0..w1 and of the line before */
++static void jitcLinesRecalc(const ClientPage *cp, uint32 w0, uint32 w1)
++{
++	if (cp->baseaddress >= gMemorySize) return;
++	uint32 l0 = w0 >> 3, l1 = w1 >> 3;
++	if (l0) l0--;
++	for (uint32 l = l0; l <= l1; l++) {
++		bool slow = false;
++		for (uint32 w = l * 8; w <= l * 8 + 8 && w < 1024; w++)
++			if (jitcWordSlow(cp, w)) { slow = true; break; }
++		jitcLineBit((cp->baseaddress >> 5) + l, slow);
++	}
++}
++
+ extern "C" bool jitcInterpFirst(uint32 pa)
+ {
+ 	if (pa >= gMemorySize || !(gJitcSmcPage[pa >> 12] || gJitcInterpAll)) return false;
+@@ -167,6 +221,7 @@ extern "C" bool jitcInterpFirst(uint32 pa)
+ 	uint32 n = cp->heat[w];
+ 	if (n >= gJitcHeatN) return false;
+ 	if (n < 255) cp->heat[w] = (uint8)(n + 1);   /* N >= 255: interpret for ever (test) */
++	if (!n) jitcLineMarkWord(cp, w);   /* jit/0217 */
+ 	return true;
+ }
+ 
+@@ -1307,6 +1362,17 @@ extern "C" uint32 jitcLsFast(uint32 ea, uint32 info)
+ 	return 0;
+ }
+ 
++#ifdef MACG3_JIT_PROF
++/* jit/0217: jitcLsStore_asm did a store into a code page (pa) */
++extern "C" uint32 jitcLsStoreProf(uint32 pa)
++{
++	JPROF(JP_LS_FAST_CODE);
++	JPROF_LSOUT(JP_LSOUT_FCODE, pa);
++	jprof_ls_finish();
++	return 0;
++}
++#endif
++
+ #ifdef MACG3_JIT_PROF
+ /* jit/0167: gen_ls slow-path reasons (jitc_prof.h). jprof_ls runs at the
+  * slow-path entry (r0 = EA, r1 = the slot the inline code compared, r2 =
+@@ -1441,6 +1507,7 @@ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp, bool ibflush = tru
+ 	memset(cp->entrypoints, 0, sizeof cp->entrypoints);
+ 	memset(cp->xlated, 0, sizeof cp->xlated);   /* jit/0143 */
+ 	memset(cp->heat, 0, sizeof cp->heat);       /* jit/0174 */
++	if (cp->baseaddress < gMemorySize) memset(&gJitcLineMap[cp->baseaddress >> 8], 0, 16);   /* jit/0217 */
+ 	cp->tcf_current = NULL;
+ 	jitc.clientPages[jitcPageIndex(cp->baseaddress)] = NULL;
+ }
+@@ -1581,6 +1648,7 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 		if (b > hi) b = hi;
+ 		for (uint32 x = a; x <= b; x++) cp->xlated[x >> 5] |= 1u << (x & 31);
+ 	}
++	jitcLinesRecalc(cp, lo, hi);   /* jit/0217 */
+ 	JPROF(JP_PART_DROP);
+ 	JPROF_ADD(JP_PART_WORDS, words);
+ 	return true;
+@@ -1681,6 +1749,7 @@ extern "C" void jitcSmcStore(uint32 pa, uint32 size)
+ 					JPROF(JP_SMC_DATA);
+ 					gJitcSmcDataStores++;
+ 					jitcHeatReset(cp, ofs >> 2, (ofs + n - 1) >> 2);   /* jit/0174 */
++					jitcLinesRecalc(cp, ofs >> 2, (ofs + n - 1) >> 2);   /* jit/0217 */
+ 				}
+ 			}
+ 		}
+@@ -1935,6 +2004,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 		uint32 bit = 1u << ((ofs >> 2) & 31);
+ 		if (!(cp->xlated[ofs >> 7] & bit)) {   /* jit/0143 */
+ 			cp->xlated[ofs >> 7] |= bit;
++			jitcLineMarkWord(cp, ofs >> 2);   /* jit/0217 */
+ 			cp->code[ofs >> 2] = raw;      /* jit/0165: the first translation's word */
+ 		}
+ 		if (run < JITC_CP_RUNS) cp->runEnd[run] = ofs >> 2;
+@@ -2053,6 +2123,11 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	memset(gJitcCodePage, 0, maxPages + 1);
+ 	gJitcSmcPage = (byte *)jitcAlloc(maxPages + 1);   /* jit/0174 */
+ 	memset(gJitcSmcPage, 0, maxPages + 1);
++	gJitcLineMap = (byte *)jitcAlloc(maxPages * 16 + 1);   /* jit/0217 */
++	memset(gJitcLineMap, 0, maxPages * 16 + 1);
++	gJitcCodeStore[0] = (uint32)(uintptr_t)gMemory;
++	gJitcCodeStore[1] = (uint32)(uintptr_t)gJitcCodePage;
++	gJitcCodeStore[2] = (uint32)(uintptr_t)gJitcLineMap;
+ 	gJitcTlbWMask = (uint32 *)jitcAlloc((maxPages + 1) * 4);   /* jit/0175 */
+ 	memset(gJitcTlbWMask, 0, (maxPages + 1) * 4);
+ 	/* jit/0146: a soft-TLB per data context, an IB hash per MSR[IR];
+@@ -3347,7 +3422,8 @@ void JITC::coldFlush()
+ 		asmCALL((NativeAddress)jprof_ls);
+ #endif
+ 		asmMOV(REG_r1, s.info);
+-		asmCALL((NativeAddress)jitcLsFast);
++		/* jit/0217: stores through jitcLsStore_asm (code pages), which goes on to jitcLsFast */
++		asmCALL((NativeAddress)((s.info & JITC_LSF_STORE) ? jitcLsStore_asm : jitcLsFast));
+ 		NativeAddress toFast = asmCBZwFixup(REG_r0);
+ 		rcMemOp = true;    /* the prologue's clobberAll must not store the cache */
+ 		rcActive = false;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index ce5780b..60ca757 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -581,6 +581,9 @@ struct JitcTlbEntry {
+ #define JITC_LSF_SEXT    (1u << 13)
+ #define JITC_LSF_BREV    (1u << 14)
+ extern "C" uint32 jitcLsFast(uint32 ea, uint32 info);
++/* jit/0217: same call for stores: a store into a code page's line with no
++ * translated or counted word in asm (jitc.cc gJitcLineMap), else jitcLsFast */
++extern "C" uint32 jitcLsStore_asm(uint32 ea, uint32 info);
+ extern "C" JitcTlbEntry *gJitcTlb;
+ /*
+  * jit/0159: address-space contexts. Every changed mtsr flushed both DR = 1
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index 0618f97..681be4a 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -169,6 +169,95 @@ ppc_link_asm:
+ 	bl	ppc_link_c
+ 	b	.Ljump
+ 
++/*
++ * jit/0217: jitcLsStore_asm(ea r0, info r1), called from the gen_ls slow
++ * path of a store (r10 = soft-TLB) in place of jitcLsFast, same result:
++ * 0 = done, else the interpreter. A store whose slot holds tag_x =
++ * EA page | JITC_TLBX_CODE_W (a RAM page with translated code; the page of
++ * the store's last byte, so one that crosses the page never matches),
++ * whose page still is a code page (else jitcLsFast refills tag_w) and
++ * whose 32-byte line has its gJitcLineMap bit clear (no translated or
++ * counted word in it, nor at the first word of the next line) is stored
++ * here: rS from gCPU, byte-swapped as gen_ls does, rA = EA for the update
++ * forms. Anything else: jitcLsFast(r0, r1).
++ */
++#define JITC_TLBX_CODE_W 4
++#define JITC_LSF_BREV (1 << 14)
++	.global jitcLsStore_asm
++	.type   jitcLsStore_asm, %function
++jitcLsStore_asm:
++	ubfx	r2, r0, #12, #10
++	add	r2, r10, r2, lsl #4	@ &tlb[index]
++	ubfx	r3, r1, #10, #2		@ log2 size
++	mov	r12, #1
++	lsl	r12, r12, r3
++	sub	r12, r12, #1
++	add	r12, r0, r12		@ the store's last byte
++	ldr	r3, [r2, #12]		@ tag_x
++	eor	r12, r12, r3
++	lsrs	r12, r12, #12
++	bne	9f
++	tst	r3, #JITC_TLBX_CODE_W
++	beq	9f
++	ldr	r3, [r2, #8]		@ addend
++	add	r3, r0, r3		@ host address
++	push	{r4, r5}
++	ldr	r2, =gJitcCodeStore
++	ldr	r12, [r2]		@ gMemory
++	sub	r12, r3, r12		@ pa
++	ldr	r4, [r2, #4]		@ gJitcCodePage
++	ldrb	r4, [r4, r12, lsr #12]
++	cmp	r4, #0
++	beq	8f			@ no translated code left: jitcLsFast
++	ldr	r4, [r2, #8]		@ gJitcLineMap
++	ldrb	r4, [r4, r12, lsr #8]
++	ubfx	r5, r12, #5, #3
++	lsr	r4, r4, r5
++	tst	r4, #1
++	bne	8f			@ the line has translated or counted words
++	and	r2, r1, #31
++	add	r2, r11, r2, lsl #2
++	ldr	r2, [r2, #gpr]		@ rS
++	ubfx	r4, r1, #10, #2
++	cmp	r4, #1
++	bhi	2f
++	beq	1f
++	strb	r2, [r3]
++	b	3f
++1:
++#ifdef __ARMEB__
++	tst	r1, #JITC_LSF_BREV
++	rev16ne	r2, r2
++#else
++	tst	r1, #JITC_LSF_BREV
++	rev16eq	r2, r2
++#endif
++	strh	r2, [r3]
++	b	3f
++2:
++#ifdef __ARMEB__
++	tst	r1, #JITC_LSF_BREV
++	revne	r2, r2
++#else
++	tst	r1, #JITC_LSF_BREV
++	reveq	r2, r2
++#endif
++	str	r2, [r3]
++3:	ubfx	r4, r1, #5, #5		@ update forms: rA = EA
++	cmp	r4, #0
++	addne	r4, r11, r4, lsl #2
++	strne	r0, [r4, #gpr]
++	pop	{r4, r5}
++#ifdef MACG3_JIT_PROF
++	mov	r0, r12
++	b	jitcLsStoreProf
++#else
++	mov	r0, #0
++	bx	lr
++#endif
++8:	pop	{r4, r5}
++9:	b	jitcLsFast
++
+ /*
+  * Heartbeat entry for future block-linked code (J2): poll the DEC deadline and
+  * the bus IRQ word, preserving r0 (the PC argument). The dispatcher above
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index a9d70c1..a10f568 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2361,7 +2361,7 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+     /* jit/0167: I/O and stores into code pages without the interpreter
+      * (jitcLsFast, r0 = EA); 1 = not handled */
+     jitc.asmMOV(REG_r1, lsInfo);
+-    jitc.asmCALL((NativeAddress)jitcLsFast);
++    jitc.asmCALL((NativeAddress)(store ? jitcLsStore_asm : jitcLsFast));   /* jit/0217 */
+     NativeAddress toFast = jitc.asmCBZwFixup(REG_r0);
+     ppc_opc_gen_interpret(jitc, slow);
+ #ifdef MACG3_JIT_PROF
