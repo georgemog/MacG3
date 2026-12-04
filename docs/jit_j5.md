@@ -1865,3 +1865,84 @@ call, a physical write and the SMC check (~2.5–3 %).
 
 Rule from this round: any change to fixups or the cold-code list needs a product 9.2.2 boot before anything else (the
 Linux diff set and lock-step builds did not catch 0210's I-cache bug).
+
+## 23. jit/0216–0218: hash exits, code-page stores, soft-TLB misses (2026-12-04)
+
+HANDOFF "JIT speed, round 4", items 1–3 of §22 "Next". Branch `claude/jit-speed4-05f64c`, base main bc44276 (kit fw a8
+`54ea3df3`). Box tree `~/Development/MacG3-s4`, builds `~/w/s4/<v>` (`build_s4.sh` = §22's `build_s3.sh`, paths
+changed). Board folder **`/media/fat/macg3/s4/`** on both boards, scripts `sw/g3cpu/tests/s4/` = §22's s3 scripts plus
+`wq.sh` (waits, with a timeout, for a `chain.log` line, then runs the next script: a `pgrep -f` watcher matched its own
+`sh -c` command line and queued a duplicate chain, killed before it took board.lock) and `ls.sh` with `STOPAT=1`.
+
+### Changes
+
+| Patch | What |
+|---|---|
+| 0216 | **the link budget in r8, the IB hash table off r11.** r8 held the page offset the running segment was entered at; it now holds that offset **+ 4 × the link budget left**. A segment from r8's entry to pc leaves 4 × budget' = r8 − (pc + 4), the target's segment starts with r8 = target + 4 × budget': one `subs` per exit and an `add` for the target, no load or store of `jit_link_budget` (jit/0187). The dispatcher sets r8 = entry + 4 × `jit_link_limit` (`gJitcSeg`, was `gJitcEntryOfs`) and counts limit + (exit − r8) / 4 + 1, the same count; `ppc_link_asm` stores r8 for `ppc_link_c`. `PPC_CPU_State.jit_link_budget` became `jit_ib_hash` (copy of `gJitcIbHash`, set in `jitcAsSelect`): the table pointer is one load off r11 (was movw/movt/ldr). Hash exit 23 → 19 words (+ the stub call), `asmDispatchRel` 42 → 38, `asmJumpRel` 12 → 9; a hash hit runs 3 instructions, a load and a store fewer |
+| 0217 | **stores into code pages in asm.** `gJitcLineMap`: a bit per 32-byte line of guest RAM, set while the line, or the next line's first word (a misaligned store may reach it), holds a translated word (`ClientPage::xlated`) or one counted for interpret-first (heat ≠ 0). Set when a word is translated or first counted, recomputed for the words a partial drop or a data store's heat reset cleared, cleared with the page; a stale bit only sends a store the old way. A store's gen_ls slow path calls `jitcLsStore_asm` (jitc_mmu.S): tag_x names the page of the store's last byte with `JITC_TLBX_CODE_W`, the page still is a code page and the line bit is clear → it stores rS itself (swapped as gen_ls does, rA = EA for update forms; no SMC check or heat reset needed); else `jitcLsFast` as before |
+| 0218 | **`jitcLsFast` translates soft-TLB misses itself**: `ppc_effective_to_physical(PPC_MMU_NO_EXC)` (on success the interpreter's walk and R/C update, on failure nothing), `jitcTlbFillR/W`, then the physical access as `ppc_*_effective_*` do; a refused access returns 1 and the interpreter op raises the DSI. Page-crossing accesses still go to the interpreter. A fill that resolves a context after mtsr leaves r10 on the null table for the rest of the block (its accesses keep missing into `jitcLsFast`; correct, as before) |
+
+Builds (`~/w/s4/<v>`, board copies `s4/fw/jitrom{,ls,prof}_<v>.bin`): b1 = 0216 (jitrom `797630c2`, ls `29b01eb4`);
+b2 = 0216–0217 (jitrom `b357f314`); **b3 = 0216–0218: jitrom `9ccb9028`, lock-step `9566c5d1`, prof `97246e9a`**.
+
+### Correctness
+
+| Check | Result |
+|---|---|
+| `check_series.sh last` (box `~/w/s4/cs`) | 0 offset/fuzz, 11/11, bcl/div/smc PASS, J1-U 364, fpu_ieee 60000/0, 81 `-Wall` warnings (as before) |
+| Linux armhf JIT b1, b2, b3 (`s4/diffi.sh`, MiSTer2) | **60/60** at `MACG3_JIT_HEAT` 0 and 0x80000009, SMC ELF rc 0 at both, each build |
+| Product 9.2.2 boot b1 first (0216 changes every exit's code) | clean, FINDER2 119.1 s, Shut Down |
+| `boot_lockstep.sh` b3 9.2.2 (MiSTer1) | 100 M instructions, 32.35 M blocks, clean |
+| `boot_lockstep.sh` b3 8.6 (MiSTer2) | 100 M instructions, 32.35 M blocks, clean |
+| all A/B boots (9.2.2 ×13, 8.6 ×4, OS X ×4) | clean guest Shut Down (Cuda POWER_DOWN) |
+
+Lock-step builds never take 0217's asm stores (no tag_x under lock-step) but do take 0218's miss path.
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+K = `s4/fw/jitrom_K.bin` = kit a8 `54ea3df3`. FINDER2 = s after OF `ok` (0.5 s `lowmem` poll).
+
+| Mac OS 9.2.2, MiSTer1, FINDER2 (s) | chain y1 `K b3 b3 K` | chain y2 `b3 K K b3 b1 b2 b2 b1` (+ x1 `b1`) | mean |
+|---|---|---|---|
+| kit a8 | 123.1, 122.8 | 121.6, 122.2 | **122.4** |
+| b1 (0216) | | 119.0, 119.1 (119.1) | 119.1 |
+| b2 (0216–0217) | | 118.2, 118.4 | 118.3 |
+| b3 (0216–0218) | 117.7, 118.3 | 117.8, 118.3 | **118.0** |
+
+**−4.4 s (−3.6 %)**: 0216 −3.3 s, 0217 −0.8 s, 0218 −0.3 s (within the spread). run_main FINDER: kit 133–135, b3 128–129 s.
+
+| Mac OS 8.6 `nv/vB1_10.bin`, MiSTer2, FINDER2 (s), chain y1 `K b3 b3 K` | K | b3 | b3 | K |
+|---|---|---|---|---|
+| | 55.5 | 55.4 | 55.4 | 56.0 |
+
+8.6: −0.35 s, about the spread (its time is the 68k emulator's short-lived code, §22 item 4).
+
+| Mac OS X 10.1, MiSTer2 (`-v`, shots every ~15 s from 155 s after OF `ok`, `osx_mbdock.py`) | K | b3 | b3 | K |
+|---|---|---|---|---|
+| menu bar | 170 | 173 | 173 | 172 |
+| Dock | 186 | 189 | 188 | 202 |
+
+OS X: menu bar and Dock in the same shot on both sides (the second and third shot of every boot); no difference the
+15 s shots resolve.
+
+### Profile counters (prof builds, 9.2.2 MiSTer1, at the Finder doorbell)
+
+| `[PROF]` | a8 prof `31376b74` (`s3/r/922_q8_0pa8`) | b3 prof `97246e9a` (`s4/r/922_p1_0pb3`) |
+|---|---|---|
+| prof FINDER2 | 161.0 s | **152.3 s** |
+| `ls_fast_code` (stores into code pages, C or asm) | 16.75 M | 16.67 M |
+| `smc_data` (of those, through `jitcSmcStore`, no translated word hit) | 17.19 M | **3.46 M** |
+| `interp` (interpreter ops run from translated code) | 17.30 M | **14.61 M** |
+| `interp op 32` (lwz) / `op 36` (stw) / `op 34` (lbz) | 1.05 M / 0.31 M / 0.16 M | 8 k / – / 13 k |
+| `dispatch`, `ib_hit`, `tlb_fill` | 9.74 M, 9.00 M, 9.64 M | 9.74 M, 9.01 M, 9.63 M |
+
+0217 keeps ~13.7 M of the 16.7 M code-page stores out of C (the rest hit lines with translated or counted words);
+0218 takes the soft-TLB misses' interpreter ops (−2.7 M); the dispatch counts are unchanged, as expected: 0216 changes
+what each exit costs, not how many there are.
+
+### Next (unchanged order, §22)
+
+The hash exits are still one per ~11 guest instructions; what is left of their fixed cost is the probe itself and the
+`current_code_base` store. Item 4 (short-lived 68k code, ~11 % on 8.6) is now the largest known item; then item 5
+(`current_code_base` load for bl/bcl LR, native lwarx/stwcx.), 3's hashed soft-TLB index for 9.2.2's conflicts (not
+done here), and 6.

@@ -4,5 +4,5 @@ cd /media/fat/macg3/s4 || exit 1
 F=$1; OS=$2; T=r/ls${OS}_$F
 echo "$(date +%T) $T start" >> chain.log
 flock /media/fat/macg3/board.lock env KIT=/media/fat/macg3/s4 MGL=macg3_main_$OS.mgl NVRAM=nvram_ab_false.bin \
-  sh ./boot_lockstep.sh fw/jitromls_$F.bin $T 900 > $T.out 2>&1
+  STOPAT=1 sh ./boot_lockstep.sh fw/jitromls_$F.bin $T 900 > $T.out 2>&1
 echo "$(date +%T) $T rc $?: $(grep -a 'LOCKSTEP\|MISMATCH' $T/fwlog.txt | tail -1)" >> chain.log
