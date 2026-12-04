@@ -1636,13 +1636,17 @@ The profile's −0.7 points of C (≈ −1 % of core #1's time) is below the sho
 | `check_series.sh last` (c2, c3, c4) | 11/11, bcl/div/smc PASS, J1-U 364, fpu_ieee 60000/0, 81 `-Wall` warnings (unchanged) |
 | `boot_lockstep.sh` 9.2.2 (MiSTer1): c1, c2, c4; dg2 | 100 M instructions, clean (each) |
 | `boot_lockstep.sh` 8.6 (MiSTer2): c4 ×2; dg, dg2 | 100 M instructions, clean (each) |
-| Linux armhf JIT (`js/diffi.sh`, MiSTer2) c2: heat 0 and 0x80000009; c4: heat 0 | 60/60, SMC ELF rc 0 |
+| Linux armhf JIT (`js/diffi.sh`, MiSTer2) c2 and c4: heat 0 and 0x80000009 | 60/60, SMC ELF rc 0 |
 | A/B and profile boots (9.2.2 ×6, OS X ×10) | clean Shut Down, no fault |
 
 Test scripts: `run_main.sh FINDEREND=n` (OS 8/9 runs end n s after the Finder, 5 s polls), `js/step.sh` uses 20
 (8.6 ~2 min, 9.2.2 ~3.3 min a boot) and ends OS X at 330 s (Dock ~235–270 s); `boot_lockstep.sh STOPAT=n` ends once the
 firmware logs n × 100 M clean (`js/ls.sh`: 1; ~10 min instead of 15). `g3core log` drains the firmware's log, so
 `boot_lockstep.sh` appends every read to `fwlog.txt`.
+
+**Installed 2026-12-04 (user OK):** `main/jitrom.bin` = c4 `fda60a55` on both boards (backup
+`main/jitrom_885d553e.bin`), `main/jitromls_c4.bin` the lock-step default (`jr/boot_lockstep.sh`, with STOPAT and the
+log-append fix; old copy `jr/boot_lockstep_077806cb.sh`). The kit `run_main.sh` (MMIDLE) was left as it was.
 
 ### Not done
 

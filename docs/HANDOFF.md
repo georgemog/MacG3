@@ -347,7 +347,8 @@ the core.
   and 8.6 (t6); Linux JIT diff set 60/60 + SMC. Open: 8.6 lock-step sometimes stops at ROM `ff80b5e8` (kit j6
   lock-step fw too, intermittent) since the Internet tools went onto the 8.6 disk (likely tlbie congruence-class
   semantics, §20); tlbie still 2.0 % on OS X; VSID-tagged fill cache. **Follow-up 2026-12-04 (branch
-  `claude/jit-tlbie-class`, not merged/installed), jit/0199 (`docs/jit_j5.md` §21):** tlbie drops the 750's whole TLB
+  `claude/jit-tlbie-class`, merged into main and installed on both boards 2026-12-04 with the user's OK: kit fw c4
+  `fda60a55`, backup `main/jitrom_885d553e.bin`, lock-step default `main/jitromls_c4.bin` `4bd8e53e`), jit/0199 (`docs/jit_j5.md` §21):** tlbie drops the 750's whole TLB
   congruence class (EA bits 12–17) from soft-TLBs/code TLBs, IB entries through per-context per-set page lists
   (other pages of the set re-walked, kept while the PA is unchanged), contexts that filled nothing of the set
   skipped; OS X tlbie 2.03 % → 0.58 % (+0.34 % page drops) of core #1. The 8.6 `ff80b5e8` stop did not recur and a
