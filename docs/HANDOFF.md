@@ -376,7 +376,8 @@ the core.
   A/B: 9.2.2 Finder **-6.5 s** (5 paired runs, 149.3-150.2 -> 142.9-143.8 s after OF ok), OS X menu bar ~-12 s
   (median 282 -> 270 s), 8.6 no change, hps_io floppy/disk unchanged; Main_MiSTer CPU 37 % -> 1-7 %. PL310 lockdown
   of Linux to one L2 way is worse (+18-28 s), so the JIT item 5 "L2 partition" must not starve core #0.
-  Left: merge the branch to main; a Main_MiSTer patch doing the same without a preload; OSD floppy swap STEP4 fails with the stock Main_MiSTer too (pre-existing).
+  Left: merge the branch to main; a Main_MiSTer patch doing the same without a preload. (OSD floppy swap STEP4 "failure" = the test's stale default
+  core; 7/7 PASS on the kit core with the shim, 2026-12-04, docs/swim3.md §6.)
 
 ### 6.0 Housekeeping
 

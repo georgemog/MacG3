@@ -2865,3 +2865,7 @@ branch; not merged, not pushed, nothing installed (kit default MMIDLE=20 waits f
 backup/mmidle_20261204/run_main.sh, kit md5 checked under board.lock first. Check boots with plain defaults: 9.2.2
 MiSTer1 FINDER 150 s, 8.6 MiSTer2 64 s, clean Shut Downs, Main_MiSTer left shimmed with no board.lock fd. Main_MiSTer
 binary and inittab untouched; a reboot gives stock until the next run_main.sh. Branch not merged/pushed.
+2026-12-04 main-mister: user: "do next step 1" -> chose floppy swap STEP4. Not a SWIM3/Main_MiSTer bug: fdtest.sh and
+chain_fd.sh defaulted to RBF=fd/MacG3_swim3 (5587a268, 11-30 core without the 5a86eff swap fix); the 12-02 7/7 run had
+RBF set to fd5a86eff. Kit core 48501ecf + installed shim, MiSTer2 8.6: osdswap 7/7 PASS, both images fsck_hfs OK.
+Scripts now default to the kit MGL's core and log its md5; board copies on both boards updated (fd/*.bak old).

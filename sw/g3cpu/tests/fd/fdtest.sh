@@ -1,7 +1,7 @@
 #!/bin/sh
 # fdtest.sh -- SWIM3 floppy board test (docs/swim3.md "Board tests"). Run under the board lock from
 # /media/fat/macg3/main:  OS=86 flock /media/fat/macg3/board.lock sh fd/fdtest.sh
-# Boots OS (86 / 922) with fd/run_main.sh (FLOPPY opt-in) from the test core fd/MacG3_swim3.rbf with a fresh copy
+# Boots OS (86 / 922) with fd/run_main.sh (FLOPPY opt-in) from the kit core (RBF, below) with a fresh copy
 # of $FIMG.pristine as the floppy, then, once the Finder is up, drives the Finder with ADB keys:
 #   insert the floppy (the ROM ejected it at startup: no boot blocks), type-select it (FDTEST) on the desktop, Cmd-O, type-select random.bin, Cmd-D (duplicate: reads and
 #   writes ~300 KB), Cmd-W, select the floppy again, Cmd-E (eject).
@@ -21,7 +21,9 @@
 #   games/MacG3/fd/), type the file name (Main_MiSTer substring filter), ENTER mounts, ESC closes the OSD; OSD eject =
 #   BACKSPACE in that browser (unmount). Steps: OSD insert $FIMG, Finder open + Cmd-E, OSD insert $FIMG2, OSD swap to
 #   $FIMG (2 s gap), OSD eject, OSD insert $FIMG + Cmd-E, OSD insert $FIMG2 + Cmd-E (clears any ghost volume).
-# FDDIR (default fd): job dir with run_main.sh + fdtrc.sh; RBF (default $FDDIR/MacG3_swim3): the core.
+# FDDIR (default fd): job dir with run_main.sh + fdtrc.sh; RBF: the core, relative to macg3/main (default: the one
+#   the kit MGL macg3_main_$OS.mgl names; until 2026-12-04 it was fd/MacG3_swim3 = 5587a268, the 2026-11-30 test
+#   core without the 5a86eff swap fix, so MODE=osdkey/osdswap STEP4 failed on it by design: docs/swim3.md §6).
 # The image is left in $FIMG for checking on Linux / the Mac (md5 + "random.bin copy").
 cd /media/fat/macg3/main || exit 1
 OS=${OS:-86}; SECS=${SECS:-420}; MODE=${MODE:-floppy}
@@ -31,10 +33,12 @@ SETTLE=${SETTLE:-$([ "$OS" = 922 ] && echo 90 || echo 20)}
 FIMG=${FIMG:-/media/usb0/games/MacG3/fd/fdtest.img}
 FIMG2=${FIMG2:-/media/usb0/games/MacG3/fd/fdtwo.img}
 FIMG_P=${FIMG_P:-$FIMG.pristine}; FIMG2_P=${FIMG2_P:-$FIMG2.pristine}   # fresh copies come from these
-FDDIR=${FDDIR:-fd}; RBF=${RBF:-$FDDIR/MacG3_swim3}
+FDDIR=${FDDIR:-fd}; RBF=${RBF:-$(sed -n 's#.*<rbf>macg3/main/\(.*\)</rbf>.*#\1#p' macg3_main_$OS.mgl)}
+[ -n "$RBF" ] && [ -f "$RBF.rbf" ] || { echo "fdtest: no core '$RBF.rbf' (set RBF)"; exit 1; }
 OUT=$FDDIR/out_${OS}_${MODE}_$(date +%H%M%S); mkdir -p $OUT
 LOG=$OUT/fdtest.log
 log() { echo "$(date +%T) $*" | tee -a $LOG; }
+log "core $RBF.rbf md5 $(md5sum < $RBF.rbf | cut -c1-8)"
 # seam reads only with the MacG3 core loaded: an LW-bridge devmem with the Menu (or no) core hangs the board
 # (2026-12-01 MiSTer2: run_main refused on the Menu core, the next fl() read 0xFF200084 and the board died)
 smr() { [ "$(cat /tmp/CORENAME 2>/dev/null)" = MacG3 ] && devmem $1 32 || echo 0; }
