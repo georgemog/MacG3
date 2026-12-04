@@ -57,6 +57,14 @@
 # overrides): 9.2.2 Finder 190 s (hps_io) -> 180 s, OS X ~-18 s, at the cost of Main_MiSTer CPU (77 -> 36 % during the
 # boot). A core without the DDR engine (seam < v3.9) or no g3disk: hps_io, with a log line (older cores/MGLs still boot).
 # KIT=<dir> (default /media/fat/macg3/main): run from another folder with its own MGL/core/firmware (tests).
+# MMIDLE=<ms> (default 20 since 2026-12-04, 0 = off; docs/main_mister.md): before the core load (core #1 stopped), restart the stock
+# Main_MiSTer with the mmidle.so shim (LD_PRELOAD, MMIDLE_SO default ./mmidle.so): its input poll() sleeps up to <ms>
+# (20 recommended) while the MacG3 core is loaded, instead of spinning, and runs flat out for 200 ms after every
+# image seek (hps_io disk / floppy service). 9.2.2 Finder ~-6.5 s, OS X menu bar ~-12 s, 8.6 no change; frees ~90 % of
+# the Linux CPU. Input wakes it at once. The shimmed Main_MiSTer is left running after the script (inert on other
+# cores); a Main_MiSTer that already has the shim is kept. Same arguments as the running one, so no FPGA reprogram;
+# the lock fd is closed so Main_MiSTer never holds board.lock. MMIDLE=0 does not undo an earlier MMIDLE run: restart
+# Main_MiSTer (or the board) for the stock behaviour.
 # Old logs (tty.N.log, run.N.log, progress.txt) move to logs/<date>/ at the start. Killing the script kills its
 # background readers (EXIT/INT/TERM trap), so none keeps holding board.lock.
 # Clean Shut Down (SHUTDOWN=1, default): every run ends with the guest shut down the way a user would, so the next
@@ -190,6 +198,23 @@ elif [ -n "$RESTORE" ]; then
   sync; kill $ML 2>/dev/null; { memlog; dmesg | tail -5; echo "rc $rc, $(( $(date +%s) - rt )) s"; } >> $RL
   echo "RESTORE=1: copy rc $rc in $(( $(date +%s) - rt )) s ($RL)"; [ $rc = 0 ] || exit 1
 fi
+mmidle() {   # MMIDLE: restart Main_MiSTer under the shim (header); never fatal
+  so=$(readlink -f ${MMIDLE_SO:-./mmidle.so}); P=$(pidof MiSTer)
+  [ -f "$so" ] && [ -n "$P" ] || { echo "MMIDLE: no $so or no Main_MiSTer, stock Main_MiSTer kept"; return 1; }
+  tr '\0' '\n' < /proc/$P/environ | grep -q "^LD_PRELOAD=$so" && return 0
+  [ "$(cat /tmp/CORENAME)" = MacG3 ] && $G3CORE status | head -1 | grep -q RUNNING && { echo "MMIDLE: core #1 running, not restarted"; return 1; }
+  A=$(tr '\0' ' ' < /proc/$P/cmdline | cut -d' ' -f2-)
+  kill $P; i=0; while kill -0 $P 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  kill -0 $P 2>/dev/null && kill -9 $P; sleep 0.5
+  ( cd / && exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- && LD_PRELOAD=$so MMIDLE_MS=$MMIDLE setsid /media/fat/MiSTer $A < /dev/null > /dev/console 2>&1 & )
+  i=0; while ! ls -l /proc/$(pidof MiSTer)/fd 2>/dev/null | grep -q MiSTer_cmd && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
+  if [ -z "$(pidof MiSTer)" ]; then   # never leave the board without Main_MiSTer
+    ( cd / && exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- && setsid /media/fat/MiSTer $A < /dev/null > /dev/console 2>&1 & ); sleep 3
+    echo "MMIDLE: shimmed Main_MiSTer did not start, stock one restarted"; return 1
+  fi
+  sleep 1; echo "MMIDLE: Main_MiSTer restarted with $so, MMIDLE_MS=$MMIDLE (pid $(pidof MiSTer))"
+}
+MMIDLE=${MMIDLE:-20}; [ "$MMIDLE" -gt 0 ] 2>/dev/null && mmidle
 if [ -z "$NOLOAD" ]; then
   echo "load_core $KIT/$MGL" > /dev/MiSTer_cmd
   sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done

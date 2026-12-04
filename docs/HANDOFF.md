@@ -366,6 +366,17 @@ the core.
      with Linux + Main_MiSTer at 80-89 % CPU; untested).
   Suggested first round: 1 + all of 4, one A/B on 9.2.2 (MiSTer1), 8.6 (several runs: 66-90 s spread) and OS X
   (MiSTer2), lock-step 100 M clean on 8.6 and 9.2.2.
+- **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
+  `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
+  never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the
+  shared L2/DDR. It slows the guest through memory traffic, not CPU time (an ALU spin on core #0 costs nothing, a
+  512 KB stream +31 s). Fix: `tools/mmprobe/mmidle.so`, an `LD_PRELOAD` shim for the stock binary (input poll sleeps
+  20 ms while the MacG3 core is loaded, flat out for 200 ms after each image seek), `run_main.sh MMIDLE=20` default
+  (`MMIDLE=0` = off; kit `run_main.sh` `e9582234` + `main/mmidle.so` `b0547a75`, `docs/boards.md` §1a).
+  A/B: 9.2.2 Finder **-6.5 s** (5 paired runs, 149.3-150.2 -> 142.9-143.8 s after OF ok), OS X menu bar ~-12 s
+  (median 282 -> 270 s), 8.6 no change, hps_io floppy/disk unchanged; Main_MiSTer CPU 37 % -> 1-7 %. PL310 lockdown
+  of Linux to one L2 way is worse (+18-28 s), so the JIT item 5 "L2 partition" must not starve core #0.
+  Left: merge the branch to main; a Main_MiSTer patch doing the same without a preload; OSD floppy swap STEP4 fails with the stock Main_MiSTer too (pre-existing).
 
 ### 6.0 Housekeeping
 
