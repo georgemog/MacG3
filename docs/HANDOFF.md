@@ -346,7 +346,12 @@ the core.
   8.6 vB1_10 77.0 → 72.0 s (before the Internet tools went onto the 8.6 disk; with them 77 = 77 s), OS X menu bar/Dock −15.5 s (236.5/268.5 → 221/253)**; lock-step 100 M clean on 9.2.2
   and 8.6 (t6); Linux JIT diff set 60/60 + SMC. Open: 8.6 lock-step sometimes stops at ROM `ff80b5e8` (kit j6
   lock-step fw too, intermittent) since the Internet tools went onto the 8.6 disk (likely tlbie congruence-class
-  semantics, §20); tlbie still 2.0 % on OS X; VSID-tagged fill cache. Original text: Kit fw `2aac6100` (tc2). Candidates from the
+  semantics, §20); tlbie still 2.0 % on OS X; VSID-tagged fill cache. **Follow-up 2026-12-04 (branch
+  `claude/jit-tlbie-class`, not merged/installed), jit/0199 (`docs/jit_j5.md` §21):** tlbie drops the 750's whole TLB
+  congruence class (EA bits 12–17) from soft-TLBs/code TLBs, IB entries through per-context per-set page lists
+  (other pages of the set re-walked, kept while the PA is unchanged), contexts that filled nothing of the set
+  skipped; OS X tlbie 2.03 % → 0.58 % (+0.34 % page drops) of core #1. The 8.6 `ff80b5e8` stop did not recur and a
+  diagnostic build found no stale set entries: cause still open (maybe a lock-step artefact). Original text: Kit fw `2aac6100` (tc2). Candidates from the
   profiles in `docs/jit_j5.md` (§12 "Next", §13, §15 ranked list, §17), biggest first:
   1. **Dispatcher / block chaining**: `jitcNewPC` ~10 % of core #1 on 9.2.2 (55 k entries/s, 46 % IB-hash hits).
      Link translated blocks directly (patch exit stubs, unlink on SMC drop / eviction / context reset), a small

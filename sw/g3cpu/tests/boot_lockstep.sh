@@ -5,7 +5,8 @@
 # usage: boot_lockstep.sh [FW] TAG [SECS]   (FW and TAG relative to the current directory; FW "-" or "" =
 #     /media/fat/macg3/main/jitromls_t6.bin, the kit's lock-step firmware, t6 11314a7a, jit/0190-0198; previous jitromls_j6.bin c0b22faa)
 # env (defaults = the main kit): KIT (/media/fat/macg3/main: g3core, MGL, NVRAM), MGL (macg3_main_922.mgl),
-#     NVRAM (nvram_ab_false.bin), G3CORE ($KIT/g3core), CMD (typed at OF ok, default bye); e.g. kit firmware, 9.2.2:
+#     NVRAM (nvram_ab_false.bin), G3CORE ($KIT/g3core), CMD (typed at OF ok, default bye), STOPAT=n (end once the
+#     firmware logs n x 100 M instructions clean, instead of running out SECS); e.g. kit firmware, 9.2.2:
 #     cd /media/fat/macg3/main && sh jr/boot_lockstep.sh - jr/ls922 900
 #     old p922 kit (before 2026-12-02 the default): KIT=/media/fat/macg3/p922 MGL=macg3_922fix.mgl
 P=${KIT:-/media/fat/macg3/main}; FW=${1:--}; T=$2; SECS=${3:-600}
@@ -31,7 +32,7 @@ stopped() { i=0
         | tee -a $T/stop_failed.txt; return 1; fi
     i=$((i+1)); done
   echo "$(date +%T) core #1 still RUNNING after g3core stop ($1): $h" | tee -a $T/stop_failed.txt; return 1; }
-mkdir -p $T
+mkdir -p $T; : > $T/fwlog.txt
 stopped start || exit 98   # never load_core while core #1 runs (hung MiSTer2 once, 2026-12-01)
 echo "load_core $P/$MGL" > /dev/MiSTer_cmd
 sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; sleep 5
@@ -45,8 +46,11 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do sleep 10
     s=$CMD; while [ -n "$s" ]; do printf "%s" "${s%"${s#?}"}" > /dev/ttyS1; s=${s#?}; sleep 0.3; done
     printf "\r" > /dev/ttyS1; fi
   $G status | head -1 | grep -q "EXITED\|FAULT" && break
+  # g3core log drains the firmware's log buffer: append every read to fwlog.txt, grep the file
+  [ -n "$STOPAT" ] && { $G log >> $T/fwlog.txt 2>/dev/null
+    grep -aq "^\[LOCKSTEP\] ${STOPAT}000000.. instructions, .* clean" $T/fwlog.txt && break; }
 done
-$G status > $T/status.txt; $G log > $T/fwlog.txt 2>&1
+$G status > $T/status.txt; $G log >> $T/fwlog.txt 2>&1
 kill $CAT
 grep -a "LOCKSTEP\|MISMATCH" $T/fwlog.txt | tail -5; head -3 $T/status.txt
 stopped end || exit 98
