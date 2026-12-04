@@ -1813,25 +1813,54 @@ hunk offsets only: **a8 = 0190–0199 + 0210–0215, jitrom `54ea3df3`, lock-ste
 (backup `main/jitrom_fda60a55.bin` = c4), `main/jitromls_a8.bin` `d29b8473`, `jr/boot_lockstep.sh` default → `jitromls_a8.bin`
 (repo `sw/g3cpu/tests/boot_lockstep.sh` md5 `4b217dbd`; old board copy `jr/boot_lockstep.sh.c4`).
 
-### Next (ranked, 2026-12-04, from the a6/a7 profiles; share of core #1 on 9.2.2 unless noted)
+### Profile of a8 (prof `31376b74`, 2026-12-04; 9.2.2 MiSTer1 to the Finder t 5–158 s, OS X MiSTer2 t 5–440 s)
 
-1. **Soft-TLB miss path, ~4–5 %** (best effort/gain ratio). The soft-TLB is direct-mapped on EA bits 12–21, so 9.2.2's
-   low RAM (0x00xxxxxx), the 68k emulator (0x68xxxxxx) and the DR emulator's code cache (0x69xxxxxx) alias: 1.9 M
-   conflicts to the Finder, each an inline load/store that falls to the full interpreter (prologue, `ppc_opc_*`,
-   `ppc_effective_to_physical`, then the fill). Step 1: `jitcLsFast` handles a RAM miss itself (EA → PA walk, refill the
-   slot, do the access; no interpreter). Step 2, optional: a hashed index (EA bits 12–21 ^ higher bits, +1 instruction
-   per access) to remove most conflicts; also helps OS X (~48 k soft-TLB fills a second). jit/0199's slot handling
-   (tlbie drops the congruence class) is merged, so the layout is stable. Measure: prof a8 conflict cost, then A/B on
-   9.2.2 and OS X.
-2. **IB-hash exits, 8.6 %** (~1 M blr/bctr a second): the budget check, the table-pointer load and the
+Prof Finder 161 s FINDER2 (9.2.2). Prof-only cost: in-code counters 13.1 % + `jprof_*` 4.0 % of core #1 (9.2.2), so the
+product shares below are ~1.2× these.
+
+| share of core #1 (prof build) | 9.2.2 | OS X |
+|---|---|---|
+| IB-hash exits (JIT code) | 8.4 % | — |
+| dispatcher + contexts (`ppc_new_pc_common` incl. interpret-first, `jitcIbFill`, `jitcMmuContext`, …) | 5.4 % | 3.6 % |
+| `jitcLsFast` + physical/bus accesses (I/O and stores into code pages) | 4.4 % | 2.0 % |
+| EA → PA walk + soft-TLB fill (`ppc_effective_to_physical`, `jitcTlbFill*`, `ppc_*_effective_*`) | 4.1 % | 3.2 % |
+| interpreter ops, exceptions, `jitcInterp` | 3.6 % | 2.1 % |
+| translation | 2.9 % | 3.4 % |
+| SMC bookkeeping of code-page stores (`jitcSmcStore`, `jitcCodeChanged`, drops) | 1.5 % | 0.2 % |
+
+Inline load/store slow paths by reason (`[PROF] ls`, to the Finder / to 450 s):
+
+| | 9.2.2 | OS X |
+|---|---|---|
+| RAM miss, slot held by another page (conflict) → interpreter | 1.52 M | 3.68 M |
+| RAM miss, empty slot → interpreter | 0.71 M | 4.12 M |
+| store into a page with translated code → `jitcLsFast` (`fcode`) | **16.7 M** | 1.8 M |
+| I/O → `jitcLsFast` (`fio`) | 8.7 M | 19.2 M |
+| all soft-TLB fills (`tlb_fill`; most from interpreter-run code and the dispatcher, not the inline path) | 9.6 M | 25.7 M |
+
+So the inline path's RAM misses are fewer than §22's first estimate assumed: 2.2 M on 9.2.2 (~15 k/s), 7.8 M on OS X
+(~18 k/s, mostly empty slots after context switches, which a hashed index does not help). A cheap refill in
+`jitcLsFast` saves their interpreter part; with the walk itself still needed, the gain is ~1.5–2.5 % per OS, not 4–5 %.
+The 9.2.2 68k emulator's **stores into code pages** (16.7 M, ~110 k/s) are the bigger C cost on that boot: each is a C
+call, a physical write and the SMC check (~2.5–3 %).
+
+### Next (ranked, revised after the a8 profile; product share of core #1, 9.2.2 unless noted)
+
+1. **IB-hash exits, ~10 %** (8.4 % prof; ~1 M blr/bctr a second): the budget check, the table-pointer load and the
    `current_code_base` store are fixed costs of every exit; trimming them is worth ~2–4 %. A return-address stack was
    rejected in §19 (no fewer instructions than the probe).
-3. **Short-lived 68k-emulator code, ~11 % on 8.6 vB1_10 (~2 % on 9.2.2)**: translation 3.9 %, SMC bookkeeping 1.5 %,
-   interpret-first ~5–6 %. A cheap first-pass translator for the DR emulator's freshly written blocks (straight
-   emission, no J5 cache, no fusion) could take about half. Larger job.
-4. Small items, ~1–4 % each: the `current_code_base` load that bl/bcl use to compute LR (the most sampled CPU-state
+2. **Stores into code pages on 9.2.2, ~3 %**: 16.7 M to the Finder through `jitcLsFast` + `ppc_write_physical_*` +
+   `jitcSmcStore`. An inline path for stores to words of a code page that hold no translated code (per-word translated
+   bitmap, `cp->xlated`) would keep most of them out of C.
+3. **Soft-TLB miss path, ~1.5–2.5 % on 9.2.2 and OS X**: `jitcLsFast` refills a RAM miss itself (EA → PA walk, fill,
+   access; no interpreter); a hashed index (EA bits 12–21 ^ higher bits, +1 instruction per access) only for 9.2.2's
+   conflicts (1.5 M; OS X's misses are mostly empty slots).
+4. **Short-lived 68k-emulator code, ~11 % on 8.6 vB1_10 (~2 % on 9.2.2)**: translation 3.9 %, SMC bookkeeping 1.5 %,
+   interpret-first ~5–6 %. A cheap first-pass translator for the DR emulator's freshly written blocks could take about
+   half. Larger job.
+5. Small items, ~1–4 % each: the `current_code_base` load that bl/bcl use to compute LR (the most sampled CPU-state
    access, 3.8 % of JIT samples); native lwarx/stwcx. (~1.7 M fallbacks each to the 9.2.2 Finder, ~1 %).
-5. Long term: guest registers in host registers across linked blocks (GPR traffic is 3.6 % now, but it would also
+6. Long term: guest registers in host registers across linked blocks (GPR traffic is 3.4 % now, but it would also
    shorten every block entry and exit); needs a register convention for the dispatcher, the link cache and all exits.
 
 Rule from this round: any change to fixups or the cold-code list needs a product 9.2.2 boot before anything else (the

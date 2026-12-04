@@ -381,20 +381,20 @@ the core.
      with Linux + Main_MiSTer at 80-89 % CPU; untested).
   Suggested first round: 1 + all of 4, one A/B on 9.2.2 (MiSTer1), 8.6 (several runs: 66-90 s spread) and OS X
   (MiSTer2), lock-step 100 M clean on 8.6 and 9.2.2.
-- **JIT speed, round 4 (added 2026-12-04, from round 3's profiles; ranked list in `docs/jit_j5.md` §22 "Next").**
-  Kit fw a8 `54ea3df3`. Share of core #1 on 9.2.2 unless noted, biggest effort/gain ratio first:
-  1. **Soft-TLB miss path (~4–5 %)**: the direct-mapped soft-TLB (EA bits 12–21) aliases 9.2.2's 0x00/0x68/0x69xxxxxx
-     regions (1.9 M conflicts to the Finder), each a load/store through the full interpreter. First let `jitcLsFast`
-     refill a RAM miss itself (no interpreter); then optionally a hashed index (+1 instruction per access; also OS X,
-     ~48 k fills/s). Prof a8 first, A/B 9.2.2 + OS X.
-  2. **IB-hash exits (8.6 %)**: shorten the fixed cost of every blr/bctr exit (budget, table pointer, current_code_base
-     store); est. 2–4 %.
-  3. **Short-lived 68k code (~11 % on 8.6 vB1_10, ~2 % on 9.2.2)**: cheap first-pass translator for the DR emulator's
-     blocks; ~half of it recoverable; larger job.
-  4. Small: current_code_base load for bl/bcl LR (3.8 % of JIT samples); native lwarx/stwcx. (~1 %).
-  5. Long term: guest registers across linked blocks.
-  Suggested next session: item 1 (step 1 alone, then step 2 if the conflicts stay), one A/B on 9.2.2 and OS X,
-  lock-step 100 M on 9.2.2 and 8.6, product 9.2.2 boot before anything else for any code-layout change.
+- **JIT speed, round 4 (added 2026-12-04, from round 3's profiles, revised after the a8 prof run; ranked list in
+  `docs/jit_j5.md` §22 "Next").** Kit fw a8 `54ea3df3`. Product share of core #1 on 9.2.2 unless noted:
+  1. **IB-hash exits (~10 %)**: shorten the fixed cost of every blr/bctr exit (budget, table pointer,
+     current_code_base store); est. 2–4 %.
+  2. **Stores into code pages (9.2.2, ~3 %)**: 16.7 M to the Finder through `jitcLsFast` + physical write + SMC check;
+     inline path for stores to code-page words that hold no translated code.
+  3. **Soft-TLB miss path (~1.5–2.5 %, 9.2.2 and OS X)**: inline RAM misses are 2.2 M (9.2.2) / 7.8 M (OS X, mostly
+     empty slots); `jitcLsFast` refills them itself instead of the interpreter; hashed index only for 9.2.2's 1.5 M
+     conflicts.
+  4. **Short-lived 68k code (~11 % on 8.6 vB1_10, ~2 % on 9.2.2)**: cheap first-pass translator; larger job.
+  5. Small: current_code_base load for bl/bcl LR (3.8 % of JIT samples); native lwarx/stwcx. (~1 %).
+  6. Long term: guest registers across linked blocks.
+  Suggested next session: 1 and 2 (each with a product 9.2.2 boot first for any code-layout change), A/B 9.2.2 + OS X,
+  lock-step 100 M on 9.2.2 and 8.6.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
   never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the
