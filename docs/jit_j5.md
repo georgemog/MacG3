@@ -1813,12 +1813,26 @@ hunk offsets only: **a8 = 0190–0199 + 0210–0215, jitrom `54ea3df3`, lock-ste
 (backup `main/jitrom_fda60a55.bin` = c4), `main/jitromls_a8.bin` `d29b8473`, `jr/boot_lockstep.sh` default → `jitromls_a8.bin`
 (repo `sw/g3cpu/tests/boot_lockstep.sh` md5 `4b217dbd`; old board copy `jr/boot_lockstep.sh.c4`).
 
-### Next
+### Next (ranked, 2026-12-04, from the a6/a7 profiles; share of core #1 on 9.2.2 unless noted)
 
-- The IB-hash exits are now the largest named item (8.6 % of core #1 on 9.2.2, ~1 M blr/bctr a second): the budget
-  check, the table pointer load and the `current_code_base` store are fixed costs of every exit.
-- 9.2.2's soft-TLB conflicts (EA bits 12–21 alias 0x00/0x68/0x69xxxxxx; 1.9 M to the Finder, each a load/store through
-  the interpreter): a hashed index or a second way (after the tlbie session's 0199 settles which slots tlbie drops).
-- `current_code_base` loads for bl/bcl LR values are the most sampled CPU-state access (3.8 % of JIT samples).
-- Short-lived 68k-emulator code (8.6 vB1_10 ~11 % of core #1): a cheap first-pass translator for the DR emulator's blocks.
-- Guest registers across linked blocks; native lwarx/stwcx. (~1 %).
+1. **Soft-TLB miss path, ~4–5 %** (best effort/gain ratio). The soft-TLB is direct-mapped on EA bits 12–21, so 9.2.2's
+   low RAM (0x00xxxxxx), the 68k emulator (0x68xxxxxx) and the DR emulator's code cache (0x69xxxxxx) alias: 1.9 M
+   conflicts to the Finder, each an inline load/store that falls to the full interpreter (prologue, `ppc_opc_*`,
+   `ppc_effective_to_physical`, then the fill). Step 1: `jitcLsFast` handles a RAM miss itself (EA → PA walk, refill the
+   slot, do the access; no interpreter). Step 2, optional: a hashed index (EA bits 12–21 ^ higher bits, +1 instruction
+   per access) to remove most conflicts; also helps OS X (~48 k soft-TLB fills a second). jit/0199's slot handling
+   (tlbie drops the congruence class) is merged, so the layout is stable. Measure: prof a8 conflict cost, then A/B on
+   9.2.2 and OS X.
+2. **IB-hash exits, 8.6 %** (~1 M blr/bctr a second): the budget check, the table-pointer load and the
+   `current_code_base` store are fixed costs of every exit; trimming them is worth ~2–4 %. A return-address stack was
+   rejected in §19 (no fewer instructions than the probe).
+3. **Short-lived 68k-emulator code, ~11 % on 8.6 vB1_10 (~2 % on 9.2.2)**: translation 3.9 %, SMC bookkeeping 1.5 %,
+   interpret-first ~5–6 %. A cheap first-pass translator for the DR emulator's freshly written blocks (straight
+   emission, no J5 cache, no fusion) could take about half. Larger job.
+4. Small items, ~1–4 % each: the `current_code_base` load that bl/bcl use to compute LR (the most sampled CPU-state
+   access, 3.8 % of JIT samples); native lwarx/stwcx. (~1.7 M fallbacks each to the 9.2.2 Finder, ~1 %).
+5. Long term: guest registers in host registers across linked blocks (GPR traffic is 3.6 % now, but it would also
+   shorten every block entry and exit); needs a register convention for the dispatcher, the link cache and all exits.
+
+Rule from this round: any change to fixups or the cold-code list needs a product 9.2.2 boot before anything else (the
+Linux diff set and lock-step builds did not catch 0210's I-cache bug).
