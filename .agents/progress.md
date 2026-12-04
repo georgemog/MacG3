@@ -2869,3 +2869,6 @@ binary and inittab untouched; a reboot gives stock until the next run_main.sh. B
 chain_fd.sh defaulted to RBF=fd/MacG3_swim3 (5587a268, 11-30 core without the 5a86eff swap fix); the 12-02 7/7 run had
 RBF set to fd5a86eff. Kit core 48501ecf + installed shim, MiSTer2 8.6: osdswap 7/7 PASS, both images fsck_hfs OK.
 Scripts now default to the kit MGL's core and log its md5; board copies on both boards updated (fd/*.bak old).
+2026-12-03 coordinator: started session "Main_MiSTer busy loop" (local_fd48bcbb, user asked; branch claude/affectionate-lamport-4fa035). Status 22:40: rp-cursor-line fix core a122f61c verified 8.6 + 9.2.2, awaits user OK to merge/install; mister-busyloop: Main_MiSTer costs ~5-7 s on 9.2.2 via L2/DDR traffic, LD_PRELOAD poll shim cuts it to ~6 % CPU, floppy OSD swap check pending; jit-tlbie-class idle, no commits.
+2026-12-04 main-mister: user: merge + push -> claude/affectionate-lamport-4fa035 merged into main (--no-ff e67f714, clean) and pushed (41e024b..e67f714). Coordinator's uncommitted progress line kept in the main checkout.
+2026-12-04 main-mister: user: merge + push -> fd test default-core fix merged into main (--no-ff ca090e1) and pushed.
