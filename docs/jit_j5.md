@@ -1795,6 +1795,20 @@ Lock-step builds run 0210–0215 too (the cold stubs, the fused branches and `ji
 did not show 0210's I-cache bug (a5 8.6 lock-step 100 M clean while a5 product hung): only product boots check the
 cross-fragment sync. Any later change to fixups or the cold list needs a product 9.2.2 boot before anything else.
 
+### On top of jit/0199 (a8, the install candidate)
+
+The tlbie session's jit/0199 (§21) became the kit (c4 `fda60a55`) while this round ran. 0210–0215 rebased onto it with
+hunk offsets only: **a8 = 0190–0199 + 0210–0215, jitrom `54ea3df3`, lock-step `d29b8473`, prof `31376b74`**.
+`check_series.sh last` pass (0 offset/fuzz, 11/11, bcl/div/smc, J1-U 364, fpu_ieee 0 failures, 81 warnings); Linux JIT diff
+60/60 + SMC at both heats; `boot_lockstep.sh` 100 M clean on 9.2.2 (MiSTer1) and 8.6 (MiSTer2); all boots clean Shut Down.
+
+| FINDER2 (s after OF `ok`), chain e8 `a8 c4 c4 a8` | a8 | c4 | c4 | a8 |
+|---|---|---|---|---|
+| 9.2.2, MiSTer1 | 122.0 | 143.2 | 143.1 | 121.7 |
+| 8.6 vB1_10, MiSTer2 | 56.6 | 63.3 | 63.8 | 55.9 |
+
+9.2.2 **−21.3 s (−14.9 %)**, 8.6 **−7.3 s (−11.5 %)**; OS X a8 menu bar 171 s, Dock 201 s (one boot; kit 218.5/234.5 s above).
+
 ### Next
 
 - The IB-hash exits are now the largest named item (8.6 % of core #1 on 9.2.2, ~1 M blr/bctr a second): the budget

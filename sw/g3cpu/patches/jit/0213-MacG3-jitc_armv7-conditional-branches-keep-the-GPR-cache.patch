@@ -26,10 +26,10 @@ forms (which write LR and may be the get-PC idiom) still flush.
  3 files changed, 20 insertions(+), 1 deletion(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index e55ca33..465c7ae 100644
+index 32cd77d..8217b6c 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -2083,7 +2083,7 @@ void JITC::clobberAll()
+@@ -2248,7 +2248,7 @@ void JITC::clobberAll()
  	/* jit/0151: helpers and the interpreter read gCPU. jit/0155: not
  	 * inside an inline load/store, whose dirty registers were stored
  	 * before its code (the slow path is a conditional part of it) */
@@ -38,7 +38,7 @@ index e55ca33..465c7ae 100644
  	for (uint i = 0; i < sizeof nativeReg / sizeof nativeReg[0]; i++) {
  		nativeReg[i]      = PPC_REG_NO;
  		nativeRegState[i] = rsUnused;
-@@ -2192,6 +2192,7 @@ void JITC::rcReset()
+@@ -2357,6 +2357,7 @@ void JITC::rcReset()
  	rcActive = false;
  	rcMemOp = false;
  	rcMemWrites = 0;
@@ -47,7 +47,7 @@ index e55ca33..465c7ae 100644
  
  void JITC::rcWriteBack()
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
-index eb63d98..3b6a5c4 100644
+index aa8ab34..150d264 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc.h
 @@ -242,6 +242,7 @@ struct JITC {

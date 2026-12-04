@@ -23,10 +23,10 @@ product, profiling and lock-step builds alike.
  1 file changed, 38 insertions(+), 35 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 26cf913..6bfaa20 100644
+index a2364b7..2fb1195 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -3016,27 +3016,6 @@ void JITC::asmBForward(uint skip_bytes)
+@@ -3181,27 +3181,6 @@ void JITC::asmBForward(uint skip_bytes)
   * pc = current_code_base + page offset; the dispatcher sets
   * current_code_base when it enters a page.
   */
@@ -54,7 +54,7 @@ index 26cf913..6bfaa20 100644
  
  /* Unconditional: continue at gCPU->npc through the dispatcher. */
  void ppc_opc_gen_dispatch_npc(JITC &jitc)
-@@ -3053,24 +3032,48 @@ void ppc_opc_gen_dispatch_npc(JITC &jitc)
+@@ -3218,24 +3197,48 @@ void ppc_opc_gen_dispatch_npc(JITC &jitc)
   */
  void ppc_opc_gen_reload_tlb(JITC &jitc);
  

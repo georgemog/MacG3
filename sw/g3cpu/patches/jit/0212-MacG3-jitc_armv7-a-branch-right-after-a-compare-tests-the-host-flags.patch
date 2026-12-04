@@ -28,10 +28,10 @@ anything else in between keep the cpu->cr test.
  3 files changed, 61 insertions(+), 11 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 8126415..e55ca33 100644
+index 1de7f43..32cd77d 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -1757,6 +1757,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+@@ -1922,6 +1922,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
  
  	jitc.pc = ofs;
  	jitc.nCold = 0;   /* jit/0210 */
@@ -40,7 +40,7 @@ index 8126415..e55ca33 100644
  	jitc.checkedPriviledge = false;
  	jitc.checkedFloat = false;
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
-index c3e0394..eb63d98 100644
+index d0e1b06..aa8ab34 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc.h
 @@ -279,6 +279,17 @@ struct JITC {

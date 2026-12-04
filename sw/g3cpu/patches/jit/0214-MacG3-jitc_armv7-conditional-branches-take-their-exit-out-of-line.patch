@@ -28,10 +28,10 @@ before.
  4 files changed, 69 insertions(+), 15 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 465c7ae..26cf913 100644
+index 8217b6c..a2364b7 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -3188,6 +3188,10 @@ void JITC::coldFlush()
+@@ -3353,6 +3353,10 @@ void JITC::coldFlush()
  		emitAssure(4);
  		asmResolveFixup(s.fix);
  		jitcFlushFixup(*this, s.fix);
@@ -43,7 +43,7 @@ index 465c7ae..26cf913 100644
  		asmMOV(REG_r2, s.profKey);
  		asmCALL((NativeAddress)jprof_ls);
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
-index 3b6a5c4..6b4e9d0 100644
+index 150d264..3e6871d 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc.h
 @@ -273,8 +273,13 @@ struct JITC {
