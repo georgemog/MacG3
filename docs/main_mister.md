@@ -140,8 +140,10 @@ Build: `make -C sw/g3cpu/tools/mmprobe` with the linaro 6.5 cross compiler (box 
 - Core loads via `/dev/MiSTer_cmd` (every run), screenshots via `/dev/MiSTer_cmd` (OS X runs), clean Shut Downs,
   network (`macg3_net`), DDR disk: normal in every shim run.
 - OSD + keyboard + floppy: `fd/fdtest.sh MODE=osdswap` (8.6, MiSTer2): STEP1–3 (OSD insert, guest mount, OSD eject)
-  PASS under v1 and v2; STEP4 (swap) FAILs with the **stock** Main_MiSTer too (pre-existing SWIM3 swap/guest-eject
-  issue, not the shim).
+  PASS under v1 and v2; STEP4 (swap) failed with the stock Main_MiSTer too. Cause (2026-12-04): those runs used
+  `fdtest.sh`'s default core `fd/MacG3_swim3` (`5587a268`, the 11-30 test core without the `5a86eff` swap fix), not
+  the shim. On the kit core (`48501ecf`) with the installed shim: **7/7 PASS** (2026-12-04 08:01, guest noticed the
+  swap by itself), both images `fsck_hfs` OK. `fdtest.sh` now defaults to the kit MGL's core (docs/swim3.md §6).
 - hps_io disk/floppy image path: fd kit boot 67 s with v2 (= stock).
 
 ## 6. Mistakes made on the way (and the fixes in the scripts)
@@ -174,5 +176,5 @@ Build: `make -C sw/g3cpu/tools/mmprobe` with the linaro 6.5 cross compiler (box 
 5. Keep other core-#0 memory traffic off during timed guest runs: a 512 KB stream costs +20 %; big copies
    (`RESTORE=1` dd, image checks, Python frame-buffer readers) during a timed boot distort it.
 
-Follow-ups: OSD floppy swap STEP4 (pre-existing); an OS X Dock timer that does not depend on Main_MiSTer
+Follow-ups: an OS X Dock timer that does not depend on Main_MiSTer
 screenshots (VRAM reader); the stock-control drift (156 → 161 s within a day).
