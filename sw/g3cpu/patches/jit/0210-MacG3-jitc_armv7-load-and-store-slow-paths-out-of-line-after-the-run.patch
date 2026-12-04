@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000210 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 08:49:24 +0000
+Subject: [PATCH 0210] MacG3: jitc_armv7: load and store slow paths out of line
+ after the run
+
+Every inline load and store (gen_ls) carried its slow path between the
+fast path and the next instruction: the jitcLsFast call, the
+interpreter fallback with its prologue, npc check, dispatcher call and
+soft-TLB reload, and the cache-register reloads, about 25 words, with a
+taken branch over them at the end of every fast-path access. The 9.2.2
+boot's profile (prof fw t6, translation cache dumped at the Finder and
+the sampled host PCs decoded, tools/tcprof.py) spreads the samples
+evenly over such rarely run sequences, as for code fetched from L2 or
+DDR: translated code is bound by I-cache and L2 misses, and two thirds
+of a load/store's words were cold.
+
+gen_ls now records the slow path (JITC::ColdStub: the miss branch, the
+end of the fast path, pc, opcode, jitcLsFast info, the interpreter
+function and the cache registers to reload) and the translation of the
+run emits all of them after its last exit (JITC::coldFlush, called when
+jitcNewEntrypoint's loop ends). The fast path falls through to the next
+instruction; the slow path is the same code as before and ends with a
+branch back to the end of the fast path. Partial drops (jit/0166) only
+clear entry points and do not free or rewrite the run's code, so the
+stubs live as long as the code that branches to them. A run with more
+than 64 accesses emits the rest inline as before.
+
+A miss branch patched by coldFlush in a fragment the translation has
+already left is synced on its own (jitcFlushFixup): jitcFlushAdd syncs
+a finished piece as soon as the translation moves to a fragment more
+than 1 KB away, and the unpatched word (a branch to itself) would stay
+in the I-cache (the first build hung the 9.2.2 ROM boot before OF).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 80 +++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h     | 27 +++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 25 ++++++++--
+ 3 files changed, 129 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 74de3f3..1de7f43 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1921,6 +1921,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ #endif
+ 
+ 	jitc.pc = ofs;
++	jitc.nCold = 0;   /* jit/0210 */
+ 	jitc.invalidateAll();
+ 	jitc.checkedPriviledge = false;
+ 	jitc.checkedFloat = false;
+@@ -1968,6 +1969,8 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 		jitc.pc += 4;
+ 	}
+ 
++	jitc.coldFlush();   /* jit/0210: the run's slow paths, after its last exit */
++
+ #ifdef MACG3_JIT_PROF
+ 	if (run < JITC_CP_RUNS && baseaddr < gMemorySize && gJitProfDropped[baseaddr >> 12])
+ 		jprof_run_xlated(cp, physpage, run);   /* jit/0173 */
+@@ -3312,3 +3315,80 @@ void ppc_opc_gen_leave_next(JITC &jitc)
+ 	jitc.asmADDw(REG_r0, REG_r0, (uint32)jitc.pc + 4);
+ 	ppc_opc_gen_leave_hash(jitc);
+ }
++
++/*
++ * jit/0210: the run's load/store slow paths (JITC::ColdStub), emitted
++ * after its last exit. Each is what gen_ls emitted inline before: the
++ * jitcLsFast call, the interpreter fallback (which may leave through the
++ * dispatcher), the reload of the cache registers the access wrote, and a
++ * branch back to the end of the fast path. Entered with r0 = EA, r1 = the
++ * soft-TLB slot (prof builds' jprof_ls), as the inline version was.
++ */
++/* jit/0210: a fixup patched into code of this translation that already
++ * left the pending I-cache sync: jitcFlushAdd syncs a finished piece as
++ * soon as the translation moves to a fragment more than 1 KB away, so a
++ * miss branch in an earlier fragment would keep its unpatched word (a
++ * branch to itself) in the I-cache. In the current piece or the pending
++ * range it is synced at the end anyway. */
++static void jitcFlushFixup(JITC &jitc, NativeAddress at)
++{
++	if (at >= jitc.flushFrom && at < jitc.currentPage->tcp) return;
++	if (jitc.flushHi > jitc.flushLo && at >= jitc.flushLo && at < jitc.flushHi) return;
++	platform_sync_icache(at, 4);
++}
++
++void JITC::coldFlush()
++{
++	int n = nCold;
++	nCold = 0;
++	if (!n) return;
++	uint32 savePc = pc, saveOpc = current_opc;
++	bool saveMem = rcMemOp, saveAct = rcActive;
++	for (int i = 0; i < n; i++) {
++		ColdStub &s = cold[i];
++		pc = s.pc;
++		current_opc = s.opc;
++		emitAssure(4);
++		asmResolveFixup(s.fix);
++		jitcFlushFixup(*this, s.fix);
++#ifdef MACG3_JIT_PROF
++		asmMOV(REG_r2, s.profKey);
++		asmCALL((NativeAddress)jprof_ls);
++#endif
++		asmMOV(REG_r1, s.info);
++		asmCALL((NativeAddress)jitcLsFast);
++		NativeAddress toFast = asmCBZwFixup(REG_r0);
++		rcMemOp = true;    /* the prologue's clobberAll must not store the cache */
++		rcActive = false;
++		ppc_opc_gen_interpret(*this, s.slow);
++#ifdef MACG3_JIT_PROF
++		asmCALL((NativeAddress)jprof_ls_finish);
++#endif
++		asmResolveFixup(toFast);
++		for (int k = 0; k < s.nReload; k++) {
++			JPROF(JP_EMIT_GPR_LD);
++			emit32(arm_ldr_imm(ARM_CC_AL, gRcHost[(int)s.reloadSlot[k]], REG_r11,
++			                   (int)(RC_GPR0 + 4 * s.reloadGpr[k])));
++		}
++		emitAssure(4);
++		NativeAddress at = currentPage->tcp;
++		emit32(arm_b(ARM_CC_AL, (sint32)((s.done - at) / 4)));
++	}
++	rcMemOp = saveMem;
++	rcActive = saveAct;
++	pc = savePc;
++	current_opc = saveOpc;
++}
++
++/* jit/0210: the cache registers rcReloadAfterSlow would reload now */
++void JITC::rcReloadCapture(ColdStub &s)
++{
++	s.nReload = 0;
++	if (!rcMemOp) return;
++	for (int i = 0; i < RC_SLOTS; i++)
++		if (rcGuest[i] >= 0 && (rcMemWrites & (1u << rcGuest[i]))) {
++			s.reloadSlot[s.nReload] = (sint8)i;
++			s.reloadGpr[s.nReload] = rcGuest[i];
++			s.nReload++;
++		}
++}
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 4a95d56..d0e1b06 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -252,6 +252,33 @@ struct JITC {
+ 	void rcFinish();		/* after the op: drop fresh slots it did not write */
+ 	int  rcFind(int gpr);
+ 
++	/*
++	 * jit/0210: cold code out of line. A load/store's slow path (the
++	 * jitcLsFast call and the interpreter fallback, ~25 words) sat between
++	 * its fast path and the next instruction, so every inline access cost
++	 * a taken branch over it and two to three I-cache lines of code that
++	 * rarely runs. gen_ls now records it here and the run's translation
++	 * emits all of them after the run's last exit (coldFlush); the fast
++	 * path falls through, the slow path branches back. The registers the
++	 * interpreter wrote (rcReloadAfterSlow) are captured at record time.
++	 */
++	struct ColdStub {
++		NativeAddress fix;		/* the bne to the slow path */
++		NativeAddress done;		/* where the fast path ends */
++		uint32 pc, opc;
++		uint32 info;			/* jitcLsFast info word */
++		uint32 profKey;			/* prof builds: jprof_ls r2 */
++		ppc_opc_function slow;
++		uint8 nReload;
++		sint8 reloadSlot[RC_SLOTS];
++		sint8 reloadGpr[RC_SLOTS];
++	};
++	static constexpr int COLD_MAX = 64;
++	ColdStub cold[COLD_MAX];
++	int nCold;
++	void coldFlush();
++	void rcReloadCapture(ColdStub &s);
++
+ 	JitcVectorReg  n2cVectorReg[17];
+ 	NativeVectorReg c2nVectorReg[36];
+ 	RegisterState nativeVectorRegState[9];
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index f874e4c..10b2ea5 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2324,6 +2324,27 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+         jitc.asmSTRw_cpu(REG_r3, GPR_OFS(rD));
+     }
+     if (update) jitc.asmSTRw_cpu(REG_r0, GPR_OFS(rA));
++    uint32 lsInfo = JITC_LSF_RD(rD) | (update ? JITC_LSF_RA(rA) : 0) |
++                    JITC_LSF_LG(size == 4 ? 2 : size == 2 ? 1 : 0) | (store ? JITC_LSF_STORE : 0) |
++                    (sext ? JITC_LSF_SEXT : 0) | (brev ? JITC_LSF_BREV : 0);
++    if (jitc.nCold < JITC::COLD_MAX) {
++        /* jit/0210: the slow path goes after the run (JITC::coldFlush) */
++        JITC::ColdStub &s = jitc.cold[jitc.nCold++];
++        s.fix = toSlow;
++        s.done = jitc.asmHERE();
++        s.pc = jitc.pc;
++        s.opc = jitc.current_opc;
++        s.info = lsInfo;
++        s.slow = slow;
++        {
++            uint32 op = jitc.current_opc, pri = op >> 26;
++            uint32 key = (pri << 10) | (pri == 31 ? (op >> 1) & 0x3ff : 0);
++            uint32 lg = size == 4 ? 2 : size == 2 ? 1 : 0;
++            s.profKey = key << 16 | (store ? 1u << 15 : 0) | lg << 12 | ((uint32)jitc.pc & 0xffc) >> 2;
++        }
++        jitc.rcReloadCapture(s);
++        return flowContinue;
++    }
+     NativeAddress toDone = jitc.asmBFixup();
+     jitc.asmResolveFixup(toSlow);
+ #ifdef MACG3_JIT_PROF
+@@ -2338,9 +2359,7 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+ #endif
+     /* jit/0167: I/O and stores into code pages without the interpreter
+      * (jitcLsFast, r0 = EA); 1 = not handled */
+-    jitc.asmMOV(REG_r1, JITC_LSF_RD(rD) | (update ? JITC_LSF_RA(rA) : 0) |
+-                JITC_LSF_LG(size == 4 ? 2 : size == 2 ? 1 : 0) | (store ? JITC_LSF_STORE : 0) |
+-                (sext ? JITC_LSF_SEXT : 0) | (brev ? JITC_LSF_BREV : 0));
++    jitc.asmMOV(REG_r1, lsInfo);
+     jitc.asmCALL((NativeAddress)jitcLsFast);
+     NativeAddress toFast = jitc.asmCBZwFixup(REG_r0);
+     ppc_opc_gen_interpret(jitc, slow);

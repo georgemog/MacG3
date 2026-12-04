@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000212 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 08:52:55 +0000
+Subject: [PATCH 0212] MacG3: jitc_armv7: a branch right after a compare tests
+ the host flags
+
+A conditional branch on LT, GT or EQ of a CR field reloaded cpu->cr and
+tested the bit, although the compare (or Rc = 1 op) just before it had
+left the answer in the host's NZCV flags: gen_cr_insert (jit/0211)
+stores the field without touching them. The 68k emulator's dispatch
+and most guest loops are such cmp + bc pairs.
+
+gen_cr_insert notes the field, signedness, guest pc and the code
+address where it ended. bc (CR only, no LK), bclr (CR only, no LK) and
+bcctr (CR only, no LK) branch on lt/gt/eq (unsigned lo/hi) when the
+compare was the instruction right before them in the same run, of the
+same field, and only always-executed str/strb words (the cache flush of
+clobberAll) were emitted since. The CR field is stored all the same, so
+only the load and the tst go. A run is entered only at a block start
+(jitcNewEntrypoint, the entry after a flowEndBlock op), never between a
+compare and the next instruction, so the flags are those of the
+compare whenever the branch runs. SO, other fields, LK forms and
+anything else in between keep the cpu->cr test.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    |  1 +
+ src/cpu/cpu_jitc_armv7/jitc.h     | 11 ++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 60 +++++++++++++++++++++++++------
+ 3 files changed, 61 insertions(+), 11 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 1de7f43..32cd77d 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1922,6 +1922,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 
+ 	jitc.pc = ofs;
+ 	jitc.nCold = 0;   /* jit/0210 */
++	jitc.crfEnd = NULL;   /* jit/0212 */
+ 	jitc.invalidateAll();
+ 	jitc.checkedPriviledge = false;
+ 	jitc.checkedFloat = false;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index d0e1b06..aa8ab34 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -279,6 +279,17 @@ struct JITC {
+ 	void coldFlush();
+ 	void rcReloadCapture(ColdStub &s);
+ 
++	/*
++	 * jit/0212: the last CR field insert (gen_cr_insert) left the
++	 * compare's NZCV flags in place: field, signedness, guest pc and the
++	 * code address where it ended. A conditional branch right after it on
++	 * LT, GT or EQ of that field branches on the flags (crFlagsCond).
++	 */
++	NativeAddress crfEnd;
++	uint32 crfPc;
++	int crfField;
++	bool crfSigned;
++
+ 	JitcVectorReg  n2cVectorReg[17];
+ 	NativeVectorReg c2nVectorReg[36];
+ 	RegisterState nativeVectorRegState[9];
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 76ff6d9..b863558 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -167,6 +167,49 @@ static void gen_cr_insert(JITC &jitc, int crfD, bool sgn)
+     jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+     jitc.asmBFIw(W1, W0, (7 - crfD) * 4, 4);
+     jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
++    jitc.crfEnd = jitc.asmHERE();   /* jit/0212 */
++    jitc.crfPc = jitc.pc;
++    jitc.crfField = crfD;
++    jitc.crfSigned = sgn;
++}
++
++/*
++ *  jit/0212: the A32 condition for CR bit BI when the instruction before
++ *  this one ended with gen_cr_insert of BI's field and the only code since
++ *  is stores (the cache flush of clobberAll), so the compare's NZCV flags
++ *  are still live: LT -> lt (unsigned lo), GT -> gt (hi), EQ -> eq. -1:
++ *  test cpu->cr as before (SO, another field, anything in between, a new
++ *  run). The CR field was stored all the same, only the reload and tst go.
++ *  The branch is in the same run right after the compare, and a run is
++ *  only entered at a block start, so no entry lands between them.
++ */
++static int gen_cr_flags_cond(JITC &jitc, uint32 BI)
++{
++    NativeAddress here = jitc.asmHERE(), p = jitc.crfEnd;
++    if (!p || jitc.crfPc + 4 != jitc.pc || (int)(BI >> 2) != jitc.crfField || (BI & 3) == 3) return -1;
++    if (here < p || here - p > 64) return -1;
++    for (; p < here; p += 4) {
++        uint32 w = INSN_TO_LE(*(uint32 *)p);
++        if ((w & 0xFE100000u) != 0xE4000000u) return -1;   /* str/strb imm, always */
++    }
++    switch (BI & 3) {
++    case 0: return jitc.crfSigned ? CC_LT : CC_CC;
++    case 1: return jitc.crfSigned ? CC_GT : CC_HI;
++    default: return CC_EQ;
++    }
++}
++
++/* jit/0212: skip the taken path unless the bit has the value BO asks for */
++static void gen_cr_test_skip(JITC &jitc, uint32 BO, uint32 BI, int fc, uint skip)
++{
++    if (fc >= 0) {
++        /* branch if set (BO & 8): skip when the condition fails */
++        jitc.asmBccForward((A32Cond)((BO & 8) ? (fc ^ 1) : fc), skip);
++        return;
++    }
++    jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
++    jitc.asmTSTw_val(W16, 1u << (31 - BI));
++    jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, skip);
+ }
+ 
+ void gen_cr_insert_signed(JITC &jitc, int crfD)
+@@ -433,16 +476,14 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+     /* Case A: CR-only */
+     {
+         uint dispatch_size = gen_bc_target_size(jitc, aa, BD);
++        int fc = lk ? -1 : gen_cr_flags_cond(jitc, BI);   /* jit/0212 */
+         jitc.emitAssure(12 + dispatch_size);
+ 
+-        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
+-        jitc.asmTSTw_val(W16, 1u << (31 - BI));
+-
+         /* asmBccForward() skips <skip> bytes after itself (jit/0113: was
+          * 4 + dispatch_size, landing one instruction past the dispatch) */
+         uint skip = dispatch_size;
+         /* Branch if SET (BO&8): skip if CLEAR (Z=1) */
+-        jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, skip);
++        gen_cr_test_skip(jitc, BO, BI, fc, skip);
+ 
+         gen_bc_target(jitc, aa, BD);
+         return flowContinue;
+@@ -484,15 +525,13 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+     if (ctr_ok_always && !lk) {
+         jitc.clobberAll();
+         uint dispatch_size = 4 + JITC::asmDispatchHash_size;   /* LDR + hash (jit/0127) */
++        int fc = gen_cr_flags_cond(jitc, BI);   /* jit/0212 */
+         jitc.emitAssure(4 + 4 + 4 + dispatch_size);
+ 
+-        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
+-        jitc.asmTSTw_val(W16, 1u << (31 - BI));
+-
+         /* asmBccForward() skips <skip> bytes after itself (jit/0113: was
+          * 4 + dispatch_size, landing one instruction past the dispatch) */
+         uint skip = dispatch_size;
+-        jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, skip);
++        gen_cr_test_skip(jitc, BO, BI, fc, skip);
+ 
+         /* the dispatcher clears the low two bits (jit/0113: the AND here
+          * was two instructions, not the one dispatch_size assumed) */
+@@ -538,6 +577,7 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+     if (BO & 4) {
+         jitc.clobberAll();
+         uint dispatch_size = 4 + JITC::asmDispatchHash_size;
++        int fc = lk ? -1 : gen_cr_flags_cond(jitc, BI);   /* jit/0212 */
+         jitc.emitAssure(5 * 4 + 4 + 4 + 4 + dispatch_size);
+         if (lk) {
+             jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
+@@ -545,9 +585,7 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+             jitc.asmADDw(W16, W16, W17);
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+-        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
+-        jitc.asmTSTw_val(W16, 1u << (31 - BI));
+-        jitc.asmBccForward((BO & 8) ? CC_EQ : CC_NE, dispatch_size);
++        gen_cr_test_skip(jitc, BO, BI, fc, dispatch_size);
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, ctr));
+         jitc.exitKind = JITC_EXIT_BCTR;   /* jit/0179 */
+         jitc.asmDispatchHash();
