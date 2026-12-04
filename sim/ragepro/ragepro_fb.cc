@@ -23,7 +23,9 @@
  * 16 bytes a row at CUR_OFFSET*8, pixel n in bits [2n+1:2n] of the row
  * (LSB first); 0 = CUR_CLR0, 1 = CUR_CLR1, 2 = transparent, 3 = inverted;
  * CUR_CLRn[31:8] = R,G,B; CUR_HORZ_VERT_POSN = top-left on the screen,
- * CUR_HORZ_VERT_OFF = first image pixel. Same rules as rtl/ragepro_crtc.v.
+ * CUR_HORZ_VERT_OFF = x: pixels skipped at the start of each row, y: rows
+ * cut off the height (the driver advances CUR_OFFSET itself to clip at the
+ * top). Same rules as rtl/ragepro_crtc.v.
  */
 bool RagePro::dump_ppm(const char *path) const
 {
@@ -103,7 +105,7 @@ bool RagePro::dump_ppm(const char *path) const
                 uint32_t cx = posn & 0x7FF, cy = (posn >> 16) & 0x7FF;
                 uint32_t hx = hvo & 0x3F,   vy = (hvo >> 16) & 0x3F;
                 if (x >= cx && x - cx < 64u - hx && y >= cy && y - cy < 64u - vy) {
-                    uint32_t ix = x - cx + hx, iy = y - cy + vy;
+                    uint32_t ix = x - cx + hx, iy = y - cy;
                     uint32_t row = (m_reg[R_CUR_OFFSET >> 2] & 0xFFFFFu) * 8u + iy * 16u;
                     unsigned code = 2;
                     if (row + 16u <= m_vram_sz)

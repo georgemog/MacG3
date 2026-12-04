@@ -28,7 +28,12 @@
  * row at CUR_OFFSET*8, pixel n of a row in bits [2n+1:2n] (LSB first);
  * 00 = CUR_CLR0, 01 = CUR_CLR1, 10 = transparent, 11 = inverted screen.
  * CUR_CLRn[31:8] = R,G,B. Top-left at CUR_HORZ_VERT_POSN ([10:0] x,
- * [26:16] y), first image pixel CUR_HORZ_VERT_OFF ([5:0] x, [21:16] y).
+ * [26:16] y). CUR_HORZ_VERT_OFF [5:0] = image pixels skipped at the start
+ * of each row; [21:16] = rows cut off the cursor's height (64 - n shown).
+ * The vertical offset does not move the image: a driver clipping the
+ * cursor at the top edge advances CUR_OFFSET by 2 per row itself (Mac OS
+ * 8.6 ATI driver, measured on the board 2026-12-03; Linux atyfb the same).
+ * Adding it again read rows past the 1 KB image (a white line).
  * The row for line y is fetched during the horizontal blank of line y-1.
  *
  * Output: a pixel stream, one pixel per pix_stb (the clock after pix_ce),
@@ -242,7 +247,7 @@ always @(posedge clk or negedge rst_n) begin
             cur_next_v <= 1'b0;
             if (cur_hit_line) begin
                 cur_pend <= 1'b1;
-                cur_iy   <= cur_dy[5:0] + cur_vy;
+                cur_iy   <= cur_dy[5:0];             /* not + cur_vy: see the header */
             end
         end
         if (pix_ce && h_last) begin
