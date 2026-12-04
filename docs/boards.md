@@ -17,7 +17,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
 | `_Computer/MacG3.rbf` | core **`5da5003c`** (main eae4966 = fd5a86eff + BMac Ethernet, seam v3.8, `docs/phase2.md` §13; installed 2026-12-02 09:07, also `macg3/main/MacG3_eae4966.rbf`); previous `8e190970` (fd5a86eff, SWIM3) in `macg3/backup/MacG3_8e190970.rbf`, before that `8b78b09d`, `4a24ac6a` | same core `5da5003c` (installed 09:35 by the coordinator, same script); previous `8e190970` in `macg3/backup/MacG3_8e190970.rbf` |
-| Kit `macg3/main/run_main.sh` | **`036f1285`** (2026-12-02 09:07: `NET=1` default = guest Ethernet on the LAN through `macg3_net`, `NET=0` = no cable, a daemon that cannot start = no cable + log line; `IMGOVR`; branch claude/bmac-install 3d78f98); previous `309d59d7` in `macg3/backup/run_main_309d59d7.sh`. Before: `309d59d7` (lsfix 2026-12-01: RUNNING after stop -> heartbeat 2 s + MPUMODRST check; frozen + held in reset = stale, boot; frozen not in reset = "core #1 jammed", exit 2; jit_j5.md §18); previous `a3acdd70` in `macg3/backup/run_main_a3acdd70.sh`, before that `4bf8db3a`, `5f053ef2`, `1c9bec42` | same `036f1285` (09:35); previous `backup/run_main_309d59d7.sh` |
+| Kit `macg3/main/run_main.sh` | **`e9582234`** (2026-12-04: `MMIDLE=20` default, Main_MiSTer under `main/mmidle.so` `b0547a75`, docs/main_mister.md); previous `d34c658e` (2026-12-03, `DISK=ddr` default) in `macg3/backup/mmidle_20261204/run_main.sh`. Before: `036f1285` (2026-12-02 09:07: `NET=1` default = guest Ethernet on the LAN through `macg3_net`, `NET=0` = no cable, a daemon that cannot start = no cable + log line; `IMGOVR`; branch claude/bmac-install 3d78f98); previous `309d59d7` in `macg3/backup/run_main_309d59d7.sh`. Before: `309d59d7` (lsfix 2026-12-01: RUNNING after stop -> heartbeat 2 s + MPUMODRST check; frozen + held in reset = stale, boot; frozen not in reset = "core #1 jammed", exit 2; jit_j5.md §18); previous `a3acdd70` in `macg3/backup/run_main_a3acdd70.sh`, before that `4bf8db3a`, `5f053ef2`, `1c9bec42` | same `e9582234` + `mmidle.so` (2026-12-04); previous `backup/mmidle_20261204/run_main.sh` (`d34c658e`), before `036f1285` (09:35) |
 | Kit `macg3/main/macg3_net` | `20cf317d` (static armhf, `sw/g3cpu/tools/macg3_net`; guest MAC 02:47:33:ce:fa:25 = 02:47:33 + eth0's last 3 bytes; guest lease 192.168.1.152) | same `20cf317d` (09:35; guest MAC 02:47:33:2b:47:6c, OS X lease 192.168.1.5) |
 | Standard kit | `macg3/main` (§1a), 9.2.2; MGL core `MacG3_eae4966` (5da5003c, SWIM3 + BMac) since 2026-12-02 09:07 (old MGLs in `backup/mgl_fd5a86eff/`) | `macg3/main` (§1a), 8.6 + Mac OS X 10.1; same MGL core `MacG3_eae4966` (09:35) |
 | bmac-net test files (kept, user 2026-12-02) | `macg3/net/` (MacG3_net2-4 rbfs, test MGLs, macg3_net, run_main copies, run logs) | `macg3/net/` (same + `macg3_net_osxn.mgl`), `/media/usb0/games/MacG3/MacOSPuma2_net.img` (4 GB: the old pristine + the DHCP service, superseded by the patched shared image) |
@@ -328,6 +328,14 @@ loaded uncompressed with `insmod`.
   `main/rt/fw_install_rt6.sh` under `board.lock`, md5 checked against the box build: `main/jitrom.bin` `e509014c`,
   `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
   `run_main.sh` unchanged.
+- **2026-12-04: Main_MiSTer idle shim in the standard kit (both boards, user OK "Yes, install").** Under board.lock,
+  kit `main/run_main.sh` checked = `d34c658e` first: `main/run_main.sh` **`e9582234`** (**`MMIDLE=20` default**,
+  `MMIDLE=0` = off) and `main/mmidle.so` **`b0547a75`** (`sw/g3cpu/tools/mmprobe/mmidle.c` v2, linaro 6.5 build on
+  the box). Before the core load (core #1 stopped) `run_main.sh` restarts the stock Main_MiSTer with the same
+  arguments under `LD_PRELOAD=main/mmidle.so MMIDLE_MS=20`; that Main_MiSTer stays after the run (inert on other
+  cores; restart it or the board for stock). The Main_MiSTer binary itself is unchanged. 9.2.2 −6.5 s, OS X menu bar
+  ~−12 s, 8.6 0 (`docs/main_mister.md`). Backup `backup/mmidle_20261204/run_main.sh` (`d34c658e`); undo = copy it
+  back and restart Main_MiSTer.
 - **2026-12-03: disk data through DDR in the standard kit (both boards, user OK "Yes, install DDR").** `ddrinstall.sh`
   (repo `sw/g3cpu/tests/ddr_install.sh`, `49e28ad5`) under board.lock at 12:32: `_Computer/MacG3.rbf` and
   `main/MacG3_bbb1504.rbf` = **`48501ecf`** (main 5eea18b: eae4966 RTL + disk DDR block engine, seam v3.9, DDR buffer

@@ -11,8 +11,10 @@ memory-system interference on the shared PL310 L2 / DDR, not CPU time: a core-#0
 (`tools/mmprobe/mmidle.so`, v2) lets its input `poll()` sleep 20 ms while the MacG3 core is loaded and keeps it
 flat out for 200 ms after each image seek. Result: **9.2.2 Finder −6.5 s** (5 paired runs: 149.3–150.2 →
 142.9–143.8 s after OF `ok`), **OS X menu bar ~−12 s** (median 282 → 270 s), 8.6 unchanged (64 s), hps_io floppy /
-disk unchanged (67 s), Main_MiSTer 37 % → 1–7 % of the Linux CPU. Opt-in `run_main.sh MMIDLE=20` (tested).
-**Not installed** as the kit default: that changes how the board starts Main_MiSTer (the user's call). The earlier
+disk unchanged (67 s), Main_MiSTer 37 % → 1–7 % of the Linux CPU. **Installed 2026-12-04 on both boards** (user
+OK): kit `run_main.sh` `e9582234` with `MMIDLE=20` by default (`MMIDLE=0` = off) + `main/mmidle.so` `b0547a75`
+(`docs/boards.md` §1a). Check boots after the install: 9.2.2 MiSTer1 FINDER 150 s, 8.6 MiSTer2 64 s, clean Shut
+Downs, Main_MiSTer left with the shim and without the lock fd. The earlier
 −20 s from always-spin was mostly `g3disk` request latency, not Main_MiSTer.
 
 ## 1. What Main_MiSTer does on the MacG3 core
@@ -124,7 +126,7 @@ Build: `make -C sw/g3cpu/tools/mmprobe` with the linaro 6.5 cross compiler (box 
 - Everything else the loop does (SD status polls, OSD drawing, RTC, video) runs every ≤20 ms instead of continuously.
 - Other cores, the Menu core, other `poll()` calls: unchanged. The core-load re-exec keeps the environment (checked
   in every run), so the preload survives `load_core`.
-- `run_main.sh MMIDLE=<ms>` (opt-in, default off): before the core load, with core #1 stopped, restarts the running
+- `run_main.sh MMIDLE=<ms>` (default 20 since 2026-12-04, `0` = off): before the core load, with core #1 stopped, restarts the running
   Main_MiSTer with the same arguments under `LD_PRELOAD=$MMIDLE_SO` (default `./mmidle.so` in the kit folder), fds
   3–9 closed (never holds `board.lock`), waits for it to open `/dev/MiSTer_cmd`, falls back to the stock one if it
   does not start; keeps an already-shimmed Main_MiSTer. Tested on MiSTer1 (2026-12-03 23:37, `mmidle2.so`): Finder
@@ -160,8 +162,7 @@ Build: `make -C sw/g3cpu/tools/mmprobe` with the linaro 6.5 cross compiler (box 
 
 1. **Shim (`mmidle.so` v2, `MMIDLE=20`)**, done here: −6.5 s on 9.2.2, ~−12 s OS X menu bar, 0 on 8.6, hps_io
    unchanged, ~90 % of the Linux CPU freed (room for g3disk, macg3_net, scripts). **Recommended.** Install = copy
-   `mmidle.so` to `macg3/main` and default `MMIDLE=20` in the kit's `run_main.sh` (or an inittab line with the
-   preload; the shim is inert outside MacG3). Needs the user's OK; not done.
+   `mmidle.so` to `macg3/main` and default `MMIDLE=20` in the kit's `run_main.sh`: **done 2026-12-04, both boards**.
 2. **Main_MiSTer patch**: same idea inside Main_MiSTer (e.g. when only one CPU is online, or a `MiSTer.ini` option,
    give the input `poll()` a small timeout, no timeout while hps_io requests are pending). Same effect without a
    preload, useful upstream; needs a Main_MiSTer build (upstream uses gcc 10 `arm-none-linux-gnueabihf`; the box's

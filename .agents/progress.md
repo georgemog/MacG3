@@ -2860,3 +2860,8 @@ user's go before finishing the doc and committing, and for their OK before any i
 2026-12-04 main-mister: user said finish. Final docs/main_mister.md (paired A/B, OS X 6 + 6 runs: menu bar median
 282 -> 270 s, fd-kit check), HANDOFF 6.00 backlog item, run_main.sh MMIDLE header numbers updated. Committed on the
 branch; not merged, not pushed, nothing installed (kit default MMIDLE=20 waits for the user's OK).
+2026-12-04 main-mister: installed on both boards (user "Yes, install"): kit run_main.sh d34c658e -> e9582234
+(MMIDLE=20 default, MMIDLE=0 off) + main/mmidle.so b0547a75 (same source/build as the A/B's mmidle2.so), backup
+backup/mmidle_20261204/run_main.sh, kit md5 checked under board.lock first. Check boots with plain defaults: 9.2.2
+MiSTer1 FINDER 150 s, 8.6 MiSTer2 64 s, clean Shut Downs, Main_MiSTer left shimmed with no board.lock fd. Main_MiSTer
+binary and inittab untouched; a reboot gives stock until the next run_main.sh. Branch not merged/pushed.

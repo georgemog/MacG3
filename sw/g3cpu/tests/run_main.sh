@@ -57,7 +57,7 @@
 # overrides): 9.2.2 Finder 190 s (hps_io) -> 180 s, OS X ~-18 s, at the cost of Main_MiSTer CPU (77 -> 36 % during the
 # boot). A core without the DDR engine (seam < v3.9) or no g3disk: hps_io, with a log line (older cores/MGLs still boot).
 # KIT=<dir> (default /media/fat/macg3/main): run from another folder with its own MGL/core/firmware (tests).
-# MMIDLE=<ms> (opt-in, default 0 = off; docs/main_mister.md): before the core load (core #1 stopped), restart the stock
+# MMIDLE=<ms> (default 20 since 2026-12-04, 0 = off; docs/main_mister.md): before the core load (core #1 stopped), restart the stock
 # Main_MiSTer with the mmidle.so shim (LD_PRELOAD, MMIDLE_SO default ./mmidle.so): its input poll() sleeps up to <ms>
 # (20 recommended) while the MacG3 core is loaded, instead of spinning, and runs flat out for 200 ms after every
 # image seek (hps_io disk / floppy service). 9.2.2 Finder ~-6.5 s, OS X menu bar ~-12 s, 8.6 no change; frees ~90 % of
@@ -214,7 +214,7 @@ mmidle() {   # MMIDLE: restart Main_MiSTer under the shim (header); never fatal
   fi
   sleep 1; echo "MMIDLE: Main_MiSTer restarted with $so, MMIDLE_MS=$MMIDLE (pid $(pidof MiSTer))"
 }
-[ "${MMIDLE:-0}" -gt 0 ] 2>/dev/null && mmidle
+MMIDLE=${MMIDLE:-20}; [ "$MMIDLE" -gt 0 ] 2>/dev/null && mmidle
 if [ -z "$NOLOAD" ]; then
   echo "load_core $KIT/$MGL" > /dev/MiSTer_cmd
   sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
