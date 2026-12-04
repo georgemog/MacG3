@@ -1537,8 +1537,8 @@ that disk the t6 run and the kit's j6 lock-step firmware stopped at the same ROM
 t6 run (16:57) ran 100 M clean; it depends on timing. The stop (`ff80b5e8`, IR = DR = 1, 73 M instructions in): the
 interpreter took an ISI (SRR1 0x40000000, no PTE) fetching the block, while the JIT's dispatcher still had a code
 translation for page `ff80b000`. Likely cause, not checked: the 750's `tlbie` invalidates a whole TLB congruence
-class (EA bits 14–19; Mac OS flushes its TLB with a 64-page `tlbie` loop), while the JIT's `tlbie` drops only the
-exact EA page from the soft-TLBs, code TLBs and IB hashes, so a translation can outlive its PTE. Follow-up (HANDOFF).
+class (EA bits 12–17; Mac OS flushes its TLB with a 64-page `tlbie` loop), while the JIT's `tlbie` drops only the
+exact EA page from the soft-TLBs, code TLBs and IB hashes, so a translation can outlive its PTE. Follow-up: §21.
 
 ### Next
 
@@ -1547,3 +1547,107 @@ exact EA page from the soft-TLBs, code TLBs and IB hashes, so a translation can 
 - OS X: the per-context first fills of shared kernel code (72 % of the IB empties left, ~0.9 %), tlbie's kernel-entry
   drops for user pages (2.0 %), and a VSID-tagged second-level fill cache for `ppc_effective_to_physical` (~1 %).
 - 9.2.2: IB conflicts (0.65 M to the Finder) now outnumber empties (0.13 M).
+
+## 21. jit/0199: tlbie drops the TLB congruence class; tlbie cost on OS X (2026-12-04)
+
+HANDOFF §6.00 follow-up of §20: the 8.6 lock-step stop at ROM `ff80b5e8` (suspected tlbie congruence-class
+semantics) and tlbie's 2.0 % of core #1 on OS X. Branch `claude/jit-tlbie-class` on main `ca090e1`. Box tree
+`~/Development/MacG3-tc`, builds `~/w/tc/<v>` (`build_tc.sh`, §20's `build_js.sh` with the paths changed; `TESTELF=1`
+adds the armhf JIT testelf). Board folder `/media/fat/macg3/js/` (§20), A = `js/fw/jitrom_t6.bin` (kit `885d553e`).
+
+### The 750's tlbie
+
+The 750's (and 7400's) TLBs are 2-way, 64 sets indexed by EA bits 12–17; `tlbie` invalidates the whole set, whatever
+the rest of the EA. jit/0153–0198 dropped only the exact EA page (bits 12–27, any segment) from the soft-TLBs (1024
+slots, EA bits 12–21), code TLBs (256 a PR, EA bits 12–19) and IB hashes (16384 entries; a page's entries sit in one
+1024-slot group, spread over 8 eighths), so a translation of another page of the set could outlive its PTE.
+
+**The 8.6 stop is not shown to be this.** A diagnostic lock-step build (`jitromls_dg2.bin`, not in the series:
+on every tlbie it logs the code-TLB entries of the set, other than the page, whose page-table PA no longer matches)
+ran 100 M clean on 8.6 (MiSTer2) and 9.2.2 (MiSTer1), 1,290 tlbies each, **0** such entries; the stop did not recur
+in any run since §20 (dg, dg2 ×2, c1/c2/c4 ×N, all 100 M clean). It stays intermittent and unexplained; another
+candidate: a PTE removed **without** a tlbie, which a 750 would not notice either (its TLB keeps the entry) but the
+lock-step interpreter (a pure page-table walk, no TLB) does, i.e. a lock-step artefact.
+
+### jit/0199
+
+- tlbie drops the set's **16 slots of each soft-TLB, 4 of each code TLB** and the I/O entries of the set, in each
+  context that **filled something of the set since its last tlbie** (a 64-bit mask per context, set by
+  `jitcTlbNoteFill` and the new `jitcItlbNoteFill` from `ppc_code_pa`).
+- IB entries: each context **lists per set the EA pages (with PA) it filled IB entries for** through the page table
+  (not IBATs; 16 a set, a full list drops its oldest page's entries). tlbie drops the IB entries of its own EA page;
+  the other listed pages of the set, **including the same page offset in other segments**, are walked in the page
+  table again (read only; one walk per SR and page for all contexts) and keep their entries while they translate to
+  the same PA (a 750 would load the same translation again).
+- The lists replace jit/0191–0198's EA page filter + IB group scan in tlbie (the filter stays for the eighths of a
+  page drop), and the IB tag (link caches, jit/0188) moves only when entries went. `jitcIbFill` skips the list
+  search while it fills the page it listed last.
+- Prof builds: `[PROF] ctx tlbie class walks … drops …, class list evictions …, TLB class drops …`.
+
+Steps measured on the way: c1 = class semantics with exact-page IB scan kept; c2 = list-based IB handling; c3 = + the
+per-context set mask; c4 = + the last-page shortcut (= jit/0199).
+
+### OS X 10.1 profile (MiSTer2, prof builds, t < 440 s after OF `ok`, counters at the 450 s doorbell, same morning)
+
+| | t6 (kit) | c2 | c3 | **c4** |
+|---|---|---|---|---|
+| C share of core #1 | 21.14 % | 20.64 % | 20.39 % | **20.43 %** |
+| `jitcTlbInvalidatePage` | 2.03 % | 0.89 % | 0.58 % | **0.58 %** |
+| `jitcAsIbDropPage` (new) | — | 0.35 % | 0.35 % | 0.34 % |
+| `jitcIbFill` | 0.31 % | 0.56 % | 0.59 % | 0.54 % |
+| tlbies | 72.4 k | 72.3 k | 72.4 k | 72.4 k |
+| tlbie IB scans (with a hit) / exact-page drops | 563 k (111 k) | 93 k | 92 k | 91 k |
+| class walks / pages dropped by them | — | 1.12 M / 131 | 1.14 M / 1,389 | 1.15 M / 131 |
+| class list evictions | — | 12.9 k | 14.1 k | 15.2 k |
+| contexts with set slots dropped | 16 a tlbie | 16 | 5.5 | 5.5 |
+| IB empties | 4.87 M | 4.71 M | 4.79 M | 4.79 M |
+
+t6 spent its tlbie time on scans that found nothing (80 %, same-offset kernel pages: xnu's kernel code and user text
+share EA bits 12–27) and on the cache misses of 16 contexts; c2's per-tlbie cost (~54 µs) was the set slots of all
+16 contexts, which c3's mask cut to the ~5.5 that had filled the set.
+
+### Builds
+
+`~/w/tc/<v>`: c2 jitrom `9bf8f920` / ls `85546715` / prof `c708c6ea`; c3 `153fce1d` / `01ca9e0b` / `0ba9ff93`;
+**c4 = jit/0199: jitrom `fda60a55`, ls `4bd8e53e`, prof `2b63d5ab`** (armhf testelf `~/w/tc/c4t`, `js/linux/ppc-c4`).
+The committed patch differs from the c4 build in comment and commit text only.
+
+### Results (product fw, `js/` folder, one board.lock per boot, DISK=ddr, NET=0; A = t6 `885d553e`, the kit)
+
+| Mac OS 9.2.2, MiSTer1, Finder (s, 5 s polls) | t6 | c4 | c4 | t6 | t6 | c4 | mean |
+|---|---|---|---|---|---|---|---|
+| `js/r/922_c4_*` | 150 | 155 | 154 | 149 | 154 | 150 | t6 **151.0**, c4 **153.0** |
+
+No measurable change (pairs split both ways, spread ±3 s; 9.2.2 does ~1,300 tlbies per 100 M instructions).
+
+| Mac OS X 10.1, MiSTer2 (`-v`, shots every ~15 s, s after OF `ok`, `osx_mbdock.py`) | t6 | c4 | c4 | t6 | t6 | c4 |
+|---|---|---|---|---|---|---|
+| menu bar | 219 | 219 | 204 | 219 | 219 | 203 |
+| Dock | 235 | 235 | 235 | 235 | 235 | 235 |
+| guest Shut Down after the power key (s) | 36 | 36 | 36 | 36 | 36 | 36 |
+
+Not slower: the Dock lands in the same 15 s shot in all six boots; c4 reached the menu bar one shot earlier in 2 of 3.
+The profile's −0.7 points of C (≈ −1 % of core #1's time) is below the shots' resolution.
+
+### Correctness
+
+| Check | Result |
+|---|---|
+| `check_series.sh last` (c2, c3, c4) | 11/11, bcl/div/smc PASS, J1-U 364, fpu_ieee 60000/0, 81 `-Wall` warnings (unchanged) |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1): c1, c2, c4; dg2 | 100 M instructions, clean (each) |
+| `boot_lockstep.sh` 8.6 (MiSTer2): c4 ×2; dg, dg2 | 100 M instructions, clean (each) |
+| Linux armhf JIT (`js/diffi.sh`, MiSTer2) c2: heat 0 and 0x80000009; c4: heat 0 | 60/60, SMC ELF rc 0 |
+| A/B and profile boots (9.2.2 ×6, OS X ×10) | clean Shut Down, no fault |
+
+Test scripts: `run_main.sh FINDEREND=n` (OS 8/9 runs end n s after the Finder, 5 s polls), `js/step.sh` uses 20
+(8.6 ~2 min, 9.2.2 ~3.3 min a boot) and ends OS X at 330 s (Dock ~235–270 s); `boot_lockstep.sh STOPAT=n` ends once the
+firmware logs n × 100 M clean (`js/ls.sh`: 1; ~10 min instead of 15). `g3core log` drains the firmware's log, so
+`boot_lockstep.sh` appends every read to `fwlog.txt`.
+
+### Not done
+
+- A per-slot valid bitmap for the soft-TLBs/code TLBs (tlbie would touch only valid slots of the set, ~2 lines
+  instead of 40 per context).
+- The class walks: 1.1 M walks (16 a tlbie after the shared memo) dropped ~0.1 % of the pages; a cheaper check
+  (e.g. a page-table write watch) could skip most of them.
+- §20's list: per-context first fills of shared kernel code, VSID-tagged fill cache.

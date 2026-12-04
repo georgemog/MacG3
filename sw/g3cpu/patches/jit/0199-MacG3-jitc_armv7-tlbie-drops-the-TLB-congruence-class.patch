@@ -1,0 +1,395 @@
+From 0000000000000000000000000000000000000199 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 09:00:00 +0000
+Subject: [PATCH 0199] MacG3: jitc_armv7: tlbie drops the TLB congruence class
+
+The 750's TLBs (and the 7400's) are 2-way with 64 sets indexed by EA
+bits 12-17, and tlbie invalidates the whole set: every translation of
+an EA page with the operand's bits 12-17. jit/0153 dropped only the
+exact EA page (bits 12-27, any segment) from the soft-TLBs, the code
+TLBs and the IB hashes, so a translation could outlive its PTE where
+software relies on the class (Mac OS flushes its TLB with a 64-page
+tlbie loop). Suspected, not shown, as the cause of the intermittent
+Mac OS 8.6 lock-step stop at ROM block ff80b5e8 (docs/jit_j5.md 21).
+
+tlbie now drops the class's 16 slots of each soft-TLB, its 4 slots of
+each code TLB and the I/O entries of the class. IB hash entries of a
+class are spread over the whole table, and dropping all of them would
+make every context refill 1/64 of its code per tlbie. Each context
+lists per class the EA pages, with their PA, it filled IB entries for
+through the page table (not an IBAT; 16 a class, a full list drops its
+oldest page's entries). A tlbie drops the IB entries of its own EA
+page; the other listed pages of the class, including the same page
+offset in other segments, are walked in the page table again (one walk
+per segment register and page for all contexts) and keep their entries
+while they still translate to the same PA, as a 750 would load the
+same translation again.
+
+The lists replace jit/0191-0198's page filter + IB group scan in
+tlbie, and the IB tag (the link caches) moves only when entries went.
+Mac OS X 10.1: xnu's kernel code and user text share EA bits 12-27,
+and every tlbie of a user page used to drop the kernel's entries of
+that page offset in every kernel context.
+
+Each context also keeps a 64-bit mask of the classes its soft-TLBs and
+code TLBs filled since the class's last tlbie (jitcTlbNoteFill, the
+new jitcItlbNoteFill from ppc_code_pa), so a tlbie touches only the
+contexts that filled something of the class (OS X: 5.5 of 16 a tlbie;
+the slots are cache misses). jitcIbFill skips the list search while it
+fills the page it listed last.
+
+Mac OS X 10.1 profile to t = 440 s (MiSTer2, prof builds): tlbie
+2.03 % of core #1 before, 0.58 % + 0.34 % page drops after; 563 k IB
+group scans (111 k with a hit) -> 93 k exact-page drops; 1.1 M class
+walks dropped 131-1,389 pages.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 227 ++++++++++++++++++++++++++++++++-----
+ src/cpu/cpu_jitc_armv7/jitc.h      |   4 +-
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |   1 +
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc  |   1 +
+ 4 files changed, 201 insertions(+), 32 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 1f3894e..74de3f3 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -242,6 +242,34 @@ static inline void jitcAsKey(uint32 *k)
+ 	memcpy(k + 28, gCPU->dbatl, 4 * 4);
+ }
+ 
++/*
++ * jit/0199: tlbie drops a TLB congruence class. The 750's (and 7400's)
++ * TLBs are 2-way, 64 sets indexed by EA bits 12-17, and tlbie
++ * invalidates the whole set: every translation whose EA page has the
++ * operand's bits 12-17, whatever the rest of the EA. Software relies on
++ * it: Mac OS flushes the TLB with 64 tlbies of consecutive pages. The
++ * JIT dropped only the exact page (jit/0153), so a translation could
++ * outlive its PTE (suspected, not shown, behind the intermittent 8.6
++ * lock-step stop at ROM block ff80b5e8: docs/jit_j5.md section 21).
++ * The soft-TLBs (16 slots of a class in each 1024-slot table) and code
++ * TLBs (4 of 256) drop the class. IB hash entries of a class are spread
++ * over the whole table, and dropping them all on every tlbie would make
++ * a context refill 1/64 of its code per tlbie (Mac OS X 10.1: ~170 tlbie
++ * a second): each context lists, per class, the EA pages (and their PA)
++ * it filled IB entries for through the page table (not BATs), and a
++ * tlbie re-walks the page table for the listed pages of its class: an
++ * EA page that still translates to the same PA keeps its entries (a
++ * 750 would reload the same translation), one that does not loses them.
++ * The tlbie's own EA page always loses its entries; the same page offset
++ * in another segment is a class-mate like any other (xnu's kernel code
++ * and user text share EA bits 12-27, and jit/0153-0198 dropped the
++ * kernel's entries in every kernel context for each user page). The
++ * lists also replace jit/0191-0198's page filter + group scan in tlbie,
++ * and the IB tag (link caches) moves only when entries went.
++ */
++#define JITC_IBCL_N 16
++struct JitcIbcl { uint32 ea, pa; };   /* EA page, PA page */
++
+ struct JitcAs {
+ 	uint32 sr[JITC_AS_KEY];   /* jit/0192: the key, sr[0..15] the segment registers */
+ 	uint32 used;              /* LRU stamp; 0 = free (contents stale) */
+@@ -261,6 +289,15 @@ struct JitcAs {
+ 	/* jit/0194: segments (EA bits 28-31) filled since the table was
+ 	 * last all invalid: soft-TLB by PR, IB hash */
+ 	uint32 tlbsegs[2], ibsegs;
++	/* jit/0199: EA pages with IB entries by congruence class (EA bits
++	 * 12-17), oldest first; emptied with the IB hash */
++	uint8 ibcln[64];
++	JitcIbcl ibcl[64][JITC_IBCL_N];
++	JitcIbcl ibcllast;   /* the page jitcAsIbclNote listed last, ea | 1 while it is in its list, else 0 */
++	/* jit/0199: congruence classes the soft-TLBs or code TLBs may hold
++	 * entries of (set by the fills, cleared by tlbie): a tlbie skips the
++	 * contexts that filled nothing of the class since its last one */
++	uint64 tlbcl;
+ };
+ static JitcAs gJitcAs[JITC_AS_N];
+ static JitcAs *gJitcAsCur = NULL;
+@@ -491,6 +528,8 @@ static inline void jitcAsNoteTlb(JitcAs *a, int p, uint32 k)
+ static void jitcAsIbReset(JitcAs *a)
+ {
+ 	memset(a->ibpf, 0, sizeof a->ibpf);   /* jit/0191 */
++	memset(a->ibcln, 0, sizeof a->ibcln);   /* jit/0199 */
++	a->ibcllast.ea = 0;
+ 	a->ibsegs = 0;   /* jit/0194 */
+ 	if (a->nib > JITC_AS_ILOG) {
+ 		JP_ASLOG(1);
+@@ -586,6 +625,14 @@ static void jitcAsRetarget(JitcAs *a, uint32 diff)
+ 		}
+ 	}
+ 	a->ibsegs &= ~diff;
++	a->ibcllast.ea = 0;   /* jit/0199 */
++	for (uint32 cl = 0; cl < 64; cl++) {   /* jit/0199: the class lists */
++		uint32 n = a->ibcln[cl], j = 0;
++		JitcIbcl *l = a->ibcl[cl];
++		for (uint32 i = 0; i < n; i++)
++			if (!jitcSegIn(diff, l[i].ea)) l[j++] = l[i];
++		a->ibcln[cl] = (uint8)j;
++	}
+ 	jitcAsTagBump(a);   /* jit/0188: link caches of the dropped entries */
+ 	JP_CTXC(JP_CTX_RETARGET_IB);
+ }
+@@ -715,6 +762,60 @@ static inline void jitcCpNoteIbEa(ClientPage *cp, uint32 ea)
+ 
+ #define JITC_IBCTX_ALL ((1u << (JITC_AS_N + 1)) - 1)   /* jit/0171 */
+ 
++/* jit/0199: drop context a's IB entries of EA page pg (the eighths its
++ * filter marks); the caller bumps the tag */
++static void jitcAsIbDropPage(JitcAs *a, uint32 pg)
++{
++	uint32 m = a->ibpf[jitcIbpfBit(pg)];
++	uint32 g = jitcIbIndex(pg) & ~0x3ffu;
++	JitcIbEntry *t = a->ib;
++	for (uint32 r = 0; r < 8; r++) {
++		if (!(m & (1u << r))) continue;
++		uint32 k0 = g + jitcIbEighth(pg, r);
++		for (uint32 k = k0; k < k0 + 128; k++)
++			if ((t[k].ea & 0xfffff000) == pg) t[k].ea = JITC_IB_INVALID;
++	}
++}
++
++/* jit/0199: the current context filled IB entries of ea, code at pa:
++ * list the EA page under its congruence class unless an IBAT maps it
++ * (tlbie leaves BAT translations alone). A full list drops its oldest
++ * page's entries. */
++static void jitcAsIbclNote(JitcAs *a, uint32 ea, uint32 pa)
++{
++	/* fills come in runs of one page: the last page listed (never an
++	 * IBAT page; the BATs are part of the context's key) */
++	if ((a->ibcllast.ea & 1) && !(((ea ^ a->ibcllast.ea) | (pa ^ a->ibcllast.pa)) & 0xfffff000)) return;
++	const PPC_CPU_State &c = *gCPU;
++	uint32 v = (c.msr & MSR_PR) ? BATU_Vp : BATU_Vs;
++	for (int i = 0; i < 4; i++)
++		if ((ea & c.ibat_bl[i]) == c.ibat_bepi[i] && (c.ibatu[i] & v)) return;
++	uint32 cl = (ea >> 12) & 63, pg = ea & 0xfffff000, pp = pa & 0xfffff000;
++	JitcIbcl *l = a->ibcl[cl];
++	uint32 n = a->ibcln[cl];
++	for (uint32 i = 0; i < n; i++)
++		if (l[i].ea == pg) {
++			l[i].pa = pp;
++			a->ibcllast.ea = pg | 1;
++			a->ibcllast.pa = pp;
++			return;
++		}
++	if (n == JITC_IBCL_N) {
++		JP_CTXC(JP_CTX_CL_EVICT);
++		jitcAsIbDropPage(a, l[0].ea);
++		if ((l[0].ea | 1) == a->ibcllast.ea) a->ibcllast.ea = 0;
++		memmove(l, l + 1, (n - 1) * sizeof *l);
++		n--;
++		jitcAsTagBump(a);   /* jit/0188 */
++		if (a == gJitcAsCur) jitcIbTagSync();
++	}
++	l[n].ea = pg;
++	l[n].pa = pp;
++	a->ibcln[cl] = (uint8)(n + 1);
++	a->ibcllast.ea = pg | 1;
++	a->ibcllast.pa = pp;
++}
++
+ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ {
+ #ifndef MACG3_JIT_LOCKSTEP
+@@ -736,6 +837,7 @@ void jitcIbFill(uint32 ea, uint32 pa, NativeAddress code)
+ 			jitcAsNoteIb(a, k);
+ 			a->ibpf[jitcIbpfBit(ea)] |= (uint8)(1u << ((ea >> 9) & 7));   /* jit/0191, 0198 */
+ 			a->ibsegs |= 1u << (ea >> 28);   /* jit/0194 */
++			jitcAsIbclNote(a, ea, pa);   /* jit/0199 */
+ 		}
+ 	}
+ 	ClientPage *cp = gCPU->jitc->clientPages[jitcPageIndex(pa & 0xfffff000)];
+@@ -864,49 +966,101 @@ static void jitcTlbClear(JitcTlbEntry *t)
+ 	jitcIocDrop(t);
+ }
+ 
++/* jit/0199: the PA page EA page pg translates to through the page table
++ * under segment register sr, as ppc_effective_to_physical finds it for
++ * a fetch (~0: none). Read only (the PTE's R bit was set by the fill). */
++static uint32 jitcPtePa(uint32 sr, uint32 pg)
++{
++	if (sr & (SR_T | SR_N)) return ~0u;
++	const PPC_CPU_State &c = *gCPU;
++	uint32 vsid = SR_VSID(sr), h = vsid ^ EA_PageIndex(pg);
++	uint32 w0 = PTE1_V | (vsid << 7) | EA_API(pg);
++	for (uint32 k = 0; k < 2; k++, h = ~h, w0 |= PTE1_H) {
++		uint32 a = ((h & c.pagetable_hashmask) << 6) | c.pagetable_base;
++		if (a >= gMemorySize || gMemorySize - a < 64) return ~0u;
++		const uint32 *w = (const uint32 *)(gMemory + a);
++		for (int i = 0; i < 8; i++)
++			if (ppc_word_from_BE(w[2 * i]) == w0) return ppc_word_from_BE(w[2 * i + 1]) & 0xfffff000;
++	}
++	return ~0u;
++}
++
+ /* jit/0146: an MMU update (tlbie, tlbia, SDR1, BATs): the translated
+  * contexts only. The DR = 0 table and the IR = 0 hash map EA = PA.
+- * jit/0159: tlbie drops the page (EA bits 12-27, any segment) in every
+- * live context, like the 750's VSID-tagged TLB */
++ * jit/0159: tlbie drops the page in every live context, like the 750's
++ * VSID-tagged TLB. jit/0199: the 750 drops the page's whole congruence
++ * class (EA bits 12-17): the class's soft-TLB and code TLB slots go; of
++ * the class's IB pages (the per-class lists) the tlbie's own EA page
++ * goes, the others (other pages of the class, and the same page offset
++ * in other segments: xnu's kernel code and user text share EA bits
++ * 12-27) stay while the page table still maps them to the same PA. The
++ * list replaces jit/0191-0198's filter + group scan, and the IB tag
++ * moves only when entries were dropped. */
+ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ {
+ 	if (!gJitcIbReal) return;
+ 	JPROF(JP_TLBIE_PAGE);
+-	uint32 i = (ea >> 12) & (JITC_TLB_ENTRIES - 1);   /* the one slot of EA bits 12-21 */
+-	uint32 it = (ea >> 12) & (JITC_ITLB_ENTRIES - 1);
+-	/* IB entries of the page sit in one aligned group of 1024 slots: the
+-	 * index's low 10 bits come from the page offset, the rest from EA
+-	 * bits 12-15 and 24-27 (jitcIbIndex) */
+-	uint32 g = jitcIbIndex(ea & 0x0ffff000) & ~0x3ffu;
+-	uint32 pb = jitcIbpfBit(ea);   /* jit/0191 */
++	uint32 cl = (ea >> 12) & 63, epg = ea & 0xfffff000;
++	/* page-table walks of this tlbie, shared by the contexts (Mac OS X:
++	 * the kernel's segments are in every kernel context) */
++	struct { uint32 sr, pg, pa; } memo[16];
++	uint32 nmemo = 0;
++	for (int i = 0; i < JITC_IOC_ENTRIES; i++) {   /* I/O entries of the class */
++		JitcIocEntry &io = gJitcIoc[i];
++		if (io.tbl && io.tbl != gJitcTlbReal && ((io.tag >> 12) & 63) == cl) io.tbl = NULL;
++	}
+ 	for (int n = 0; n < JITC_AS_N; n++) {
+ 		JitcAs &a = gJitcAs[n];
+ 		if (!a.used) continue;
+-		for (int p = 0; p < 2; p++) {
+-			a.tlb[p][i].tag_r = JITC_TLB_INVALID;
+-			a.tlb[p][i].tag_w = JITC_TLB_INVALID;
+-			a.tlb[p][i].tag_x = JITC_TLB_INVALID;
+-			JitcIocEntry &io = gJitcIoc[jitcIocIndex(ea)];
+-			if (io.tbl == a.tlb[p]) io.tbl = NULL;
+-			a.itlb[p * JITC_ITLB_ENTRIES + it].tag = 1;
++		if (a.tlbcl & (1ull << cl)) {   /* the class's slots, if filled since */
++			a.tlbcl &= ~(1ull << cl);
++			JP_CTXC(JP_CTX_CL_TLB);
++			for (int p = 0; p < 2; p++) {
++				JitcTlbEntry *t = a.tlb[p];
++				for (uint32 i = cl; i < JITC_TLB_ENTRIES; i += 64) {
++					t[i].tag_r = JITC_TLB_INVALID;
++					t[i].tag_w = JITC_TLB_INVALID;
++					t[i].tag_x = JITC_TLB_INVALID;
++				}
++				JitcItlbEntry *it = a.itlb + p * JITC_ITLB_ENTRIES;
++				for (uint32 i = cl; i < JITC_ITLB_ENTRIES; i += 64) it[i].tag = 1;
++			}
+ 		}
+ 		if (a.ibgen != gJitcIbGen) continue;   /* cleared before use anyway */
+-		uint32 m = a.ibpf[pb];   /* jit/0191: no entries of the page: skip */
+-		if (!m) continue;
+-		JitcIbEntry *t = a.ib;
+-		JP_CTXC(JP_CTX_TLBIE_SCAN);   /* jit/0190 */
+-		bool hit = false;
+-		for (uint32 r = 0; r < 8; r++) {   /* jit/0198: only the eighths that had entries */
+-			if (!(m & (1u << r))) continue;
+-			uint32 k0 = g + jitcIbEighth(ea, r);
+-			for (uint32 k = k0; k < k0 + 128; k++)
+-				if (!((t[k].ea ^ ea) & 0x0ffff000)) { t[k].ea = JITC_IB_INVALID; hit = true; }
++		uint32 nl = a.ibcln[cl], j = 0;
++		if (!nl) continue;
++		if (((a.ibcllast.ea >> 12) & 63) == cl) a.ibcllast.ea = 0;
++		bool bump = false;
++		JitcIbcl *l = a.ibcl[cl];
++		for (uint32 i = 0; i < nl; i++) {
++			uint32 pg = l[i].ea;
++			if (pg == epg) {   /* the page itself */
++				JP_CTXC(JP_CTX_TLBIE_SCAN);
++				jitcAsIbDropPage(&a, pg);
++				bump = true;   /* jit/0188: link caches too */
++				continue;
++			}
++			uint32 sr = a.sr[pg >> 28], pa = ~0u, k;
++			for (k = 0; k < nmemo; k++)
++				if (memo[k].sr == sr && memo[k].pg == pg) { pa = memo[k].pa; break; }
++			if (k == nmemo) {
++				JP_CTXC(JP_CTX_CL_WALK);
++				pa = jitcPtePa(sr, pg);
++				if (nmemo < 16) { memo[nmemo].sr = sr; memo[nmemo].pg = pg; memo[nmemo].pa = pa; nmemo++; }
++			}
++			if (pa == l[i].pa) {
++				l[j++] = l[i];
++				continue;
++			}
++			JP_CTXC(JP_CTX_CL_DROP);
++			jitcAsIbDropPage(&a, pg);
++			bump = true;
++		}
++		a.ibcln[cl] = (uint8)j;
++		if (bump) {
++			JP_CTXC(JP_CTX_TLBIE_HIT);
++			jitcAsTagBump(&a);
+ 		}
+-		JP_CTXC_IF(hit, JP_CTX_TLBIE_HIT);
+-		(void)hit;
+-		/* jit/0188: even with no entry left to drop: a link cache may
+-		 * hold one a later fill pushed out of its set (the bit stays) */
+-		jitcAsTagBump(&a);
+ 	}
+ 	jitcIbTagSync();
+ }
+@@ -1001,9 +1155,20 @@ static inline void jitcTlbNoteFill(uint32 ea)
+ 	if (a) {
+ 		jitcAsNoteTlb(a, p, (ea >> 12) & (JITC_TLB_ENTRIES - 1));
+ 		a->tlbsegs[p] |= 1u << (ea >> 28);   /* jit/0194 */
++		a->tlbcl |= 1ull << ((ea >> 12) & 63);   /* jit/0199 */
+ 	}
+ }
+ 
++/* jit/0199: ppc_code_pa filled gJitcItlb's entry of ea */
++extern "C" void jitcItlbNoteFill(uint32 ea)
++{
++	for (int n = 0; n < JITC_AS_N; n++)
++		if (gJitcAs[n].itlb == gJitcItlb) {
++			gJitcAs[n].tlbcl |= 1ull << ((ea >> 12) & 63);
++			return;
++		}
++}
++
+ void jitcTlbFillR(uint32 ea, uint32 pa)
+ {
+ 	JitcTlbEntry *e = jitcTlbSlot(ea, pa);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 456bcd4..4a95d56 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -567,10 +567,12 @@ extern "C" void jitcSrCheck();
+ #define JITC_ITLB_ENTRIES 256
+ struct JitcItlbEntry { uint32 tag; uint32 pa; };
+ extern "C" JitcItlbEntry *gJitcItlb;
++extern "C" void jitcItlbNoteFill(uint32 ea);   /* jit/0199 */
+ extern "C" JitcItlbEntry gJitcItlbNull[2 * JITC_ITLB_ENTRIES];
+ /* jit/0153: tlbie: drop one EA page (EA bits 12-27, any segment) from the
+  * translated soft-TLB contexts, the IR = 1 IB hash and the dispatcher's
+- * code-translation cache, instead of flushing them all */
++ * code-translation cache, instead of flushing them all. jit/0199: with
++ * the rest of its TLB congruence class (EA bits 12-17), as the 750 */
+ extern "C" void jitcTlbInvalidatePage(uint32 ea);
+ void jitcTlbFillR(uint32 ea, uint32 pa);
+ void jitcTlbFillW(uint32 ea, uint32 pa);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index ab0abe6..2701ba0 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -132,6 +132,7 @@ extern uint32 gJpBat[2];
+ enum { JP_CTX_EMPTY, JP_CTX_EMPTY_SHARE, JP_CTX_CONFL, JP_CTX_CONFL_SHARE, JP_CTX_MISS_NEW, JP_CTX_MISS_SEEN,
+        JP_CTX_TLBIE_SCAN, JP_CTX_TLBIE_HIT, JP_CTX_SEEN_SETS, JP_CTX_IBFLUSH, JP_CTX_IBGEN_RESET,
+        JP_CTX_RETARGET, JP_CTX_RETARGET_IB,   /* jit/0194 */
++       JP_CTX_CL_WALK, JP_CTX_CL_DROP, JP_CTX_CL_EVICT, JP_CTX_CL_TLB,   /* jit/0199 */
+        JP_CTX_HIST, JP_CTX_N = JP_CTX_HIST + 17 };
+ extern uint32 gJpCtx[JP_CTX_N];
+ #define JP_BATV 64
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index f2e63a7..415713e 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -495,6 +495,7 @@ static inline bool ppc_code_pa(PPC_CPU_State &c, uint32 ea, uint32 &pa)
+ 	if (jitcCodePA(pa) && gJitcItlb != gJitcItlbNull) {
+ 		e.tag = ea & 0xfffff000;
+ 		e.pa = pa & 0xfffff000;
++		jitcItlbNoteFill(ea);   /* jit/0199 */
+ 	}
+ 	return true;
+ }

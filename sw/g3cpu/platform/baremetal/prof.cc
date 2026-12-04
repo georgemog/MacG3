@@ -215,6 +215,8 @@ void prof_report()
 		  gJpCtx[JP_CTX_MISS_NEW], gJpCtx[JP_CTX_MISS_SEEN], gJpCtx[JP_CTX_SEEN_SETS], gJpCtx[JP_CTX_IBFLUSH],
 		  gJpCtx[JP_CTX_IBGEN_RESET], gJpCtx[JP_CTX_TLBIE_SCAN], gJpCtx[JP_CTX_TLBIE_HIT]);
 	fw_printf("[PROF] ctx retarget %u ib %u\n", gJpCtx[JP_CTX_RETARGET], gJpCtx[JP_CTX_RETARGET_IB]);   /* jit/0194 */
+	fw_printf("[PROF] ctx tlbie class walks %u drops %u, class list evictions %u, TLB class drops %u\n",
+		  gJpCtx[JP_CTX_CL_WALK], gJpCtx[JP_CTX_CL_DROP], gJpCtx[JP_CTX_CL_EVICT], gJpCtx[JP_CTX_CL_TLB]);   /* jit/0199 */
 	fw_printf("[PROF] ctx miss same-SR hist");
 	for (int i = 0; i <= 16; i++) fw_printf(" %u", gJpCtx[JP_CTX_HIST + i]);
 	fw_printf("\n");

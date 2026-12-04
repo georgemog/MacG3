@@ -17,7 +17,8 @@
 #      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
 #      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
 #      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py),
-#      FLOPPY (opt-in, off by default: a raw 1.44 MB or 720 KB floppy image for the SWIM3 drive, below).
+#      FLOPPY (opt-in, off by default: a raw 1.44 MB or 720 KB floppy image for the SWIM3 drive, below),
+#      FINDEREND=n (OS 8/9, opt-in: end the run n s after the FINDER line instead of at SECS; polls every 5 s).
 # FLOPPY=<image>: the core is loaded from a copy of the MGL with the image added on hps_io slot 3 (the OSD's
 # "Floppy (1.44 MB)" entry; needs a core with SWIM3, seam >= v3.7; docs/swim3.md). The image is in the drive at every
 # boot; Eject in the guest takes it out (`devmem 0xFF200084 32 2` or re-selecting it in the OSD puts it back), and
@@ -110,7 +111,7 @@ case $OS in
   *)   echo "OS must be 922, 86 or osx"; exit 1 ;;
 esac
 [ -n "$IMGOVR" ] && IMG=$IMGOVR   # another image for this OS (tests; the MGL must mount it)
-NVF=nvram_$OS.bin
+NVF=${NVF:-nvram_$OS.bin}
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
 [ -e $IMG ] || { echo "image $IMG missing"; exit 1; }
 [ -e $NVT ] || { echo "NVRAM template $NVT missing"; exit 1; }
@@ -324,10 +325,16 @@ boot() {
 }
 
 boot
+PWI=30; [ -n "$FINDEREND" ] && PWI=5; LM=-30   # FINDEREND: 5 s polls, the status line still every 30 s
 while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
-  $G3CORE powerwatch 30 $PW; rc=$?
+  $G3CORE powerwatch $PWI $PW; rc=$?
   case $rc in
-    0)  [ -n "$PW" ] && $G3CORE pram save "$PRAM" > /dev/null
+    0)  if [ -n "$FINDEREND" ]; then
+          FE=$(sed -n 's/^\([0-9]*\)s FINDER at.*/\1/p' progress.txt | tail -1)
+          [ -n "$FE" ] && [ $(( $(date +%s) - T0 )) -ge $(( FE + FINDEREND )) ] && { log "FINDEREND: ${FINDEREND}s after the Finder, ending the run"; break; }
+          [ $(( $(date +%s) - T0 - LM )) -lt 30 ] && continue; LM=$(( $(date +%s) - T0 ))
+        fi
+        [ -n "$PW" ] && $G3CORE pram save "$PRAM" > /dev/null
         log "mmio $(devmem 0xFF200024 32) dma $(devmem 0xFF20002C 32) derr $(devmem 0xFF200030 32) ata $(devmem 0xFF200074 32) $($G3CORE status | head -1 | sed s/.*state//)${GD:+ $(grep -o 'overlay [0-9]*' disk.log | tail -1)}"
         [ -n "$ND" ] && ! kill -0 $ND 2>/dev/null && { ND=; log "net: macg3_net exited during the run ($(tail -1 net.log)); no frames from now on"; }
         if [ -n "$GD" ] && ! kill -0 $GD 2>/dev/null; then   # the unit would fall back to the hps_io image
