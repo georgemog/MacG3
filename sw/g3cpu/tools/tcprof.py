@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tcprof.py -- classify the profiler's JIT-code samples by ARM instruction (docs/jit_j5.md §21).
+"""tcprof.py -- classify the profiler's JIT-code samples by ARM instruction (docs/jit_j5.md §22).
 
   tcprof.py <prefix> <tc.bin> [--hz 2000] [--from S] [--to S] [--top N] [--dis N]
 
