@@ -354,14 +354,14 @@ the core.
   skipped; OS X tlbie 2.03 % → 0.58 % (+0.34 % page drops) of core #1. The 8.6 `ff80b5e8` stop did not recur and a
   diagnostic build found no stale set entries: cause still open (maybe a lock-step artefact).
   **Round 3 done 2026-12-04 (branch `claude/funny-boyd-46667d`,
-  not merged/installed), jit/0210–0215 (`docs/jit_j5.md` §22; measured without 0199):** translated code is I-cache/L2 bound (new
+  not merged; a8 installed), jit/0210–0215 (`docs/jit_j5.md` §22; measured without 0199):** translated code is I-cache/L2 bound (new
   `tools/tcprof.py` decodes profile samples against a TC dump), so load/store slow paths and conditional-branch exits
   go out of line after the run, the CR insert is 8 words, cmp + bc branches on the host flags, branches keep the GPR
   cache, interpreter fallbacks go through a C helper. fw a7 `c6dd742d` (ls `d2c7c966`, prof `f8071a78`) vs kit t6
   `885d553e`: **9.2.2 FINDER2 142.5 → 121.3 s (−15 %), 8.6 vB1_10 63.2 → 56.1 s (−11 %, the Internet-tools disk that
   gained nothing in round 2), OS X menu bar/Dock −39/−33 s (218.5/234.5 → 179.5/202)**; Linux JIT diff 60/60 + SMC,
   lock-step 100 M clean, check_series pass. Profiling builds' in-code counters cost ~13 % of core #1 (why prof boots are
-  slow). Rebased on 0199: **a8 `54ea3df3` (ls `d29b8473`)** = c4 + 0210–0215, same gains vs kit c4 (9.2.2 143.2 → 121.9 s, 8.6 63.6 → 56.3 s), lock-step clean; the install candidate. Install needs the user's OK. Left: IB-hash exits (8.6 %), 9.2.2 soft-TLB aliasing, a first-pass translator. Original text: Kit fw `2aac6100` (tc2). Candidates from the
+  slow). Rebased on 0199: **a8 `54ea3df3` (ls `d29b8473`)** = c4 + 0210–0215, same gains vs kit c4 (9.2.2 143.2 → 121.9 s, 8.6 63.6 → 56.3 s), lock-step clean; **installed on both boards 2026-12-04 (user OK): `main/jitrom.bin` a8, backup `main/jitrom_fda60a55.bin`, lock-step default `main/jitromls_a8.bin` (`jr/boot_lockstep.sh`, old `jr/boot_lockstep.sh.c4`)**. Left: IB-hash exits (8.6 %), 9.2.2 soft-TLB aliasing, a first-pass translator. Original text: Kit fw `2aac6100` (tc2). Candidates from the
   profiles in `docs/jit_j5.md` (§12 "Next", §13, §15 ranked list, §17), biggest first:
   1. **Dispatcher / block chaining**: `jitcNewPC` ~10 % of core #1 on 9.2.2 (55 k entries/s, 46 % IB-hash hits).
      Link translated blocks directly (patch exit stubs, unlink on SMC drop / eviction / context reset), a small

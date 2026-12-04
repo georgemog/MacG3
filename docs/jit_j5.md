@@ -1809,6 +1809,10 @@ hunk offsets only: **a8 = 0190–0199 + 0210–0215, jitrom `54ea3df3`, lock-ste
 
 9.2.2 **−21.3 s (−14.9 %)**, 8.6 **−7.3 s (−11.5 %)**; OS X a8 menu bar 171 s, Dock 201 s (one boot; kit 218.5/234.5 s above).
 
+**Installed on both boards 2026-12-04 (user OK)** under board.lock, md5s checked first: `main/jitrom.bin` = a8 `54ea3df3`
+(backup `main/jitrom_fda60a55.bin` = c4), `main/jitromls_a8.bin` `d29b8473`, `jr/boot_lockstep.sh` default → `jitromls_a8.bin`
+(repo `sw/g3cpu/tests/boot_lockstep.sh` md5 `4b217dbd`; old board copy `jr/boot_lockstep.sh.c4`).
+
 ### Next
 
 - The IB-hash exits are now the largest named item (8.6 % of core #1 on 9.2.2, ~1 M blr/bctr a second): the budget
