@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000221 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 18:40:35 +0000
+Subject: [PATCH 0221] MacG3: jitc_armv7: cheaper interpret-first and
+ interpreter accesses
+
+From the d1 profile of the 8.6 vB1_10 boot (prof build, 55 s to the
+Finder), where the 68k emulator's short-lived code is the main cost:
+
+- jitcSmcStore's data-store path recomputed the jit/0217 line bits on
+  every store into untranslated words of a code page: 1.3 % of core #1.
+  The bits can only clear when a heat count goes to 0, so the heat reset
+  and the recompute now run only when a word in the range had a count.
+
+- The interpreter's halfword and byte accesses (ppc_read/write_effective
+  _half/_byte) walked the BATs and the page table every time: the code
+  the dispatcher interprets first (3.0 M blocks, 25 M instructions to the
+  8.6 Finder) and the fallbacks. Like the word accesses (jit/0182) they
+  now use the current soft-TLB's host address when its tag maps the page
+  (inside one page; tag_w never for code pages or under lock-step).
+  ppc_effective_to_physical was 1.9 % of core #1.
+
+- After each interpreted block (~8 instructions) the dispatcher polled
+  the DEC deadline and the bus IRQ word again. It now polls after every
+  64 interpreted instructions (linked code polls every jit_link_limit);
+  pending exceptions are still checked after every block.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 13 +++++++++++--
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 18 +++++++++++++++++-
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 31 +++++++++++++++++++++++++++++++
+ 3 files changed, 59 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index ec344e2..a49d221 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1766,8 +1766,17 @@ extern "C" void jitcSmcStore(uint32 pa, uint32 size)
+ 				} else {
+ 					JPROF(JP_SMC_DATA);
+ 					gJitcSmcDataStores++;
+-					jitcHeatReset(cp, ofs >> 2, (ofs + n - 1) >> 2);   /* jit/0174 */
+-					jitcLinesRecalc(cp, ofs >> 2, (ofs + n - 1) >> 2);   /* jit/0217 */
++					/* jit/0174: rewritten words start cold again;
++					 * jit/0217/0221: their lines' bits can only clear
++					 * when a count went to 0 (the recompute on every
++					 * such store was 1.3 % of core #1 in the 8.6 boot) */
++					uint32 w0 = ofs >> 2, w1 = (ofs + n - 1) >> 2;
++					bool hot = false;
++					for (uint32 w = w0; w <= w1; w++) hot |= cp->heat[w] != 0;
++					if (hot) {
++						jitcHeatReset(cp, w0, w1);
++						jitcLinesRecalc(cp, w0, w1);
++					}
+ 				}
+ 			}
+ 		}
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 5645dfa..3dfca5c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -549,6 +549,10 @@ static inline bool ppc_interp_ends(uint32 opc)
+ extern "C" uint32 gJpInterp[4];
+ #endif
+ 
++/* jit/0221: instructions interpreted since the dispatcher last polled */
++static uint32 gJitcInterpSincePoll = 0;
++#define JITC_INTERP_POLL 64
++
+ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa)
+ {
+ 	const byte *page = gMemory + (pa & 0xfffff000);
+@@ -578,6 +582,7 @@ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa)
+ 	gJpInterp[1] += n;
+ #endif
+ 	ppc_jitc_retire_n(n);
++	gJitcInterpSincePoll += n;   /* jit/0221 */
+ 	return ea;
+ }
+ #endif
+@@ -594,9 +599,20 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment, const uint32 *sl
+ 	JPROF(JP_DISPATCH);
+ 	if (!segment) JPROF(JP_DISP_LINK);
+ #ifndef MACG3_JIT_LOCKSTEP
++	gJitcInterpSincePoll = JITC_INTERP_POLL;
+ again:   /* jit/0174: after an interpreted block */
+-#endif
++	/* jit/0221: after interpreted blocks (~8 instructions each, 3 M of
++	 * them to the 8.6 Finder) poll the DEC deadline and the IRQ word
++	 * every JITC_INTERP_POLL instructions, not every block (linked code
++	 * polls every jit_link_limit); pending exceptions are still checked
++	 * each time */
++	if (gJitcInterpSincePoll >= JITC_INTERP_POLL) {
++		gJitcInterpSincePoll = 0;
++		ppc_cpu_poll_timer();
++	}
++#else
+ 	ppc_cpu_poll_timer();
++#endif
+ 	if (c.exception_pending) {
+ 		if (c.stop_exception) {
+ 			cpu_lock();
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index a10f568..bc328b7 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -745,6 +745,21 @@ static inline uint32 *jitcTlbHost(uint32 ea, bool w)
+     return (uint32 *)(uintptr_t)(ea + e.addend);
+ }
+ 
++/*
++ * jit/0221: the same for halfword and byte accesses inside one page.
++ * The interpreter runs them for the code the dispatcher interprets first
++ * (jit/0174: 25 M instructions to the 8.6 Finder) and for fallbacks; each
++ * walked the BATs and the page table (ppc_effective_to_physical, 1.9 % of
++ * core #1 in the 8.6 boot).
++ */
++static inline byte *jitcTlbHostB(uint32 ea, bool w, uint32 size)
++{
++    if ((ea & 0xfff) > 0x1000 - size || !gJitcTlb) return NULL;
++    const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++    if ((w ? e.tag_w : e.tag_r) != (ea & 0xfffff000)) return NULL;
++    return (byte *)(uintptr_t)(ea + e.addend);
++}
++
+ int FASTCALL ppc_read_effective_word(PPC_CPU_State &aCPU, uint32 addr, uint32 &result)
+ {
+     uint32 p;
+@@ -781,6 +796,10 @@ int FASTCALL ppc_read_effective_half(PPC_CPU_State &aCPU, uint32 addr, uint16 &r
+ {
+     uint32 p;
+     int r;
++    if (const byte *h = jitcTlbHostB(addr, false, 2)) {   /* jit/0221 */
++        result = ppc_half_from_BE(*(const uint16 *)h);
++        return PPC_MMU_OK;
++    }
+     if (!((r = ppc_effective_to_physical(aCPU, addr, PPC_MMU_READ, p)))) {
+         if ((addr & 0xFFF) > 0xFFE) {
+             // Access spans two pages — read byte-by-byte
+@@ -810,6 +829,10 @@ int FASTCALL ppc_read_effective_byte(PPC_CPU_State &aCPU, uint32 addr, uint8 &re
+ {
+     uint32 p;
+     int r;
++    if (const byte *h = jitcTlbHostB(addr, false, 1)) {   /* jit/0221 */
++        result = *h;
++        return PPC_MMU_OK;
++    }
+     if (!((r = ppc_effective_to_physical(aCPU, addr, PPC_MMU_READ, p)))) {
+         jitcTlbFillR(addr, p);   /* jit/0122 */
+         return ppc_read_physical_byte(p, result);
+@@ -930,6 +953,10 @@ int FASTCALL ppc_write_effective_half(PPC_CPU_State &aCPU, uint32 addr, uint16 d
+ {
+     uint32 p;
+     int r;
++    if (byte *h = jitcTlbHostB(addr, true, 2)) {   /* jit/0221 */
++        *(uint16 *)h = ppc_half_to_BE(data);
++        return PPC_MMU_OK;
++    }
+     if (!((r = ppc_effective_to_physical(aCPU, addr, PPC_MMU_WRITE, p)))) {
+         if ((addr & 0xFFF) > 0xFFE) {
+             // Access spans two pages — write byte-by-byte (big-endian order)
+@@ -955,6 +982,10 @@ int FASTCALL ppc_write_effective_byte(PPC_CPU_State &aCPU, uint32 addr, uint8 da
+ {
+     uint32 p;
+     int r;
++    if (byte *h = jitcTlbHostB(addr, true, 1)) {   /* jit/0221 */
++        *h = data;
++        return PPC_MMU_OK;
++    }
+     if (!((r = ppc_effective_to_physical(aCPU, addr, PPC_MMU_WRITE, p)))) {
+         jitcTlbFillW(addr, p);   /* jit/0122 */
+         return ppc_write_physical_byte(p, data);

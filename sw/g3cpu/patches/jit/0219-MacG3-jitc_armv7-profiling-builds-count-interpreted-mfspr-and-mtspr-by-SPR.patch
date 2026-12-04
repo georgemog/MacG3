@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000219 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 18:30:42 +0000
+Subject: [PATCH 0219] MacG3: jitc_armv7: profiling builds count interpreted
+ mfspr and mtspr by SPR
+
+The interpreter fallbacks by opcode (jit/0145) do not say which SPR an
+interpreted mfspr or mtspr names; the a8/b3 profiles show 1.66 M
+interpreted mfspr and 0.73 M mtspr to the 9.2.2 Finder with the common
+SPRs (LR, CTR, XER, SRR0/1, SPRG0-3, DAR, DSISR) already inline.
+jitcInterp counts them per SPR in gJpSpr (profiling builds only); the
+firmware report (platform/baremetal/prof.cc) prints the top eight.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index e7d3cad..ec344e2 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -3282,9 +3282,20 @@ void ppc_opc_gen_reload_tlb(JITC &jitc);
+  * or NULL when npc changed (the code then leaves through the dispatcher
+  * with r0 = npc, as before): 14 words.
+  */
++#ifdef MACG3_JIT_PROF
++/* jit/0219: interpreted mfspr / mtspr by SPR number (prof.cc reports them) */
++extern "C" { uint32 gJpSpr[2][1024]; }
++#endif
+ extern "C" JitcTlbEntry *jitcInterp(uint32 opc, uint32 ofs, ppc_opc_function func)
+ {
+ 	PPC_CPU_State &c = *gCPU;
++#ifdef MACG3_JIT_PROF
++	if ((opc >> 26) == 31) {
++		uint32 xo = (opc >> 1) & 0x3ff;
++		if (xo == 339 || xo == 467)
++			gJpSpr[xo == 467][((opc >> 16) & 31) | ((opc >> 6) & 0x3e0)]++;
++	}
++#endif
+ 	c.current_opc = opc;
+ 	c.pc = c.current_code_base + ofs;
+ 	c.npc = c.pc + 4;

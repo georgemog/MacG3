@@ -1,0 +1,231 @@
+From 0000000000000000000000000000000000000222 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 18:42:44 +0000
+Subject: [PATCH 0222] MacG3: jitc_armv7: PVR, SPR 0, icbi, lwarx and stwcx.
+ without the interpreter
+
+The interpreter fallbacks left in the 9.2.2 and 8.6 boots (d1 profile,
+to the Finder; jit/0219 counts the SPRs), most of them the nanokernel's
+trap path and the 68k emulator's code cache:
+
+- mfspr PVR (0.92 M in 9.2.2), mfspr/mtspr SPR 0 (0.63 M each: the
+  601's MQ; the interpreter's case for SPR 0 falls through to VRSAVE, so
+  it reads and writes vrsave without a privilege check, as here),
+  VRSAVE, and mfspr SDR1: loads and stores off r11.
+
+- icbi (1.5-1.7 M): the EA goes to jitcIcbiEA (C), which takes the PA
+  from the current soft-TLB's tag_r when it maps the page, else from the
+  walk without exceptions, and calls jitcIcbi as ppc_opc_icbi does; then
+  the block leaves for pc + 4 through the direct exit's link cache. Was
+  jitcInterp, the op and a dispatch through npc.
+
+- lwarx and stwcx. (1.3-1.6 M each): C helpers (jitcLwarx, jitcStwcx)
+  doing the interpreter ops' state changes (value-based reservation,
+  CR0 from the compare and XER[SO]) on the current soft-TLB's host
+  address for an aligned word whose page tag_r (lwarx) or tag_w (stwcx.:
+  RAM, no translated code, never under lock-step) maps; anything else
+  returns 1 and the interpreter op runs as before. The block no longer
+  ends after them (flowEndBlock).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 21 ++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 22 +++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 22 ++++++++++-
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 65 ++++++++++++++++++++++++++++++-
+ 4 files changed, 126 insertions(+), 4 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index a49d221..9ad8961 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1729,6 +1729,27 @@ extern "C" void jitcIcbi(uint32 pa)
+ 	}
+ }
+ 
++/*
++ * jit/0222: icbi from translated code (ppc_opc_gen_icbi, EA in r0): the
++ * interpreter op without jitcInterp and the dispatch after it (1.5-1.7 M
++ * icbi in the 8.6 and 9.2.2 boots, the 68k emulator's code cache). The PA
++ * from the current soft-TLB when tag_r maps the page (a RAM page: tag_r of
++ * a ROM page points outside gMemory), else the walk without exceptions, as
++ * ppc_opc_icbi.
++ */
++extern "C" void jitcIcbiEA(uint32 ea)
++{
++	uint32 pa;
++	const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++	if (e.tag_r == (ea & 0xfffff000)) {
++		pa = ea + e.addend - (uint32)(uintptr_t)gMemory;
++	} else if (ppc_effective_to_physical(*gCPU, ea, PPC_MMU_READ | PPC_MMU_NO_EXC, pa) != PPC_MMU_OK) {
++		return;
++	}
++	if (pa >= gMemorySize) return;
++	jitcIcbi(pa);
++}
++
+ /*
+  * jit/0143: SMC per word. Open Firmware (Forth) keeps a variable's data
+  * cell right after its code field (mflr r18; bl dovar; .long value), so
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 74e5ba8..3511e79 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1471,6 +1471,14 @@ JITCFlow ppc_opc_gen_mtspr(JITC &jitc)
+     PPC_OPC_TEMPL_X(jitc.current_opc, rS, spr1, spr2);
+ 
+     int ofs = -1;
++    /* jit/0222: SPR 0 (the 601's MQ) and VRSAVE (256) write vrsave, as the
++     * interpreter does (its SPR 0 case falls through to VRSAVE), with no
++     * privilege check: 0.63 M mtspr 0 in the 9.2.2 boot's nanokernel */
++    if (spr1 == 0 && (spr2 == 0 || spr2 == 8)) {
++        jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++        jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, vrsave));
++        return flowContinue;
++    }
+     if (spr2 == 0 && spr1 == 1) {
+         /* jit/0148: mtxer, CA kept apart in xer_ca (as the interpreter) */
+         jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
+@@ -1522,6 +1530,16 @@ JITCFlow ppc_opc_gen_mfspr(JITC &jitc)
+     PPC_OPC_TEMPL_XO(jitc.current_opc, rD, spr1, spr2);
+ 
+     int ofs = -1;
++    static_assert(offsetof(PPC_CPU_State, vrsave) < 4096 && offsetof(PPC_CPU_State, pvr) < 4096 &&
++                  offsetof(PPC_CPU_State, sdr1) < 4096, "ldr offsets off r11");
++    /* jit/0222: SPR 0 and VRSAVE read vrsave (as the interpreter, no
++     * privilege check); PVR and SDR1 below. The 9.2.2 boot interpreted
++     * 0.92 M mfspr PVR and 0.63 M mfspr 0 to the Finder. */
++    if (spr1 == 0 && (spr2 == 0 || spr2 == 8)) {
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, vrsave));
++        jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++        return flowContinue;
++    }
+     if (spr2 == 0 && spr1 == 1) {
+         /* jit/0148: mfxer = xer | xer_ca << 29 */
+         jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, xer));
+@@ -1538,6 +1556,8 @@ JITCFlow ppc_opc_gen_mfspr(JITC &jitc)
+                  ofs = offsetof(PPC_CPU_State, dsisr); break;
+         case 19: ppc_opc_gen_check_privilege(jitc);
+                  ofs = offsetof(PPC_CPU_State, dar); break;
++        case 25: ppc_opc_gen_check_privilege(jitc);   /* jit/0222 */
++                 ofs = offsetof(PPC_CPU_State, sdr1); break;
+         case 26: ppc_opc_gen_check_privilege(jitc);
+                  ofs = offsetof(PPC_CPU_State, srr[0]); break;
+         case 27: ppc_opc_gen_check_privilege(jitc);
+@@ -1553,6 +1573,8 @@ JITCFlow ppc_opc_gen_mfspr(JITC &jitc)
+                  ofs = offsetof(PPC_CPU_State, sprg[2]); break;
+         case 19: ppc_opc_gen_check_privilege(jitc);
+                  ofs = offsetof(PPC_CPU_State, sprg[3]); break;
++        case 31: ppc_opc_gen_check_privilege(jitc);   /* jit/0222: PVR */
++                 ofs = offsetof(PPC_CPU_State, pvr); break;
+         }
+     }
+     if (ofs >= 0) {
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index bca025b..3883835 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -214,8 +214,26 @@ GEN_INTERPRET(ecowx)
+ /* isync, eieio — no-op in emulator, native gen_ below */
+ /* tlbie, tlbia, tlbsync have native gen_ in ppc_alu.cc */
+ /* jit/0121: icbi leaves through the dispatcher (was a fall-through block
+- * end, which linked code would never leave) */
+-GEN_INTERPRET_BRANCH(icbi)
++ * end, which linked code would never leave).
++ * jit/0222: EA in r0, jitcIcbiEA (C), and leave for pc + 4 through the
++ * direct exit's link cache (jit/0188) instead of the interpreter op and a
++ * dispatch through npc. icbi raises no exception. */
++extern "C" void jitcIcbiEA(uint32 ea);
++JITCFlow ppc_opc_gen_icbi(JITC &jitc)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    (void)rD;
++    jitc.clobberAll();
++    jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, gpr) + 4 * rB);
++    if (rA) {
++        jitc.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, gpr) + 4 * rA);
++        jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 0));
++    }
++    jitc.asmCALL((NativeAddress)jitcIcbiEA);
++    jitc.asmDispatchRel(jitc.pc + 4);
++    return flowEndBlockUnreachable;
++}
+ /* dcbz — native codegen in ppc_mmu.cc (single TLB lookup + STP×2) */
+ 
+ /* AltiVec load/store */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index bc328b7..d9f479b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2476,9 +2476,70 @@ JITCFlow ppc_opc_gen_sthx(JITC &jitc) { return gen_ls(jitc, ppc_opc_sthx, 2, tru
+  *  === lwarx / stwcx. ===
+  */
+ 
+-GEN_INTERPRET_LOADSTORE(lwarx)
++/*
++ * jit/0222: lwarx and stwcx. (1.3-1.6 M each to the 8.6 and 9.2.2 Finder,
++ * the nanokernel and the 68k emulator) through C helpers that use the
++ * current soft-TLB's host address, instead of jitcInterp, the op and
++ * ppc_*_effective_*, and a block end after each. Aligned word, tag_r
++ * (lwarx) or tag_w (stwcx.: a RAM page with no translated code, never
++ * under lock-step) mapping the page: the same state changes as the
++ * interpreter ops (value-based reservation); else 1 and the interpreter op
++ * runs (DSI, other pages), as before.
++ */
++extern "C" uint32 jitcLwarx(uint32 ea, uint32 rD)
++{
++    if ((ea & 3) || !gJitcTlb) return 1;
++    const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++    if (e.tag_r != (ea & 0xfffff000)) return 1;
++    PPC_CPU_State &c = *gCPU;
++    uint32 v = ppc_word_from_BE(*(const uint32 *)(uintptr_t)(ea + e.addend));
++    c.gpr[rD] = v;
++    c.reserve = v;
++    c.have_reservation = 1;
++    return 0;
++}
++
++extern "C" uint32 jitcStwcx(uint32 ea, uint32 rS)
++{
++    if ((ea & 3) || !gJitcTlb) return 1;
++    const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++    if (e.tag_w != (ea & 0xfffff000)) return 1;
++    PPC_CPU_State &c = *gCPU;
++    c.cr &= 0x0fffffff;
++    if (c.have_reservation) {
++        c.have_reservation = false;
++        uint32 *h = (uint32 *)(uintptr_t)(ea + e.addend);
++        if (ppc_word_from_BE(*h) == c.reserve) {
++            *h = ppc_word_to_BE(c.gpr[rS]);
++            c.cr |= CR_CR0_EQ;
++        }
++        if (c.xer & XER_SO) c.cr |= CR_CR0_SO;
++    }
++    return 0;
++}
++
++static JITCFlow gen_resv(JITC &jitc, bool store)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    jitc.clobberAll();
++    jitc.clobberFlags();
++    jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rB));
++    if (rA) {
++        jitc.asmLDRw_cpu(REG_r1, GPR_OFS(rA));
++        jitc.asmADDw(REG_r0, REG_r0, REG_r1);
++    }
++    jitc.asmMOV(REG_r1, (uint32)rD);
++    jitc.asmCALL((NativeAddress)(store ? jitcStwcx : jitcLwarx));
++    NativeAddress toDone = jitc.asmCBZwFixup(REG_r0);
++    ppc_opc_gen_interpret(jitc, store ? ppc_opc_stwcx_ : ppc_opc_lwarx);
++    jitc.asmResolveFixup(toDone);
++    return flowContinue;
++}
++
++JITCFlow ppc_opc_gen_lwarx(JITC &jitc) { return gen_resv(jitc, false); }
+ 
+-GEN_INTERPRET_LOADSTORE(stwcx_)
++JITCFlow ppc_opc_gen_stwcx_(JITC &jitc) { return gen_resv(jitc, true); }
+ 
+ /*
+  *  === X-form indexed loads with update ===

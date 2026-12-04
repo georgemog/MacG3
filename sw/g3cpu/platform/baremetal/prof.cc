@@ -32,6 +32,7 @@
 #include "cpu/cpu_jitc_armv7/jitc_prof.h"
 
 extern PPC_CPU_State *gCPU;
+extern "C" uint32 gJpSpr[2][1024];   /* jit/0219, jitc.cc */
 
 #define GICD_ISENABLER0	(A9_GICD_BASE + 0x100)
 #define GICD_IPRIORITY	(A9_GICD_BASE + 0x400)
@@ -247,6 +248,24 @@ void prof_report()
 #ifdef JP_LS_OPS
 	prof_report_ls();
 #endif
+	{
+		/* jit/0219: interpreted mfspr / mtspr by SPR (top 8 each) */
+
+		for (int k = 0; k < 2; k++) {
+			static uint32 sused[2][8];
+			for (int n = 0; n < 8; n++) {
+				uint32 best = 0, bi = 0;
+				for (uint32 i = 0; i < 1024; i++) {
+					bool taken = false;
+					for (int j = 0; j < n; j++) if (sused[k][j] == i) taken = true;
+					if (!taken && gJpSpr[k][i] > best) { best = gJpSpr[k][i]; bi = i; }
+				}
+				if (!best) break;
+				sused[k][n] = bi;
+				fw_printf("[PROF] interp %s spr %4u: %u\n", k ? "mtspr" : "mfspr", bi, best);
+			}
+		}
+	}
 	for (int k = 0; k < 24; k++) {
 		uint32 best = 0, bi = 0;
 		for (uint32 i = 0; i < JP_PRG_SLOTS; i++)

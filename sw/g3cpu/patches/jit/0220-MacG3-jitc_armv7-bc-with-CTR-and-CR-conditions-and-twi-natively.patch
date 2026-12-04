@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000220 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 18:32:29 +0000
+Subject: [PATCH 0220] MacG3: jitc_armv7: bc with CTR and CR conditions, and
+ twi, natively
+
+The two largest interpreter fallbacks left in the 9.2.2 boot (b3 profile,
+to the Finder):
+
+- bc with both a CTR and a CR condition (bdnzt, bdnzf, bdzt, bdzf; 2.2 M):
+  the interpreter and a dispatch through npc each time. Now LR (LK),
+  CTR - 1 stored, a forward branch past the branch when the CTR condition
+  fails, then the CR test and taken exit as for the CR-only case (cold
+  exit, jit/0214). Emitted in one piece, so the forward fixup stays in
+  the fragment.
+
+- twi (1.48 M): Mac OS 9.2.2's 68k emulator calls the nanokernel with
+  "twi 31, r31, n", which always traps. TO = 0 emits nothing; a TO that
+  covers every outcome (LT|GT|EQ or LTU|GTU|EQ) calls the
+  program-exception stub directly with PPC_EXC_PROGRAM_TRAP, as the
+  privilege check does; other TOs compare rA with SIMM and branch to that
+  call per condition. SRR0 is the twi, as before. Profiling builds store
+  current_opc first so the "program exc opcode" counts stay right.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 89 ++++++++++++++++++++++++++++---
+ 1 file changed, 83 insertions(+), 6 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index c135bea..74e5ba8 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -463,12 +463,38 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+         return flowContinue;
+     }
+ 
+-    /* combined CTR+CR: interpreter fallback */
++    /*
++     * jit/0220: combined CTR + CR (bdnzt, bdnzf, bdzt, bdzf, with or
++     * without LK) natively: LR, CTR - 1 (stored), past the branch when
++     * the CTR condition fails, else the CR test as in case A. Was the
++     * interpreter and a dispatch every time: 2.2 M to the 9.2.2 Finder,
++     * the top fallback in the b3 profile. Emitted in one piece (the
++     * forward fixup stays in this fragment).
++     */
+     if (!ctr_ok_always && !cond_ok_always) {
+-        jitc.clobberFlags();
+-        ppc_opc_gen_interpret(jitc, ppc_opc_bcx);
+-        gen_dispatch_npc(jitc);
+-        return flowEndBlockUnreachable;
++        jitc.clobberAll();
++        uint dispatch_size = gen_bc_target_size(jitc, aa, BD);
++        jitc.emitAssure(16 + 12 + 4 + 12 + 4 + dispatch_size + 8);
++        if (lk) {
++            jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
++            jitc.asmMOV(W17, jitc.pc + 4);
++            jitc.asmADDw(W16, W16, W17);
++            jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
++        }
++        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, ctr));
++        jitc.asmSUBSw(W16, W16, 1);
++        jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, ctr));
++        /* BO & 2: branch only if CTR = 0 (bdz), else only if CTR != 0 */
++        NativeAddress ctrFail = jitc.asmBccFixup((BO & 2) ? CC_NE : CC_EQ);
++        A32Cond take = gen_cr_take_cond(jitc, BO, BI, -1);
++        if (gen_cold_exit(jitc, take, cold_bc_target, aa, BD, 0, 0)) {
++            jitc.asmResolveFixup(ctrFail);
++            return flowContinue;
++        }
++        jitc.asmBccForward((A32Cond)(take ^ 1), dispatch_size);
++        gen_bc_target(jitc, aa, BD);
++        jitc.asmResolveFixup(ctrFail);
++        return flowContinue;
+     }
+ 
+     jitc.clobberAll();
+@@ -4180,7 +4206,58 @@ GEN_INTERPRET(tlbsync)
+ 
+ GEN_INTERPRET(tw)
+ 
+-GEN_INTERPRET(twi)
++/*
++ * jit/0220: twi natively. Mac OS 9.2.2's 68k emulator calls the
++ * nanokernel with "twi 31, r31, n", a trap that is always taken: 1.48 M
++ * program exceptions to the Finder, each an interpreter fallback (and
++ * jprof's top "program exc opcode" entries 0fff000x). TO = 0 never traps:
++ * nothing. A TO that covers every outcome (LT|GT|EQ or LTU|GTU|EQ) traps:
++ * the program-exception stub directly (pc, PPC_EXC_PROGRAM_TRAP), as the
++ * privilege check does. Otherwise compare rA with SIMM and branch to that
++ * call for each TO condition. SRR0 = this instruction, as the
++ * interpreter's ppc_exception leaves it (ppc_program_exception_c sets pc).
++ */
++static void gen_trap(JITC &jitc)
++{
++#ifdef MACG3_JIT_PROF
++    /* the profile's "program exc opcode" reads the trapping word itself;
++     * keep current_opc as the interpreter call left it */
++    jitc.asmMOV(W0, jitc.current_opc);
++    jitc.asmSTRw_cpu(W0, offsetof(PPC_CPU_State, current_opc));
++#endif
++    jitc.asmMOV(W0, jitc.pc);
++    jitc.asmMOV(W1, PPC_EXC_PROGRAM_TRAP);
++    jitc.asmCALL_cpu(PPC_STUB_PROGRAM_EXC);
++}
++
++JITCFlow ppc_opc_gen_twi(JITC &jitc)
++{
++    int TO, rA;
++    uint32 imm;
++    PPC_OPC_TEMPL_D_SImm(jitc.current_opc, TO, rA, imm);
++    if (!TO) return flowContinue;
++    jitc.clobberAll();
++    if ((TO & 0x1c) == 0x1c || (TO & 7) == 7) {
++        jitc.emitAssure(64);
++        gen_trap(jitc);
++        return flowEndBlockUnreachable;
++    }
++    jitc.emitAssure(128);
++    jitc.asmLDRw_cpu(W16, GPR_OFS(rA));
++    jitc.asmMOV(W17, imm);
++    jitc.asmCMPw(W16, W17);
++    static const struct { int bit; A32Cond cc; } k[5] = {
++        { 16, CC_LT }, { 8, CC_GT }, { 4, CC_EQ }, { 2, CC_CC }, { 1, CC_HI } };
++    NativeAddress fix[5];
++    int n = 0;
++    for (int i = 0; i < 5; i++)
++        if (TO & k[i].bit) fix[n++] = jitc.asmBccFixup(k[i].cc);
++    NativeAddress over = jitc.asmBFixup();
++    for (int i = 0; i < n; i++) jitc.asmResolveFixup(fix[i]);
++    gen_trap(jitc);
++    jitc.asmResolveFixup(over);
++    return flowContinue;
++}
+ 
+ /*      dcba	    Data Cache Block Allocate
+  *      .???
