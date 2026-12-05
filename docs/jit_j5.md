@@ -1946,3 +1946,86 @@ The hash exits are still one per ~11 guest instructions; what is left of their f
 `current_code_base` store. Item 4 (short-lived 68k code, ~11 % on 8.6) is now the largest known item; then item 5
 (`current_code_base` load for bl/bcl LR, native lwarx/stwcx.), 3's hashed soft-TLB index for 9.2.2's conflicts (not
 done here), and 6.
+
+## 24. jit/0219–0223: interpreter fallbacks, interpret-first, the page EA as a constant (2026-12-04)
+
+Round 5 (user: "Do items 1, 2 & 3", from the list after §23): 1 the 68k emulator's short-lived code on 8.6, 2 the
+interpreter fallbacks, 3 the `current_code_base` load for LR. Branch `claude/jit-speed5`, base main a9063a1 (kit fw b3
+`9ccb9028`). Same box tree and board folder as §23 (`~/w/s4/<v>`, `/media/fat/macg3/s4/`, `fw/jitrom_K.bin` = kit b3);
+`s4/diffi2.sh` runs both diffi heats. Prof diagnostic build d1 = b3 + 0219.
+
+### What the profiles showed (d1 prof, to the Finder)
+
+- 9.2.2: 14.6 M interpreter fallbacks. 1.48 M are `twi 31, r31, n` (program exception 0x700: the 68k emulator's
+  always-taken trap into the nanokernel), whose handler runs `mfspr` PVR (0.92 M) and SPR 0 (0.63 M, the 601's MQ; with
+  `mtspr` 0, 0.63 M), `lwarx`/`stwcx.` (1.6 M each) and `rfi` (1.6 M). Plus combined CTR+CR `bc` (`bdnzf` etc., 2.2 M)
+  and `icbi` (1.7 M).
+- 8.6 vB1_10: dispatch 6.5 %, interpreter 4.4 %, translation ~3 %, MMU walks 3 % (interpreted byte/half accesses walked
+  the page table every time), and **`jitcLinesRecalc` 1.3 %: jit/0217 recomputed the line bits on every data store into a
+  code page** (8.6's interpret-first pages); 6.5 M fallbacks (`icbi` 1.5 M, `stwcx.` 1.3 M, `lwarx` 1.3 M, `bc` 0.5 M).
+
+### Changes
+
+| Patch | What |
+|---|---|
+| 0219 | profiling builds count interpreted `mfspr`/`mtspr` by SPR (`gJpSpr`, `prof.cc` prints the top 8) |
+| 0220 | `bc` with CTR and CR conditions natively (LR, CTR − 1, past the branch when the CTR test fails, then the CR test and cold exit as the CR-only case); `twi`: TO = 0 nothing, an always-true TO calls the program-exception stub directly (`PPC_EXC_PROGRAM_TRAP`, SRR0 = the twi), other TOs compare and branch to that call |
+| 0221 | `jitcSmcStore` resets heat and recomputes the line bits only when a word in the range had a count (fixes 0217's 8.6 cost); `ppc_read/write_effective_half/_byte` use the soft-TLB host address like the word accesses (jit/0182); after interpreted blocks the dispatcher polls the DEC deadline / IRQ word every 64 interpreted instructions instead of every block (pending exceptions still checked each block) |
+| 0222 | `mfspr`/`mtspr` SPR 0 and VRSAVE (vrsave, no privilege check, as the interpreter's fall-through), `mfspr` PVR and SDR1 inline; `icbi` through `jitcIcbiEA` (PA from tag_r, else the NO_EXC walk) and the direct exit's link cache to pc + 4; `lwarx`/`stwcx.` through C helpers on the soft-TLB host address (aligned word, tag_r / tag_w), interpreter otherwise; the block no longer ends after them |
+| 0223 | **the page's EA as a constant**: `ClientPage::xlateEA` = the EA page of the page's first translation; LR for bl/bcl/blrl/bctrl, the direct exits out of the page (`asmDispatchRel`, two words shorter) and isync's next pc are immediates (`JITC::asmCcbAdd`). `jitcNewPC` drops a page entered at another EA page than its code was made for and marks it in `gJitcMultiEA` (per page, kept); such pages are translated with the loads. Every way into a page's code (IB hash, link caches, patched links) is filled by `jitcNewPC` for an EA |
+
+Item 1 scope: the interpreter and dispatcher costs of the short-lived code (0221, 0222's fallbacks), not a first-pass
+translator (left for later, §24 Next).
+
+Builds: b4 = to 0220 (jitrom `ea39c599`), b5 = to 0222, b6 = to 0223 (jitrom `787adc17`); **c1 = 0219–0223 final
+(0223 with a cast that removed a new sign-compare warning): jitrom `e8a6a9fc`, lock-step `7957c15a`, prof `681f138d`**,
+byte-identical to b6 except 8 bytes of build-path strings. Board copies `s4/fw/jitrom{,ls,prof}_<v>.bin`.
+
+### Correctness
+
+| Check | Result |
+|---|---|
+| `check_series.sh last` (c1, box `~/w/s4/cs6`) | 0 offset/fuzz, 11/11, bcl/div/smc PASS, J1-U 364, fpu_ieee 60000/0, 81 warnings |
+| Linux JIT diff set + SMC (`diffi2.sh`) b4, b5, b6 | 60/60 and SMC rc 0 at heat 0 and 0x80000009, each |
+| product 9.2.2 boots first: b4, then b6 | clean (FINDER2 116.5, 112.0 s) |
+| `boot_lockstep.sh` b6 9.2.2 (MiSTer1) / 8.6 (MiSTer2) | 100 M instructions, 32.30 M blocks, clean / clean |
+| all boots (9.2.2 ×12, 8.6 ×10, OS X ×5 incl. prof) | clean guest Shut Down |
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+K = `s4/fw/jitrom_K.bin` = kit b3 `9ccb9028`; c1's code = b6 (`787adc17`, used for the runs). FINDER2 = s after OF `ok`.
+
+| FINDER2 (s), chain y5 `K b6 b6 K b6 K K b6` | K | b6 | mean K → b6 |
+|---|---|---|---|
+| Mac OS 9.2.2, MiSTer1 | 118.2, 117.6, 117.3, 118.2 | 111.8, 111.7, 111.8, 111.9 | **117.8 → 111.8 s (−6.0 s, −5.1 %)** |
+| Mac OS 8.6 vB1_10, MiSTer2 | 55.4, 55.7, 55.4, 55.4 | 52.6, 52.4, 52.7, 52.4 | **55.5 → 52.5 s (−2.95 s, −5.3 %)** |
+
+Single boots on the way: 9.2.2 b4 (to 0220) 116.5 s, b6 112.0 s; 8.6 b6 52.2 s.
+
+| Mac OS X 10.1, MiSTer2, chain y5 `K b6 b6 K` (shots every ~15 s from 155 s, checked by eye) | K | b6 | b6 | K |
+|---|---|---|---|---|
+| menu bar | 170 | 156 | 155 | 172 |
+| Dock | 186 | 172 | 171 | 188 |
+
+OS X: one shot (~15 s) earlier on both b6 boots: at 154–156 s the kit's screen is still empty, b6's shows the Finder
+menu bar.
+
+### Profile counters (prof builds, to the Finder)
+
+| `[PROF]` | 9.2.2 d1 (= b3 + 0219) | 9.2.2 b6 | 8.6 d1 | 8.6 b6 |
+|---|---|---|---|---|
+| prof FINDER2 | 152.3 s (b3) | **146.0 s** | 68.6 s | **64.8 s** |
+| `interp` (interpreter ops from translated code) | 14.6 M | **3.7 M** | 6.49 M | **1.40 M** |
+| `dispatch` | 9.74 M | **6.06 M** | 4.14 M | **2.29 M** |
+| `interp_first` blocks / instructions | 3.57 M / 32.1 M | | 3.01 M / 25.2 M | 2.89 M / 24.1 M |
+
+What is left among the fallbacks: `rfi` (1.6 M in 9.2.2, on the C dispatcher since jit/0160), `stswx`/`lswx`, complex
+`bclr`, `mtmsr`. The prof sampler's guest page offset (`prof.cc`: r8 & 0xffc) is no longer the segment entry since
+jit/0216 (r8 = entry + 4 × budget); page attribution (`current_code_base`) is unaffected.
+
+### Next
+
+1. Short-lived 68k-emulator code on 8.6 (still interpret-first 2.9 M blocks / 24 M instructions, translation ~3 %, the
+   dispatcher ~4 %): a first-pass translator, or cheaper re-entry from one interpreted block to the next.
+2. `rfi` through the IB hash (1.6 M on 9.2.2; jit/0160's hang needs understanding first).
+3. Translated code is ~75 % of core #1 on 9.2.2 now: guest registers across linked blocks (§22 item 6) and code density.

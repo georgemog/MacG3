@@ -3,14 +3,14 @@
 # timebase icount (host timebase gives a false mftb mismatch), SECS seconds; mismatch -> exit 97;
 # core #1 still running after g3core stop (before the core load or at the end) -> exit 98, $TAG/stop_failed.txt
 # usage: boot_lockstep.sh [FW] TAG [SECS]   (FW and TAG relative to the current directory; FW "-" or "" =
-#     /media/fat/macg3/main/jitromls_b3.bin, the kit's lock-step firmware, b3 9566c5d1, jit/0199 + 0210-0218; previous jitromls_a8.bin d29b8473)
+#     /media/fat/macg3/main/jitromls_c1.bin, the kit's lock-step firmware, c1 7957c15a, jit/0199 + 0210-0223; previous jitromls_b3.bin 9566c5d1)
 # env (defaults = the main kit): KIT (/media/fat/macg3/main: g3core, MGL, NVRAM), MGL (macg3_main_922.mgl),
 #     NVRAM (nvram_ab_false.bin), G3CORE ($KIT/g3core), CMD (typed at OF ok, default bye), STOPAT=n (end once the
 #     firmware logs n x 100 M instructions clean, instead of running out SECS); e.g. kit firmware, 9.2.2:
 #     cd /media/fat/macg3/main && sh jr/boot_lockstep.sh - jr/ls922 900
 #     old p922 kit (before 2026-12-02 the default): KIT=/media/fat/macg3/p922 MGL=macg3_922fix.mgl
 P=${KIT:-/media/fat/macg3/main}; FW=${1:--}; T=$2; SECS=${3:-600}
-[ "$FW" = - ] && FW=/media/fat/macg3/main/jitromls_b3.bin
+[ "$FW" = - ] && FW=/media/fat/macg3/main/jitromls_c1.bin
 MGL=${MGL:-macg3_main_922.mgl}; NV=${NVRAM:-nvram_ab_false.bin}; G=${G3CORE:-$P/g3core}; CMD=${CMD:-bye}
 [ -n "$T" ] || { echo "usage: boot_lockstep.sh [FW] TAG [SECS]"; exit 2; }
 # core #1 really stopped before a core load and at the end (run_main.sh makes the same check before it loads a

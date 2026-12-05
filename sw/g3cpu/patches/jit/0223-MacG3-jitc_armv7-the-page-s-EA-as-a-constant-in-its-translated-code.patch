@@ -1,0 +1,263 @@
+From 0000000000000000000000000000000000000223 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Fri, 4 Dec 2026 18:46:52 +0000
+Subject: [PATCH 0223] MacG3: jitc_armv7: the page's EA as a constant in its
+ translated code
+
+bl, bcl, blrl and bctrl computed LR as current_code_base + pc + 4 with a
+load of current_code_base (the most sampled CPU-state load in the a8
+profile, 3.8 % of the JIT samples), and every direct exit out of the
+page (asmDispatchRel: ~1 M a second) loaded it to form the target EA;
+isync's next pc too.
+
+Translations are kept per physical page, but every way into a page's
+code (the IB hash, the jit/0188 link caches, patched same-page links)
+was filled by jitcNewPC for an EA, with current_code_base set to that
+EA's page. So a page's code can take that EA page as a constant:
+ClientPage::xlateEA records it at the page's first translation, and
+jitcNewPC drops a page that is entered at another EA page than its code
+was made for and marks it in gJitcMultiEA (per page, never cleared);
+such pages are translated with the loads from then on (JITC::ccbConst).
+JITC::asmCcbAdd emits current_code_base + n either way; asmDispatchRel
+is two words shorter with the constant (dispatchRelSize()).
+current_code_base in PPC_CPU_State is still kept for C as before.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 66 +++++++++++++++++++++++++++----
+ src/cpu/cpu_jitc_armv7/jitc.h     |  9 +++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 30 ++++----------
+ 3 files changed, 75 insertions(+), 30 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 9ad8961..140c141 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2115,6 +2115,33 @@ extern "C" NativeAddress jitcStartTranslation(JITC &jitc, ClientPage *cp,
+  * jitcNewPC — dispatch entry point called by the assembly trampoline
+  * -------------------------------------------------------------------------- */
+ 
++/*
++ * jit/0223: translated code takes the EA page it runs at
++ * (current_code_base) as a constant: bl/bcl/blrl/bctrl's LR value, the
++ * direct exits out of the page (asmDispatchRel) and isync's next pc are
++ * immediates instead of a load of current_code_base (the most sampled
++ * CPU-state load in the a8 profile, 3.8 % of the JIT samples) and an add.
++ * Translations are kept per physical page, so the dispatcher enforces it:
++ * every way into a page's code (the IB hash, the link caches, patched
++ * same-page links) was filled by jitcNewPC for an EA, with current_code_base
++ * set to that EA's page. A page entered at another EA page than its code
++ * was made for is dropped, and gJitcMultiEA marks it (per page, kept) to
++ * be translated with the loads from then on.
++ */
++byte *gJitcMultiEA = NULL;
++
++void JITC::asmCcbAdd(NativeReg rd, uint32 add)
++{
++	if (ccbConst) {
++		asmMOV(rd, ccbValue + add);
++		return;
++	}
++	NativeReg t = rd == REG_r2 ? REG_r3 : REG_r2;   /* ppc_alu.cc's W17 */
++	asmLDRw_cpu(rd, offsetof(PPC_CPU_State, current_code_base));
++	asmMOV(t, add);
++	asmADDw(rd, rd, t);
++}
++
+ extern "C" NativeAddress jitcNewPC(JITC &jitc, uint32 entry)
+ {
+ 	uint32 baseaddr = entry & 0xfffff000;
+@@ -2122,8 +2149,22 @@ extern "C" NativeAddress jitcNewPC(JITC &jitc, uint32 entry)
+ 	jitcTouchClientPage(jitc, cp);
+ 	jitc.lastClientPage = cp;
+ 
++	/* jit/0223 */
++	uint32 ccb = gCPU->current_code_base, pidx = jitcPageIndex(baseaddr);
++	if (cp->tcf_current && !gJitcMultiEA[pidx] && cp->xlateEA != ccb) {
++		JPROF(JP_INV_PA);
++		gJitcMultiEA[pidx] = 1;
++		jitcDestroyAndFreeClientPage(jitc, cp);
++		cp = jitcGetOrCreateClientPage(jitc, baseaddr);
++		jitcTouchClientPage(jitc, cp);
++		jitc.lastClientPage = cp;
++	}
++	jitc.ccbConst = !gJitcMultiEA[pidx];
++	jitc.ccbValue = ccb;
++
+ 	NativeAddress result;
+ 	if (!cp->tcf_current) {
++		cp->xlateEA = ccb;   /* jit/0223 */
+ 		result = jitcStartTranslation(jitc, cp, baseaddr, entry & 0xfff);
+ 		jitcFlushTranslation(jitc);
+ 	} else {
+@@ -2169,6 +2210,8 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	/* jit/0143: one spare entry, JITC_SMC_CHECK reads the page of a store's last byte */
+ 	gJitcCodePage = (byte *)jitcAlloc(maxPages + 1);
+ 	memset(gJitcCodePage, 0, maxPages + 1);
++	gJitcMultiEA = (byte *)jitcAlloc(maxPages + JITC_ROM_PAGES);   /* jit/0223 */
++	memset(gJitcMultiEA, 0, maxPages + JITC_ROM_PAGES);
+ 	gJitcSmcPage = (byte *)jitcAlloc(maxPages + 1);   /* jit/0174 */
+ 	memset(gJitcSmcPage, 0, maxPages + 1);
+ 	gJitcLineMap = (byte *)jitcAlloc(maxPages * 16 + 1);   /* jit/0217 */
+@@ -2793,14 +2836,22 @@ void JITC::asmDispatchRel(uint32 ofs)
+ {
+ 	if (exitKind == JITC_EXIT_OTHER) exitKind = ofs == 4096 ? JITC_EXIT_PAGEEND : JITC_EXIT_XPAGE;   /* jit/0179 */
+ 	emitAssure(asmDispatchRel_size);
+-	emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, current_code_base)));
+-	emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)ofs));
+-	emit32(arm_movt(ARM_CC_AL, REG_r0, (uint16)(ofs >> 16)));
+-	emit32(arm_add_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 0));
++	NativeAddress start = currentPage->tcp;
++	if (ccbConst) {   /* jit/0223: the target EA is a constant */
++		uint32 ea = ccbValue + ofs;
++		emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)ea));
++		emit32(arm_movt(ARM_CC_AL, REG_r0, (uint16)(ea >> 16)));
++	} else {
++		emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, current_code_base)));
++		emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)ofs));
++		emit32(arm_movt(ARM_CC_AL, REG_r0, (uint16)(ofs >> 16)));
++		emit32(arm_add_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 0));
++	}
+ #ifdef MACG3_JIT_LOCKSTEP
+ 	asmDispatchHash();
++	if ((uint)(currentPage->tcp - start) != dispatchRelSize())
++		ppc_fatal("[JITC] asmDispatchRel size %d\n", (int)(currentPage->tcp - start));
+ #else
+-	NativeAddress start = currentPage->tcp - 16;
+ 	uint32 kind = exitKind;
+ 	exitKind = JITC_EXIT_OTHER;
+ 	const uint32 tag = offsetof(PPC_CPU_State, jit_ib_tag);
+@@ -2857,7 +2908,7 @@ void JITC::asmDispatchRel(uint32 ofs)
+ 	if (!arm_try_encode_imm12((uint32)(lits - (adr + 8)), &enc))
+ 		ppc_fatal("[JITC] asmDispatchRel literal distance %d\n", (int)(lits - (adr + 8)));
+ 	*(uint32 *)adr = arm_add_imm(ARM_CC_AL, 0, REG_r3, REG_r15, enc);
+-	if (currentPage->tcp - start != asmDispatchRel_size)
++	if ((uint)(currentPage->tcp - start) != dispatchRelSize())
+ 		ppc_fatal("[JITC] asmDispatchRel size %d\n", (int)(currentPage->tcp - start));
+ #endif
+ }
+@@ -3432,8 +3483,7 @@ static void ppc_opc_gen_leave_hash(JITC &jitc)
+ void ppc_opc_gen_leave_next(JITC &jitc)
+ {
+ 	jitc.clobberAll();
+-	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, current_code_base));
+-	jitc.asmADDw(REG_r0, REG_r0, (uint32)jitc.pc + 4);
++	jitc.asmCcbAdd(REG_r0, (uint32)jitc.pc + 4);   /* jit/0223 */
+ 	ppc_opc_gen_leave_hash(jitc);
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 60ca757..c251b09 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -128,6 +128,7 @@ struct ClientPage {
+ 	uint32 ibea[JITC_CP_IBEA_N];   /* jit/0164: jitcIbFill EA pages */
+ 	uint32 ibn;                    /* how many; > JITC_CP_IBEA_N: too many */
+ 	uint32 ibctx;                  /* jit/0171: IB tables filled: bit n = gJitcAs[n], bit JITC_AS_N = untranslated */
++	uint32 xlateEA;                /* jit/0223: EA page the page's code was translated for */
+ 	/* jit/0165: a run = one jitcNewEntrypoint() translation, words
+ 	 * runStart..runEnd (straight on to an unconditional branch or the
+ 	 * page end; its entry points are the start and each word after a
+@@ -392,6 +393,14 @@ public:
+ 	/* jit/0179: what the next asmDispatchHash() leaves for (profiling
+ 	 * builds count its hash hits and slow paths by kind, gJpExit) */
+ 	uint8 exitKind;
++	/* jit/0223: the EA page this translation runs at is a constant
++	 * (ClientPage::xlateEA; the dispatcher drops a page entered at another
++	 * EA and translates it with loads of current_code_base from then on) */
++	bool ccbConst;
++	uint32 ccbValue;
++	/* rd = current_code_base + add (r2, or r3 if rd = r2, may be used) */
++	void asmCcbAdd(NativeReg rd, uint32 add);
++	uint dispatchRelSize() const { return ccbConst ? asmDispatchRel_size - 8 : asmDispatchRel_size; }
+ #ifdef MACG3_JIT_LOCKSTEP
+ 	static constexpr uint asmDispatchHash_size = asmCALL_cpu_size;
+ #elif defined(MACG3_JIT_PROF)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 3511e79..fd5fe8f 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -379,9 +379,7 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+     bool aa = jitc.current_opc & PPC_OPC_AA;
+ 
+     if (lk) {
+-        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
+-        jitc.asmMOV(W17, jitc.pc + 4);
+-        jitc.asmADDw(W16, W16, W17);
++        jitc.asmCcbAdd(W16, jitc.pc + 4);   /* jit/0223 */
+         jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+     }
+ 
+@@ -401,7 +399,7 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+ static uint gen_bc_target_size(JITC &jitc, bool aa, uint32 BD)
+ {
+     if (!aa && jitc.pc + BD < 4096) return JITC::asmJumpRel_size;
+-    if (!aa) return JITC::asmDispatchRel_size;                  /* jit/0127 */
++    if (!aa) return jitc.dispatchRelSize();                     /* jit/0127, jit/0223 */
+     return a64_movw_size(BD) + JITC::asmDispatchHash_size;
+ }
+ 
+@@ -456,9 +454,7 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+ 
+     /* "Get PC" trick: bcl 20,31,$+4 */
+     if (lk && ctr_ok_always && cond_ok_always && !aa && (sint32)BD == 4) {
+-        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
+-        jitc.asmMOV(W17, jitc.pc + 4);
+-        jitc.asmADDw(W16, W16, W17);
++        jitc.asmCcbAdd(W16, jitc.pc + 4);   /* jit/0223 */
+         jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         return flowContinue;
+     }
+@@ -476,9 +472,7 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+         uint dispatch_size = gen_bc_target_size(jitc, aa, BD);
+         jitc.emitAssure(16 + 12 + 4 + 12 + 4 + dispatch_size + 8);
+         if (lk) {
+-            jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
+-            jitc.asmMOV(W17, jitc.pc + 4);
+-            jitc.asmADDw(W16, W16, W17);
++            jitc.asmCcbAdd(W16, jitc.pc + 4);   /* jit/0223 */
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+         jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, ctr));
+@@ -503,9 +497,7 @@ JITCFlow ppc_opc_gen_bcx(JITC &jitc)
+      * taken (phase2/0024, jit/0123), so store it first; the rest is the
+      * LK=0 code (14 M bcl fallbacks in the 9.2.2 boot) */
+     if (lk) {
+-        jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
+-        jitc.asmMOV(W17, jitc.pc + 4);
+-        jitc.asmADDw(W16, W16, W17);
++        jitc.asmCcbAdd(W16, jitc.pc + 4);   /* jit/0223 */
+         jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+     }
+ 
+@@ -576,9 +568,7 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, lr));
+         jitc.exitKind = JITC_EXIT_BLR;   /* jit/0179 */
+         if (lk) {
+-            jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
+-            jitc.asmMOV(W17, jitc.pc + 4);
+-            jitc.asmADDw(W16, W16, W17);
++            jitc.asmCcbAdd(W16, jitc.pc + 4);   /* jit/0223 */
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+         jitc.asmDispatchHash();   /* jit/0127 */
+@@ -626,9 +616,7 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+     if (cond_ok_always) {
+         jitc.clobberAll();
+         if (lk) {
+-            jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
+-            jitc.asmMOV(W17, jitc.pc + 4);
+-            jitc.asmADDw(W16, W16, W17);
++            jitc.asmCcbAdd(W16, jitc.pc + 4);   /* jit/0223 */
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, ctr));
+@@ -647,9 +635,7 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+         int fc = lk ? -1 : gen_cr_flags_cond(jitc, BI);   /* jit/0212 */
+         jitc.emitAssure(5 * 4 + 4 + 4 + 4 + dispatch_size);
+         if (lk) {
+-            jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, current_code_base));
+-            jitc.asmMOV(W17, jitc.pc + 4);
+-            jitc.asmADDw(W16, W16, W17);
++            jitc.asmCcbAdd(W16, jitc.pc + 4);   /* jit/0223 */
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+         A32Cond take = gen_cr_take_cond(jitc, BO, BI, fc);
