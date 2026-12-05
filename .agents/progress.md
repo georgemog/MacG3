@@ -2956,3 +2956,22 @@ Recommendation to the user: install optional (only OS X Dock ~-14 s); not merged
 2026-12-05 jit-speed6: user "Merge and install" -> merged claude/jit-speed6-9c611b into main (f4a3d2a, --no-ff; coordinator's uncommitted progress lines kept uncommitted), boot_lockstep default jitromls_e3 (2b167e3). Installed on both boards under board.lock (md5s checked: kit c1 e8a6a9fc, e3 658bad01, ls adf2d9eb): main/jitrom.bin = e3 (backup main/jitrom_e8a6a9fc.bin), main/jitromls_e3.bin, jr/boot_lockstep.sh 5f5c3409 (old .c1). Kit check plain defaults: 9.2.2 Finder 122 s, 8.6 53 s, OS X Shut Down 36 s, clean, AXI 0, core #1 STOPPED (main/jr/kitcheck/e3_*.out). boards.md entry. Not pushed.
 2026-12-05 jit-speed6: user "Push main" -> pushed main eb59c7a..0624e28 (round 6 merge, boot_lockstep default e3, boards.md, HANDOFF). Progress lines (coordinator's + install) still uncommitted in the main checkout.
 2026-12-05 coordinator: verified round 6 (e3 658bad01) merged f4a3d2a, pushed 0624e28, on both boards with clean kit checks (user OK given in the round 6 session). Next: QEMU QD3D licence answer, release rbf board test, round 7 aimed at 9.2.2/8.6 (flat since c1).
+2026-12-05 jit-speed7 profile (e3 prof captures from round 6): 9.2.2/8.6 boots are CPU-bound with a fixed guest
+workload (3.83-3.97 G instructions to the Finder, c1 vs e3), no wait loop. Biggest product-equivalent buckets: inline
+ld/st template 13 %, cross-page direct exits 10 %, same-page jumps 5.5 %, hash exits 5 %, C ld/st slow 7 %, dispatcher
+7 %. Chose template shrinking: jit/0227 soft-TLB tags = page numbers (teq r2, r3, lsr #12; -2 words per ld/st),
+0228 forward same-page branches without budget check, 0229 constant-EA direct exits compare only the tag. Builds g1
+(0227) dab938eb, g2 a5577943, g3 2c6f85ff (ls fb40f96b, prof 3d5acfe2). g1 first boots: 9.2.2 109.5 s, 8.6 51.5 s
+(kit ~112.1 / ~52.4). Paired chains + lock-step running on both boards (s7/chain7.sh), check_series on box.
+Gotcha: `pgrep -f pattern` inside ssh matches its own bash -c line; wait loops on it never end.
+2026-12-05 jit-speed7 results: g3 (0227-0229) vs kit e3, chain y1 K g3 g3 K g3 K K g3: 9.2.2 112.0 -> 106.4 s (-5.0 %),
+8.6 52.3 -> 50.3 s (-3.8 %), ranges disjoint; OS X K g3 g3 K menu bar/Dock same, Shut Down 36 s; lock-step g3 9.2.2 +
+8.6 100 M clean; check_series pass (81 warnings). Coordinator relayed user "commit, write up, work out next": running
+prof g3 (9.2.2 MiSTer1, 8.6 MiSTer2), then g1/g2 single boots and diffi g3 (s7/chain8.sh). tcseq.py extended for the
+0227 teq-form ld/st and 0228 forward jumps. §26 Changes/Correctness/Results written. Not merged/pushed/installed.
+2026-12-05 jit-speed7: g3 prof (9.2.2 FINDER2 prof 145.8 -> 139.7 s, 8.6 65.3 -> 62.7): ld/st -5.0, jumps -2.6, xpage
+-1.0 prof s on 9.2.2. Found tcseq.py missed the hash exit's leading ldr r0,[fp,#lr] (its hottest word): e3 hash share
+corrected 5.2 -> 7.5 %. Exit costs sit on the exits' first word: xpage exits reached by a far unconditional b (branch to
+a branch, 2.7 % of samples), hash exits reached by a far conditional branch (conditional returns laid out after the
+fall-through, 2.1 %). Next ranked in §26: thread branch-to-branch exits, conditional returns in line, 2nd-level soft-TLB.
+diffi g3 60/60 + SMC both heats. Singles: 9.2.2 g1 109.5/112.4 (disagree), g2 109.0; 8.6 g1 51.5/51.4, g2 51.1.

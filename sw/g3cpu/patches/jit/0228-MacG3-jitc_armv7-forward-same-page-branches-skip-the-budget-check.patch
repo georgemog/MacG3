@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000228 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 5 Dec 2026 17:13:25 +0000
+Subject: [PATCH 0228] MacG3: jitc_armv7: forward same-page branches skip
+ the budget check
+
+A linkable same-page branch (asmJumpRel) took the segment off the budget
+in r8 and tested it (movw, subs, movw, add, ble, then the patch slot): 6
+words on the path through a linked branch. A forward branch (target >=
+pc + 4) skips instructions and runs none of them again, so it cannot use
+up the budget by itself: every loop passes a backward branch or an exit,
+which still test r8. It now only moves the segment (add r8, r8, #delta,
+or movw r1 + add for a delta over 1020, nothing for delta 0: the budget
+is unchanged and the dispatcher's instruction count stays exact) and
+takes the patch slot; r0 = target is set in the slow path before the
+PPC_STUB_LINK call, whose data word is 16 instead of 12. Unlinking
+(jitcSmcDrop etc.) restores the slot to b slow as before. Not under
+lock-step, whose link limit sends every block to the dispatcher.
+
+gen_bc_target_size asks JITC::jumpRelSize(target) (5-7 words forward, 9
+backward) instead of the fixed asmJumpRel_size. Same-page branches were
+~5 % of core #1 in the e3 profiles.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 56 +++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h     |  2 ++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc |  2 +-
+ 3 files changed, 59 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 26a42db..82fea2a 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2688,8 +2688,64 @@ void JITC::asmCALL_cpu(int idx)
+  * at least every jit_link_limit instructions, and the dispatcher counts
+  * what ran from r8 (gJitcSeg, ppc_jitc_retire_block).
+  */
++/*
++ * jit/0228: a forward branch (target >= pc + 4) skips instructions, it never
++ * runs any again, so it cannot use up the budget by itself: every loop
++ * passes a backward branch or an exit, and those still compare r8. It only
++ * moves the segment (r8 += target - (pc + 4), budget unchanged, so the
++ * dispatcher's count stays exact) and takes the patch slot; r0 = target is
++ * set in the slow path only. ~5 % of core #1 was same-page branches in the
++ * e3 profiles (9.2.2 and 8.6), about half of them forward. Not under
++ * lock-step (its link limit sends every block to the dispatcher).
++ *
++ *   [add r8, r8, #delta | movw r1, #delta ; add r8, r8, r1]   (delta 0: none)
++ *   b    slow                ; patch slot
++ * slow:
++ *   movw r0, #target
++ *   ldr  ip, [r11, #stubs[PPC_STUB_LINK]]
++ *   blx  ip
++ *   .word 16                 ; bytes from this word back to the slot
++ */
++static inline bool jitcJumpFwd(uint32 pc, uint32 target)
++{
++#ifdef MACG3_JIT_LOCKSTEP
++	(void)pc; (void)target;
++	return false;
++#else
++	return target >= pc + 4;
++#endif
++}
++
++uint JITC::jumpRelSize(uint32 target) const
++{
++	if (!jitcJumpFwd(pc, target)) return asmJumpRel_size;
++	uint32 delta = target - (pc + 4);
++	return (delta == 0 ? 0 : delta <= 1020 ? 4 : 8) + 5 * 4;
++}
++
+ void JITC::asmJumpRel(uint32 target)
+ {
++	if (jitcJumpFwd(pc, target)) {
++		uint size = jumpRelSize(target);
++		emitAssure(size);
++		NativeAddress start = currentPage->tcp;
++		uint32 delta = target - (pc + 4);
++		if (delta && delta <= 1020) {
++			emit32(arm_add_imm(ARM_CC_AL, 0, REG_r8, REG_r8, (15u << 8) | (delta >> 2)));   /* #delta: delta/4 ror 30 */
++		} else if (delta) {
++			emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)delta));
++			emit32(arm_add_reg(ARM_CC_AL, 0, REG_r8, REG_r8, REG_r1, ARM_SHIFT_LSL, 0));
++		}
++		emit32(arm_b(ARM_CC_AL, 1));              /* patch slot -> slow */
++		emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)target));
++		uint32 ofs = offsetof(PPC_CPU_State, stubs) + PPC_STUB_LINK * sizeof(NativeAddress);
++		emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r11, (int)ofs));
++		emit32(arm_blx_reg(ARM_CC_AL, REG_r12));
++		emitData32(16);
++		if ((uint)(currentPage->tcp - start) != size)
++			ppc_fatal("[JITC] asmJumpRel fwd size %d\n", (int)(currentPage->tcp - start));
++		return;
++	}
+ 	emitAssure(asmJumpRel_size);
+ 	NativeAddress start = currentPage->tcp;
+ 	emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)(pc + 4)));
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 47b6ab6..83732cd 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -385,6 +385,8 @@ public:
+ 	 * page (count, limit check, patchable B, slow path); fixed size */
+ 	void asmJumpRel(uint32 target_ofs);
+ 	static constexpr uint asmJumpRel_size = 9 * 4;   /* jit/0187: was 14, jit/0216: was 12 */
++	/* jit/0228: a forward one has no limit check: 5-7 words (jumpRelSize) */
++	uint jumpRelSize(uint32 target_ofs) const;
+ 	/* jit/0127: leave the block for EA r0 through the indirect-branch hash */
+ 	void asmDispatchHash();
+ 	/* jit/0216: pieces of the hash exits */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 42775e5..caf02b7 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -398,7 +398,7 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+ /* jit/0121: size and emission of a bc target dispatch */
+ static uint gen_bc_target_size(JITC &jitc, bool aa, uint32 BD)
+ {
+-    if (!aa && jitc.pc + BD < 4096) return JITC::asmJumpRel_size;
++    if (!aa && jitc.pc + BD < 4096) return jitc.jumpRelSize(jitc.pc + BD);   /* jit/0228 */
+     if (!aa) return jitc.dispatchRelSize();                     /* jit/0127, jit/0223 */
+     return a64_movw_size(BD) + JITC::asmDispatchHash_size;
+ }
