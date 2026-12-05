@@ -1,6 +1,6 @@
 # Release repo plan: georgemog/BeigeMacG3_MiSTer
 
-Status: **plan, awaiting the user's approval** (2026-12-05). Nothing pushed yet. Source: MacG3 `main` `679d004`.
+Status: **approved by the user as recommended and pushed** (2026-12-05, release commit `3ad220d`, see §9). Source: MacG3 `main` `679d004`.
 Target: `https://github.com/georgemog/BeigeMacG3_MiSTer` (private, empty). Visibility and settings are not touched.
 
 ## 1. Inventory (MacG3 `679d004`, 477 tracked files)
@@ -183,3 +183,23 @@ wants it; see open question).
 2. Fresh single-commit history (recommended) or filtered history?
 3. Prebuilt binaries: a (rbf), b (rbf + kit, recommended) or c (none)?
 4. Author identity in patches/README: name "Nigel Shearman" + `georgemog@users.noreply.github.com`, or handle only?
+
+## 9. Result (2026-12-05)
+
+User approved as recommended: fresh history, GPL-2.0, rbf + kit, `georgemog@users.noreply.github.com`.
+Pushed `main` = `3ad220d` (one commit, 457 files + PearPC submodule @ `2e27a1f`) to the private
+`georgemog/BeigeMacG3_MiSTer`; visibility/settings untouched. Local tree `~/Development/BeigeMacG3_MiSTer`.
+
+- Scrub: 107 patch e-mails and 5 `macg3@localhost` -> noreply; IPs -> `<lan-ip>`/`<router>`/`<build-host>`;
+  `/Volumes/...` and `/home/<user>` paths; guest MAC tail masked.
+- Build on the box from the release tree: core **28,147 ALMs (67 %)**, no negative slack (worst hold +0.206 ns,
+  pll_hdmi), rbf `cac0379b` -> `releases/MacG3_20261205.rbf`. (Not board-tested; same RTL as main 679d004.)
+- Firmware: patched PearPC tree and baremetal sources identical (diff -r) to the installed kit c1 firmware
+  (`e8a6a9fc`); first build embedded `/home/<user>/...` `__FILE__` paths in asserts, so rebuilt under
+  `/tmp/macg3/fw`: `releases/jitrom.bin` `4c7d70d1` (differs from c1 only in those path strings).
+- Kit: g3core `14ae8b1b`, g3disk `e7f62edb`, macg3_net `309c5587`, mmidle.so `b0547a75`, lowmem `6eaa1ba7`,
+  `MacG3.txt` (= board file `41ed2151`), MGL templates, run_main.sh, dfa_alert.py, nvram_ab_false.bin;
+  `releases/README.md` lists MD5s. No `g3mem.ko` (kernel-specific).
+- Checks on the commit: no `192.168.`/username/`/Volumes`/googlemail; no image/ROM/screenshot extensions; `.bin`
+  only `jitrom.bin` + `nvram_ab_false.bin`; no Apple/copyright/home-path strings in the binaries; no keys.
+- Left in docs: historic MacG3 branch names (`claude/...`) and board names MiSTer1/2 (no addresses).
