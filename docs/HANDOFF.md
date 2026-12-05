@@ -401,14 +401,14 @@ the core.
   122.4 → 118.0 s (**−3.6 %**, 4 K + 4 b3, two K x x K chains), 8.6 vB1_10 flat (−0.35 s), OS X same shots. check_series
   pass, diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots clean Shut Down. Merged (main
   10cd5ce) and installed on both boards 2026-12-04 (user OK).
-- **JIT speed, round 5 (added 2026-12-04, user "Do items 1, 2 & 3"; branch `claude/jit-speed5`, not merged;
+- **JIT speed, round 5 (added 2026-12-04, user "Do items 1, 2 & 3"; branch `claude/jit-speed5`, merged e6d8faa;
   `docs/jit_j5.md` §24).** jit/0219 prof SPR counts, 0220 combined CTR+CR `bc` + `twi` native, 0221 interpret-first and
   interpreter costs (fixes 0217's 8.6 line-recompute cost, byte/half soft-TLB fast path, throttled polls), 0222 PVR / SPR 0 /
   `icbi` / `lwarx` / `stwcx.` without the interpreter, 0223 the page's EA as a constant (LR, direct exits; pages entered at
   another EA dropped and translated with loads). Candidate **c1 jitrom `e8a6a9fc`** (lock-step `7957c15a`, prof `681f138d`).
   FINDER2 9.2.2 117.8 → 111.8 s (**−5.1 %**), 8.6 vB1_10 55.5 → 52.5 s (**−5.3 %**), OS X menu bar/Dock one shot (~15 s)
   earlier. check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots
-  clean Shut Down. Awaiting user OK to merge and install. Next: §24 "Next" (first-pass translator for 8.6's
+  clean Shut Down. Merged (main e6d8faa) and installed on both boards 2026-12-05 (user OK). Next: §24 "Next" (first-pass translator for 8.6's
   short-lived code, rfi through the hash, registers across blocks).
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
