@@ -3,6 +3,8 @@
 #   sh step.sh TAG FW OS        OS 922 | 86 (nv/vB1_10.bin) | 86t (8.6, kit NVRAM template) | osx (-v, shots every ~15 s from 150 s after OF ok)
 #   env PROF=1: 2 kHz sampler (FW must be a jitromprof), profdrain from OF ok, doorbell-5 reports,
 #   at the Finder also a dump of the 32 MB translation cache (PA 0x38000000) to tc_finder.bin (s3)
+#   OS 8/9 end FE s after the Finder (run_main FINDEREND, default 20; FE=0: off, run to S) then the clean Shut Down;
+#   S (env override) is the cap: 9.2.2 420 s, 8.6 260 s, OS X 620 s. PROF=1: profdrain is stopped with the run.
 # -> r/TAG/: run_main.out progress.txt tty.1.log run.1.log [p.smp p.cnt fwlog_*.txt shots/]
 cd /media/fat/macg3/s6 || exit 1
 TAG=$1; FW=$2; OS=$3; d=r/$TAG; NV86=1; [ "$OS" = 86t ] && { OS=86; NV86=; }; mkdir -p $d; touch $d/mark
@@ -10,11 +12,12 @@ PROF=${PROF:-0}; G=""; [ "$PROF" = 1 ] && G="--cfg 0x9c=2000"
 # HEAT=n: interpret new code on SMC-hit pages n times (mailbox cfg 0xA8 = n + 1; jit/0174 default 8)
 [ -n "$HEAT" ] && G="$G --cfg 0xa8=$((HEAT + 1))"
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo load_core /media/fat/macg3/s6/macg3_main_$OS.mgl > /dev/MiSTer_cmd; sleep 15; }
-case $OS in 922) S=420 ;; 86) S=260; [ -n "$NV86" ] && cp nv/vB1_10.bin nv_run.bin ;; osx) S=620 ;; esac
-echo "$(date +%T) start $TAG $OS fw $FW $(md5sum $FW | cut -c1-8) PROF=$PROF HEAT=$HEAT NV86=$NV86" >> chain.log
+case $OS in 922) S=${S:-420} ;; 86) S=${S:-260}; [ -n "$NV86" ] && cp nv/vB1_10.bin nv_run.bin ;; osx) S=${S:-620} ;; esac
+FE=${FE:-20}; { [ $OS = osx ] || [ "$FE" = 0 ]; } && FE=
+echo "$(date +%T) start $TAG $OS fw $FW $(md5sum $FW | cut -c1-8) PROF=$PROF HEAT=$HEAT NV86=$NV86 FE=$FE" >> chain.log
 if [ $OS = 86 ]; then export DFAPY=./dfa_alert.py; [ -n "$NV86" ] && export NVF=nv_run.bin; fi
 [ $OS = osx ] && export BARGS=-v
-KIT=/media/fat/macg3/s6 OS=$OS SECS=$S FW=$FW NET=0 G3X="$G" sh run_main.sh > $d/run_main.out 2>&1 & P=$!
+KIT=/media/fat/macg3/s6 OS=$OS SECS=$S FINDEREND=$FE FW=$FW NET=0 G3X="$G" sh run_main.sh > $d/run_main.out 2>&1 & P=$!
 i=0; until [ progress.txt -nt $d/mark ] && grep -q 'OF ok' progress.txt; do sleep 1; i=$((i+1)); kill -0 $P 2>/dev/null || break; done
 T0=$(date +%s); echo "OF ok seen at $T0 (waited ${i}s): $(grep 'OF ok' progress.txt)" > $d/info.txt
 # FINDER2 (s3): run_main's lowwatch polls every 5 s; this one every 0.5 s, s after OF ok seen here (as main-mister's mmab.sh)
@@ -26,7 +29,7 @@ if [ $OS != osx ]; then
       kill -0 $P 2>/dev/null || break
     done ) &
 fi
-[ $PROF = 1 ] && { ./profdrain $d/p $S > $d/profdrain.log 2>&1 & }
+PD=; [ $PROF = 1 ] && { ./profdrain $d/p $S > $d/profdrain.log 2>&1 & PD=$!; }
 [ $OS = osx ] && mkdir -p $d/shots
 DB=" 60 150 300 450 560 "; fin=
 while kill -0 $P 2>/dev/null; do t=$(( $(date +%s) - T0 ))
@@ -41,5 +44,6 @@ while kill -0 $P 2>/dev/null; do t=$(( $(date +%s) - T0 ))
     [ -f "$f" ] && mv "$f" $d/shots/t$(printf %04d $(( $(date +%s) - T0 - 3 ))).png; sleep 9
   else sleep 3; fi
 done
+[ -n "$PD" ] && kill $PD 2>/dev/null   # it inherits board.lock: never outlive the run (flushes every 1 s)
 for f in progress.txt tty.1.log run.1.log; do [ $f -nt $d/mark ] && cp $f $d/; done; sync
 echo "$(date +%T) end $TAG: $(grep -h -E "FINDER|DFA alert|shutdown|POWER_DOWN" $d/info.txt $d/progress.txt | tr "\n" ";")" >> chain.log
