@@ -334,6 +334,8 @@ loaded uncompressed with `insmod`.
   defaults, `main/jr/kitcheck/c1_*.out`): MiSTer1 9.2.2 Finder 122 s (5 s ticks; b3 128; A/B FINDER2 117.8 -> 111.8 s),
   Shut Down 21 s; MiSTer2 8.6 (template NVRAM) Finder 53 s, Shut Down 20 s. AXI errors 0, clean Cuda POWER_DOWN, core #1
   STOPPED.
+  OS X on MiSTer2 (coordinator, `main/jr/kitcheck/c1_osx.out`, 600 s run): clean Shut Down 35 s (b3 41 s), AXI errors 0,
+  network tx 25 / rx 4238 no errors.
 - **2026-12-04: JIT speed round 4, b3, in the standard kit (both boards, user OK "Merge and install").** `main/jitrom.bin`
   **`9ccb9028`** (a8 + jit/0216-0218, main 10cd5ce), backup `main/jitrom_54ea3df3.bin`; `main/jitromls_b3.bin` `9566c5d1`;
   `jr/boot_lockstep.sh` `a40dc9e6` (old `jr/boot_lockstep.sh.a8`). Kit check (core `a122f61c`, run_main `e9582234`, plain
