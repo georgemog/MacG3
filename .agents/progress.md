@@ -2956,3 +2956,10 @@ Recommendation to the user: install optional (only OS X Dock ~-14 s); not merged
 2026-12-05 jit-speed6: user "Merge and install" -> merged claude/jit-speed6-9c611b into main (f4a3d2a, --no-ff; coordinator's uncommitted progress lines kept uncommitted), boot_lockstep default jitromls_e3 (2b167e3). Installed on both boards under board.lock (md5s checked: kit c1 e8a6a9fc, e3 658bad01, ls adf2d9eb): main/jitrom.bin = e3 (backup main/jitrom_e8a6a9fc.bin), main/jitromls_e3.bin, jr/boot_lockstep.sh 5f5c3409 (old .c1). Kit check plain defaults: 9.2.2 Finder 122 s, 8.6 53 s, OS X Shut Down 36 s, clean, AXI 0, core #1 STOPPED (main/jr/kitcheck/e3_*.out). boards.md entry. Not pushed.
 2026-12-05 jit-speed6: user "Push main" -> pushed main eb59c7a..0624e28 (round 6 merge, boot_lockstep default e3, boards.md, HANDOFF). Progress lines (coordinator's + install) still uncommitted in the main checkout.
 2026-12-05 coordinator: verified round 6 (e3 658bad01) merged f4a3d2a, pushed 0624e28, on both boards with clean kit checks (user OK given in the round 6 session). Next: QEMU QD3D licence answer, release rbf board test, round 7 aimed at 9.2.2/8.6 (flat since c1).
+2026-12-05 jit-speed6: merged (main f4a3d2a), installed e3 658bad01 on both boards (kit checks clean: 9.2.2 122 s, 8.6 53 s, OS X Shut Down 36 s) and pushed main 0624e28, all on user OK; full entries in the main checkout's progress.md.
+2026-12-05 test-finderend: s6 A/B boots sat at the desktop until SECS (8.6 260 s, 9.2.2 420 s) because the s4/s6 step.sh
+copies lost js/step.sh's FINDEREND; s6/step.sh now passes FINDEREND=20 (FE env, 0 = off), kills profdrain at the end
+(it held board.lock for S s). Boards' s6 got the repo run_main.sh (kit copy predates FINDEREND; kit untouched).
+Checked: 8.6 e3 step 118 s (was ~290 s), 8.6 pe3 134 s (prof files + tc dump ok), 9.2.2 e3 207 s (was ~450 s),
+FINDER2 52.5 / 112.8 s as before, all clean Shut Down (9.2.2 took 53 s: start-up items still busy at Finder+20).
+Note: prof p.smp now covers boot to Finder+20 s, not the idle desktop; jit-speed7 should copy s6/step.sh + run_main.sh.
