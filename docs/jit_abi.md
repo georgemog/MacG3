@@ -105,6 +105,25 @@ out of the same single compare** into the slow path.
 
 Byte loads mask nothing below the page. Halfword loads keep bit 0. Doubleword FP loads keep bits 2:0.
 
+**Since jit/0227 (`docs/jit_j5.md` §26) the tags are page numbers**, not page | flags: `JITC_TLB_TAG(ea) = ea >> 12`,
+an empty or flagged entry is `JITC_TLB_INVALID = 0xffffffff` (no EA page can match it). `tag_x` keeps the EA page |
+flags form, read only by `jitcLsFast` / `jitcLsStore_asm`, with its own invalid value `JITC_TLBX_INVALID = 0xff0`. The entry layout is `{tag_r, tag_w, addend, tag_x}` (addend at +8). The probe is one compare:
+
+```asm
+    ubfx    r1, r0, #12, #10        @ index
+    add     r1, r10, r1, lsl #4     @ &tlb[index]
+    ldr     r2, [r1]                @ tag_r (tag_w at +4)
+    add     r3, r0, #size-1         @ only when the access may cross a page
+    teq     r2, r3, lsr #12         @ (or r0, lsr #12) page of the access's last byte
+    bne     slow                    @ out of line (jit/0210)
+    ldr     r2, [r1, #8]            @ addend
+    ldr     r5, [r0, r2]            @ host access
+```
+
+An access that crosses the page never matches: its index comes from the first byte, its tag compare from the last.
+`gen_tlb_lookup` (dcbz, lmw/stmw, FP) keeps an explicit `tsteq r0, #size-1` alignment check for 2–8-byte
+accesses. C code compares `JITC_TLB_TAG(ea)` (`jitcTlbHost*`, `jitcLwarx/Stwcx`, `jitcIcbiEA`, fills).
+
 **Fill and flush:**
 - Fill: only in `jit_mmu_walk()` (§4), and only for RAM (`pa < gMemorySize`) and ROM (`pa − gBusRomPA <
   gBusRomSize`). `addend = (host_base + pa_page) − ea_page`. The interpreter's PA→host rule

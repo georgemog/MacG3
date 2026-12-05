@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000229 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 5 Dec 2026 17:13:25 +0000
+Subject: [PATCH 0229] MacG3: jitc_armv7: a constant-EA page's direct exits
+ compare only the tag
+
+A direct exit out of the page (asmDispatchRel, jit/0188) checks its link
+cache with ldr EA, cmp, ldreq tag, ldreq jit_ib_tag, cmpeq, bne. Since
+jit/0223 a page translated for one EA has its exit's target EA as a
+constant, and the cache's refresh always stores that EA, so the EA
+compare can only fail while the cache is unfilled. Those exits now load
+and compare only the tag (ldr, ldr, cmp, bne: two words and a literal load
+fewer); the literal tag starts at 1, which jitcIbTagBump never hands out
+(the clock is bumped before use and restarts at 2 when it wraps), so an
+unfilled cache never matches, not even the null table's tag 0. Pages run
+at more than one EA (gJitcMultiEA) keep the EA compare. Lock-step builds
+are unchanged (no cache).
+
+Cross-page direct exits were ~10 % of core #1 in the e3 profiles (9.2.2:
+173 M linked exits to the Finder).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 29 +++++++++++++++++++----------
+ src/cpu/cpu_jitc_armv7/jitc.h  |  5 +++++
+ 2 files changed, 24 insertions(+), 10 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 82fea2a..1c76431 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2914,14 +2914,23 @@ void JITC::asmDispatchRel(uint32 ofs)
+ 	emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)(pc + 4)));
+ 	emit32(arm_sub_reg(ARM_CC_AL, 1, REG_r2, REG_r8, REG_r1, ARM_SHIFT_LSL, 0));   /* subs (jit/0216) */
+ 	NativeAddress bleSlow = asmBccFixup(CC_LE);
+-	/* the cache */
+-	NativeAddress ldrEA = asmHERE();
+-	emit32(0);                                                                      /* ldr r3, [pc, #litEA] */
+-	emit32(arm_cmp_reg(ARM_CC_AL, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
++	/* the cache. jit/0229: with a constant EA (jit/0223) the cached EA can
++	 * only be this one (the refresh stores r0 = the same EA), so only the
++	 * tag is compared; the literal tag starts at 1, a value jitcIbTagBump
++	 * never hands out (the clock is bumped before use and restarts at 2),
++	 * so an unfilled cache never matches, not even the null table's 0 */
++	bool tagOnly = ccbConst;
++	NativeAddress ldrEA = NULL;
++	if (!tagOnly) {
++		ldrEA = asmHERE();
++		emit32(0);                                                              /* ldr r3, [pc, #litEA] */
++		emit32(arm_cmp_reg(ARM_CC_AL, REG_r3, REG_r0, ARM_SHIFT_LSL, 0));
++	}
++	A32Cond cc = tagOnly ? CC_AL : CC_EQ;
+ 	NativeAddress ldrTag = asmHERE();
+-	emit32(0);                                                                      /* ldreq r3, [pc, #litTag] */
+-	emit32(arm_ldr_imm(ARM_CC_EQ, REG_r1, REG_r11, tag));
+-	emit32(arm_cmp_reg(ARM_CC_EQ, REG_r3, REG_r1, ARM_SHIFT_LSL, 0));
++	emit32(0);                                                                      /* ldr{eq} r3, [pc, #litTag] */
++	emit32(arm_ldr_imm(cc, REG_r1, REG_r11, tag));
++	emit32(arm_cmp_reg(cc, REG_r3, REG_r1, ARM_SHIFT_LSL, 0));
+ 	NativeAddress bneProbe = asmBccFixup(CC_NE);
+ 	asmEnterTarget();
+ #ifdef MACG3_JIT_PROF
+@@ -2955,11 +2964,11 @@ void JITC::asmDispatchRel(uint32 ofs)
+ 	asmCALL_cpu(PPC_STUB_NEW_PC);
+ 	NativeAddress lits = asmHERE();
+ 	emitData32(JITC_IB_INVALID);   /* EA: never matches (targets are word aligned) */
+-	emitData32(0);
++	emitData32(tagOnly ? 1 : 0);   /* jit/0229: no tag is 1 */
+ 	emitData32(0);
+ 	uint32 enc;
+-	*(uint32 *)ldrEA = arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r15, (int)(lits - (ldrEA + 8)));
+-	*(uint32 *)ldrTag = arm_ldr_imm(ARM_CC_EQ, REG_r3, REG_r15, (int)(lits + 4 - (ldrTag + 8)));
++	if (ldrEA) *(uint32 *)ldrEA = arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r15, (int)(lits - (ldrEA + 8)));
++	*(uint32 *)ldrTag = arm_ldr_imm(cc, REG_r3, REG_r15, (int)(lits + 4 - (ldrTag + 8)));
+ 	*(uint32 *)ldrPc = arm_ldr_imm(ARM_CC_AL, REG_r15, REG_r15, (int)(lits + 8 - (ldrPc + 8)));
+ 	if (!arm_try_encode_imm12((uint32)(lits - (adr + 8)), &enc))
+ 		ppc_fatal("[JITC] asmDispatchRel literal distance %d\n", (int)(lits - (adr + 8)));
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 83732cd..2fddd5d 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -402,7 +402,12 @@ public:
+ 	uint32 ccbValue;
+ 	/* rd = current_code_base + add (r2, or r3 if rd = r2, may be used) */
+ 	void asmCcbAdd(NativeReg rd, uint32 add);
++	/* jit/0229: a constant EA also drops the cache's EA compare (lockstep: only the movw/movt) */
++#ifdef MACG3_JIT_LOCKSTEP
+ 	uint dispatchRelSize() const { return ccbConst ? asmDispatchRel_size - 8 : asmDispatchRel_size; }
++#else
++	uint dispatchRelSize() const { return ccbConst ? asmDispatchRel_size - 16 : asmDispatchRel_size; }
++#endif
+ #ifdef MACG3_JIT_LOCKSTEP
+ 	static constexpr uint asmDispatchHash_size = asmCALL_cpu_size;
+ #elif defined(MACG3_JIT_PROF)

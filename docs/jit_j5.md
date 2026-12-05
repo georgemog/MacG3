@@ -2133,3 +2133,170 @@ The default 8 stays (cheaper interpretation does not move the optimum; §20 foun
    translator that is much cheaper than today's translation would change the wall clock.
 2. Translated code is ~75 % of core #1 (9.2.2): guest registers across linked blocks, code density (§22 item 6).
 3. `ppc_tb_read`: the global-timer read per `mftb` (a cached TB between dispatches would need care with monotonicity).
+
+## 26. jit/0227–0229: profile of the flat 9.2.2 / 8.6 boots, shorter emitted templates (2026-12-05)
+
+Round 7: 9.2.2 and 8.6 have been flat since round 5 (c1); round 6 (e3, §25) only moved OS X. Branch
+`claude/jit-speed7-efe894`, base main 98658be (kit fw e3 `658bad01`). Box tree `~/Development/MacG3-s7` (subsets
+`MacG3-s7a` = to 0227, `MacG3-s7b` = to 0228), builds `~/w/s7/<v>` (`build_s7.sh` = §25's `build_s6.sh`, `R=` settable).
+Board folder **`/media/fat/macg3/s7/`** on both boards, scripts `sw/g3cpu/tests/s7/` (= s6's, paths changed),
+`fw/jitrom_K.bin` = kit e3.
+
+### Where the boot time goes now (e3 prof captures of §25, to the Finder)
+
+Source: §25's prof boots (`s6/r/922_p1_1pe3` MiSTer1, `s6/r/86_x4_1pe3` MiSTer2: 2 kHz host-PC samples + the 32 MB
+translation cache dumped at the Finder), host functions from `~/w/s6/e3/fw/jitromprof.nm`; translated-code samples
+attributed to emitted sequences by the new `tools/tcseq.py`.
+
+**The boots are CPU-bound, with a fixed guest workload.** Guest instructions to the Finder: 9.2.2 c1 prof 3.97 G in
+146.9 s, e3 prof 3.83 G in 145.8 s; 8.6 e3 1.96 G in 65.3 s. If the guest were waiting (disk, Ticks, an idle loop) a
+faster JIT would run more instructions to the same point; the count stays put while time and count fall together. The
+68k-PC histogram (r24 in the samples) has no dominant wait loop either: per 10 s window the hottest 16-byte bucket is
+4–16 % of the samples, outside the emulator (r24 = 0) most of the time, and the windows change from one to the next.
+Disk wait does not show: core #1 never idles (bare metal), and no loop eats a window.
+
+Guest side: 9.2.2 51 % 68k emulator (0x68xxxxxx), 25 % DR emulator code cache (0x69xxxxxx), 10 % NanoKernel / low
+RAM (0x001xxxxx, 1.47 M program exceptions from the emulator's `twi`); 8.6 65 % / 13 % / ~6 %.
+
+Core #1, share of the product-equivalent time (the prof builds' in-code counters, 18.4 % / 16.7 % of the samples, and
+the prof-only C, 4.1 % / 4.0 %, taken out):
+
+| bucket | 9.2.2 | 8.6 |
+|---|---|---|
+| translated code: the guest ops themselves (ALU, compares, CR, GPR loads/stores of r11) | 37.1 % | 36.8 % |
+| … inline loads/stores (`gen_ls`: soft-TLB probe, 10 words for a word access) | **13.3 %** | **12.3 %** |
+| … direct exits out of the page (jit/0188 link cache) | **10.4 %** | **9.2 %** |
+| … same-page branches (`asmJumpRel`) | **5.5 %** | **3.6 %** |
+| … IB-hash exits (blr, bctr; blr ~4/5 of them) | 7.5 % | 7.0 % |
+| C: load/store slow paths, soft-TLB fills (`jitcLsFast`, `jitcLsStore_asm`, `ppc_effective_to_physical`, fills) | 7.2 % | 7.9 % |
+| C: dispatcher + interpret-first (`ppc_new_pc_common` with the inlined interpreter loop, `jitcInterpFirst`, IB fills) | 6.9 % | 8.1 % |
+| C: translation (`JITC::*`, `gen_*`, I-cache sync) | 3.8 % | 4.2 % |
+| C: interpreter ops (fallbacks, interpret-first) | 2.7 % | 4.1 % |
+| C: MMIO / bus | 1.9 % | 2.1 % |
+| C: timer, exceptions, MSR | 1.3 % | 1.7 % |
+| C: SMC | 1.1 % | 1.8 % |
+| C: other | 1.2 % | 1.0 % |
+
+(Hash-exit and guest-op rows corrected after the round: the first `tcseq.py` missed the exit's leading
+`ldr r0, [fp, #lr|ctr]`, the single hottest word of the template.)
+
+Counts behind the biggest ones (9.2.2 to the Finder): 173 M linked direct exits, 164 M blr + 21 M bctr hash hits
+(one block exit per ~10 guest instructions), 5.7 M soft-TLB fills (1.8 M of them conflicts), 16.5 M stores into
+pages with translated code (the DR emulator writing its own code cache at 0x69xxxxxx with sth/stwu/stw: they take
+`jitcLsStore_asm`), 3.6 M interpret-first blocks.
+
+What was looked at and not taken:
+
+- **blr**: a return-address stack or a per-site cache needs the same tag/EA validation as the hash probe (~16 words
+  either way); the probe's own loads were not where the samples sit. No gain without direct cross-page links, which
+  need per-context unlinking (the tag check exists to avoid that).
+- **Stores into code pages** (~1.5–2 %): already asm (jit/0217); an inline line-map check would cost every store.
+- **Soft-TLB conflicts** (1.8 M): a hashed index costs a word in every inline access, more than the fills cost.
+- No single bucket outside translated code is over 8 %. The emitted templates are the lever: they are what the
+  hot 68k-emulator paths are made of, and the code is bound by I-cache / L2 misses (§22), so words removed from
+  the hot templates count twice. 0227–0229 take words out of the three biggest fixed templates.
+
+### Changes
+
+| patch | what | words saved |
+|---|---|---|
+| jit/0227 | Soft-TLB tags are page numbers (`JITC_TLB_TAG(ea) = ea >> 12`; invalid = `0xffffffff`, `tag_x` invalid = `0xff0`). The inline probe compares with one `teq r2, rX, lsr #12` (plus `add r3, rX, #size-1` for 2- and 4-byte accesses: the last byte's page, so a page-crossing access misses) instead of masking the EA and comparing; `gen_tlb_lookup` the same (`tsteq` keeps the alignment check for 2–8-byte accesses). C users (`jitcTlbHost*`, `jitcLwarx/Stwcx`, `jitcIcbiEA`, the code-page `tag_w` drop, conflict counts) compare page numbers. | 2 per inline load/store (word access 10 → 8) |
+| jit/0228 | A forward same-page branch (`target >= pc + 4`) does not check the link budget: `add r8, r8, #delta` (or `movw r1; add r8, r8, r1` for delta > 1020) keeps r8 = entry + 4 × budget consistent, then the patchable `b`, then the link stub. Backward branches (loops) keep the full `asmJumpRel` with the budget test, so a guest loop still returns to the dispatcher. `JITC::jumpRelSize()` sizes the conditional-branch skip. Lock-step builds keep the old form (`jitcJumpFwd` is false under `MACG3_JIT_LOCKSTEP`) so block boundaries stay comparable. | 36 → 20–28 bytes per forward branch, 4 instructions fewer on the taken path |
+| jit/0229 | When the page's EA is a constant (`ccbConst`, jit/0223), a direct exit's link-cache entry is validated by the target tag alone: the cache literal's EA load and compare go, the tag compare becomes unconditional, and a fresh literal's tag starts at 1 (never handed out by `gJitcIbTagClock`) so an unfilled entry misses. | 4 per cross-page direct exit |
+
+Builds (box `~/w/s7/<v>`, `build_s7.sh`): g1 = 0227 (jitrom `dab938eb`), g2 = 0227–0228 (`a5577943`), **g3 = 0227–0229
+(jitrom `2c6f85ff`, ls `fb40f96b`, prof `3d5acfe2`)**.
+
+### Correctness
+
+- `check_series.sh last` on g3: patches apply with no offset/fuzz, 11/11, test_bcl / test_div / test_smc pass, J1-U 364
+  cases, fpu_ieee 60000 vectors 0 failures, 81 `-Wall` warnings (same as e3).
+- Lock-step (`boot_lockstep.sh`, ls fw `fb40f96b`): **9.2.2 100 M instructions, 32.29 M blocks checked, clean**
+  (`s7/r/ls922_g3`, MiSTer1); **8.6 100 M, 32.29 M blocks, clean** (`s7/r/ls86_g3`, MiSTer2). Lock-step builds keep
+  the old forward-branch form (0228), so 0228's own code is covered by the product boots and the Linux diff set only.
+- Linux JIT diff set g3: 60/60 + SMC (REGS 00) at heat 0 and 0x80000009 (`s7/r/diffi2_g3.out`, MiSTer2).
+- Every product boot (9.2.2 × 12, 8.6 × 12, OS X × 4, prof × 2) ended in a clean guest Shut Down (Cuda POWER_DOWN).
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+Paired chain y1 `K g3 g3 K g3 K K g3`, K = kit e3 `658bad01`, FINDER2 = s after OF `ok`:
+
+| OS (board) | K | g3 | mean K → g3 |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 112.1 / 111.7 / 111.8 / 112.4 | 106.6 / 106.1 / 106.4 / 106.4 | **112.0 → 106.4 s (−5.6 s, −5.0 %)** |
+| 8.6 vB1_10 (MiSTer2) | 52.2 / 52.4 / 52.4 / 52.2 | 49.9 / 50.5 / 50.6 / 50.2 | **52.3 → 50.3 s (−2.0 s, −3.8 %)** |
+| OS X 10.1 (MiSTer2, `K g3 g3 K`) | menu bar 157 / 153, Dock 173 / 169 | menu bar 156 / 154, Dock 171 / 170 | same (shots 15 s apart); Shut Down 36 s all four |
+
+The ranges do not overlap (9.2.2: K 111.7–112.4, g3 106.1–106.6; 8.6: K 52.2–52.4, g3 49.9–50.6). Single g3 boots
+before the chain: 9.2.2 107.5 s, 8.6 50.8 s.
+
+Per patch (single unpaired boots; K and g3 are the chain means): 9.2.2 K 112.0 → g1 (0227) 109.5 / 112.4 → g2 (+0228)
+109.0 → g3 (+0229) 106.4 s; 8.6 K 52.3 → g1 51.5 / 51.4 → g2 51.1 → g3 50.3 s. On 8.6 each patch gives a share
+(~−0.9 / −0.3 / −0.8 s). On 9.2.2 the two g1 singles disagree by 3 s (one equals K), so the split there is not known;
+0229 looks largest (g2 → g3 −2.6 s). A paired bisect (K g1 g2 g3 × 2) would cost ~1 h per board; not run.
+
+Linux JIT diff set (`diffi2.sh g3`, MiSTer2): **60/60 + SMC at heat 0 and at 0x80000009**.
+
+### Profile of g3 (prof fw `3d5acfe2`, to FINDER2; e3 = §25's captures)
+
+Prof boots `s7/r/922_p1_0pg3` (MiSTer1, prof FINDER2 139.7 s; e3 145.8 s) and `s7/r/86_p1_0pg3` (MiSTer2, 62.7 s;
+e3 65.3 s). Same method as above (`tcseq.py` with the 0227/0228 layouts and the hash-exit fix, prof counters and
+prof-only C taken out; "prof s" = share × prof time, the change in prof seconds):
+
+| bucket | 9.2.2 e3 | 9.2.2 g3 | prof s | 8.6 e3 | 8.6 g3 | prof s |
+|---|---|---|---|---|---|---|
+| translated code: guest ops | 37.1 % | **42.1 %** | +3.7 | 36.8 % | **38.4 %** | +0.3 |
+| … inline loads/stores | 13.3 % | 9.3 % | −5.0 | 12.3 % | 9.5 % | −1.5 |
+| … direct exits out of the page | 10.4 % | **9.9 %** | −1.0 | 9.2 % | **8.7 %** | −0.4 |
+| … IB-hash exits | 7.5 % | **8.1 %** | +0.3 | 7.0 % | **7.4 %** | +0.1 |
+| … same-page branches | 5.5 % | 3.3 % | −2.6 | 3.6 % | 3.3 % | −0.2 |
+| C: load/store slow paths, soft-TLB fills | 7.2 % | **7.3 %** | −0.2 | 7.9 % | **8.2 %** | 0.0 |
+| C: dispatcher + interpret-first | 6.9 % | **7.3 %** | +0.2 | 8.1 % | **8.7 %** | +0.1 |
+| C: translation | 3.8 % | 3.8 % | −0.1 | 4.2 % | 4.3 % | 0.0 |
+| C: interpreter ops | 2.7 % | 3.0 % | +0.1 | 4.1 % | 4.4 % | +0.1 |
+| C: MMIO / bus | 1.9 % | 2.0 % | +0.1 | 2.1 % | 2.1 % | 0.0 |
+| C: timer, exceptions, MSR | 1.3 % | 1.3 % | 0.0 | 1.7 % | 1.6 % | 0.0 |
+| C: SMC | 1.1 % | 1.2 % | 0.0 | 1.8 % | 1.9 % | 0.0 |
+| C: other | 1.2 % | 1.3 % | 0.0 | 1.0 % | 1.3 % | +0.1 |
+
+The three templates lost what was planned (ld/st −5.0, branches −2.6, exits −1.0 prof s on 9.2.2). Part of the
+guest-op rise is sampling skid: 0227's sequences end exactly at the access, so the load-use stall now lands on the
+next guest op (samples on the first word after an inline load/store 0.63 → 0.97 % of all); the ld/st + guest-op sum
+still falls (57.0 → 55.8 prof s).
+
+**Where the exits' time sits.** Per-position samples over all copies of each template (`tcseq`-style alignment):
+
+- Direct exits out of the page: the hottest word by far is the first one (`movw r0, #ea`, 2.9 % of all samples on
+  9.2.2, ~3.8 % product-equivalent, more than the budget check, link-cache check and `ldr pc` together). 2.7 of the
+  2.9 % come from exits reached by an unconditional `b` from far away (the hottest one 13 KB back): a patched same-page jump
+  into a block whose first guest instruction is the cross-page `b`, i.e. a branch to a branch (the 68k emulator's
+  glue). The cost is the I-cache line fill of the far exit, not the exit's work.
+- IB-hash exits: likewise the first word (`ldr r0, [fp, #lr]`, 2.1 % of all, ~2.7 % product). Nearly all of it
+  (2.06 %) is exits reached by a **conditional** branch ~90 words back: a conditional return (`beqlr`, `bnelr`, CR
+  bit tested from memory) whose exit is laid out after the fall-through code, so every taken return is a far taken
+  branch into a cold line.
+- C side: `ppc_new_pc_common` 3.5 % of all (dispatcher), `ppc_effective_to_physical` 1.2 %, `jitcLsFast` 1.0 %,
+  `jitcLsStore_asm` 0.9 %, TLB fills 0.7 %, `ppc_read/write_physical_word` 0.75 %. 11.4 M soft-TLB fills over the
+  whole prof run (530 per M guest instructions).
+
+### Next (ranked; estimates are 9.2.2 FINDER2 from 106.4 s, then 8.6 from 50.3 s)
+
+1. **Thread branches to branches** (direct exits, ~3.4 % product on 9.2.2 in the entry word alone). When a same-page
+   jump or fall-through targets a block whose first guest instruction is an unconditional direct branch to another
+   page (`b`/`ba`, no LK), emit that cross-page direct exit at the source instead of jumping to the one-instruction
+   block (same page, so the page's SMC drop already covers the guest word read at translate time). The far line fill
+   goes; the exit body is duplicated per source (~20 words). Measure first: a translate-time count of such targets
+   and of sites. **Estimate −1.5 to −2.5 s (9.2.2), −0.5 to −1 s (8.6).**
+2. **Conditional returns in line** (hash exits, ~2.7 % product on 9.2.2 in the entry word). For `bclr` with a
+   condition, emit the hash exit right after the test, skipped with the inverted condition, instead of after the
+   fall-through code. The taken return then falls through into a line already being fetched; the not-taken path
+   pays a short forward skip (predicted). Needs a prof counter of the taken ratio per site first (if most are not
+   taken, put a near cold exit instead). **Estimate −1 to −2 s (9.2.2), −0.5 s (8.6).**
+3. **A second-level soft-TLB in C** (C load/store slow + fills 7.3 % / 8.2 % product). A per-context 4 K-entry
+   EA page → PA/rights cache that `jitcLsFast` / the fills consult before `ppc_effective_to_physical` (the 1.8 M
+   first-level conflicts and the refills after context switches hit it). **Estimate −0.5 to −1.5 s (9.2.2), −0.5 s
+   (8.6).**
+
+Not ranked yet: the dispatcher (`ppc_new_pc_common`, 4.5 % product) needs a per-reason count (budget expiry, hash
+miss, interpret-first, exceptions) before choosing; the guest ops themselves (42 %) only move with a bigger register
+allocator change (CR field and the hot GPRs in host registers across blocks), a round of its own.

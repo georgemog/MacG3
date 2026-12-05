@@ -2964,3 +2964,22 @@ Checked: 8.6 e3 step 118 s (was ~290 s), 8.6 pe3 134 s (prof files + tc dump ok)
 FINDER2 52.5 / 112.8 s as before, all clean Shut Down (9.2.2 took 53 s: start-up items still busy at Finder+20).
 Note: prof p.smp now covers boot to Finder+20 s, not the idle desktop; jit-speed7 should copy s6/step.sh + run_main.sh.
 2026-12-05 coordinator: started JIT round 7 (local_3c889759, branch claude/jit-speed7-efe894, RC on) aimed at 9.2.2/8.6; profile in §26, builds pending. Round 6 session added FINDEREND test boots (branch claude/test-finderend 2c42583, unmerged, awaiting user OK); archive of round 6 blocked while it worked.
+2026-12-05 jit-speed7 profile (e3 prof captures from round 6): 9.2.2/8.6 boots are CPU-bound with a fixed guest
+workload (3.83-3.97 G instructions to the Finder, c1 vs e3), no wait loop. Biggest product-equivalent buckets: inline
+ld/st template 13 %, cross-page direct exits 10 %, same-page jumps 5.5 %, hash exits 5 %, C ld/st slow 7 %, dispatcher
+7 %. Chose template shrinking: jit/0227 soft-TLB tags = page numbers (teq r2, r3, lsr #12; -2 words per ld/st),
+0228 forward same-page branches without budget check, 0229 constant-EA direct exits compare only the tag. Builds g1
+(0227) dab938eb, g2 a5577943, g3 2c6f85ff (ls fb40f96b, prof 3d5acfe2). g1 first boots: 9.2.2 109.5 s, 8.6 51.5 s
+(kit ~112.1 / ~52.4). Paired chains + lock-step running on both boards (s7/chain7.sh), check_series on box.
+Gotcha: `pgrep -f pattern` inside ssh matches its own bash -c line; wait loops on it never end.
+2026-12-05 jit-speed7 results: g3 (0227-0229) vs kit e3, chain y1 K g3 g3 K g3 K K g3: 9.2.2 112.0 -> 106.4 s (-5.0 %),
+8.6 52.3 -> 50.3 s (-3.8 %), ranges disjoint; OS X K g3 g3 K menu bar/Dock same, Shut Down 36 s; lock-step g3 9.2.2 +
+8.6 100 M clean; check_series pass (81 warnings). Coordinator relayed user "commit, write up, work out next": running
+prof g3 (9.2.2 MiSTer1, 8.6 MiSTer2), then g1/g2 single boots and diffi g3 (s7/chain8.sh). tcseq.py extended for the
+0227 teq-form ld/st and 0228 forward jumps. §26 Changes/Correctness/Results written. Not merged/pushed/installed.
+2026-12-05 jit-speed7: g3 prof (9.2.2 FINDER2 prof 145.8 -> 139.7 s, 8.6 65.3 -> 62.7): ld/st -5.0, jumps -2.6, xpage
+-1.0 prof s on 9.2.2. Found tcseq.py missed the hash exit's leading ldr r0,[fp,#lr] (its hottest word): e3 hash share
+corrected 5.2 -> 7.5 %. Exit costs sit on the exits' first word: xpage exits reached by a far unconditional b (branch to
+a branch, 2.7 % of samples), hash exits reached by a far conditional branch (conditional returns laid out after the
+fall-through, 2.1 %). Next ranked in §26: thread branch-to-branch exits, conditional returns in line, 2nd-level soft-TLB.
+diffi g3 60/60 + SMC both heats. Singles: 9.2.2 g1 109.5/112.4 (disagree), g2 109.0; 8.6 g1 51.5/51.4, g2 51.1.
