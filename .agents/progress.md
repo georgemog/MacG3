@@ -2916,3 +2916,30 @@ kit core row + install entry.
 2026-12-04 jit-speed3: a8 prof run (31376b74; 9.2.2 MiSTer1 prof Finder 161 s, OS X MiSTer2 to 450 s): inline-path RAM misses only 2.2 M (9.2.2: 1.5 M conflicts + 0.7 M empty) / 7.8 M (OS X, mostly empty after context switches), walk+fill 4.1 % / 3.2 % of core #1 (mostly other callers) -> soft-TLB item revised to ~1.5-2.5 %; 9.2.2's 16.7 M stores into code pages via jitcLsFast + SMC check ~3 % is bigger; IB-hash exits 8.4 % prof (~10 % product) stay first. jit_j5 §22 'Profile of a8' + revised Next, HANDOFF round-4 item revised.
 2026-12-04 jit-speed4 (JIT speed round 4, branch claude/jit-speed4-05f64c, base main bc44276): patches jit/0216 link budget in r8 (r8 = entry ofs + 4*budget, no budget load/store per exit; gJitcSeg replaces gJitcEntryOfs; PPC_CPU_State.jit_link_budget -> jit_ib_hash, table pointer one load off r11; hash exit 23->19 words, asmDispatchRel 42->38, asmJumpRel 12->9), 0217 code-page stores in asm (jitcLsStore_asm; gJitcLineMap bit per 32-byte RAM line = line or next line's first word translated or heat != 0; set on translate/first count, recomputed on partial drop and data-store heat reset, cleared with the page), 0218 jitcLsFast translates soft-TLB misses itself (ppc_effective_to_physical NO_EXC, fill, physical access; failure -> interpreter raises DSI). Box tree ~/Development/MacG3-s4, builds ~/w/s4/<v> (build_s4.sh); board folder s4/ on both boards (scripts sw/g3cpu/tests/s4 = s3 copies + wq.sh waiter, ls.sh STOPAT=1). Builds b1 = 0216 (jitrom 797630c2), b2 = 0216-0217 (b357f314), b3 = 0216-0218 (jitrom 9ccb9028, ls 9566c5d1, prof 97246e9a). check_series last pass (0 offset/fuzz, 11/11, bcl/div/smc, J1-U 364, fpu_ieee 0, 81 warnings). diffi 60/60 + SMC at heat 0 and 0x80000009 for b1, b2, b3. b1 product 9.2.2 boot clean (FINDER2 119.1 s, Shut Down). Board-queue slip: a pgrep -f watcher matched its own sh -c cmdline and started a duplicate chain; killed before it took board.lock (use wq.sh: waits for a chain.log line, with a timeout).
 2026-12-04 jit-speed4 results: b3 (0216-0218, jitrom 9ccb9028, ls 9566c5d1, prof 97246e9a) vs kit a8 FINDER2 9.2.2 MiSTer1 chains y1 K b3 b3 K + y2 b3 K K b3: K 123.1/122.8/121.6/122.2, b3 117.7/118.3/117.8/118.3 -> 122.4 -> 118.0 s (-3.6 %); attribution b1 (0216) 119.1, b2 (+0217) 118.3. 8.6 vB1_10 MiSTer2 K b3 b3 K 55.5/55.4/55.4/56.0 (flat). OS X K b3 b3 K menu bar 170/173/173/172, Dock 186/189/188/202 (same shots, 15 s spacing). Lock-step b3 100 M clean 9.2.2 + 8.6. All 21 boots clean Shut Down. Prof b3 9.2.2: FINDER2 161.0 -> 152.3 s; smc_data 17.19 M -> 3.46 M; interp 17.30 M -> 14.61 M. docs/jit_j5.md §23, HANDOFF round-4 item. Not merged, pushed or installed (needs user OK).
+2026-12-04 qemu-86-disk (full 8.6 install in QEMU 11.1, WIP): 8.6 CD (~/Development/qemu/Mac-OS-8.6-apm.iso) Mac OS ROM
+bootinfo is <COMPATIBLE>iMac,1 PowerMac1,1 PowerBook1,1, so OpenBIOS refuses it on g3beige and mac99. OF patch (short
+lines, OpenBIOS cuts input at ~75 chars): dev / " compatible" delete-property, " PowerMac1,1" encode-string " MacRISC"
+encode-string encode+ " compatible" property, plus dummy /rtas node (new-device " rtas" device-name finish-device).
+g3beige then fails "unable to find an interrupt controller node"; mac99 gets past that and hangs (100 % CPU, NIP
+00f11xxx, MMU off) - still checking. 9.2.2 CD also fails on g3beige (same IC message), boots on mac99,via=pmu. Done:
+~/Development/qemu/macos86_full.img (2 GB raw) initialised by 9.2.2 CD Drive Setup on mac99: same partition map as
+macos922.img (Driver43 x2, Driver_ATA x2, FWDriver, IOKit, Patches, HFS "Macintosh HD" at block 1544). Running 8.6
+"Mac OS Install" under 9.2.2/mac99: "This program cannot run on your computer"; its pieces are Installer scripts in
+Full Install Pieces:Software Installers (8.5 System Software needs Installer 4.5.1, then Mac OS 8.6 Update, then
+components). Scripts: ~/Development/qemu/run86full.sh (inst|cd86|disk), QMP helper q.py + HFS lister hfsls.py in scratchpad.
+2026-12-05 qemu-86-disk: 8.6 CD on mac99 with compatible=PowerMac1,1 + dummy /rtas gets past the IC check but loops
+forever (68k emu at 68061034 re-trapping, NIP 00f11xxx MMU off): 8.6 cannot boot in QEMU 11.1. Installer route instead:
+9.2.2 CD on mac99 + copy of the 8.6 CD, Mac-OS-8.6-apm-pm31.iso, 1 byte patched: STR# 13577 of "Full Install
+Pieces:Install Mac OS 8.6" (NewWorld compatible-name list checked by the IncompatHW plug-in) PowerMac1,1 ->
+PowerMac3,1. Retyping IncompatHW does not work (shell requires it). Mac OS Install then runs; user accepted the licence;
+Options: "Update Apple Hard Disk Drivers" off (8.6 Drive Setup Lite cannot open on 9.2.2/mac99 and the 9.2.2 Drive
+Setup drivers are the ones that boot on the core). Install started as Recommended (Start clicked before Customize).
+2026-12-05 qemu-86-disk: Recommended install (8.6 System/Finder, Internet Access, ARA, Web Sharing) done, then the
+QuickDraw 3D sub-installer hung the whole 9.2.2/mac99 guest (no Force Quit) -> hard power-off; fsck_hfs -n on a copy
+clean (HFS wrapper + HFS+, mountable read-only on macOS via hdiutil -nomount + diskutil mount readOnly). Re-ran Mac OS
+Install "Add/Remove": TTS + MRJ installed OK; ColorSync + English Speech Recognition running; QD3D to try alone last
+(skip if it hangs again). Recommended picked iMac-ish extras (iMac ATI Driver, iMac Modem Extension) for mac99.
+2026-12-05 qemu-86-disk done (QEMU part): QD3D installed on its own (its splash + licence were hidden under Mac OS
+Install = the earlier hang; user agreed the licence). Final sw/disks/macos86_full.img 2 GiB md5
+258fdad6cb3dcc779d8717a86046207b, fsck_hfs -n clean, System/Finder 8.6, same APM/driver layout as macos922.img.
+Doc docs/disk_86_full.md. Board test on MiSTer2 (q86/ folder) waits for the user's OK.
