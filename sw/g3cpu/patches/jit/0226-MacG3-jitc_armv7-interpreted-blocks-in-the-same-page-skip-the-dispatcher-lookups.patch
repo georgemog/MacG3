@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000226 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 5 Dec 2026 09:15:40 +0000
+Subject: [PATCH 0226] MacG3: jitc_armv7: interpreted blocks in the same page
+ skip the dispatcher lookups
+
+The 68k emulator's short-lived code on 8.6 (vB1_10) runs ~2.9 M
+interpreted blocks to the Finder, ~8 instructions each (jit/0174), and
+each one went through the whole dispatcher lookup again after the last:
+jitcMmuContext, an IB probe (interpreted code is never in the hash),
+the dispatcher ITLB, two jitcCodePA calls and jitcInterpFirst's client
+page: ~2.5 % of core #1 in the c1 prof profile, more than the
+interpreter loop's own bookkeeping.
+
+ppc_jitc_interp_block now says whether the EA -> PA mapping the block
+ran with still holds: the MSR is unchanged (no exception, rfi or mtmsr)
+and the last instruction is a branch or not one of the block-ending
+ones that may change the mapping or the context (mtsr, mtsrin, tlbie,
+tlbia, mtspr, sync, sc, isync, ...). If it does, the dispatcher keeps
+that block's EA and PA page, and the next block in the same EA page
+goes straight to jitcInterpFirst with the same PA page (after the
+usual timer poll and pending-exception check; an interrupt taken
+there forgets it). jitcInterpFirst still decides: translated code at
+the target or used-up heat goes the long way, which finds the code
+through the IB hash or jitcNewPC as before.
+
+Profiling builds count these blocks (gJpInterp[2], "[PROF] interp_first
+... fast").
+---
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 57 ++++++++++++++++++++++++++++++++---
+ 1 file changed, 53 insertions(+), 4 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 450f26b..9910174 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -562,14 +562,21 @@ extern "C" uint32 gJpInterp[4];
+ static uint32 gJitcInterpSincePoll = 0;
+ #define JITC_INTERP_POLL 64
+ 
+-static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa)
++/*
++ * jit/0226: *same = the EA -> PA mapping is still the one the block ran
++ * with: MSR unchanged (no exception, rfi, mtmsr) and the last instruction
++ * is not one that ends a block because it may change the mapping or the
++ * context (mtsr, mtsrin, tlbie, tlbia, mtspr, sync, sc, isync, ...), so
++ * the next block in the same EA page is at the same PA page.
++ */
++static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool *same)
+ {
+ 	const byte *page = gMemory + (pa & 0xfffff000);
+-	uint32 msr = c.msr, n = 0;
++	uint32 msr = c.msr, n = 0, opc;
+ 	c.current_code_base = ea & 0xfffff000;
+ 	for (;;) {
+ 		uint32 ofs = ea & 0xfff;
+-		uint32 opc = ppc_word_from_BE(*(const uint32 *)(page + ofs));
++		opc = ppc_word_from_BE(*(const uint32 *)(page + ofs));
+ 		c.current_opc = opc;
+ 		c.pc = ea;
+ 		c.pc_ofs = ofs;
+@@ -586,6 +593,11 @@ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa)
+ 	}
+ 	c.pc = ea;
+ 	c.npc = ea + 4;
++	{
++		uint32 pri = opc >> 26, xo = (opc >> 1) & 0x3ff;
++		bool br = pri == 16 || pri == 18 || (pri == 19 && (xo == 16 || xo == 528));
++		*same = c.msr == msr && (br || !ppc_interp_ends(opc));
++	}
+ #ifdef MACG3_JIT_PROF
+ 	gJpInterp[0]++;
+ 	gJpInterp[1] += n;
+@@ -609,6 +621,9 @@ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment, const uint32 *sl
+ 	if (!segment) JPROF(JP_DISP_LINK);
+ #ifndef MACG3_JIT_LOCKSTEP
+ 	gJitcInterpSincePoll = JITC_INTERP_POLL;
++	/* jit/0226: EA page (1 = none) and PA page of the last interpreted
++	 * block, while its mapping holds (ppc_jitc_interp_block) */
++	uint32 ifEa = 1, ifPa = 0;
+ again:   /* jit/0174: after an interpreted block */
+ 	/* jit/0221: after interpreted blocks (~8 instructions each, 3 M of
+ 	 * them to the 8.6 Finder) poll the DEC deadline and the IRQ word
+@@ -633,6 +648,9 @@ again:   /* jit/0174: after an interpreted block */
+ 			return NULL;
+ 		}
+ 		if (c.msr & MSR_EE) {
++#ifndef MACG3_JIT_LOCKSTEP
++			ifEa = 1;   /* jit/0226: an interrupt may be taken */
++#endif
+ 			cpu_lock();
+ 			c.pc = ea;
+ 			if (c.ext_exception) {
+@@ -653,6 +671,30 @@ again:   /* jit/0174: after an interpreted block */
+ 		}
+ 	}
+ 	jprof_dispatch(ea);
++#ifndef MACG3_JIT_LOCKSTEP
++	/*
++	 * jit/0226: the 68k emulator's short-lived code on 8.6 runs ~3 M
++	 * interpreted blocks to the Finder (~8 instructions each), and each
++	 * went through the whole lookup again: the context, an IB probe
++	 * (interpreted code is never in the hash), the dispatcher ITLB, two
++	 * jitcCodePA calls and the client page: ~2.5 % of core #1. The next
++	 * block in the same EA page, with the mapping unchanged since the last
++	 * one, is at the same PA page; jitcInterpFirst still decides (a page
++	 * with translated code at the target, or heat used up, goes the long
++	 * way, which then finds the code through the hash or jitcNewPC).
++	 */
++	uint32 ipa;   /* the PA of the block to interpret at interp */
++	if ((ea & 0xfffff000) == ifEa) {
++		ipa = ifPa | (ea & 0xfff);
++		if (jitcInterpFirst(ipa)) {
++#ifdef MACG3_JIT_PROF
++			gJpInterp[2]++;
++#endif
++			goto interp;
++		}
++	}
++	ifEa = 1;
++#endif
+ 	/* jit/0146: the context's soft-TLB and IB hash; jitc_mmu.S reloads
+ 	 * r10 from gJitcTlb on the way back to translated code */
+ 	jitcMmuContext(c.msr);
+@@ -692,9 +734,16 @@ again:   /* jit/0174: after an interpreted block */
+ 			}
+ #ifndef MACG3_JIT_LOCKSTEP
+ 			if (jitcInterpFirst(pa)) {   /* jit/0174 */
+-				ea = ppc_jitc_interp_block(c, ea, pa);
++				ipa = pa;
++			interp: {   /* jit/0226: one call site, inlined */
++				bool same;
++				uint32 e0 = ea;
++				ea = ppc_jitc_interp_block(c, ea, ipa, &same);
++				ifEa = same ? e0 & 0xfffff000 : 1;
++				ifPa = ipa & 0xfffff000;
+ 				goto again;
+ 			}
++			}
+ #endif
+ 			c.current_code_base = ea & 0xfffff000;
+ 			NativeAddress code = jitcNewPC(*c.jitc, pa);
+-- 
+2.54.0 (Apple Git-157)
+

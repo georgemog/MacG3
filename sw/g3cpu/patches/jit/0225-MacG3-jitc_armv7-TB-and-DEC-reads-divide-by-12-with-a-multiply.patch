@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000225 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 5 Dec 2026 09:15:04 +0000
+Subject: [PATCH 0225] MacG3: jitc_armv7: TB and DEC reads divide by 12 with a
+ multiply
+
+jit/0153's long division of the global-timer ticks by GT_PER_TB (12)
+in 16-bit digits was still ~1 % of core #1 in the 8.6 boot (c1 prof:
+ppc_tb_read 1.11 %, ~1000 of its 1216 samples in the digit loop; the
+68k emulator reads TB with mftb). x / 12 = (x >> 2) / 3, and
+y / 3 = (y * 0xAAAAAAAAAAAAAAAB) >> 65 for every 64-bit y (the
+multiplier is (2^65 + 1) / 3, the error stays below 1/6): the high
+half of the 128-bit product from four 32 x 32 multiplies. Checked
+against x / 12 on 10^8 random and edge values on the host.
+ppc_tb_read and ppc_dec_read use it. The multipliers go through an
+empty asm so that GCC keeps the four umull: with plain constants it
+turned the multiplies into ~120 shifts and adds, no faster than the
+digit loop (e2 prof: ppc_tb_read still 1.02 %).
+---
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 39 +++++++++++++++++++++--------------
+ 1 file changed, 24 insertions(+), 15 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 3dfca5c..450f26b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -220,23 +220,32 @@ uint64 gDecDeadline = 0;
+ 
+ /* jit/0153: x / d for a small constant d (GT_PER_TB = 12) without the
+  * libgcc 64-bit division (0.8 % of core #1: the NanoKernel reads TB and
+- * DEC often): long division in 16-bit digits, each step a 32-bit division
+- * by a constant, which the compiler turns into a multiply. d <= 65536. */
+-static inline uint64 udiv64_small(uint64 x, uint32 d)
+-{
+-	uint32 r = 0;
+-	uint64 q = 0;
+-	for (int s = 48; s >= 0; s -= 16) {
+-		uint32 cur = (r << 16) | (uint32)((x >> s) & 0xffff);
+-		q = (q << 16) | (cur / d);
+-		r = cur % d;
+-	}
+-	return q;
++ * DEC often).
++ * jit/0225: jit/0153's long division in 16-bit digits was still ~1 % of
++ * core #1 in the 8.6 boot (ppc_tb_read, the 68k emulator's mftb). x / 12 =
++ * (x >> 2) / 3, and y / 3 = (y * 0xAAAAAAAAAAAAAAAB) >> 65 for every 64-bit
++ * y (the multiplier is (2^65 + 1) / 3, so the error stays below 1/6): four
++ * 32 x 32 multiplies for the high half of the 128-bit product. */
++#if GT_PER_TB != 12
++#error "udiv64_gt divides by 12"
++#endif
++static inline uint64 udiv64_gt(uint64 x)
++{
++	uint64 y = x >> 2;
++	uint32 a0 = (uint32)y, a1 = (uint32)(y >> 32);
++	uint32 b0 = 0xAAAAAAABu, b1 = 0xAAAAAAAAu;
++	/* opaque to the optimiser: GCC turned the constant multiplies into
++	 * ~120 shifts and adds; four umull are much shorter */
++	__asm__("" : "+r"(b0), "+r"(b1));
++	uint64 p00 = (uint64)a0 * b0, p01 = (uint64)a0 * b1;
++	uint64 p10 = (uint64)a1 * b0, p11 = (uint64)a1 * b1;
++	uint64 mid = (p00 >> 32) + (uint32)p01 + (uint32)p10;
++	return (p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)) >> 1;
+ }
+ 
+ uint64 ppc_tb_read()
+ {
+-	if (gTimebaseHost) return udiv64_small(bus_platform_gt_read() - gTbBase, GT_PER_TB);
++	if (gTimebaseHost) return udiv64_gt(bus_platform_gt_read() - gTbBase);
+ 	return gCPU->ptb / TB_TO_PTB_FACTOR;
+ }
+ 
+@@ -266,8 +275,8 @@ uint32 ppc_dec_read()
+ 		/* ticks left until the 0 -> -1 transition, minus one */
+ 		sint64 left = (sint64)(gDecDeadline - bus_platform_gt_read());
+ 		/* signed division as before (left < 0 once the deadline passed) */
+-		sint64 q = left >= 0 ? (sint64)udiv64_small((uint64)left, GT_PER_TB)
+-		                     : -(sint64)udiv64_small((uint64)-left, GT_PER_TB);
++		sint64 q = left >= 0 ? (sint64)udiv64_gt((uint64)left)
++		                     : -(sint64)udiv64_gt((uint64)-left);
+ 		gCPU->dec = (uint32)q - 1;
+ 	} else {
+ 		gCPU->dec = gCPU->pdec / TB_TO_PTB_FACTOR;
+-- 
+2.54.0 (Apple Git-157)
+
