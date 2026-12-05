@@ -2029,3 +2029,107 @@ jit/0216 (r8 = entry + 4 × budget); page attribution (`current_code_base`) is u
    dispatcher ~4 %): a first-pass translator, or cheaper re-entry from one interpreted block to the next.
 2. `rfi` through the IB hash (1.6 M on 9.2.2; jit/0160's hang needs understanding first).
 3. Translated code is ~75 % of core #1 on 9.2.2 now: guest registers across linked blocks (§22 item 6) and code density.
+
+## 25. jit/0224–0226: rfi through the IB hash, the TB divide, interpret-first re-entry (2026-12-05)
+
+Round 6 (§24 "Next" items 1 and 2). Branch `claude/jit-speed6-9c611b`, base main 679d004 (kit fw c1 `e8a6a9fc`). Box tree
+`~/Development/MacG3-s6`, builds `~/w/s6/<v>` (`build_s6.sh` = §23's `build_s4.sh`, paths changed). Board folder
+**`/media/fat/macg3/s6/`** on both boards, scripts `sw/g3cpu/tests/s6/` (= s4's, paths changed), `fw/jitrom_K.bin` = kit c1.
+
+### Item 2: rfi and jit/0160's hang
+
+jit/0160 (2026-11-28) first sent `rfi` through the IB hash and hung 8.6 and 9.2.2 right after `bye`; the rfi part was
+dropped, "cause not found". That variant (git 477192c) ran the interpreter's rfi, loaded npc, checked only
+`exception_pending` and jumped to the hash. It differed from today's in three ways: (1) the r10 reload was still
+jit/0159's byte-swapped word (fixed later in 0160), so after every rfi r10 pointed at `gJitcTlb` itself and inline
+accesses read 16 KB of firmware globals as soft-TLB entries; (2) no bus-IRQ-word check (added to isync only later);
+(3) no context resolve after an mtsr.
+
+Diagnostic **e1x** = e1 (0224 below) with jit/0159's swapped reload put back: **no hang**, 9.2.2 Finder 167.5 s (+56 s:
+r10 on `&gJitcTlb`, every inline access misses and refills). So the reload alone does not reproduce the hang with
+today's layout. Whether a false soft-TLB hit happens depends on the runtime values of the globals after `gJitcTlb`, which
+differ between builds; that remains the most likely cause, **not proven**. 0224 has none of the three differences, and
+every boot with it (9.2.2 ×12 product + prof, 8.6 ×18, OS X ×2, lock-step 100 M on both) was clean.
+
+### Item 1: measured first (c1 prof, 8.6 vB1_10, to the Finder)
+
+| share of core #1 (prof build) | c1 |
+|---|---|
+| dispatcher per interpreted block: `jitcMmuContext`, IB probe (always misses), ITLB, 2× `jitcCodePA`, `jitcInterpFirst` → `jitcGetOrCreateClientPage` | ~2.5 % |
+| the interpreter loop itself (inlined in `ppc_new_pc_common`) + `ppc_exec_opc` + op functions | ~3 % |
+| translation | ~3 % |
+| `ppc_tb_read` (68k emulator / NanoKernel `mftb`): jit/0153's 16-bit digit division ~1000 of 1216 samples | 1.1 % |
+
+The cheaper of the two options was re-entry (0226); a first-pass translator was not attempted.
+
+### Changes
+
+| Patch | What |
+|---|---|
+| 0224 | **rfi leaves through the IB hash**: `jitcRfi` (C) runs the interpreter's rfi (privilege → program exception) and `jitcMmuContext`, returns npc; then isync's `ppc_opc_gen_leave_r0` path (r10 reload, `exception_pending` and bus-IRQ-word checks → dispatcher, else the hash; exit kind = isync in prof counts) |
+| 0225 | `ppc_tb_read` / `ppc_dec_read` divide the global-timer ticks by 12 as `(x >> 2) * 0xAAAAAAAAAAAAAAAB >> 65` (four `umull`; host-checked against x / 12 on 10^8 values). The multipliers pass through an empty asm: with plain constants GCC turned them into ~120 shifts/adds (build e2, no gain) |
+| 0226 | **interpret-first re-entry**: `ppc_jitc_interp_block` reports whether the mapping still holds (MSR unchanged, last op a branch or not a block-ending mapping op); the next block in the same EA page goes straight to `jitcInterpFirst` with the same PA page (after the usual poll and pending-exception check). One call site again (e2 had two and lost the inlining). Prof builds count these (`[PROF] interp_first ... fast`) |
+
+Builds (`~/w/s6/<v>`, board copies `s6/fw/jitrom{,ls,prof}_<v>.bin`): e1 = 0224 (jitrom `dcda1d91`); e1x = e1 + swapped
+reload (diagnostic, `b123b75b`); e2 = 0224–0226 first versions (`9b2250db`); f1 = 0224–0225 (`fc386321`);
+**e3 = 0224–0226: jitrom `658bad01`, lock-step `adf2d9eb`, prof `2d728325`** (testelf build e3t).
+
+### Correctness
+
+| Check | Result |
+|---|---|
+| `check_series.sh last` (box `~/w/s6/cs`) | 0 offset/fuzz, 11/11, bcl/div/smc PASS, J1-U 364, fpu_ieee 60000/0, 81 warnings |
+| Linux JIT diff set + SMC (`diffi2.sh`) e2, e3 | 60/60 and SMC rc 0 at heat 0 and 0x80000009, each |
+| product 9.2.2 boots first: e1, e2, e3 | clean (FINDER2 111.8, 112.5, 111.6 s) |
+| `boot_lockstep.sh` e3 9.2.2 (MiSTer1) / 8.6 (MiSTer2) | 100 M instructions, 32.29 M blocks, clean / clean |
+| all boots (9.2.2 ×22, 8.6 ×26, OS X ×4) | clean guest Shut Down |
+
+### Results (product fw, same folder/script/core, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+| FINDER2 (s) | chain y1 `K e3 e3 K e3 K K e3` | chain b1 `K e1 f1 e3 e3 f1 e1 K` | mean |
+|---|---|---|---|
+| 9.2.2 kit c1 | 111.7, 112.1, 112.3, 112.3 | 112.2, 112.1 | **112.12** |
+| 9.2.2 e1 (0224) / f1 (0224–0225) | | 111.8, 111.9 / 111.8, 111.5 | 111.85 / 111.65 |
+| 9.2.2 e3 (0224–0226) | 112.0, 112.1, 112.5, 112.4 | 111.8, 111.7 | **112.08** |
+| 8.6 vB1_10 kit c1 | 52.2, 52.3, 52.7, 52.4 | 52.3, 52.1 | **52.33** |
+| 8.6 e1 / f1 | | 52.3, 52.3 / 52.3, 52.3 | 52.3 / 52.3 |
+| 8.6 e3 | 52.5, 52.5, 52.6, 52.5 | 52.3, 52.3 | **52.45** |
+
+**9.2.2 and 8.6: no change** the boots resolve (±0.3 s spread; the two chains disagree in sign).
+
+| Mac OS X 10.1, MiSTer2, chain y1 `K e3 e3 K` (shots every ~15 s from ~153 s, `osx_mbdock.py`, checked by eye) | K | e3 | e3 | K |
+|---|---|---|---|---|
+| menu bar | 153 | 155 | 154 | 154 |
+| Dock | 184 | 171 | 170 | 185 |
+
+OS X: **Dock one shot (~14 s) earlier on both e3 boots** (at ~170 s the kit's screen has the menu bar only, e3's the
+whole Dock); menu bar in the same shot.
+
+### Profile counters (prof builds, to the Finder)
+
+| `[PROF]` | 9.2.2 c1 | 9.2.2 e3 | 8.6 c1 | 8.6 e3 |
+|---|---|---|---|---|
+| prof FINDER2 | 146.9 s | 145.8 s | 65.6 s | 65.3 s |
+| `dispatch` | 6.22 M | **4.59 M** | 2.29 M | 2.17 M |
+| `interp` (fallbacks) | 3.79 M | **2.15 M** (rfi 1.62 M → 0) | 1.40 M | 1.16 M |
+| interpret-first blocks / of them `fast` (0226) | 3.63 M / – | 3.58 M / 1.74 M | 2.89 M / – | 3.06 M / 1.46 M |
+
+Why the work removed does not show: the dispatcher's IB-hit path (jit/0184) was already cheap, so an rfi through the
+hash saves little per call; `ppc_tb_read` is now mostly the global-timer device read (0225 cut its division from ~1000 to
+~350 samples, 1.06 → ~0.7–0.9 %); 0226 removes the lookups for half the interpreted blocks but the interpreter loop
+(~2.3 % of core #1 on 8.6) stays. OS X, which runs isync/rfi-heavy kernel paths, is where the dispatcher count matters.
+
+### Interpret-first heat on 8.6 (e3, `HEAT=n`, chain h1 `2 4 16 8 16 4 2 8`)
+
+| heat | 2 | 4 | 8 (default) | 16 |
+|---|---|---|---|---|
+| FINDER2 (s) | 58.0, 56.7 | 55.3, 55.1 | 52.3, 52.4 | 52.7, 52.2 |
+
+The default 8 stays (cheaper interpretation does not move the optimum; §20 found 8 = 32 on this disk).
+
+### Next
+
+1. 8.6's short-lived code: the interpreter loop (~2.3 %) and translation (~3 %) are what is left; only a first-pass
+   translator that is much cheaper than today's translation would change the wall clock.
+2. Translated code is ~75 % of core #1 (9.2.2): guest registers across linked blocks, code density (§22 item 6).
+3. `ppc_tb_read`: the global-timer read per `mftb` (a cached TB between dispatches would need care with monotonicity).

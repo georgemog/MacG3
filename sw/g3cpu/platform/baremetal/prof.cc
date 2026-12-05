@@ -190,7 +190,8 @@ void prof_report()
 		  gJpRecur[2], gJpRecur[3], gJpRecur[4], gJpRecur[5]);
 #endif
 #ifdef JP_INTERP_FIRST
-	fw_printf("[PROF] interp_first blocks %u insns %u\n", gJpInterp[0], gJpInterp[1]);
+	/* jit/0226: fast = blocks that skipped the dispatcher's lookups */
+	fw_printf("[PROF] interp_first blocks %u insns %u fast %u\n", gJpInterp[0], gJpInterp[1], gJpInterp[2]);
 #endif
 #ifdef JP_AS_LOG
 	/* jit/0177: context table resets from the fill log / whole table */

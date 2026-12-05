@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000224 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 5 Dec 2026 09:09:45 +0000
+Subject: [PATCH 0224] MacG3: jitc_armv7: rfi leaves through the IB hash
+
+rfi went through the interpreter fallback and the C dispatcher (1.6 M
+to the 9.2.2 Finder). It now leaves through the IB hash of the context
+it returns to, as isync does since jit/0160: jitcRfi runs the
+interpreter's rfi (a privilege violation raises the program exception)
+and returns npc, after jitcMmuContext (ppc_set_msr has switched the
+soft-TLB and IB hash if IR, DR or PR changed; a context an mtsr left is
+resolved as the dispatcher does). ppc_opc_gen_leave_r0 reloads r10 and
+goes to the dispatcher when an exception is pending or the bus IRQ word
+changed.
+
+jit/0160 tried this and hung 8.6 and 9.2.2 after `bye`; that build
+still had the byte-swapped r10 reload fixed later in 0160, so every
+rfi left r10 on the address of gJitcTlb and inline accesses compared
+their tags with the globals after it.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    |  6 ++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 39 +++++++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  6 +-----
+ src/cpu/cpu_jitc_armv7/ppc_opc.h  |  1 +
+ 4 files changed, 47 insertions(+), 5 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 140c141..6e76dcf 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -3479,6 +3479,12 @@ static void ppc_opc_gen_leave_hash(JITC &jitc)
+ 	jitc.asmDispatchHash();
+ }
+ 
++/* jit/0224: rfi: on at EA r0 (ppc_alu.cc) */
++void ppc_opc_gen_leave_r0(JITC &jitc)
++{
++	ppc_opc_gen_leave_hash(jitc);
++}
++
+ /* jit/0160: isync: on at the next instruction (ppc_alu.cc) */
+ void ppc_opc_gen_leave_next(JITC &jitc)
+ {
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index fd5fe8f..42775e5 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -3911,6 +3911,45 @@ int ppc_opc_rfi(PPC_CPU_State &aCPU)
+     return 0;
+ }
+ 
++/*
++ * jit/0224: rfi leaves through the IB hash of the context it returns to,
++ * as isync does (jit/0160), instead of the interpreter fallback and the C
++ * dispatcher (1.6 M to the 9.2.2 Finder, about one per twi trap of the 68k
++ * emulator). jitcRfi runs the interpreter's rfi (a privilege violation
++ * raises the program exception: npc = its vector) and returns npc;
++ * ppc_set_msr has already switched the soft-TLB and the IB hash when IR,
++ * DR or PR changed, and jitcMmuContext also resolves a context an mtsr
++ * left (as the dispatcher does). ppc_opc_gen_leave_r0 reloads r10 and goes
++ * to the dispatcher instead when an exception is pending (an rfi that sets
++ * EE with an interrupt waiting) or the bus IRQ word changed.
++ * jit/0160 tried this and hung 8.6 and 9.2.2 after `bye`; that build also
++ * had the byte-swapped r10 reload (jitc.cc, ppc_opc_gen_reload_tlb), so
++ * every rfi left r10 on the address of gJitcTlb: inline accesses compared
++ * their tags with the globals after it.
++ */
++extern "C" void jitcMmuContext(uint32 msr);   /* jit/0146 */
++extern PPC_CPU_State *gCPU;
++
++extern "C" uint32 jitcRfi(uint32 ea)
++{
++    PPC_CPU_State &c = *gCPU;
++    c.current_opc = 0x4c000064;
++    c.pc = ea;
++    c.npc = ea + 4;
++    ppc_opc_rfi(c);
++    jitcMmuContext(c.msr);
++    return c.npc;
++}
++
++JITCFlow ppc_opc_gen_rfi(JITC &jitc)
++{
++    jitc.clobberAll();
++    jitc.asmCcbAdd(REG_r0, (uint32)jitc.pc);
++    jitc.asmCALL((NativeAddress)jitcRfi);
++    ppc_opc_gen_leave_r0(jitc);
++    return flowEndBlockUnreachable;
++}
++
+ #ifdef MACG3_HLE_PROM
+ #include "io/graphic/gcard.h"
+ #endif
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 3883835..07a03f8 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -151,11 +151,7 @@ JITCFlow ppc_opc_gen_mftb(JITC &jitc)
+ /* bx - native gen_ in ppc_alu.cc */
+ /* bcx has native gen_ in ppc_alu.cc */
+ /* bclrx and bcctrx have native gen_ in ppc_alu.cc */
+-/* jit/0160: rfi stays on the C dispatcher. Leaving through the IB hash
+- * (as isync does) hung Mac OS 8.6 and 9.2.2 in the ROM boot right after
+- * `bye`, also with the exception_pending check (cause not found; the
+- * lock-step build has no hash path, so it cannot show it) */
+-GEN_INTERPRET_BRANCH(rfi)
++/* rfi has native gen_ in ppc_alu.cc (jit/0224: leaves through the IB hash) */
+ /* sc has native gen_ in ppc_alu.cc */
+ 
+ /* CR */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_opc.h b/src/cpu/cpu_jitc_armv7/ppc_opc.h
+index a901521..f93d881 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_opc.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_opc.h
+@@ -77,6 +77,7 @@ void ppc_opc_gen_interpret_loadstore(JITC &jitc, ppc_opc_function func);
+ void ppc_opc_gen_dispatch_npc(JITC &jitc);
+ void ppc_opc_gen_reload_tlb(JITC &jitc);                                  /* jit/0160 */
+ void ppc_opc_gen_leave_next(JITC &jitc);                                  /* jit/0160 */
++void ppc_opc_gen_leave_r0(JITC &jitc);                                    /* jit/0224 */
+ 
+ int ppc_opc_bx(PPC_CPU_State &aCPU);
+ int ppc_opc_bcx(PPC_CPU_State &aCPU);
+-- 
+2.54.0 (Apple Git-157)
+

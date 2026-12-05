@@ -410,6 +410,14 @@ the core.
   earlier. check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots
   clean Shut Down. Merged (main e6d8faa) and installed on both boards 2026-12-05 (user OK). Next: §24 "Next" (first-pass translator for 8.6's
   short-lived code, rfi through the hash, registers across blocks).
+- **JIT speed, round 6 (added 2026-12-05, coordinator: §24 "Next" items 1–2; branch `claude/jit-speed6-9c611b`, not
+  merged; `docs/jit_j5.md` §25).** jit/0224 `rfi` through the IB hash (jit/0160's old hang not reproduced: a diagnostic with
+  the old byte-swapped r10 reload boots, 56 s slower; most likely cause that reload, not proven), 0225 TB/DEC divide by
+  multiply, 0226 interpret-first re-entry. Candidate **e3 jitrom `658bad01`** (lock-step `adf2d9eb`, prof `2d728325`).
+  FINDER2 9.2.2 112.12 → 112.08 s, 8.6 vB1_10 52.33 → 52.45 s (both flat, 6 + 6 boots each); OS X Dock one shot (~14 s)
+  earlier on both e3 boots, menu bar same shot. Prof: 9.2.2 dispatches 6.22 → 4.59 M. Heat sweep on 8.6: default 8 best.
+  check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots clean Shut
+  Down. Install only for the OS X Dock gain (user's call).
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
   never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the

@@ -2921,3 +2921,33 @@ kit core row + install entry.
 2026-12-04 jit-speed4: user "Merge and install" -> merged claude/jit-speed4-05f64c into main (10cd5ce, --no-ff; coordinator's uncommitted progress line kept uncommitted). Installed on both boards under board.lock (md5s checked: kit a8 54ea3df3, b3 9ccb9028, ls 9566c5d1): main/jitrom.bin = b3 (backup main/jitrom_54ea3df3.bin), main/jitromls_b3.bin, jr/boot_lockstep.sh default -> jitromls_b3.bin (a40dc9e6, old jr/boot_lockstep.sh.a8). Kit check plain defaults: 9.2.2 MiSTer1 Finder 128 s, 8.6 template MiSTer2 53 s, clean Shut Downs, AXI 0, core #1 STOPPED (main/jr/kitcheck/b3_*.out). boards.md entry. Not pushed.
 2026-12-05 jit-speed5: user "Merge and install" -> merged claude/jit-speed5 into main (e6d8faa, --no-ff; uncommitted progress lines kept uncommitted). Installed on both boards under board.lock (md5s checked: kit b3 9ccb9028, c1 e8a6a9fc, ls 7957c15a): main/jitrom.bin = c1 (backup main/jitrom_9ccb9028.bin), main/jitromls_c1.bin, jr/boot_lockstep.sh default -> jitromls_c1.bin (894288cd, old jr/boot_lockstep.sh.b3). Kit check plain defaults: 9.2.2 MiSTer1 Finder 122 s, 8.6 template MiSTer2 53 s, clean Shut Downs, AXI 0, core #1 STOPPED (main/jr/kitcheck/c1_*.out). boards.md entry. Not pushed.
 2026-12-05 coordinator: verified c1 e8a6a9fc on both boards + kit checks (main/jr/kitcheck/c1_922.out, c1_86.out: clean Cuda POWER_DOWN, AXI 0). User 'check and push' -> pushed main incl. round 4/5 merges; OS X kit check on c1 queued on MiSTer2.
+2026-12-05 jit-speed6 (round 6, branch claude/jit-speed6-9c611b, base main 679d004, kit c1 e8a6a9fc): box tree
+~/Development/MacG3-s6, builds ~/w/s6/<v> (build_s6.sh), board folder /media/fat/macg3/s6 on both boards (scripts
+sw/g3cpu/tests/s6 = s4's with paths changed; fw/jitrom_K.bin = kit c1). Item 2 (rfi): jit/0160's rfi-via-hash hang was
+only ever tested with the byte-swapped r10 reload (fixed later in 0160): after every rfi r10 pointed at gJitcTlb itself,
+so inline accesses compared tags against the globals after it (false hits possible). Retrying as jit/0224 (jitcRfi C
+helper + jitcMmuContext, then isync's leave_hash checks); product 9.2.2 boot first. Item 1: 8.6 c1 prof boot queued on
+MiSTer2 to measure the interpret-first / dispatcher split before choosing.
+2026-12-05 jit-speed6: jit/0224 (rfi via IB hash) e1 dcda1d91: 9.2.2 product boot clean, FINDER2 111.8 s. Diagnostic e1x
+(e1 + jit/0159's byte-swapped r10 reload put back) did NOT hang: Finder 167.5 s (+56 s, r10 on &gJitcTlb -> inline
+accesses miss). So the 2026-11-28 hang is not reproduced by the reload alone today; the old variant also lacked the
+IRQ-word check and the context resolve. Most likely cause: the bad r10 base reading 16 KB of fw globals as soft-TLB tags
+(false hits depend on the build's runtime values) -- not proven. jit/0225 TB/DEC /12 by multiply: first version (e2) had
+GCC strength-reduce the constants into ~120 shifts/adds (no gain; ppc_tb_read still 1.02 % on 8.6), fixed with an asm
+barrier (e3: 34 insns, umull). jit/0226 interpret-first re-entry: e2 prof 8.6 1.38 M of 2.89 M interpreted blocks skip
+the lookups. e2 diffi 60/60 + SMC at both heats.
+2026-12-05 jit-speed6: candidate e3 (0224-0226) jitrom 658bad01 / ls adf2d9eb / prof 2d728325; check_series pass (81
+warnings), e2 diffi 60/60 + SMC both heats. A/B y1 `K e3 e3 K e3 K K e3`: 8.6 vB1_10 K 52.40 vs e3 52.53 s (flat),
+9.2.2 flat so far (~112 s both). No measurable gain: rfi's dispatcher visit was already the cheap IB-hit path, the TB
+read cost is mostly the global-timer device read, and the re-entry fast path saves ~0.3 % of core #1 at most.
+Bisect queued (f1 = 0224+0225 fc386321; e1 = 0224) on both boards, then an 8.6 heat sweep (2/4/16 vs 8).
+2026-12-05 jit-speed6: y1 9.2.2 done: K 111.7/112.1/112.3/112.3 (112.10) vs e3 112.0/112.1/112.5/112.4 (112.25) s, flat;
+all 16 y1 boots clean Shut Down. Waiting on OS X y1, lock-step e3 (922/86), 9.2.2 prof pair, bisect b1 (K e1 f1 e3), heat sweep.
+2026-12-05 jit-speed6: lock-step e3 9.2.2 100 M clean (32.29 M blocks). 9.2.2 prof pair c1 -> e3: dispatch 6.22 -> 4.59 M,
+interp fallbacks 3.79 -> 2.15 M (rfi 1.62 M -> 0), isync-kind hash exits 1.53 -> 3.08 M (rfi uses that kind), prof FINDER2
+146.9 -> 145.8 s; product A/B still flat (112.10 vs 112.25): the dispatcher's IB-hit path was already cheap.
+2026-12-05 jit-speed6 results: bisect b1 (9.2.2 K 112.2/112.1, e1 111.8/111.9, f1 111.8/111.5, e3 111.8/111.7; 8.6 all
+52.1-52.3): no patch moves 9.2.2 or 8.6 beyond the spread. OS X y1 K/e3/e3/K: menu bar 153/155/154/154, Dock 184/171/170/185
+(e3 one shot earlier, checked by eye). Lock-step e3 8.6 100 M clean; diffi e3 60/60 + SMC both heats. 8.6 heat sweep (e3):
+2 -> 58.0/56.7, 4 -> 55.3/55.1, 8 -> 52.3/52.4, 16 -> 52.7/52.2: default 8 stays. Docs jit_j5 §25 + HANDOFF entry.
+Recommendation to the user: install optional (only OS X Dock ~-14 s); not merged/installed.
