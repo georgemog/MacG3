@@ -2963,3 +2963,4 @@ copies lost js/step.sh's FINDEREND; s6/step.sh now passes FINDEREND=20 (FE env, 
 Checked: 8.6 e3 step 118 s (was ~290 s), 8.6 pe3 134 s (prof files + tc dump ok), 9.2.2 e3 207 s (was ~450 s),
 FINDER2 52.5 / 112.8 s as before, all clean Shut Down (9.2.2 took 53 s: start-up items still busy at Finder+20).
 Note: prof p.smp now covers boot to Finder+20 s, not the idle desktop; jit-speed7 should copy s6/step.sh + run_main.sh.
+2026-12-05 coordinator: started JIT round 7 (local_3c889759, branch claude/jit-speed7-efe894, RC on) aimed at 9.2.2/8.6; profile in §26, builds pending. Round 6 session added FINDEREND test boots (branch claude/test-finderend 2c42583, unmerged, awaiting user OK); archive of round 6 blocked while it worked.
