@@ -11,7 +11,7 @@ A retail-style full install of Mac OS 8.6, made by Apple's own installer in QEMU
 | Layout | Apple partition map, same as `macos922.img`: 2x `Apple_Driver43` (SCSI), 2x `Apple_Driver_ATA`, `Apple_FWDriver`, `Apple_Driver_IOKit`, `Apple_Patches`, `Apple_HFS` "Macintosh HD" at block 1544 (HFS wrapper + embedded HFS+), `Apple_Free` |
 | System | System 8.6, Finder 8.6 (`vers` 1); `Mac OS ROM` 1.1.2 file present (NewWorld only, unused on a Beige G3) |
 | Check | `fsck_hfs -n` clean (read-only attach on the Mac: `hdiutil attach -readonly -nomount -imagekey diskimage-class=CRawDiskImage`) |
-| Board | not yet tested on MiSTer2 (needs the user's OK; plan below) |
+| Board | MiSTer2 2026-12-05: **Finder at 95 s**, clean Shut Down (Cuda POWER_DOWN) 26 s after the power key (§ Board test) |
 
 Checkpoint without QuickDraw 3D: `~/Development/qemu/macos86_full_noqd3d.img` (md5 `07545c0c2d44a4812150e3153d231f6c`).
 
@@ -90,13 +90,25 @@ opens anything by name), relative `input-send-event` moves (Mac OS acceleration 
 0.35–0.46 px per unit; move, screenshot, correct). `hfsls.py` / `hfsget.py` list and extract files from a bare HFS
 image on the host (used to find the installer pieces and the machine list).
 
-## Board test plan (MiSTer2, needs the user's OK)
+## Board test (MiSTer2, 2026-12-05, with the user's OK)
+
+Test kit `/media/fat/macg3/q86/`: copies of `macg3/main`'s `run_main.sh`, `g3core`, `g3disk`, `g3mem.ko`,
+`jitrom.bin` (md5 `658bad01…`), `lowmem`, `dfa_alert.py`, `macg3_net`, `mmidle.so`, `nvram_ab_false.bin`, `pram.bin`,
+and `macg3_main_86.mgl` with the disk path changed (core `macg3/main/MacG3_c833ec0`, the kit's). Image on the USB
+disk next to the kit image: `/media/usb0/games/MacG3/macos86_full.img` (+ `.pristine` copy, md5 verified after the
+upload). `macg3/main/` and `macos86_scsi.img` untouched.
 
 ```sh
-ssh root@192.168.1.98 mkdir -p /media/fat/macg3/q86
-scp sw/disks/macos86_full.img root@192.168.1.98:/media/fat/macg3/q86/
-# MGL: copy macg3/main/macg3_main_86.mgl to q86/, point it at q86/macos86_full.img
-ssh root@192.168.1.98 'cd /media/fat/macg3/main && flock /media/fat/macg3/board.lock env KIT=/media/fat/macg3/q86 OS=86 sh run_main.sh'
+cd /media/fat/macg3/q86 && flock /media/fat/macg3/board.lock env KIT=/media/fat/macg3/q86 OS=86 SECS=300 \
+  IMGOVR=/media/usb0/games/MacG3/macos86_full.img sh run_main.sh
 ```
 
-Record Finder time and a clean Shut Down. Do not replace the kit image `macos86_scsi.img` or touch `macg3/main/`.
+(`IMGOVR` is required: `OS=86` otherwise expects `macos86_scsi.img` and refuses the MGL.)
+
+Run 1 (first boot of the fresh install; DISK=ddr write-through, NET=1, MMIDLE=20): OF ok 6 s, `bye` 19 s,
+**FINDER at 95 s**, derr 0 throughout; after the 300 s watch the script's ADB power key → **guest Shut Down (Cuda
+POWER_DOWN) after 26 s**. g3disk: R 7967 req / 55,933 sectors, W 924 req / 8,814 sectors, 0 AXI errors; 52.6 MIPS
+average. For comparison the kit 8.6 image (`macos86_scsi.img`) reaches the Finder in ~62 s on the same firmware
+family; the full install loads many more extensions (QuickTime, OT/ARA, speech, QD3D, MRJ libraries, ColorSync),
+and a first boot also writes new preferences, so a warm second boot should be a little faster (not measured yet).
+The image on the board now has those first-boot writes; the `.pristine` copy is the uploaded original.

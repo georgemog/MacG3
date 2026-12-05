@@ -2943,3 +2943,7 @@ Install "Add/Remove": TTS + MRJ installed OK; ColorSync + English Speech Recogni
 Install = the earlier hang; user agreed the licence). Final sw/disks/macos86_full.img 2 GiB md5
 258fdad6cb3dcc779d8717a86046207b, fsck_hfs -n clean, System/Finder 8.6, same APM/driver layout as macos922.img.
 Doc docs/disk_86_full.md. Board test on MiSTer2 (q86/ folder) waits for the user's OK.
+2026-12-05 qemu-86-disk board test (user OK): MiSTer2 test kit /media/fat/macg3/q86 (copies of main's tools +
+jitrom.bin 658bad01, MGL -> /media/usb0/games/MacG3/macos86_full.img, + .pristine). Needs IMGOVR=<img> with OS=86.
+macos86_full.img: FINDER at 95 s (first boot, DDR write-through, NET=1), derr 0, clean Shut Down (Cuda POWER_DOWN)
+26 s after the power key; 0 AXI errors. main/ and macos86_scsi.img untouched. Kit image swap not done (needs OK).
