@@ -61,14 +61,14 @@ pix_ce = carry of a 17-bit accumulator += min(step, cap)
 
 Nominal vs capped (Apple / VESA totals):
 
-| Mode | totals | real clock | 8/16 bpp (cap 66.67) | 32 bpp (cap §3) |
+| Mode | totals | real clock | 8/16 bpp (cap 66.67 MHz) | 32 bpp (cap 44.44 MHz, §3) |
 |---|---|---|---|---|
 | 640×480 @ 67 | 864×525 | 30.24 MHz | 66.7 Hz | 66.7 Hz |
-| 800×600 @ 75 | 1056×625 | 49.5 MHz | 75 Hz | 75 Hz at a 49.5 MHz cap |
-| 832×624 @ 75 | 1152×667 | 57.3 MHz | 75 Hz | ~64 Hz at 49.5 |
-| 1024×768 @ 75 | 1312×800 | 78.75 MHz | 63.5 Hz | ~47 Hz at 49.5 |
-| 1152×870 @ 75 | 1456×915 | 100 MHz | 50 Hz | ~37 Hz at 49.5 |
-| 1280×1024 @ 75 | 1728×1066 | 135 MHz | 36 Hz | ~27 Hz at 49.5 |
+| 800×600 @ 75 | 1056×625 | 49.5 MHz | 75 Hz | 67 Hz |
+| 832×624 @ 75 | 1152×667 | 57.3 MHz | 75 Hz | 58 Hz |
+| 1024×768 @ 75 | 1312×800 | 78.75 MHz | 63.5 Hz | 42 Hz |
+| 1152×870 @ 75 | 1456×915 | 100 MHz | 50 Hz | 33 Hz |
+| 1280×1024 @ 75 | 1728×1066 | 135 MHz | 36 Hz | 24 Hz |
 
 Options considered and not taken in v1:
 
@@ -91,10 +91,18 @@ CRTC fetches in 32-word bursts, two in flight, into a 512-word FIFO.
 | Pixel rate | 8 bpp | 16 bpp | 24 bpp | 32 bpp |
 |---|---|---|---|---|
 | 66.67 MHz (active line) | 67 MB/s (25 %) | 133 MB/s (50 %) | 200 MB/s (75 %) | 267 MB/s (100 %, impossible) |
-| 49.5 MHz | | | 149 MB/s (56 %) | 198 MB/s (74 %) |
+| 44.44 MHz | | | 133 MB/s (50 %) | 178 MB/s (67 %) |
 
-So 8/16 bpp run at the full 66.67 MHz cap; 24/32 bpp get a lower cap (parameter `PIX_CAP_DEEP`, start 49.5 MHz,
-tuned in the bench with `-l`/`-b` DDR latency and busy, §5 — lower if it underflows or starves the 2D engine).
+**Found in the bench:** the scanout FIFO (`ragepro_fifo`, shared, in `ragepro_ram.v`) pops one word every
+**two** clocks (after a pop the head is refetched from its RAM: one clock to read, one to load). That capped
+scanout at 0.5 word/clock whatever the DDR did: 32 bpp underflowed above 33.3 MHz even at latency 1 (at the old
+30 MHz it just fitted). The CRTC now uses its own `ragepro_fifo_fr` (in `ragepro_crtc.v`: same ports, a staging
+register behind the head, one pop per clock). The shared FIFO is unchanged (2D engine, write FIFO).
+
+Deep-pixel cap from the bench (`tb_ragepro hires`, 1280×1024 / 1152×870 / 1024×768 at 32 bpp, idle and during
+full-screen fills): with the full-rate FIFO, 49.5 MHz is clean at DDR latency 24 (busy 25 %) but underflows at
+latency 64; **44.44 MHz (step 43691)** is clean at latency 48 and 64 (busy 25 %), fails only at 96; 66.67 MHz
+fails at any latency at ≥ 1024×768. So `PIX_CAP_DEEP = 43691`. 8/16 bpp at 66.67 MHz are clean at latency 64.
 1280×1024×32 bpp = 5 MB fits the 6 MB of VRAM, so the OS will offer Millions there. Widening the scanout read
 path to 64 bits (the DDR side already is) would lift the deep-pixel cap; it touches `ragepro_vram.v` and the
 arbiter in `ragepro.v` that the 3D session also edits, so it is a follow-up, not v1.
@@ -110,7 +118,7 @@ measured active width/height (640×480 → 4:3 exactly as before; 1280×1024 →
 | `fpga/MacG3.sv` | OSD `O[4:3]` "Monitor"; ARX/ARY from the measured active size | ~40 |
 | `fpga/rtl/macg3_fpga.v` | `mon_sel[1:0]` input → `sense_std`/`sense_ext` table | ~5 |
 | `rtl/ragepro.v` (pixel-clock block only), `rtl/ragepro_sys.v` (parameters) | NCO step from the PLL registers, divider, caps | ~150–250 |
-| `rtl/ragepro_crtc.v` | none expected (must run with `pix_ce` every clock: bench) | 0 |
+| `rtl/ragepro_crtc.v` | full-rate scanout FIFO `ragepro_fifo_fr` (replaces `ragepro_fifo` there only); the CRTC itself runs with `pix_ce` every clock unchanged | ~40 |
 
 Overlap with the 3D session: `rtl/ragepro.v` (only the "Pixel clock enable" block and a few wires from the PLL
 array), `rtl/ragepro_sys.v` parameters, `sim/tb/tb_ragepro.cpp` (a new `hires` mode appended). Nothing in the
