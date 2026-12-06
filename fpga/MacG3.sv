@@ -39,8 +39,6 @@ assign AUDIO_MIX = 0;
 assign LED_POWER = 0;
 assign BUTTONS = 0;
 
-assign VIDEO_ARX = 13'd4;
-assign VIDEO_ARY = 13'd3;
 
 `include "build_id.v"
 localparam CONF_STR = {
@@ -55,6 +53,8 @@ localparam CONF_STR = {
 	"SC3,IMGDSK,Floppy (1.44 MB);",
 	"-;",
 	"O[2:1],Video,Rage Pro,Debug strip,Test bars;",
+	"O[4:3],Monitor,13in RGB 640x480,MultiScan 17in,MultiScan 21in,VGA-SVGA;",
+	"-,Monitor: applies at restart;",
 	"T[0],Reset chipset;",
 	"R[0],Reset chipset and close OSD;",
 	"V,v",`BUILD_DATE
@@ -148,6 +148,7 @@ macg3_fpga macg3
 (
 	.clk(clk_sys),
 	.reset(reset),
+	.mon_sel(status[4:3]),
 	.ddr_addr(DDRAM_ADDR),
 	.ddr_burstcnt(DDRAM_BURSTCNT),
 	.ddr_rd(DDRAM_RD),
@@ -215,11 +216,13 @@ assign LED_DISK = {1'b0, |disk_act};
 // grey), scanout underflow in the last frame (red), a non-black pixel in the
 // last frame (green), the CRTC interrupt line (yellow), chipset activity (cyan).
 reg        de_q, uf_f, nb_f, uf_l, nb_l, ftog;
-reg [11:0] dx, dy;
+reg [11:0] dx, dy, aw, vid_w = 12'd4, vid_h = 12'd3;
 always @(posedge clk_sys) if (pix_stb) begin
 	de_q <= pix_de;
 	if (pix_de) dx <= de_q ? dx + 12'd1 : 12'd0;
-	if (de_q && !pix_de) dy <= dy + 12'd1;
+	if (de_q && !pix_de) begin dy <= dy + 12'd1; aw <= dx + 12'd1; end
+	// active size of the last frame -> VIDEO_ARX/ARY (square pixels)
+	if (pix_sof && dy >= 12'd200 && aw >= 12'd256) begin vid_w <= aw; vid_h <= dy; end
 	if (pix_uf) uf_f <= 1'b1;
 	if (pix_de && (pix_r | pix_g | pix_b) != 8'd0) nb_f <= 1'b1;
 	if (pix_sof) begin
@@ -243,6 +246,10 @@ endcase
 wire  [2:0] bar = dxx[9:7];
 wire [23:0] bc = {{8{bar[2]}}, {8{bar[1]}}, {8{bar[0]}}};
 wire [23:0] rgb = !pix_de ? 24'h0 : status[2:1] == 2'd2 ? bc : strip ? sc : {pix_r, pix_g, pix_b};
+
+// Aspect: square pixels (Mac), the active size of the last frame (640x480 = 4:3 as before).
+assign VIDEO_ARX = {1'b0, vid_w};
+assign VIDEO_ARY = {1'b0, vid_h};
 
 assign CLK_VIDEO = clk_sys;
 assign CE_PIXEL  = pix_stb;

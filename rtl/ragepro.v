@@ -65,8 +65,12 @@
 
 module ragepro #(
     parameter VRAM_SIZE = 2*1024*1024,    /* 2, 4 or 6 MB */
-    parameter PIX_NUM   = 9,              /* pixel clock = clk * PIX_NUM / PIX_DEN */
+    parameter PIX_NUM   = 9,              /* fixed pixel clock = clk * PIX_NUM / PIX_DEN */
     parameter PIX_DEN   = 20,
+    parameter PIX_DYN   = 0,              /* 1: pixel clock from the PLL registers (docs/hires.md) */
+    parameter [16:0] PIX_K        = 17'd28151,  /* 2 * 14.31818 MHz / f_clk * 65536 (66.67 MHz) */
+    parameter [16:0] PIX_CAP      = 17'd65536,  /* max step 8/15/16 bpp (65536 = a pixel every clock) */
+    parameter [16:0] PIX_CAP_DEEP = 17'd43691,  /* max step 24/32 bpp (44.4 MHz at 66.67) */
     parameter SCAN_BURST = 8              /* scanout read burst, words (1..32) */
 ) (
     input  wire        clk,
@@ -786,13 +790,76 @@ end
 /* ------------------------------------------------------------------ */
 /* Pixel clock enable, CRTC                                             */
 /* ------------------------------------------------------------------ */
-reg [7:0] pix_acc;
 reg       pix_ce;
+generate if (PIX_DYN == 0) begin : g_pix_fixed
+reg [7:0] pix_acc;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin pix_acc <= 8'd0; pix_ce <= 1'b0; end
     else if (pix_acc + PIX_NUM >= PIX_DEN) begin pix_acc <= pix_acc + PIX_NUM - PIX_DEN; pix_ce <= 1'b1; end
     else begin pix_acc <= pix_acc + PIX_NUM; pix_ce <= 1'b0; end
 end
+end else begin : g_pix_pll
+/* Pixel clock from the PLL registers (docs/hires.md section 2):
+ *   f = 2 * XTAL * VCLKn_FB_DIV / (PLL_REF_DIV * post), n = CLOCK_CNTL[1:0],
+ *   post = {1,2,4,8,3,5,6,12}[PLL_EXT_CNTL[n+4], VCLK_POST_DIV[2n+1:2n]].
+ * step = FB * PIX_K / (REF * post), a 16-bit fraction of clk, from a
+ * sequential divider that runs all the time (23 clocks a result). Unset or
+ * slower than ~8 MHz: the fixed PIX_NUM/PIX_DEN step. Capped at PIX_CAP
+ * (PIX_CAP_DEEP for 24/32 bpp: scanout bandwidth). */
+localparam [16:0] STEP_FIX = (PIX_NUM * 65536) / PIX_DEN;
+localparam [16:0] STEP_MIN = 17'd7864;
+wire [1:0] p_sel  = s_clock_cntl[1:0];
+wire [7:0] p_ref  = pll[2];
+wire [7:0] p_fb   = pll[7 + p_sel];
+wire [2:0] p_pidx = {pll[11][4 + p_sel], pll[6][{p_sel, 1'b1}], pll[6][{p_sel, 1'b0}]};
+reg  [3:0] p_post;
+always @(*) case (p_pidx)
+    3'd0: p_post = 4'd1;  3'd1: p_post = 4'd2;  3'd2: p_post = 4'd4;  3'd3: p_post = 4'd8;
+    3'd4: p_post = 4'd3;  3'd5: p_post = 4'd5;  3'd6: p_post = 4'd6;  default: p_post = 4'd12;
+endcase
+reg  [24:0] d_num;
+reg  [11:0] d_den;
+reg  [12:0] d_rem;
+reg  [24:0] d_quo;
+reg  [4:0]  d_cnt;
+reg  [16:0] step_r;
+wire [12:0] d_try = {d_rem[11:0], d_num[24]};
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        d_num <= 25'd0; d_den <= 12'd0; d_rem <= 13'd0; d_quo <= 25'd0; d_cnt <= 5'd0;
+        step_r <= STEP_FIX;
+    end else if (d_cnt == 5'd0) begin
+        /* result of the last pass, then start the next */
+        if (d_den == 12'd0 || d_quo < {8'd0, STEP_MIN}) step_r <= STEP_FIX;
+        else if (d_quo > 25'd65536)                     step_r <= 17'd65536;
+        else                                            step_r <= d_quo[16:0];
+        d_num <= p_fb * PIX_K;
+        d_den <= p_ref * p_post;
+        d_rem <= 13'd0; d_quo <= 25'd0;
+        d_cnt <= 5'd25;
+    end else begin
+        /* restoring division, one quotient bit a clock, MSB first */
+        if (d_try >= {1'b0, d_den}) begin
+            d_rem <= d_try - {1'b0, d_den};
+            d_quo <= {d_quo[23:0], 1'b1};
+        end else begin
+            d_rem <= d_try;
+            d_quo <= {d_quo[23:0], 1'b0};
+        end
+        d_num <= {d_num[23:0], 1'b0};
+        d_cnt <= d_cnt - 5'd1;
+    end
+end
+wire        p_deep = (s_gen_cntl[10:8] == 3'd5) || (s_gen_cntl[10:8] == 3'd6);
+wire [16:0] p_cap  = p_deep ? PIX_CAP_DEEP : PIX_CAP;
+wire [16:0] p_step = (step_r > p_cap) ? p_cap : step_r;
+reg  [15:0] pix_acc;
+wire [17:0] pix_sum = {2'b0, pix_acc} + {1'b0, p_step};
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin pix_acc <= 16'd0; pix_ce <= 1'b0; end
+    else begin pix_acc <= pix_sum[15:0]; pix_ce <= |pix_sum[17:16]; end
+end
+end endgenerate
 
 wire [23:0] pal_rdata;
 wire [10:0] vline;

@@ -54,10 +54,12 @@ CPP_SRCS := sim_top.cpp
 RP_DIR   := $(VOBJ_DIR)/rp
 RP_VRAM  ?= 2097152
 RP_BURST ?= 32
+RP_PIXDYN ?= 1
+RP_CAPDEEP ?= 43691
 RP_SRCS  := $(RTL_DIR)/ragepro_sys.v $(RTL_DIR)/ragepro.v $(RTL_DIR)/ragepro_2d.v $(RTL_DIR)/ragepro_crtc.v \
             $(RTL_DIR)/ragepro_ram.v $(RTL_DIR)/ragepro_vram.v
 RP_VFLAGS := --cc --Mdir $(RP_DIR) --prefix Vragepro --top-module ragepro_sys -I$(RTL_DIR) \
-             -GVRAM_SIZE=$(RP_VRAM) -GSCAN_BURST=$(RP_BURST) -GVRAM_BASE=0 -O3 -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-INITIALDLY
+             -GVRAM_SIZE=$(RP_VRAM) -GSCAN_BURST=$(RP_BURST) -GPIX_DYN=$(RP_PIXDYN) -GPIX_CAP_DEEP=$(RP_CAPDEEP) -GVRAM_BASE=0 -O3 -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-INITIALDLY
 
 .PHONY: all verilate clean sim tb tb_ragepro tb_blk tb_ps2adb tb_pcix tb_swim3
 

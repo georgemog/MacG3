@@ -22,6 +22,7 @@
 module macg3_fpga (
     input  wire        clk,
     input  wire        reset,         /* MiSTer reset (active high) */
+    input  wire [1:0]  mon_sel,       /* OSD monitor: 0 13" RGB, 1 MultiScan 17, 2 MultiScan 21, 3 VGA */
 
     /* Rage Pro: VRAM (MiSTer DDRAM_*, clocked by clk) and pixel stream */
     output wire [28:0] ddr_addr,
@@ -317,11 +318,24 @@ macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
 /* ATI Rage Pro (docs/phase5.md "Board")                                */
 /* ------------------------------------------------------------------ */
 /* 6 MB VRAM at DDR PA 0x3C000000 (outside Linux, g3mem 0x27000000-0x2FFFFFFF
-   and ascal 0x20000000-0x217FFFFF). Monitor sense: Apple 13" RGB (6 / 0x2B),
-   as the sim, so POST picks 640x480. Reset with the chipset. */
+   and ascal 0x20000000-0x217FFFFF). Monitor sense from the OSD (docs/hires.md):
+   0 = Apple 13" RGB (6 / 0x2B, the sim's default; POST and the OS offer only
+   640x480), 1 = Multiple Scan 17 (6 / 0x0B), 2 = Multiple Scan 20/21
+   (6 / 0x23), 3 = VGA/SVGA (7 / 0x17). Pixel clock from the card's PLL
+   registers, capped at clk (8/16 bpp) or 44.4 MHz (24/32 bpp). Reset with
+   the chipset. */
+reg [2:0] mon_std;
+reg [5:0] mon_ext;
+always @(posedge clk) case (mon_sel)
+    2'd1:    begin mon_std <= 3'd6; mon_ext <= 6'h0B; end
+    2'd2:    begin mon_std <= 3'd6; mon_ext <= 6'h23; end
+    2'd3:    begin mon_std <= 3'd7; mon_ext <= 6'h17; end
+    default: begin mon_std <= 3'd6; mon_ext <= 6'h2B; end
+endcase
 ragepro_sys #(
     .VRAM_SIZE (6*1024*1024),
-    .PIX_NUM   (9), .PIX_DEN (20),          /* 30 MHz pixel clock from 66.67 MHz */
+    .PIX_NUM   (9), .PIX_DEN (20),          /* 30 MHz until the PLL is programmed */
+    .PIX_DYN   (1),
     .SCAN_BURST(32),
     .VRAM_BASE (32'h3C000000)
 ) u_ragepro (
@@ -329,7 +343,7 @@ ragepro_sys #(
     .pci_req(pci_req), .pci_cfg(pci_cfg), .pci_io(pci_io), .pci_we(pci_we),
     .pci_addr(pci_addr), .pci_wdata(pci_wdata), .pci_size(pci_size),
     .pci_rdata(pci_rdata), .pci_ack(pci_ack), .pci_devsel(pci_devsel), .irq(pci_irq),
-    .sense_std(3'd6), .sense_ext(6'h2B),
+    .sense_std(mon_std), .sense_ext(mon_ext),
     .ddr_addr(ddr_addr), .ddr_burstcnt(ddr_burstcnt), .ddr_rd(ddr_rd), .ddr_we(ddr_we),
     .ddr_din(ddr_din), .ddr_be(ddr_be), .ddr_busy(ddr_busy),
     .ddr_dout(ddr_dout), .ddr_dout_ready(ddr_dout_ready),
