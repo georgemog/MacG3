@@ -203,3 +203,36 @@ Pushed `main` = `3ad220d` (one commit, 457 files + PearPC submodule @ `2e27a1f`)
 - Checks on the commit: no `192.168.`/username/`/Volumes`/googlemail; no image/ROM/screenshot extensions; `.bin`
   only `jitrom.bin` + `nvram_ab_false.bin`; no Apple/copyright/home-path strings in the binaries; no keys.
 - Left in docs: historic MacG3 branch names (`claude/...`) and board names MiSTer1/2 (no addresses).
+
+## 10. Refresh to main a087d68 and install test (2026-12-06, not pushed)
+
+Branch `claude/release-repo-3d3583` merged with main `a087d68` (JIT rounds 8-10; kit fw j5 `343e0c41`).
+Local release repo `~/Development/BeigeMacG3_MiSTer` commit **`7880eaa`** on top of the pushed `3ad220d`
+(**not pushed**; waiting for the user's OK).
+
+- Sources regenerated from `a087d68` with the same exclusions (also `.claude/`, `docs/release_repo.md`) and scrub;
+  new: jit/0219-0236, `docs/jit_speed_loop.md`, `tools/fsw.py`, `tools/tcseq.py`, s7-s10 test scripts.
+  Extra scrub: `root@mister2` -> `root@<board2>`, build-box hostname. `root@mister` kept (stock MiSTer hostname,
+  `macg3_mouse.py` default).
+- Core: **`a122f61c`** = the kit's `_Computer/MacG3.rbf` / `main/MacG3_c833ec0.rbf` (main f370a66; `rtl/`, `fpga/`
+  unchanged f370a66 -> a087d68), shipped as `releases/MacG3_20261206.rbf` (28,080 ALMs, timing met).
+- Firmware: the kit's j5 `343e0c41` embeds 4 `/home/<user>/w/s10/j5/...` `__FILE__` strings, so it is not shipped
+  as-is. Rebuilt on the box (under `~/macg3-box.lock`) from the release tree under `/tmp/macg3/fw`:
+  **`releases/jitrom.bin` `2f224a78`**; patched PearPC tree (`diff -r`) and `platform/baremetal` identical to the
+  j5 build tree `~/w/s10/j5`, so it differs from `343e0c41` only in those path strings. This binary is the one tested.
+- Tools rebuilt: g3core `14ae8b1b`, g3disk `e7f62edb`, macg3_net `309c5587`, mmidle.so `b0547a75` (= kit),
+  lowmem `6eaa1ba7`; run_main.sh `9c634202` (repo version = kit `e9582234` + opt-in `FINDEREND`, `NVF`).
+- Audit of `7880eaa` (508 files): no `.img/.rom/.iso/.hda/.dsk/.png/.webp`; `.bin` only `jitrom.bin` and
+  `nvram_ab_false.bin`; no IPs, `/Volumes`, `/home/<user>`, username, personal e-mail (only noreply and upstream
+  authors), no keys; no Apple/ROM/username/path strings in any shipped binary.
+- **Install test, MiSTer1, as a user would** (fresh `/media/fat/macg3/release/`: the 14 `releases/` files + the
+  board's own `g3mem.ko` `81db5323`, MGL `<rbf>` edited to `macg3/release/MacG3_20261206`, ROM at `../p1/beige.rom`,
+  no `pram.bin`/`nvram_922.bin` beforehand), board booted in hotplug mode (no `maxcpus=1`; `_Computer/MacG3.rbf` and
+  `MacG3.txt` already identical to the release files):
+  `cd /media/fat/macg3/release && KIT=/media/fat/macg3/release OS=922 SECS=240 flock /media/fat/macg3/board.lock sh run_main.sh`
+  -> OF `ok` after 5 s (template NVRAM), `bye`, **FINDER at 98 s**, at 261 s Shut Down via ADB power key ->
+  **Cuda POWER_DOWN after 21 s**, core #1 STOPPED, g3disk AXI errors 0, 114 MIPS average. Log
+  `macg3/release/rel_922.out` on the board (folder left in place: `pram.bin`, `nvram_922.bin` from this run).
+  Side effect: Main_MiSTer now runs with `macg3/release/mmidle.so` preloaded (same md5 as the kit's); the next kit
+  run restarts it with `main/mmidle.so`.
+- Not tested: 8.6 / OS X from the release folder, the OSD `maxcpus=1` product path (needs a hand at the OSD).
