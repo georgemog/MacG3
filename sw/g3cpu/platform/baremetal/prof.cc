@@ -237,6 +237,11 @@ void prof_report()
 		}
 	}
 #endif
+#ifdef JP_FRAG
+	/* jit/0231: fragment switches by the emitAssure size (<= 8, <= 64, <= 160, more): executed far B, emitted far B, adjacent */
+	fw_printf("[PROF] frag far exec %u %u %u %u emitted %u %u %u %u adjacent %u %u %u %u\n", gJpFrag[0], gJpFrag[1],
+		gJpFrag[2], gJpFrag[3], gJpFrag[4], gJpFrag[5], gJpFrag[6], gJpFrag[7], gJpFrag[8], gJpFrag[9], gJpFrag[10], gJpFrag[11]);
+#endif
 #ifdef JP_BAT
 	fw_printf("[PROF] bat_changed ibat %u dbat %u\n", gJpBat[0], gJpBat[1]);   /* jit/0185 */
 #endif
