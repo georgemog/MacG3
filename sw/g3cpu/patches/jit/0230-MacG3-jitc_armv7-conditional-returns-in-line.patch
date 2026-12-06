@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 09:09:17 +0000
+Subject: [PATCH 0230] MacG3: jitc_armv7: conditional returns in line (prof:
+ taken ratio per site)
+
+---
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  6 ++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc  | 57 +++++++++++++++++++++++++++---
+ 2 files changed, 59 insertions(+), 4 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 2701ba0..d655304 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -122,6 +122,12 @@ void jprof_ls_finish();
+  * jit/0188: [16 + k] link cache hits (asmDispatchRel) */
+ #define JP_EXIT 1
+ extern uint32 gJpExit[24];
++/* jit/0230: conditional bclr / bcctr sites (CR test, hash exit): per site {exec, taken, key}, key =
++ * kind << 31 | page offset (EA when the page EA is a constant); gJpCblN = sites handed out (slot = n % N) */
++#define JP_CBL 1
++#define JP_CBL_SITES 4096
++extern uint32 gJpCbl[3 * JP_CBL_SITES];
++extern uint32 gJpCblN;
+ /* jit/0185: changed IBAT / DBAT writes */
+ #define JP_BAT 1
+ extern uint32 gJpBat[2];
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index caf02b7..3e65244 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -223,8 +223,33 @@ static void cold_bc_target(JITC &jitc, JITC::ColdStub &s)
+ {
+     gen_bc_target(jitc, s.aa, s.bd);
+ }
++#ifdef MACG3_JIT_PROF
++/* jit/0230: ++word at a (5 words, r1 and r12 clobbered, flags kept) */
++static void jprof_inc(JITC &jitc, uint32 *p)
++{
++    uint32 a = (uint32)(uintptr_t)p;
++    jitc.emit32(arm_movw(ARM_CC_AL, REG_r12, (uint16)a));
++    jitc.emit32(arm_movt(ARM_CC_AL, REG_r12, (uint16)(a >> 16)));
++    jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r12, 0));
++    jitc.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r1, REG_r1, 1));
++    jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r1, REG_r12, 0));
++}
++extern "C" { uint32 gJpCbl[3 * JP_CBL_SITES]; uint32 gJpCblN; }
++static uint32 jprof_cbl_site(JITC &jitc, bool ctr)
++{
++    uint32 k = gJpCblN++ % JP_CBL_SITES;
++    gJpCbl[3 * k] = gJpCbl[3 * k + 1] = 0;
++    gJpCbl[3 * k + 2] = (ctr ? 0x80000000u : 0) | ((jitc.ccbConst ? jitc.ccbValue : 0) + jitc.pc);
++    jprof_inc(jitc, &gJpCbl[3 * k]);
++    return k;
++}
++#endif
+ static void cold_hash_exit(JITC &jitc, JITC::ColdStub &s)
+ {
++#ifdef MACG3_JIT_PROF
++    jitc.emitAssure(20);
++    jprof_inc(jitc, &gJpCbl[3 * s.bd + 1]);   /* jit/0230: taken */
++#endif
+     jitc.asmLDRw_cpu(W0, s.src);
+     jitc.exitKind = s.xk;
+     jitc.asmDispatchHash();
+@@ -586,9 +611,23 @@ JITCFlow ppc_opc_gen_bclrx(JITC &jitc)
+          * 4 + dispatch_size, landing one instruction past the dispatch) */
+         uint skip = dispatch_size;
+         A32Cond take = gen_cr_take_cond(jitc, BO, BI, fc);
+-        if (gen_cold_exit(jitc, take, cold_hash_exit, false, 0, offsetof(PPC_CPU_State, lr), JITC_EXIT_BLR))
+-            return flowContinue;   /* jit/0214 */
++        uint32 site = 0;
++#ifdef MACG3_JIT_PROF
++        jitc.emitAssure(20 + 4 + 4 + dispatch_size + 20);
++        site = jprof_cbl_site(jitc, false);   /* jit/0230 */
++        skip += 20;
++#endif
++        /* jit/0230: in line, not in the cold code (jit/0214): ~94 % of the
++         * conditional returns' executions are taken (8.6 and 9.2.2 prof
++         * counters), and the cold exit made each a far taken branch into
++         * a line of its own (2 % of all samples on that exit's first word
++         * in the g3 9.2.2 profile). Now the taken path falls through into
++         * the exit; the not-taken path skips it. */
++        (void)site;
+         jitc.asmBccForward((A32Cond)(take ^ 1), skip);
++#ifdef MACG3_JIT_PROF
++        jprof_inc(jitc, &gJpCbl[3 * site + 1]);
++#endif
+ 
+         /* the dispatcher clears the low two bits (jit/0113: the AND here
+          * was two instructions, not the one dispatch_size assumed) */
+@@ -639,9 +678,19 @@ JITCFlow ppc_opc_gen_bcctrx(JITC &jitc)
+             jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
+         }
+         A32Cond take = gen_cr_take_cond(jitc, BO, BI, fc);
+-        if (gen_cold_exit(jitc, take, cold_hash_exit, false, 0, offsetof(PPC_CPU_State, ctr), JITC_EXIT_BCTR))
++        uint32 site = 0;
++        uint skip = dispatch_size;
++#ifdef MACG3_JIT_PROF
++        jitc.emitAssure(20 + 4 + 4 + dispatch_size + 20);
++        site = jprof_cbl_site(jitc, true);   /* jit/0230 */
++        skip += 20;
++#endif
++        if (gen_cold_exit(jitc, take, cold_hash_exit, false, site, offsetof(PPC_CPU_State, ctr), JITC_EXIT_BCTR))
+             return flowContinue;   /* jit/0214 */
+-        jitc.asmBccForward((A32Cond)(take ^ 1), dispatch_size);
++        jitc.asmBccForward((A32Cond)(take ^ 1), skip);
++#ifdef MACG3_JIT_PROF
++        jprof_inc(jitc, &gJpCbl[3 * site + 1]);
++#endif
+         jitc.asmLDRw_cpu(W0, offsetof(PPC_CPU_State, ctr));
+         jitc.exitKind = JITC_EXIT_BCTR;   /* jit/0179 */
+         jitc.asmDispatchHash();

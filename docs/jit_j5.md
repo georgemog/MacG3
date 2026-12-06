@@ -2300,3 +2300,117 @@ still falls (57.0 → 55.8 prof s).
 Not ranked yet: the dispatcher (`ppc_new_pc_common`, 4.5 % product) needs a per-reason count (budget expiry, hash
 miss, interpret-first, exceptions) before choosing; the guest ops themselves (42 %) only move with a bigger register
 allocator change (CR field and the hot GPRs in host registers across blocks), a round of its own.
+
+## 27. jit/0230: conditional returns in line; branch threading and a C second-level soft-TLB measured and dropped (2026-12-06)
+
+Round 8: work §26's Next list from the round 7 kit firmware g3 (`2c6f85ff`, jit/0227–0229). Branch
+`claude/jit-speed8-914739`, base main cd2480d. Box tree `~/Development/MacG3-s8` (subset `MacG3-s8a`), builds
+`~/w/s8/<v>` (`build_s8.sh` = §26's `build_s7.sh` with s8 paths, `R=` settable), patch history `~/w/s8/pp` (git, the
+series to 0229 as one commit plus the round's commits). Board folder **`/media/fat/macg3/s8/`** on both boards, scripts
+`sw/g3cpu/tests/s8/` (= s6's, which keep `FINDEREND`: OS 8/9 boots end 20 s after the Finder; `run_main.sh` from s6),
+`fw/jitrom_K.bin` = kit g3.
+
+### What the Next items turned out to be (prof counters first)
+
+Prof builds of the candidates counted what each item could touch (9.2.2 to the Finder, 8.6 in brackets):
+
+| §26 item | counted | outcome |
+|---|---|---|
+| 1. thread a same-page jump through a block whose first instruction is a `b` out of the page | 11.1 k sites, **1.16 M executions** (6.7 k, 0.61 M) against 177 M linked direct exits (104 M); 2.3 k extra whole-page drops (2.1 k) | dropped: no measurable effect possible |
+| 2. conditional returns in line | conditional `bclr` (CR test, no LK) 131 M executions, **95 % taken** (66 M, 94 %); 4.4 M at never-taken sites. Conditional `bcctr` 30 M, 24 % taken | **jit/0230** |
+| 3. second-level soft-TLB in C | 6.3 M first-level misses asked it, 2.0 M hits; 2.2 M victims saved, 1.6 k generation bumps (h7 prof) | built, measured slower, dropped |
+
+Item 1: §26 read the hot far exit (2.9 % of all samples on its first word) as a jump into a one-instruction `b` block.
+The translate-time check (the target word is `b`, no AA/LK, out of the page) finds few such sites and few executions,
+so the hot exits are reached some other way (the next step is a prof count of link exits by how their block was entered:
+IB hash, link cache, same-page link, fall-through). Item 2: jit/0214 put every conditional branch's taken exit in the
+run's cold code; right for the bc's that mostly fall through, wrong for the conditional returns, which nearly always
+return (the 68k emulator's `beqlr`/`bnelr` in its opcode handlers: the busiest conditional returns, at 0x6806xxxx with
+3.6–15 M executions each, are all ≥ 99.9 % taken).
+
+### Changes
+
+| patch | what |
+|---|---|
+| jit/0230 | `bclr` with a CR condition and no LK: the IB-hash exit follows the test in line again (`b<not taken>` over it), not in the cold code (jit/0214). The taken path falls through into the exit; the not-taken path (5 %) takes a short forward branch. `bcctr` keeps the cold exit (76 % not taken). Prof builds count each conditional `bclr`/`bcctr` site's executions and taken exits (`gJpCbl`, 4096 sites; `prof.cc` prints executions by taken tenth and the 8 busiest sites). Active under lock-step too. |
+
+Not kept (their patches are in the session-notes folder `jit-speed8-dropped/`, not in the series):
+
+- *Branch threading* (first numbered jit/0230): `asmJumpRel` read the target word; for a `b` out of the page it moved r8
+  as if the jump and the `b` ran and emitted `asmDispatchRel` with `pc` = target (budget check, dispatcher count and
+  link cache of the exit at the target); the word was kept xlated and marked per page (`ClientPage::thr`) so that a
+  change dropped the whole page. Its first build died at boot (`asmJumpRel thread size 340/164`): `asmDispatchRel`
+  calls `emitAssure(asmDispatchRel_size)`, more than it emits on a constant-EA page (`dispatchRelSize()`), so a
+  fragment switch could land inside a sequence whose size a caller had fixed. The same mismatch is latent in main
+  wherever a `bc` emits its exit in line (the cold list full); not seen to fire.
+- *Second-level soft-TLB* (jit/0231 in builds h5–h7): 4096 entries {table, EA page, PA page, r/w} indexed by EA bits
+  12–23, filled with the entries a first-level fill pushes out, consulted by `jitcLsFast` (and in h6/h7 by
+  `ppc_read/write_effective_*`) before `ppc_effective_to_physical`, refilled through `jitcTlbFillR/W`; any first-level
+  invalidation bumped a generation, tlbie cleared its congruence class. 32 % of the misses hit, yet the boots were
+  0.3–0.5 s slower (table below): the 64 KB table and a victim store on every fill cost more than the ~2 M walks saved.
+
+Builds (`~/w/s8/<v>`): h4 = threading + 0230, h5 = h4 + second level (jitcLsFast only), h7 = 0230 + second level
+(both paths), **h8 = jit/0230 (jitrom `b2d8dba4`, ls `96a26dc3`, prof `e30ec39f`)**; the final tree rebuilt into `h8`
+gives the same three md5s.
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+Paired chain a4 `K h8 h7 K h7 h8 K h8 h7 K`, K = kit g3 `2c6f85ff`, FINDER2 = s after OF `ok`:
+
+| OS (board) | K | h8 (0230) | h7 (0230 + second level) | K → h8 |
+|---|---|---|---|---|
+| 9.2.2 (MiSTer1) | 107.4 / 107.0 / 107.2 / 107.0 | 103.9 / 104.3 / 103.7 | 104.5 / 104.8 / 104.1 | **107.15 → 103.97 s (−3.2 s, −3.0 %)** |
+| 8.6 vB1_10 (MiSTer2) | 50.8 / 50.8 / 50.0 / 50.9 | 49.7 / 49.5 / 49.6 | 49.8 / 49.9 / 50.1 | **50.63 → 49.60 s (−1.0 s, −2.0 %)** |
+
+Earlier singles (chain a3 `K h4 h5 K`): 9.2.2 K 107.1 / 107.2, h4 103.2, h5 103.3; 8.6 K 50.8 / 50.9, h4 49.4, h5 49.4.
+The K boots run ~0.7 s (9.2.2) and ~0.3 s (8.6) slower than round 7's g3 chain (106.4 / 50.3 s): different day,
+folder and run_main copy; the comparison is within this round's chains only. All boots ended in a clean guest Shut Down.
+
+OS X 10.1 (MiSTer2, `S=330`, shots every ~15 s from 150 s): a5 `K h7 h7 K` and a6 `h8 K h8`: menu bar in the first shot
+(153–156 s) and the Dock by the second (169–171 s) in every boot, shot sizes identical K vs h7/h8; guest Shut Down
+36–37 s in all seven. No change visible at this resolution (round 7: same).
+
+### Correctness
+
+- `check_series.sh last` on the final tree (0227–0230): no offset/fuzz, 11/11, test_bcl / test_div / test_smc pass, J1-U
+  364 cases, fpu_ieee 60000 vectors 0 failures, 81 `-Wall` warnings (same as g3).
+- Lock-step (`s8/ls.sh`, STOPAT=1): **h8 9.2.2 100 M instructions, 32.30 M blocks checked, clean** (`s8/r/ls922_h8`,
+  MiSTer1); **h8 8.6 100 M, 32.31 M blocks, clean** (`s8/r/ls86_h8`, MiSTer2); h7 9.2.2 and 8.6 also 100 M clean
+  (32.29 M blocks each). 0230's in-line exit is also
+  the lock-step builds' code, so it is covered directly.
+- Linux JIT diff set (`diffi2.sh`): h8 and h5 **60/60 + SMC (REGS 00) at heat 0 and 0x80000009** (MiSTer2).
+- Every product and prof boot of h4–h8 (9.2.2 × 14, 8.6 × 14, OS X × 4) ended in a clean guest Shut Down (Cuda
+  POWER_DOWN). Only the first threading build (h1) failed (the FATAL above).
+
+### Profile counters of h8 (prof fw `e30ec39f`, to the Finder)
+
+Prof boots `s8/r/922_a7_0ph8` (MiSTer1, prof FINDER2 140.2 s) and `s8/r/86_a7_0ph8` (MiSTer2, 63.6 s). The prof
+FINDER2 is not comparable with g3's (139.7 / 62.7 s): this build adds two 5-word counters at every conditional
+`bclr`/`bcctr` site, executed ~160 M times on 9.2.2. Counts (9.2.2, 8.6):
+
+| counter | 9.2.2 | 8.6 |
+|---|---|---|
+| linked direct exits out of the page (link-cache hits) | 176.7 M | 100.4 M |
+| blr hash hits / slow | 166.4 M / 0.66 M | 92.1 M / 0.32 M |
+| bctr hash hits / slow | 21.8 M / 1.33 M | 15.6 M / 1.19 M |
+| conditional bclr executions / taken | 131.9 M / 125.4 M | 65.7 M / 63.8 M |
+| dispatcher entries | 4.66 M | 2.17 M |
+| interpreter fallbacks | 2.18 M | 1.16 M |
+| soft-TLB fills | 5.77 M | 3.59 M |
+
+No sample-level breakdown was made this round (the §26 bucket table needs the round 7 scratch scripts); the counts
+above match §26's, minus the cold conditional returns.
+
+### Next (ranked; 9.2.2 FINDER2 from 104.0 s, 8.6 from 49.6 s)
+
+1. **Find what reaches the hot far direct exits.** §26's 2.9 % on a direct exit's first word is not branch-to-branch
+   (item 1 above). Prof count of link-cache hits by how their block was entered (IB hash, link cache, same-page link,
+   fall-through) and by run length, then a layout or a link fix for the biggest class. Estimate unknown until measured.
+2. **Conditional bcctr** (30 M on 9.2.2, 24 % taken overall but per site mostly all-or-nothing: 17 M at never-taken
+   sites, ~6 M at always-taken ones). A per-site layout needs the site's direction: translate in line when the first
+   N executions (interpret-first, jit/0174) took it. Same mechanism could flip the rarely-taken conditional returns
+   (4.5 M executions at never-taken sites). Estimate −0.3 to −0.8 s.
+3. **The emitAssure size mismatch** (`asmDispatchRel` assures `asmDispatchRel_size`, emits `dispatchRelSize()`):
+   harmless today only because in-line `bc` exits are rare; fix before anything else emits a sized sequence around it.
+4. Dispatcher (4.7 M entries, ~4.5 % product in §26) still needs the per-reason split (budget, hash miss by kind is
+   above: bctr slow 1.3 M is the biggest miss class); the guest ops (42 %) need the register-allocator round.

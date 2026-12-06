@@ -429,6 +429,16 @@ the core.
   8.6, all boots clean Shut Down. Merged (main 82cdb4b) and installed on both boards 2026-12-05 (user OK);
   kit checks 9.2.2 118 s, 8.6 52 s, OS X clean. Not pushed. Next (§26): thread branch-to-branch cross-page exits, conditional returns in line, a second-level
   soft-TLB in C.
+- **JIT speed, round 8 (added 2026-12-06, coordinator: §26's Next list; branch `claude/jit-speed8-914739`, not merged;
+  `docs/jit_j5.md` §27).** Prof counters first. jit/0230: conditional returns (`bclr` with a CR test) get their IB-hash
+  exit in line again instead of jit/0214's cold code: 95 % of their 131 M executions (9.2.2) are taken. Measured and
+  dropped: threading same-page jumps through one-instruction cross-page `b` blocks (only 1.2 M of 177 M link exits),
+  and a C second-level soft-TLB (32 % hits, but 0.3–0.5 s slower); their patches are in the session notes
+  (`jit-speed8-dropped/`). Candidate **h8 jitrom `b2d8dba4`** (lock-step `96a26dc3`, prof `e30ec39f`). Paired
+  `K h8 h7 K h7 h8 K h8 h7 K` vs kit g3: FINDER2 **9.2.2 107.15 → 103.97 s (−3.0 %)**, **8.6 vB1_10 50.63 → 49.60 s
+  (−2.0 %)**, ranges disjoint; OS X same shots, Shut Down 36 s. check_series pass (81 warnings), diffi 60/60 + SMC both
+  heats, lock-step 100 M clean. Waiting for the user's OK to merge and install. Next (§27): find what enters the hot far
+  direct exits, per-site layout of conditional bcctr, the asmDispatchRel emitAssure size mismatch.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
   never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the
