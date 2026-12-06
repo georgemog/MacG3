@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 16:35:41 +0000
+Subject: [PATCH 0235] MacG3: jitc_armv7: page table walk off gMemory, R/C
+ written only when they change
+
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 46 +++++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index cf0dc47..322e606 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -444,6 +444,51 @@ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int fla
+ 
+         uint32 hash1 = (VSID ^ page_index);
+         uint32 pteg_addr = ((hash1 & aCPU.pagetable_hashmask) << 6) | aCPU.pagetable_base;
++        /*
++         * jit/0235: both PTEGs in RAM (Mac OS's page table always is):
++         * scan them off gMemory, one compare per PTE (V, VSID, H and API
++         * are the whole first word), and write R/C back only when a bit
++         * changes. The soft-TLB fills (5.6 M to the 9.2.2 Finder) went
++         * through ppc_read_physical_word per word and rewrote the second
++         * word every time. Same matches, same order, same exceptions.
++         */
++        uint32 pteg2 = ((~hash1 & aCPU.pagetable_hashmask) << 6) | aCPU.pagetable_base;
++        if (!trace && pteg_addr <= gMemorySize - 64 && pteg2 <= gMemorySize - 64 && gMemorySize >= 64) {
++            uint32 want = PTE1_V | (VSID << 7) | api;
++            for (int h = 0; h < 2; h++) {
++                uint32 base = h ? pteg2 : pteg_addr;
++                const uint32 *p = (const uint32 *)(gMemory + base);
++                uint32 w = want | (h ? PTE1_H : 0);
++                for (int i = 0; i < 8; i++) {
++                    if (ppc_word_from_BE(p[2 * i]) != w) continue;
++                    uint32 pte = ppc_word_from_BE(p[2 * i + 1]);
++                    int key;
++                    if (aCPU.msr & MSR_PR) {
++                        key = (sr & SR_Kp) ? 4 : 0;
++                    } else {
++                        key = (sr & SR_Ks) ? 4 : 0;
++                    }
++                    if (!ppc_pte_protection[((flags & PPC_MMU_WRITE) ? 8 : 0) + key + PTE2_PP(pte)]) {
++                        if (!(flags & PPC_MMU_NO_EXC)) {
++                            if (flags & PPC_MMU_CODE) {
++                                ppc_exception(aCPU, PPC_EXC_ISI, PPC_EXC_SRR1_PROT, addr);
++                            } else if (flags & PPC_MMU_WRITE) {
++                                ppc_exception(aCPU, PPC_EXC_DSI, PPC_EXC_DSISR_PROT | PPC_EXC_DSISR_STORE, addr);
++                            } else {
++                                ppc_exception(aCPU, PPC_EXC_DSI, PPC_EXC_DSISR_PROT, addr);
++                            }
++                            return PPC_MMU_EXC;
++                        }
++                        return PPC_MMU_FATAL;
++                    }
++                    result = PTE2_RPN(pte) | offset;
++                    uint32 n = pte | ((flags & PPC_MMU_WRITE) ? (PTE2_C | PTE2_R) : PTE2_R);
++                    if (n != pte) ppc_write_physical_word(base + 8 * i + 4, n);
++                    return PPC_MMU_OK;
++                }
++            }
++            goto not_found;
++        }
+         if (trace) {
+             cpu_log(CPU_LOG_TRACE, "[E2P] hash1=%08x pteg=%08x api=%x\n", hash1, pteg_addr, api);
+         }
+@@ -542,6 +587,7 @@ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int fla
+         }
+     }
+     // Page not found — raise exception (matching generic CPU behavior)
++not_found:   /* jit/0235 */
+     if (!(flags & PPC_MMU_NO_EXC)) {
+         if (flags & PPC_MMU_CODE) {
+             ppc_exception(aCPU, PPC_EXC_ISI, PPC_EXC_SRR1_PAGE);
+-- 
+2.17.1
+

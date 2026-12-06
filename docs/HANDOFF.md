@@ -452,6 +452,19 @@ the core.
   now end at 240 s. Merged (main b896eb8) and installed on both boards 2026-12-06 (user OK); kit checks 9.2.2 105 s,
   8.6 49 s, OS X Shut Down 31 s, all clean. Not pushed. Next (§28): the far switches left (adjacent
   allocation), dispatcher per-reason split, C load/store slow paths.
+- **JIT speed, round 10 (added 2026-12-06, coordinator: §28's Next list; branch `claude/jit-speed10-6334c0`, not merged;
+  `docs/jit_j5.md` §29).** Measured and dropped: the far fragment switches left (32.0 M of 33.9 M go to a fragment next
+  to one owned by another page; adjacent allocation would remove 1.9 M, ~0.05 s; patches in the session notes
+  `jit-speed10-dropped/`) and a dispatcher split (jit/0234, prof counter: 4.46 M entries on 9.2.2, program exceptions
+  1.46 M, IB conflicts 0.59 M, budget 0.2 M, the rest the way back from interpret-first blocks; no reason ≥ 1 %).
+  jit/0235: the page-table walk reads the PTEGs off `gMemory` and writes R/C back only when they change; jit/0236: the
+  walk skips the BAT loops for segments no valid BAT covers. Candidate **j5 jitrom `343e0c41`** (lock-step `3afd8313`,
+  prof `174e1edb`). Paired `K j5 j5 K j5 K K j5` vs kit i3: FINDER2 **9.2.2 95.75 → 94.90 s (−0.89 %, disjoint)**, 8.6
+  46.15 → 46.30 s (flat); 0236 alone vs j4 −0.33 s (overlapping), kept with 0235 (same function). OS X same shots,
+  Shut Down 31 s. check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all
+  56 boots clean Shut Down. `boot_lockstep.sh` default → `jitromls_j5.bin` (branch only). Register allocation across
+  blocks written up as a proposal (~2–3 %), not started. Campaign stop rule: not fired; one more round under 1 % on both
+  OSes fires it. Waiting for the user's OK to merge and install.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
   never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the

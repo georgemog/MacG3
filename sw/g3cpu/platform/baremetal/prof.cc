@@ -242,6 +242,11 @@ void prof_report()
 	fw_printf("[PROF] frag far exec %u %u %u %u emitted %u %u %u %u adjacent %u %u %u %u\n", gJpFrag[0], gJpFrag[1],
 		gJpFrag[2], gJpFrag[3], gJpFrag[4], gJpFrag[5], gJpFrag[6], gJpFrag[7], gJpFrag[8], gJpFrag[9], gJpFrag[10], gJpFrag[11]);
 #endif
+#ifdef JP_DISPR
+	/* jit/0234: dispatcher entries by reason (ppc_cpu.cc) */
+	fw_printf("[PROF] dispr budget %u segment %u link %u program %u c_ib_hit %u newpc %u interp_blocks %u irq %u\n",
+		gJpDispR[0], gJpDispR[1], gJpDispR[2], gJpDispR[3], gJpDispR[4], gJpDispR[5], gJpDispR[6], gJpDispR[7]);
+#endif
 #ifdef JP_BAT
 	fw_printf("[PROF] bat_changed ibat %u dbat %u\n", gJpBat[0], gJpBat[1]);   /* jit/0185 */
 #endif

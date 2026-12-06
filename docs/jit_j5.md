@@ -2567,3 +2567,188 @@ Not fired. Two rounds in a row under 1 % on both OSes: no (round 8 −3.0 / −2
 addressable core #1 bucket under 3 % with no item ≥ 1 %: no (inline loads/stores 9.3 %, direct exits 7.7 %, C
 load/store 6.8 %, dispatcher 4.8 %; item 3 estimated ~0.5–1 %). Time outside core #1: no (the prof FINDER2 follows the
 product time, core #1 never idles). Only redesigns left: no (items 1–3 are local changes).
+
+## 29. jit/0234–0236: far fragment switches and the dispatcher measured and dropped, the page-table walk off gMemory (2026-12-06)
+
+Round 10: work §28's Next list from the kit i3 (`d345895f`, jit/0231–0233, installed on both boards; K = i3 in every
+chain). Branch `claude/jit-speed10-6334c0`, base main 8c3c117. Box tree `~/Development/MacG3-s10` (its `pearpc` copied
+from `MacG3-s9`: an `rsync --delete` of the worktree, whose `pearpc` submodule is empty, wipes it), builds
+`~/w/s10/<v>` (`build_s10.sh`), patch history `~/w/s10/pp` (git, base = the series to 0233; branch `frag-dropped` holds
+the dropped item 1 patches). Board folder **`/media/fat/macg3/s10/`** on both boards, scripts `sw/g3cpu/tests/s10/`
+(= s9's; `setup.sh` takes `run_main.sh` from s9; `boot_lockstep.sh` copied from the repo). MiSTer2 was in use for a
+user OS X session from 16:20 to 16:41; the 8.6 runs waited for it.
+
+### Item outcomes
+
+| §28 item | counted (9.2.2 to the Finder; 8.6 in brackets) | outcome |
+|---|---|---|
+| 1. far fragment switches left | 33.9 M executed: the adjacent fragment allocated but the gap ≥ 20 bytes 1.75 M, the adjacent fragment free but another one taken 0.19 M, **the adjacent fragment owned by another page 32.0 M** (23.8 k of 26.3 k far sites) | dropped at step 2 |
+| 2. dispatcher per-reason split | 4.46 M entries (2.29 M) | dropped at step 2 (below) |
+| 3. C load/store slow paths + soft-TLB fill | 5.6 M walks (3.6 M), ~300 ns each, 1.4 % of all samples + 0.7 % in `ppc_read/write_physical_word` | **jit/0235 + jit/0236**: real on 9.2.2, flat on 8.6 |
+| 4. register allocator across blocks | — | proposal only (below) |
+
+Item 1 (prof build j1, a per-reason counter at each far switch's landing, patches in the session notes
+`jit-speed10-dropped/`): a doubly linked free list that hands a page the fragment after its current one when that one is
+free, and runs on into it whatever the gap, removes only reasons 0 and 1: ~1.9 M executions × ~26 ns (§28's cost per
+far switch) = **0.05 s**. The rest are pages translated at different times: a page that grows takes a fragment long
+after its neighbour went to another page. 8 KB fragments would roughly halve the 32 M (~0.45 s, 0.5 %) at the price of
+twice the per-page minimum (2.26 k pages × 8 KB = 18 MB of the 32 MB cache). Both under the 1 % bound; dropped.
+
+Item 2 (jit/0234, prof only: dispatcher entries by reason, `[PROF] dispr`):
+
+| | 9.2.2 | 8.6 |
+|---|---|---|
+| dispatcher entries (`ppc_new_pc_common`) | 4.46 M | 2.29 M |
+| … segment ends that used up the link budget | 0.20 M | 0.17 M |
+| … other segment ends (hash-exit misses, exits through the stubs) | 3.68 M | 1.83 M |
+| … of them program exceptions (`twi` from the 68k emulator) | 1.46 M | 0.20 M |
+| … same-page links (`ppc_link_c`) | 0.58 M | 0.29 M |
+| answered by the C IB-hash probe (mostly the way back from interpreted blocks) | 3.54 M | 1.86 M |
+| `jitcNewPC` lookups (IB conflict / empty misses) | 0.92 M (0.59 / 0.12 M) | 0.43 M (0.25 / 0.08 M) |
+| interpret-first blocks (instructions) | 3.54 M (31.8 M) | 3.26 M (27.3 M) |
+| ext / dec interrupts taken | 64 k | 34 k |
+
+By samples (i3 prof, 9.2.2), `ppc_new_pc_common` is 3.6 % of all: 43 % of it the inlined interpret-first loop
+(`ppc_jitc_interp_block`), 9 % prof-only (`jprof_dispatch`), 48 % the dispatch itself (~470 ns an entry, mostly cache
+misses on state it touches once per entry). No single reason has a ≥ 1 % fix: program exceptions in translated code still
+need the MSR context switch (≤ 1.46 M × ~0.6 µs = 0.9 s if all of it went), the IB hash is already 14 bits 2-way
+(jit/0153, 0186; doubling it halves ~0.6 M conflicts, ~0.6 s at best, against more D-cache misses on every hash exit),
+budget expiries are 0.2 M, and the interpreted blocks are the heat policy (jit/0195; heat 8 vs 32 was flat).
+
+### Changes
+
+| patch | what |
+|---|---|
+| jit/0234 | Prof builds: `gJpDispR[8]`, dispatcher entries by reason (table above); `prof.cc` prints `[PROF] dispr`. Product and lock-step code unchanged. |
+| jit/0235 | `ppc_effective_to_physical`: when both PTEGs are in RAM (always, for Mac OS), scan them off `gMemory` with one compare per PTE (V, VSID, H and API are the whole first word; same matches in the same order, same exceptions), and write R/C back only when a bit changes (it rewrote the second PTE word on every walk). The walk had gone through `ppc_read_physical_word` for every PTE word. |
+| jit/0236 | `PPC_CPU_State.bat_segs`: bit s = a valid DBAT (16 + s: IBAT) can match an EA in segment s, recomputed by `ppc_bat_segs_update` at every BAT setter (`mtspr` helper, `ppc_cpu_map_framebuffer`, state restore); the walk skips the BAT loops for other segments. In the state struct, so lock-step's state copies carry it. |
+
+Builds (`~/w/s10/<v>`): j3 = 0234 (prof `5c08950e`), j4 = 0234–0235 (jitrom `223be814`, ls `2c6f6e2f`, prof
+`32b3f5a2`), **j5 = 0234–0236 (jitrom `343e0c41`, ls `3afd8313`, prof `174e1edb`)**; j4t / j5 testelf = the same with
+the armhf testelf.
+
+Prof effect (9.2.2, share of all samples, i3 → j4 → j5): `ppc_read_physical_word` 0.38 → 0 %,
+`ppc_write_physical_word` 0.33 → 0.22 → 0.22 %, `ppc_effective_to_physical` 1.38 → 1.38 → 1.33 %. What is left of the
+walk is memory latency: the PTEG line (hashed, a miss nearly every time) and the first touch of the state it reads.
+
+### Correctness
+
+- `check_series.sh last` on 0227–0236: no offset/fuzz, 11/11, test_bcl / test_div / test_smc pass, J1-U 364 cases,
+  fpu_ieee 60000 vectors 0 failures, **81 `-Wall` warnings (same as i3)**; also on 0227–0235 (j4).
+- Linux JIT diff set (`diffi2.sh`, MiSTer2): **j4 and j5 60/60 + SMC (REGS 00) at heat 0 and 0x80000009**.
+- Lock-step (`s10/ls.sh`, ls fw `3afd8313`): **j5 9.2.2 100 M instructions, 32.29 M blocks checked, clean**
+  (`s10/r/ls922_j5`, MiSTer1); **j5 8.6 100 M, 32.29 M blocks, clean** (`s10/r/ls86_j5`, MiSTer2). The walk and
+  `bat_segs` are shared by the lock-step build, so 0235/0236 are covered directly.
+- Every product and prof boot this round (9.2.2 × 31, 8.6 × 21, OS X × 4) ended in a clean guest Shut
+  Down (Cuda POWER_DOWN).
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+Paired chains, K = kit i3 `d345895f`, FINDER2 = s after OF `ok`:
+
+| chain | OS (board) | K | candidate | mean K → candidate |
+|---|---|---|---|---|
+| c1 `K j4 j4 K j4 K K j4` | 9.2.2 (MiSTer1) | 95.3 / 95.9 / 95.5 / 95.9 | j4 95.3 / 94.9 / 95.0 / 95.2 | 95.65 → 95.10 s (−0.55 s, −0.58 %), ranges touch at 95.3: **flat** |
+| c1 | 8.6 vB1_10 (MiSTer2) | 46.5 / 46.6 / 45.8 / 46.7 | j4 45.4 / 46.3 / 46.2 / 46.2 | 46.40 → 46.03 s (−0.8 %), overlap: **flat** |
+| c2 `K j5 j5 K j5 K K j5` | 9.2.2 (MiSTer1) | 95.8 / 95.8 / 95.6 / 95.8 | j5 94.9 / 94.8 / 94.9 / 95.0 | **95.75 → 94.90 s (−0.85 s, −0.89 %), disjoint: real** |
+| c2 | 8.6 vB1_10 (MiSTer2) | 46.4 / 45.8 / 46.6 / 45.8 | j5 46.1 / 47.4 / 45.5 / 46.2 | 46.15 → 46.30 s (+0.3 %), overlap: **flat** |
+
+The K boots ran ~0.6 s faster on 9.2.2 than round 9's c1 i3 boots (96.15 s): other day's folder and chain; comparisons
+are within a chain only. 8.6 is flat in both chains: fewer walks (3.6 M) and a kit spread (45.8–46.7) wider than the
+expected ~0.3 s.
+
+Attribution, chain a1 `j4 j5 j5 j4 j5 j4 j4 j5` (9.2.2, MiSTer1): j4 95.6 / 95.1 / 95.0 / 95.4 (95.28), j5 94.8 / 95.0 /
+94.9 / 95.1 (94.95): jit/0236 on its own −0.33 s (−0.35 %), ranges overlapping; jit/0235 on its own (c1) −0.55 s, ranges
+touching. Neither is separable from the noise alone; together (c2) they are. Both stay: they cut the same function's
+cost (0235 the `ppc_read/write_physical_word` calls, 0.5 % of all samples; 0236 the BAT loops), and j5 was faster than
+j4 in each of a1's four pairs.
+
+OS X 10.1 (MiSTer2, chain c3 `K j5 j5 K`, S = 240, shots every ~15 s from ~156 s): menu bar and Dock in the first
+shot (156–157 s) of all four boots, shot sizes the same K vs j5; guest Shut Down 31 s in all four, clean. No change
+visible at this resolution.
+
+### Profile (prof, 9.2.2 to the Finder; product-equivalent shares)
+
+Prof boots `s10/r/922_p0_0pi3` (i3, prof FINDER2 123.3 s) and `s10/r/922_g2_1pj5` (j5, 122.4 s); in-code counters
+(20 %) and prof-only C (`jprof_ls`, `jprof_ls_finish`, `jprof_ib_miss`, 4.4 %) taken out:
+
+| bucket | i3 | j5 |
+|---|---|---|
+| translated code: guest ops and the rest | 35.1 % | 32.9 % |
+| … inline loads/stores | 9.0 % | 12.0 % |
+| … direct exits out of the page | 7.6 % | 7.6 % |
+| … IB-hash exits | 6.1 % | 6.1 % |
+| … same-page branches | 3.6 % | 3.6 % |
+| … GPR loads / stores / CR stores off r11 | 3.3 / 2.5 / 1.8 % | 3.1 / 2.5 / 1.9 % |
+| C: load/store slow paths + soft-TLB fills (`ppc_effective_to_physical`, `jitcLsFast`, `jitcLsStore_asm`, fills, physical r/w) | 6.8 % | 5.8 % |
+| C: dispatcher (`ppc_new_pc_common`, with the inlined interpret-first loop) + `jitcInterpFirst` | 4.7 + 0.6 % | 4.9 + 0.6 % |
+
+The templates did not change between i3 and j5: the 2-point move between "rest" and "inline loads/stores" is `tcseq.py`
+labelling noise between two translation-cache dumps, so read ±2 points on those two rows. 8.6 (i3, prof 57.6 s) has the
+same shape; its dispatcher is larger (6.2 %: 3.26 M interpreted blocks against 2.29 M dispatches).
+### Proposal: guest registers in host registers across blocks (§28 item 4; written up, not started)
+
+What it would remove. The GPR cache of jit/0151 keeps guest GPRs in r4–r7, r9 only inside a run of native integer
+ALU ops: every other op (load/store, branch, CR logic, helper call, fallback) starts with `rcFlush()`, and every block
+starts empty. So most operands are still an `ldr`/`str` off r11 (`gCPU`), and every CR result a store. In i3's 9.2.2
+profile: GPR loads 3.3 %, GPR stores 2.5 %, CR stores 1.8 % product-equivalent (7.6 %), plus part of the 35 % "guest
+ops and the rest"; the inline load/store template (9.0 %) reloads its base GPR the same way.
+
+Shape. A static map of a few guest registers to fixed ARM registers for all translated code: the CR (or the 68k
+emulator's busiest fields) and 3–4 GPRs chosen from a count of operand loads/stores by register (the 68k emulator's
+register file on 8/9; OS X may want another set, so a per-boot choice at most). Static, not per block: direct links,
+link-cache exits and IB-hash exits jump between blocks translated at different times, so every block must agree where
+each mapped register lives.
+
+What has to change:
+1. Registers. r8 (budget), r10 (soft-TLB), r11 (`gCPU`) are pinned, r0–r3, r12 are template scratch, r4–r7, r9 are the
+   jit/0151 cache (callee-saved, so C helpers already preserve them). The static map would take most of r4–r7, r9,
+   leaving the block-local cache one or two slots (or none).
+2. Memory exactness at every way out to C instead of in the templates: the stub table (`ppc_new_pc_asm`,
+   `ppc_new_pc_rel_asm`, program / FPU exceptions, `ppc_link_asm`), the gen_ls slow path (`jitcLsFast`,
+   `jitcLsStore_asm`: ~25 M calls to the 9.2.2 Finder), the interpreter fallbacks (`jitcInterp`, 2.1 M), the prof
+   counters, `ppc_jitc_retire_partial`. Each stores the mapped registers before C (C reads `gCPU->gpr[]` / `cr`) and
+   reloads them after (C may write them: interpreter ops, exceptions, the dispatcher's interpret-first blocks), the
+   dispatcher on its way back (`.Ljump` in `jitc_mmu.S`).
+3. Templates: every `asmLDRw_cpu` / `asmSTRw_cpu` of a mapped GPR or the CR becomes a register move or disappears;
+   `rcFlush()` stops storing the mapped ones; templates that read the CR from memory (CR logic, `mfcr`, conditional
+   branches) read the register.
+4. Lock-step compares `gCPU` at block ends: segment exits leave through the stubs, which store first.
+5. Exceptions raised from C inside a template (DSI from the slow path, program exceptions) already go through the
+   stubs or the slow-path call, so they see stored values.
+
+Estimate. The removable part is the mapped registers' share of the 7.6 %: with 4 GPRs + CR perhaps half, ~3–4 %, less
+a store and a load per mapped register on ~30 M C calls to the 9.2.2 Finder (~0.5–1 %) and less what the jit/0151
+cache already saves. Net **~2–3 % on 9.2.2**, 8.6 unknown until counted; a change to most templates, all stubs and the
+slow paths. First step if wanted: a prof count of GPR / CR operand loads and stores by register (executed), on 9.2.2,
+8.6 and OS X, to see whether a small fixed set covers most of them.
+
+### Next (ranked; 9.2.2 FINDER2 from ~94.9 s, 8.6 from ~46.2 s)
+
+Every local item left is estimated under 1 % on its own:
+
+1. **Stores into pages with translated code** (16.5 M to the 9.2.2 Finder, 8.6 M on 8.6): each leaves the inline
+   template for `jitcLsStore_asm` (0.9 % of all samples) or `jitcLsFast`; the ones `jitcLsStore_asm` finishes itself
+   hit a line with no translated word (split not counted yet). Checking the line map (`gJitcLineMap`) in the inline store template would keep them in line, at a few words
+   per store template. Count first: the stores whose line bit is clear, and the call overhead each. Estimate
+   −0.3 to −0.8 s on 9.2.2.
+2. **Interpret-first cost** (31.8 M instructions in 3.54 M blocks on 9.2.2, 27.3 M / 3.26 M on 8.6; ~100 ns an
+   instruction with the dispatcher round trip; the larger share on 8.6): a tighter interpreter loop (no per-instruction
+   `pc` / `npc` / `current_opc` stores where the op does not read them) or a per-OS heat. Estimate −0.3 to −0.8 s on 8.6.
+3. Far fragment switches between pages (32 M, ≤ 0.9 s if all went): keep a page's next fragment free for it (an extent
+   per page) or 8 KB fragments; ≤ 0.4 s realistically.
+4. IB-hash conflicts (0.59 M on 9.2.2): 15 bits instead of 14, ≤ 0.6 s minus the extra D-cache misses.
+5. Program exceptions without the C dispatcher (1.46 M on 9.2.2, 0.2 M on 8.6), ≤ 0.5 s.
+6. The register allocator across blocks: the proposal above, ~2–3 % on 9.2.2 for a large change.
+
+### Campaign stop rule (skill `jit-speed-round`)
+
+Not fired, but close:
+- Two rounds in a row under 1 % on both OSes: round 10 is under 1 % on both (9.2.2 −0.89 %, 8.6 flat); round 9 was
+  −7.9 / −6.5 %. **One more round under 1 % on both fires it.**
+- Largest addressable bucket under 3 % with no item ≥ 1 %: half true. No Next item is estimated at ≥ 1 % (above), but
+  the large buckets are still there (inline loads/stores ~9–12 %, direct exits 7.6 %, hash exits 6.1 %, C ld/st 5.8 %,
+  dispatcher 4.9 %): their templates have been through rounds 2–9 and the ideas left for them are the items above.
+- Time outside core #1: no (prof FINDER2 follows the product time; core #1 never idles before the Finder).
+- Only redesigns left: not yet (items 1–5 are local), but each is estimated < 1 %, and the one larger idea is the
+  register-allocator redesign (~2–3 %, under the rule's ~5 %).
