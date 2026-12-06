@@ -2414,3 +2414,156 @@ above match §26's, minus the cold conditional returns.
    harmless today only because in-line `bc` exits are rare; fix before anything else emits a sized sequence around it.
 4. Dispatcher (4.7 M entries, ~4.5 % product in §26) still needs the per-reason split (budget, hash miss by kind is
    above: bctr slow 1.3 M is the biggest miss class); the guest ops (42 %) need the register-allocator round.
+
+## 28. jit/0231–0233: 4 KB translation cache fragments (what reached the hot far exits), the asmDispatchRel assure size (2026-12-06)
+
+Round 9: work §27's Next list from round 8's h8 (`b2d8dba4`, jit/0230). h8 was installed on both boards during this
+round (round 8's session, `main/jitrom.bin` = `b2d8dba4`, backup `jitrom_2c6f85ff.bin`), so the paired baseline K = h8
+= the kit; the round 7 kit g3 (`2c6f85ff`) is kept as `s9/fw/jitrom_g3.bin` for one cumulative chain. Branch
+`claude/jit-speed9-137658`, base 7be13ac/bbb034c. Box tree `~/Development/MacG3-s9`, builds `~/w/s9/<v>`
+(`build_s9.sh` = `build_s8.sh` with s9 paths), patch history `~/w/s9/pp` (git, base = the series to 0230). Board
+folder **`/media/fat/macg3/s9/`** on both boards, scripts `sw/g3cpu/tests/s9/` (= s8's; `setup.sh` also copies
+`memdump`; OS X runs end at **S = 240 s** instead of 620: the Dock lands at ~170 s and the rest was idle desktop).
+h8 rebuilt in `~/w/s9` differs from `b2d8dba4` only in four path-string bytes (`s8` → `s9`).
+
+### What reaches the hot far direct exits (§27 item 1)
+
+§26 saw the hottest word of a direct exit (its first, 2.9 % of all samples) reached by an unconditional `b` from far
+away; round 8 showed it is not a jump into a one-instruction `b` block. It is the **translation cache's fragment
+switch**. The cache is cut into `FRAGMENT_SIZE` = **512-byte** fragments; `emitAssure(size)` moves a translation to a
+new fragment when fewer than `size` + 4 bytes are left, and writes a `b` from the old fragment's end to the new one,
+unless the new one happens to be the adjacent fragment. A direct exit assures `asmDispatchRel_size` = 176 bytes (prof
+builds 236), a third of a fragment, so about a third of the exits started a new fragment, and fragments come off a
+LIFO free list shared by every page being translated, so the new one is rarely adjacent. Every execution of such an
+exit then takes a taken `b` into a line (and often a page) that is not in the I-cache / I-TLB.
+
+jit/0231 (prof builds only) counts it: the far `b` lands on a 7-word counter (`push {r1, r2}`, `++gJpFrag[k]`, `pop`)
+at the new fragment's base, k by the size the emitAssure asked for. Prof i1 (= h8 + 0231), to the Finder:
+
+| | 9.2.2 | 8.6 |
+|---|---|---|
+| far fragment switches executed (assure ≤ 8 / ≤ 64 / ≤ 160 / more bytes) | **352.3 M** (92.8 / 62.9 / 25.4 / 171.2 M) | **216.9 M** (49.2 / 49.6 / 19.2 / 98.7 M) |
+| for comparison: linked direct exits | 170.6 M | 98.8 M |
+| far switches emitted / adjacent continuations (no `b`) | 152 k / 119 k | 75 k / 78 k |
+| samples on the first word after a landing (tc dump, `tools/fsw.py`) | **7.17 % of all** | **5.98 % of all** |
+| samples on the far `b` words | 0.58 % | 0.56 % |
+
+The "≤ 8" class is `emit32`'s own `emitAssure(4)` in the middle of straight-line code; "more" is the direct exits
+(and `bc` exits in line). 7.17 % of the samples is ~9.7 % of the product-equivalent time (the prof counters taken
+out), more than any single template.
+
+### Changes
+
+| patch | what |
+|---|---|
+| jit/0231 | Prof builds: `gJpFrag[12]`, executed far switches by assure size (the 7-word counter at the landing, flags and registers kept), far switches emitted, adjacent continuations; `prof.cc` prints `[PROF] frag ...`. `jitcEmitNextFragment` takes the assure size. Product and lock-step code unchanged. |
+| jit/0232 | `FRAGMENT_SIZE` 512 → **4096** (`#ifndef`, so a build can override it). The eviction batch `JITC_EVICT_FRAGS` is now `(2 MB) / FRAGMENT_SIZE`, still 2 MB (it was a fragment count: 4096 × 4 KB would have been half the cache). |
+| jit/0233 | `asmDispatchRel` assures `dispatchRelSize()` (what it emits) instead of `asmDispatchRel_size` (16 bytes more on a constant-EA page): a caller that had assured its own sized sequence around it (a `bc` exit in line) could get the fragment switch inside that sequence (§27 item 3, round 8's first threading build died of it). Correctness only; no speed claim. |
+
+Builds (`~/w/s9/<v>`): i1 = 0231 (prof `abfceabc`), i2 = 0231–0232 (jitrom `8a525a3c`), **i3 = 0231–0233 (jitrom
+`d345895f`, ls `61da71a9`, prof `942384d5`)**; i3t = i3 with the armhf testelf (same patches; fw md5s differ only by
+the build path).
+
+Prof effect (prof FINDER2 s; prof builds are not product timings):
+
+| | 9.2.2 i1 → i2 / i3 | 8.6 i1 → i2 / i3 |
+|---|---|---|
+| prof FINDER2 | 146.9 → 123.6 / 123.8 s | 67.3 → 57.6 / 58.3 s |
+| far switches executed | 352.3 → 32.0 / 34.7 M | 216.9 → 28.3 / 29.7 M |
+| samples on the landing's first word | 7.17 → 0.99 % | 5.98 → (n/a) |
+| evicted pages | 1101 → 1016 / 1046 | 231 → 269 / 270 |
+| translated words | 32.1 → 30.7 / 30.7 M | |
+
+Fewer, larger fragments cost no measurable translation cache pressure (2.26 k client pages at the Finder; evictions
+flat on 9.2.2, +17 % on 8.6 with no time cost). Cost per far switch from the product chains: ~26 ns (9.2.2: 8.25 s for
+~317 M fewer), ~17 ns (8.6).
+
+### Correctness
+
+- `check_series.sh last` on 0227–0233: no offset/fuzz, 11/11, test_bcl / test_div / test_smc pass, J1-U 364 cases,
+  fpu_ieee 60000 vectors 0 failures, **81 `-Wall` warnings (same as h8)**.
+- Lock-step (`s9/ls.sh`, ls fw `61da71a9`): **9.2.2 100 M instructions, 32.29 M blocks checked, clean**
+  (`s9/r/ls922_i3`, MiSTer1); **8.6 100 M, 32.29 M blocks, clean** (`s9/r/ls86_i3`, MiSTer2). Lock-step builds use the
+  same fragment size, so 0232/0233 are covered directly.
+- Linux JIT diff set (`diffi2.sh i3`, MiSTer2): **60/60 + SMC (REGS 00) at heat 0 and 0x80000009**.
+- Every product and prof boot this round (9.2.2 × 21, 8.6 × 21, OS X × 6) ended in a clean guest Shut Down (Cuda
+  POWER_DOWN).
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+Paired chain c1 `K i3 i3 K i3 K K i3`, K = kit h8 `b2d8dba4`, FINDER2 = s after OF `ok`:
+
+| OS (board) | K (h8) | i3 | mean K → i3 |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 104.6 / 103.8 / 105.2 / 104.0 | 96.1 / 95.7 / 96.5 / 96.3 | **104.40 → 96.15 s (−8.25 s, −7.9 %)** |
+| 8.6 vB1_10 (MiSTer2) | 49.7 / 49.7 / 49.6 / 49.8 | 45.9 / 46.5 / 46.6 / 46.8 | **49.70 → 46.45 s (−3.25 s, −6.5 %)** |
+
+Ranges disjoint (9.2.2 K 103.8–105.2, i3 95.7–96.5; 8.6 K 49.6–49.8, i3 45.9–46.8). Singles before the chain: i2
+96.0 / 45.8 s, i3 97.4 / 46.6 s (0233 is not expected to change the time; the i2/i3 singles are within one chain's
+spread of each other).
+
+Cumulative, chain c4 `g3 i3 i3 g3 i3 g3 g3 i3`, g3 = round 7's kit `2c6f85ff` (jit/0227–0229):
+
+| OS (board) | g3 | i3 | mean g3 → i3 |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 107.4 / 106.7 / 107.5 / 107.3 | 95.8 / 95.8 / 95.7 / 95.7 | **107.23 → 95.75 s (−11.48 s, −10.7 %)** |
+| 8.6 vB1_10 (MiSTer2) | 50.1 / 51.0 / 50.9 / 50.1 | 45.8 / 46.5 / 46.5 / 46.6 | **50.53 → 46.35 s (−4.18 s, −8.3 %)** |
+
+OS X 10.1 (MiSTer2, chain c2b `K i3 i3 K`, S = 240, shots every ~15 s from ~154 s): K's first shot (154 s) has the menu
+bar only, the Dock by the second (170 s); **both i3 boots have the Dock in the first shot (157 s)**: the Dock comes
+earlier by somewhere between a few s and ~15 s (shot spacing). **Guest Shut Down K 36 / 36 s, i3 31 / 31 s.** Rounds 7 and 8 showed no
+OS X change at this resolution. (Chain c2 at S = 620, stopped after two boots for the shorter cap: K Shut Down 36 s, i3 31 s, both clean;
+the i3 boot's `step.sh` end line was lost because `step.sh` was replaced while it ran, `run_main.out` has the
+Cuda POWER_DOWN.)
+
+### Profile of i2 (prof fw `3c07e221`, 9.2.2 to FINDER2; i3 differs only by 0233)
+
+Prof boot `s9/r/922_b2_0pi2` (MiSTer1, prof FINDER2 123.6 s). Product-equivalent shares (`tcseq.py` for translated
+code, host functions from `jitromprof.nm`; the in-code counters, 20.4 %, and the prof-only C, 4.4 %, taken out):
+
+| bucket | 9.2.2 |
+|---|---|
+| translated code: guest ops and the rest | 35.1 % |
+| … inline loads/stores | 9.3 % |
+| … direct exits out of the page | 7.7 % |
+| … IB-hash exits | 6.0 % |
+| … same-page branches | 3.6 % |
+| … GPR loads / stores / CR stores off r11 | 3.1 / 2.5 / 1.9 % |
+| … of which far fragment switches left (landing word + `b`) | 1.5 % |
+| C: load/store slow paths, soft-TLB fills (`ppc_effective_to_physical`, `jitcLsFast`, `jitcLsStore_asm`, fills, physical r/w) | 6.8 % |
+| C: dispatcher (`ppc_new_pc_common`) + interpret-first | 4.8 + 0.7 % |
+| C: MMIO / bus | 1.8 % |
+
+The direct exits no longer have a hot first word: their samples are spread over the template (no word above 0.45 % of
+all).
+
+### Item outcomes
+
+| §27 item | outcome |
+|---|---|
+| 1. what reaches the hot far direct exits | fragment switches; **jit/0232** (above) |
+| 2. conditional bcctr per-site layout | dropped at step 2: round 8's counters give ~6 M executions at always-taken bcctr sites and ~4.5 M at never-taken conditional-return sites; at this round's ~26 ns per far taken branch that is ~0.3 s (< 1 %) |
+| 3. emitAssure / asmDispatchRel size mismatch | **jit/0233** |
+| 4. dispatcher per-reason split | not reached (the round stop rule fired on item 1's gain); stays in Next |
+
+### Next (ranked; 9.2.2 FINDER2 from 96.2 s, 8.6 from 46.4 s)
+
+1. **The far fragment switches left** (34.7 M on 9.2.2, 29.7 M on 8.6, ~1.5 % product): allocate a page's next fragment
+   next to its current one when that one is free (a free bitmap instead of the LIFO list), or 8 KB fragments if the
+   cache holds (2.26 k pages × 8 KB would be over half the cache: measure evictions). Upper bound ~0.9 s (9.2.2), ~0.5
+   s (8.6). **Estimate −0.4 to −0.8 s, −0.2 to −0.4 s.**
+2. **Dispatcher per-reason split** (4.8 % product, 4.47 M entries on 9.2.2): bctr hash slow paths are the biggest known
+   class (1.30 M), then blr (0.64 M), program exceptions (1.48 M `twi` from the 68k emulator, guest work) and budget
+   expiries (not counted yet). Count first; estimate unknown.
+3. **C load/store slow paths and soft-TLB fills** (6.8 %): 5.66 M fills (1.8 M conflicts) on 9.2.2; round 8's
+   second-level table was slower. Look at the fill path itself (`ppc_effective_to_physical` 1.9 % product) before
+   another table. Estimate −0.5 to −1 s.
+4. The guest ops (35 %) only move with a register allocator across blocks (CR field and the hot GPRs in host
+   registers): a redesign round, write it up as a proposal before starting.
+
+### Campaign stop rule (skill `jit-speed-round`)
+
+Not fired. Two rounds in a row under 1 % on both OSes: no (round 8 −3.0 / −2.0 %, round 9 −7.9 / −6.5 %). Largest
+addressable core #1 bucket under 3 % with no item ≥ 1 %: no (inline loads/stores 9.3 %, direct exits 7.7 %, C
+load/store 6.8 %, dispatcher 4.8 %; item 3 estimated ~0.5–1 %). Time outside core #1: no (the prof FINDER2 follows the
+product time, core #1 never idles). Only redesigns left: no (items 1–3 are local changes).

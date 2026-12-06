@@ -439,6 +439,18 @@ the core.
   (−2.0 %)**, ranges disjoint; OS X same shots, Shut Down 36 s. check_series pass (81 warnings), diffi 60/60 + SMC both
   heats, lock-step 100 M clean. Waiting for the user's OK to merge and install. Next (§27): find what enters the hot far
   direct exits, per-site layout of conditional bcctr, the asmDispatchRel emitAssure size mismatch.
+- **JIT speed, round 9 (added 2026-12-06, coordinator: §27's Next list; branch `claude/jit-speed9-137658`, not merged;
+  `docs/jit_j5.md` §28).** The hot far direct exits of §26/§27 were the translation cache's **fragment switches**: with
+  512-byte fragments a direct exit (176-byte assure) started a new, usually non-adjacent fragment a third of the time,
+  and every execution took a far `b` into a cold line: 352 M executed far switches to the 9.2.2 Finder (prof counter
+  jit/0231), 7.2 % of all samples on the landing word. jit/0232: 4 KB fragments (far switches 352 → 35 M, eviction batch
+  kept at 2 MB); jit/0233: `asmDispatchRel` assures the size it emits (§27 item 3). Candidate **i3 jitrom `d345895f`**
+  (lock-step `61da71a9`, prof `942384d5`). Paired `K i3 i3 K i3 K K i3` vs kit h8: FINDER2 **9.2.2 104.40 → 96.15 s
+  (−7.9 %)**, **8.6 vB1_10 49.70 → 46.45 s (−6.5 %)**, ranges disjoint; vs round 7's g3 in one chain −10.7 % / −8.3 %.
+  OS X: Dock in the first shot (157 s) vs K's second (170 s), Shut Down 31 vs 36 s. check_series pass (81 warnings),
+  diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots clean Shut Down. OS X runs in `s9/step.sh`
+  now end at 240 s. Waiting for the user's OK to merge and install. Next (§28): the far switches left (adjacent
+  allocation), dispatcher per-reason split, C load/store slow paths.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
   never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the

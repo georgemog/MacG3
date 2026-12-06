@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 11:49:28 +0000
+Subject: [PATCH 0232] MacG3: jitc_armv7: 4 KB translation cache fragments
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 2 +-
+ src/cpu/cpu_jitc_armv7/jitc.h  | 9 ++++++++-
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 4e53f83..b5549df 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1825,7 +1825,7 @@ static TranslationCacheFragment *jitcGetFragment(JITC &jitc)
+  * translated is the most recently used one (jitcNewPC) and is never in
+  * the batch.
+  */
+-#define JITC_EVICT_FRAGS 4096   /* jit/0176: 2 MB, still 1/16 of the (32 MB) cache */
++#define JITC_EVICT_FRAGS ((2u << 20) / FRAGMENT_SIZE)   /* jit/0176: 2 MB, still 1/16 of the (32 MB) cache (jit/0232: in bytes) */
+ 
+ static uint32 jitcPageFragments(ClientPage *cp)
+ {
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 2fddd5d..4e657ac 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -94,7 +94,14 @@ typedef int JitcVectorReg;
+ #define JITC_VECTOR_NEG1     17
+ #define PPC_VECTREG_NO       0xffffffffu
+ 
+-#define FRAGMENT_SIZE 512
++/* jit/0232: was 512. A sequence that does not fit in what is left of the
++ * fragment (emitAssure) continues in a new one behind a B, and the new one
++ * is rarely the adjacent fragment: a direct exit assures 176 bytes, so about
++ * a third of them started a far fragment, and the B on the hot path into a
++ * cold line was the hottest word of the exits (docs/jit_j5.md 26, 28). */
++#ifndef FRAGMENT_SIZE
++#define FRAGMENT_SIZE 4096
++#endif
+ 
+ struct TranslationCacheFragment {
+ 	NativeAddress base;
+-- 
+2.17.1
+
