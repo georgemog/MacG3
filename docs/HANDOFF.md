@@ -460,7 +460,9 @@ the core.
   jit/0235: the page-table walk reads the PTEGs off `gMemory` and writes R/C back only when they change; jit/0236: the
   walk skips the BAT loops for segments no valid BAT covers. Candidate **j5 jitrom `343e0c41`** (lock-step `3afd8313`,
   prof `174e1edb`). Paired `K j5 j5 K j5 K K j5` vs kit i3: FINDER2 **9.2.2 95.75 → 94.90 s (−0.89 %, disjoint)**, 8.6
-  46.15 → 46.30 s (flat). check_series pass (81 warnings), diffi 60/60 + SMC both heats. Register allocation across
+  46.15 → 46.30 s (flat); 0236 alone vs j4 −0.33 s (overlapping), kept with 0235 (same function). OS X same shots,
+  Shut Down 31 s. check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all
+  56 boots clean Shut Down. `boot_lockstep.sh` default → `jitromls_j5.bin` (branch only). Register allocation across
   blocks written up as a proposal (~2–3 %), not started. Campaign stop rule: not fired; one more round under 1 % on both
   OSes fires it. Waiting for the user's OK to merge and install.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch

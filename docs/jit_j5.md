@@ -2636,8 +2636,10 @@ walk is memory latency: the PTEG line (hashed, a miss nearly every time) and the
 - `check_series.sh last` on 0227–0236: no offset/fuzz, 11/11, test_bcl / test_div / test_smc pass, J1-U 364 cases,
   fpu_ieee 60000 vectors 0 failures, **81 `-Wall` warnings (same as i3)**; also on 0227–0235 (j4).
 - Linux JIT diff set (`diffi2.sh`, MiSTer2): **j4 and j5 60/60 + SMC (REGS 00) at heat 0 and 0x80000009**.
-- LOCKSTEP_TBD
-- Every product and prof boot this round (9.2.2 × BOOTS922_TBD, 8.6 × BOOTS86_TBD, OS X × 4) ended in a clean guest Shut
+- Lock-step (`s10/ls.sh`, ls fw `3afd8313`): **j5 9.2.2 100 M instructions, 32.29 M blocks checked, clean**
+  (`s10/r/ls922_j5`, MiSTer1); **j5 8.6 100 M, 32.29 M blocks, clean** (`s10/r/ls86_j5`, MiSTer2). The walk and
+  `bat_segs` are shared by the lock-step build, so 0235/0236 are covered directly.
+- Every product and prof boot this round (9.2.2 × 31, 8.6 × 21, OS X × 4) ended in a clean guest Shut
   Down (Cuda POWER_DOWN).
 
 ### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
@@ -2655,9 +2657,15 @@ The K boots ran ~0.6 s faster on 9.2.2 than round 9's c1 i3 boots (96.15 s): oth
 are within a chain only. 8.6 is flat in both chains: fewer walks (3.6 M) and a kit spread (45.8–46.7) wider than the
 expected ~0.3 s.
 
-ATTRIB_TBD
+Attribution, chain a1 `j4 j5 j5 j4 j5 j4 j4 j5` (9.2.2, MiSTer1): j4 95.6 / 95.1 / 95.0 / 95.4 (95.28), j5 94.8 / 95.0 /
+94.9 / 95.1 (94.95): jit/0236 on its own −0.33 s (−0.35 %), ranges overlapping; jit/0235 on its own (c1) −0.55 s, ranges
+touching. Neither is separable from the noise alone; together (c2) they are. Both stay: they cut the same function's
+cost (0235 the `ppc_read/write_physical_word` calls, 0.5 % of all samples; 0236 the BAT loops), and j5 was faster than
+j4 in each of a1's four pairs.
 
-OSX_TBD
+OS X 10.1 (MiSTer2, chain c3 `K j5 j5 K`, S = 240, shots every ~15 s from ~156 s): menu bar and Dock in the first
+shot (156–157 s) of all four boots, shot sizes the same K vs j5; guest Shut Down 31 s in all four, clean. No change
+visible at this resolution.
 
 ### Profile (prof, 9.2.2 to the Finder; product-equivalent shares)
 
