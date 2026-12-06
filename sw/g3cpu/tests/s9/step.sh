@@ -4,7 +4,7 @@
 #   env PROF=1: 2 kHz sampler (FW must be a jitromprof), profdrain from OF ok, doorbell-5 reports,
 #   at the Finder also a dump of the 32 MB translation cache (PA 0x38000000) to tc_finder.bin (s3)
 #   OS 8/9 end FE s after the Finder (run_main FINDEREND, default 20; FE=0: off, run to S) then the clean Shut Down;
-#   S (env override) is the cap: 9.2.2 420 s, 8.6 260 s, OS X 620 s. PROF=1: profdrain is stopped with the run.
+#   S (env override) is the cap: 9.2.2 420 s, 8.6 260 s, OS X 240 s (Dock ~170 s; was 620). PROF=1: profdrain is stopped with the run.
 # -> r/TAG/: run_main.out progress.txt tty.1.log run.1.log [p.smp p.cnt fwlog_*.txt shots/]
 cd /media/fat/macg3/s9 || exit 1
 TAG=$1; FW=$2; OS=$3; d=r/$TAG; NV86=1; [ "$OS" = 86t ] && { OS=86; NV86=; }; mkdir -p $d; touch $d/mark
@@ -12,7 +12,7 @@ PROF=${PROF:-0}; G=""; [ "$PROF" = 1 ] && G="--cfg 0x9c=2000"
 # HEAT=n: interpret new code on SMC-hit pages n times (mailbox cfg 0xA8 = n + 1; jit/0174 default 8)
 [ -n "$HEAT" ] && G="$G --cfg 0xa8=$((HEAT + 1))"
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo load_core /media/fat/macg3/s9/macg3_main_$OS.mgl > /dev/MiSTer_cmd; sleep 15; }
-case $OS in 922) S=${S:-420} ;; 86) S=${S:-260}; [ -n "$NV86" ] && cp nv/vB1_10.bin nv_run.bin ;; osx) S=${S:-620} ;; esac
+case $OS in 922) S=${S:-420} ;; 86) S=${S:-260}; [ -n "$NV86" ] && cp nv/vB1_10.bin nv_run.bin ;; osx) S=${S:-240} ;; esac
 FE=${FE:-20}; { [ $OS = osx ] || [ "$FE" = 0 ]; } && FE=
 echo "$(date +%T) start $TAG $OS fw $FW $(md5sum $FW | cut -c1-8) PROF=$PROF HEAT=$HEAT NV86=$NV86 FE=$FE" >> chain.log
 if [ $OS = 86 ]; then export DFAPY=./dfa_alert.py; [ -n "$NV86" ] && export NVF=nv_run.bin; fi
