@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 17:12:29 +0000
+Subject: [PATCH 0236] MacG3: jitc_armv7: skip the BAT loops for segments no
+ valid BAT covers
+
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc |  1 +
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc |  2 ++
+ src/cpu/cpu_jitc_armv7/ppc_cpu.h  |  4 ++++
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 22 ++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_mmu.h  |  1 +
+ 5 files changed, 30 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 3e65244..04f1bcc 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1650,6 +1650,7 @@ static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx,
+         aCPU.ibat_nbl[idx] = ~aCPU.ibat_bl[idx];
+         aCPU.ibat_bepi[idx] = (aCPU.ibatu[idx] & aCPU.ibat_bl[idx]);
+     }
++    ppc_bat_segs_update(aCPU);   /* jit/0236 */
+ }
+ 
+ static inline void ppc_opc_batl_helper(PPC_CPU_State &aCPU, bool dbat, int idx, bool changed, uint32 old = 0)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 8c89aca..7e60e3b 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -136,6 +136,7 @@ void ppc_cpu_map_framebuffer(uint32 pa, uint32 ea)
+ 	gCPU->dbat_nbl[0]  = ~gCPU->dbat_bl[0];
+ 	gCPU->dbat_bepi[0] = gCPU->dbatu[0] & gCPU->dbat_bl[0];
+ 	gCPU->dbat_brpn[0] = gCPU->dbatl[0] & gCPU->dbat_bl[0];
++	ppc_bat_segs_update(*gCPU);   /* jit/0236 */
+ }
+ 
+ /* crash_dump_cpu_state() and jitc_dump_and_exit() live in ppc_mmu.cc */
+@@ -895,6 +896,7 @@ static void ppc_cpu_bat_derive(PPC_CPU_State &c, int i)
+ 	c.dbat_nbl[i]  = ~c.dbat_bl[i];
+ 	c.dbat_bepi[i] = c.dbatu[i] & c.dbat_bl[i];
+ 	c.dbat_brpn[i] = c.dbatl[i] & c.dbat_bl[i];
++	ppc_bat_segs_update(c);   /* jit/0236 */
+ }
+ 
+ void ppc_cpu_save_state(uint32 *w)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.h b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+index dca46b8..c01e85e 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+@@ -75,6 +75,10 @@ struct PPC_CPU_State {
+     uint32 dbat_nbl[4];
+     uint32 dbat_bepi[4];
+     uint32 dbat_brpn[4];
++    /* jit/0236: bit s = a valid DBAT (bit 16 + s: IBAT) can match an EA
++     * in segment s (EA bits 0-3); ppc_bat_segs_update() after every BAT
++     * write, kept here so copies of the state carry it */
++    uint32 bat_segs;
+ 
+     uint32 sdr1;
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 322e606..104b4ae 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -377,6 +377,26 @@ static int ppc_pte_protection[] = {
+ 
+ static int e2p_trace = 0;
+ 
++/*
++ * jit/0236: which segments a valid BAT can match, so that the walk skips
++ * the BAT loops for an EA no BAT covers (the soft-TLB fills: the DBAT loop
++ * was ~1/5 of ppc_effective_to_physical's samples). Same test as the
++ * loops, (EA & bl) == bepi, on EA bits 0-3 only.
++ */
++void ppc_bat_segs_update(PPC_CPU_State &aCPU)
++{
++    uint32 m = 0;
++    for (int i = 0; i < 4; i++) {
++        for (uint32 s = 0; s < 16; s++) {
++            if ((aCPU.dbatu[i] & (BATU_Vs | BATU_Vp)) &&
++                ((s << 28) & aCPU.dbat_bl[i]) == (aCPU.dbat_bepi[i] & 0xf0000000)) m |= 1u << s;
++            if ((aCPU.ibatu[i] & (BATU_Vs | BATU_Vp)) &&
++                ((s << 28) & aCPU.ibat_bl[i]) == (aCPU.ibat_bepi[i] & 0xf0000000)) m |= 1u << (16 + s);
++        }
++    }
++    aCPU.bat_segs = m;
++}
++
+ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int flags, uint32 &result)
+ {
+     bool trace = false;
+@@ -386,6 +406,7 @@ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int fla
+             result = addr;
+             return PPC_MMU_OK;
+         }
++        if (aCPU.bat_segs & (1u << (16 + (addr >> 28))))   /* jit/0236 */
+         for (int i = 0; i < 4; i++) {
+             if ((addr & aCPU.ibat_bl[i]) == aCPU.ibat_bepi[i]) {
+                 if (((aCPU.ibatu[i] & BATU_Vs) && !(aCPU.msr & MSR_PR)) ||
+@@ -409,6 +430,7 @@ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int fla
+             result = addr;
+             return PPC_MMU_OK;
+         }
++        if (aCPU.bat_segs & (1u << (addr >> 28)))   /* jit/0236 */
+         for (int i = 0; i < 4; i++) {
+             if ((addr & aCPU.dbat_bl[i]) == aCPU.dbat_bepi[i]) {
+                 if (((aCPU.dbatu[i] & BATU_Vs) && !(aCPU.msr & MSR_PR)) ||
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.h b/src/cpu/cpu_jitc_armv7/ppc_mmu.h
+index 10a62df..5c7ad39 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.h
+@@ -37,6 +37,7 @@ extern uint32 gMemorySize;
+ #define PPC_MMU_FATAL 2
+ 
+ int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int flags, uint32 &result);
++void ppc_bat_segs_update(PPC_CPU_State &aCPU);   /* jit/0236 */
+ int FASTCALL ppc_effective_to_physical_vm(PPC_CPU_State &aCPU, uint32 addr, int flags, uint32 &result);
+ bool FASTCALL ppc_mmu_set_sdr1(PPC_CPU_State &aCPU, uint32 newval, bool quiesce);
+ void ppc_mmu_tlb_invalidate(PPC_CPU_State &aCPU);
+-- 
+2.17.1
+

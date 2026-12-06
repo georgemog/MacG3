@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 16:32:54 +0000
+Subject: [PATCH 0234] MacG3: jitc_armv7: prof: count dispatcher entries by
+ reason
+
+---
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  6 ++++++
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc  | 25 +++++++++++++++++++++++++
+ 2 files changed, 31 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 13a3c20..2cfd010 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -133,6 +133,12 @@ extern uint32 gJpCblN;
+  * [4 + k] far switches emitted, [8 + k] switches that continued in the adjacent fragment (no B) */
+ #define JP_FRAG 1
+ extern uint32 gJpFrag[12];
++/* jit/0234: dispatcher (ppc_new_pc_common) entries by reason: [0] segment ends that used up the link
++ * budget, [1] other segment ends, [2] ppc_link_c (same-page jumps), [3] of [0..2] from a program exception
++ * (ppc_program_exception_c), [4] answered by the C IB hash probe, [5] jitcNewPC lookups, [6] interpreted
++ * blocks (interpret first), [7] ext / dec interrupts taken */
++#define JP_DISPR 1
++extern uint32 gJpDispR[8];
+ /* jit/0185: changed IBAT / DBAT writes */
+ #define JP_BAT 1
+ extern uint32 gJpBat[2];
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 9910174..8c89aca 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -381,6 +381,10 @@ static void ppc_jitc_retire_n(uint32 n);
+ #define JITC_POLL_SHIFT 20
+ #endif
+ 
++#ifdef MACG3_JIT_PROF
++extern "C" { uint32 gJpDispR[8]; }   /* jit/0234 */
++#endif
++
+ static uint32 ppc_jitc_retire_block(bool segment, uint32 ea)
+ {
+ 	if (!gJitcInBlock) return 0;
+@@ -403,6 +407,9 @@ static uint32 ppc_jitc_retire_block(bool segment, uint32 ea)
+ 		if ((r8 & 3) || n < 0 || n > (sint32)lim + 1024)
+ 			ppc_fatal("[JITC] bad link r8 %08x, limit %u (pc %08x)\n", r8, lim, ea);
+ 	}
++#ifdef MACG3_JIT_PROF
++	gJpDispR[segment ? (n >= (sint32)lim ? 0 : 1) : 2]++;   /* jit/0234 */
++#endif
+ 	ppc_jitc_retire_n((uint32)n);
+ 	return (uint32)n;
+ }
+@@ -655,6 +662,9 @@ again:   /* jit/0174: after an interpreted block */
+ 			c.pc = ea;
+ 			if (c.ext_exception) {
+ 				JPROF(JP_DISP_EXT);
++#ifdef MACG3_JIT_PROF
++				gJpDispR[7]++;   /* jit/0234 */
++#endif
+ 				ppc_exception(c, PPC_EXC_EXT_INT, 0, 0);
+ 				c.ext_exception = false;
+ 				gBusIrqSeen = 0;
+@@ -662,6 +672,9 @@ again:   /* jit/0174: after an interpreted block */
+ 				ea = c.npc;
+ 			} else if (c.dec_exception) {
+ 				JPROF(JP_DISP_DEC);
++#ifdef MACG3_JIT_PROF
++				gJpDispR[7]++;   /* jit/0234 */
++#endif
+ 				ppc_exception(c, PPC_EXC_DEC, 0, 0);
+ 				c.dec_exception = false;
+ 				c.exception_pending = false;
+@@ -716,6 +729,9 @@ again:   /* jit/0174: after an interpreted block */
+ 		if (e.ea == ea &&
+ 		    (!slot || *slot == arm_b(ARM_CC_AL, (sint32)(((const byte *)e.code - (const byte *)slot) / 4)))) {
+ 			JPROF(JP_IB_HIT);
++#ifdef MACG3_JIT_PROF
++			gJpDispR[4]++;   /* jit/0234 */
++#endif
+ 			c.pc = ea;
+ 			c.npc = ea + 4;
+ 			c.current_code_base = ea & 0xfffff000;
+@@ -738,6 +754,9 @@ again:   /* jit/0174: after an interpreted block */
+ 			interp: {   /* jit/0226: one call site, inlined */
+ 				bool same;
+ 				uint32 e0 = ea;
++#ifdef MACG3_JIT_PROF
++				gJpDispR[6]++;   /* jit/0234 */
++#endif
+ 				ea = ppc_jitc_interp_block(c, ea, ipa, &same);
+ 				ifEa = same ? e0 & 0xfffff000 : 1;
+ 				ifPa = ipa & 0xfffff000;
+@@ -746,6 +765,9 @@ again:   /* jit/0174: after an interpreted block */
+ 			}
+ #endif
+ 			c.current_code_base = ea & 0xfffff000;
++#ifdef MACG3_JIT_PROF
++			gJpDispR[5]++;   /* jit/0234 */
++#endif
+ 			NativeAddress code = jitcNewPC(*c.jitc, pa);
+ #ifdef MACG3_JIT_PROF
+ 			{
+@@ -778,6 +800,9 @@ extern "C" NativeAddress ppc_program_exception_c(uint32 ofs, uint32 flags)
+ 	c.pc = c.current_code_base + ofs;
+ 	c.npc = c.pc + 4;
+ 	ppc_exception(c, PPC_EXC_PROGRAM, flags, 0);
++#ifdef MACG3_JIT_PROF
++	gJpDispR[3]++;   /* jit/0234 */
++#endif
+ 	return ppc_new_pc_c(c.npc);
+ }
+ 
+-- 
+2.17.1
+
