@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 11:54:40 +0000
+Subject: [PATCH 0233] MacG3: jitc_armv7: asmDispatchRel assures the size it emits
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index b5549df..74c4e46 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2915,7 +2915,9 @@ void JITC::asmDispatchHash()
+ void JITC::asmDispatchRel(uint32 ofs)
+ {
+ 	if (exitKind == JITC_EXIT_OTHER) exitKind = ofs == 4096 ? JITC_EXIT_PAGEEND : JITC_EXIT_XPAGE;   /* jit/0179 */
+-	emitAssure(asmDispatchRel_size);
++	/* jit/0233: what it emits (was asmDispatchRel_size, 16 bytes more on a constant-EA page: a caller that
++	 * had assured its own sized sequence could see the fragment switch inside it) */
++	emitAssure(dispatchRelSize());
+ 	NativeAddress start = currentPage->tcp;
+ 	if (ccbConst) {   /* jit/0223: the target EA is a constant */
+ 		uint32 ea = ccbValue + ofs;
+-- 
+2.17.1
+

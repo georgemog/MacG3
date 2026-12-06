@@ -1,0 +1,259 @@
+From 0000000000000000000000000000000000000227 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sat, 5 Dec 2026 17:13:25 +0000
+Subject: [PATCH 0227] MacG3: jitc_armv7: soft-TLB tags are page numbers,
+ one teq per check
+
+Every inline load and store checked its soft-TLB slot with the EA page
+of its last byte with bits 4-11 forced clear: add (sizes 2, 4), bic, bic,
+cmp, bne. tag_r and tag_w now hold the EA page number (EA >> 12,
+JITC_TLB_TAG) and the check is add (sizes 2, 4) and
+teq r2, r3, lsr #12, two words fewer per inline load and store (10 -> 8
+words for a word access). An access that crosses the page still never
+matches (index from its first byte, tag from its last). Invalid is
+0xffffffff, more than 20 bits, so never a page number.
+
+gen_tlb_lookup (lmw/stmw, FP loads and stores, dcbz), which needs an
+aligned access, does teq; tsteq r0, #(size - 1); bne (one word fewer).
+tag_x keeps the EA page | flags form (jitcLsFast, jitcLsStore_asm), now
+with its own invalid value JITC_TLBX_INVALID = 0xff0 as before. Every C
+reader of tag_r / tag_w (fills, conflict counts, jitcTlbHost,
+jitcLwarx/jitcStwcx, jitcIcbiEA, the per-segment drops, the code-page
+tag_w drop, jprof_ls) compares page numbers.
+
+In the e3 profiles the inline load/store sequences were ~13 % of core #1
+(9.2.2 and 8.6 boots, prof counters excluded), the largest emitted
+template.
+---
+ src/cpu/cpu_jitc_armv7/armv7asm.h |  5 +++++
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 30 +++++++++++++++---------------
+ src/cpu/cpu_jitc_armv7/jitc.h     | 18 ++++++++++++------
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 21 ++++++++++-----------
+ 4 files changed, 42 insertions(+), 32 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/armv7asm.h b/src/cpu/cpu_jitc_armv7/armv7asm.h
+index 1227cdc..fb10e51 100644
+--- a/src/cpu/cpu_jitc_armv7/armv7asm.h
++++ b/src/cpu/cpu_jitc_armv7/armv7asm.h
+@@ -196,6 +196,11 @@ static inline uint32 arm_cmp_reg(unsigned cc, int Rn, int Rm,
+                                   unsigned shift_type, unsigned shift_imm)
+ { return arm_dp_reg(cc, 0xAu, 1, Rn, 0, Rm, shift_type, shift_imm); }
+ 
++/* jit/0227: teq Rn, Rm, <shift> #imm (the soft-TLB tag compare) */
++static inline uint32 arm_teq_reg(unsigned cc, int Rn, int Rm,
++                                  unsigned shift_type, unsigned shift_imm)
++{ return arm_dp_reg(cc, 0x9u, 1, Rn, 0, Rm, shift_type, shift_imm); }
++
+ static inline uint32 arm_tst_reg(unsigned cc, int Rn, int Rm)
+ { return arm_dp_reg(cc, 0x8u, 1, Rn, 0, Rm, ARM_SHIFT_LSL, 0); }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 6e76dcf..26a42db 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -613,7 +613,7 @@ static void jitcAsTlbReset(JitcAs *a, int p)
+ 			JitcTlbEntry &e = t[a->tlblog[p][i]];
+ 			e.tag_r = JITC_TLB_INVALID;
+ 			e.tag_w = JITC_TLB_INVALID;
+-			e.tag_x = JITC_TLB_INVALID;
++			e.tag_x = JITC_TLBX_INVALID;
+ 		}
+ 		jitcIocDrop(t);
+ 	}
+@@ -652,9 +652,9 @@ static void jitcAsTlbDropSegs(JitcAs *a, int p, uint32 diff)
+ 		uint32 n = a->ntlb[p] > JITC_AS_TLOG ? JITC_TLB_ENTRIES : a->ntlb[p];
+ 		for (uint32 i = 0; i < n; i++) {
+ 			JitcTlbEntry &e = t[a->ntlb[p] > JITC_AS_TLOG ? i : a->tlblog[p][i]];
+-			if (e.tag_r != JITC_TLB_INVALID && jitcSegIn(diff, e.tag_r)) e.tag_r = JITC_TLB_INVALID;
+-			if (e.tag_w != JITC_TLB_INVALID && jitcSegIn(diff, e.tag_w)) e.tag_w = JITC_TLB_INVALID;
+-			if (e.tag_x != JITC_TLB_INVALID && jitcSegIn(diff, e.tag_x)) e.tag_x = JITC_TLB_INVALID;
++			if (e.tag_r != JITC_TLB_INVALID && jitcSegIn(diff, e.tag_r << 12)) e.tag_r = JITC_TLB_INVALID;
++			if (e.tag_w != JITC_TLB_INVALID && jitcSegIn(diff, e.tag_w << 12)) e.tag_w = JITC_TLB_INVALID;
++			if (e.tag_x != JITC_TLBX_INVALID && jitcSegIn(diff, e.tag_x)) e.tag_x = JITC_TLBX_INVALID;
+ 		}
+ 		a->tlbsegs[p] &= ~diff;
+ 	}
+@@ -1017,7 +1017,7 @@ static void jitcTlbClear(JitcTlbEntry *t)
+ 	for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+ 		t[i].tag_r = JITC_TLB_INVALID;
+ 		t[i].tag_w = JITC_TLB_INVALID;
+-		t[i].tag_x = JITC_TLB_INVALID;
++		t[i].tag_x = JITC_TLBX_INVALID;
+ 	}
+ 	jitcIocDrop(t);
+ }
+@@ -1076,7 +1076,7 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 				for (uint32 i = cl; i < JITC_TLB_ENTRIES; i += 64) {
+ 					t[i].tag_r = JITC_TLB_INVALID;
+ 					t[i].tag_w = JITC_TLB_INVALID;
+-					t[i].tag_x = JITC_TLB_INVALID;
++					t[i].tag_x = JITC_TLBX_INVALID;
+ 				}
+ 				JitcItlbEntry *it = a.itlb + p * JITC_ITLB_ENTRIES;
+ 				for (uint32 i = cl; i < JITC_ITLB_ENTRIES; i += 64) it[i].tag = 1;
+@@ -1246,11 +1246,11 @@ void jitcTlbFillR(uint32 ea, uint32 pa)
+ 	uint32 addend = (uint32)(uintptr_t)host - (ea & 0xfffff000);
+ 	jitcTlbNoteFill(ea);   /* jit/0177 */
+ 	JPROF(JP_TLB_FILL);
+-	if (e->tag_r != JITC_TLB_INVALID && e->tag_r != (ea & 0xfffff000)) JPROF(JP_TLB_CONFLICT);
++	if (e->tag_r != JITC_TLB_INVALID && e->tag_r != JITC_TLB_TAG(ea)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) e->tag_w = JITC_TLB_INVALID;   /* the slot is one mapping */
+-	if (e->addend != addend) e->tag_x = JITC_TLB_INVALID;
++	if (e->addend != addend) e->tag_x = JITC_TLBX_INVALID;
+ 	e->addend = addend;
+-	e->tag_r = ea & 0xfffff000;
++	e->tag_r = JITC_TLB_TAG(ea);
+ }
+ 
+ void jitcTlbFillW(uint32 ea, uint32 pa)
+@@ -1273,11 +1273,11 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ 	}
+ 	JPROF_LSOUT(JP_LSOUT_RAM, pa);
+ 	JPROF(JP_TLB_FILL);
+-	if (e->tag_w != JITC_TLB_INVALID && e->tag_w != (ea & 0xfffff000)) JPROF(JP_TLB_CONFLICT);
++	if (e->tag_w != JITC_TLB_INVALID && e->tag_w != JITC_TLB_TAG(ea)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) e->tag_r = JITC_TLB_INVALID;
+-	if (e->addend != addend) e->tag_x = JITC_TLB_INVALID;
++	if (e->addend != addend) e->tag_x = JITC_TLBX_INVALID;
+ 	e->addend = addend;
+-	e->tag_w = ea & 0xfffff000;
++	e->tag_w = JITC_TLB_TAG(ea);
+ 	/* jit/0175: remember which table holds a write entry for the page */
+ 	uint32 bit = ~0u;   /* not found (cannot happen): every table */
+ 	if (gJitcTlb == gJitcTlbReal) bit = 1;
+@@ -1426,7 +1426,7 @@ uint32 jprof_ls(uint32 ea, void *slot, uint32 info)
+ 	else if (t == gJitcTlbNull) pre = JP_LSPRE_NULLTAB;
+ 	else if (e != &t[(ea >> 12) & (JITC_TLB_ENTRIES - 1)]) pre = JP_LSPRE_STALE;
+ 	else if (tag == JITC_TLB_INVALID) pre = JP_LSPRE_EMPTY;
+-	else if (tag != (ea & 0xfffff000)) pre = JP_LSPRE_OTHER;
++	else if (tag != JITC_TLB_TAG(ea)) pre = JP_LSPRE_OTHER;
+ 	else pre = JP_LSPRE_SAME;
+ 	int k;
+ 	for (k = 0; k < JP_LS_OPS - 1; k++) {
+@@ -1462,7 +1462,7 @@ static void jitcTlbPurgeWrites(uint32 pa_page)
+ 			JitcTlbEntry *tbl = t == 0 ? gJitcTlbReal : gJitcAs[t - 1].tlb[p];
+ 			for (int i = 0; i < JITC_TLB_ENTRIES; i++) {
+ 				JitcTlbEntry &e = tbl[i];
+-				if (e.tag_w != JITC_TLB_INVALID && e.tag_w + e.addend == host) e.tag_w = JITC_TLB_INVALID;
++				if (e.tag_w != JITC_TLB_INVALID && (e.tag_w << 12) + e.addend == host) e.tag_w = JITC_TLB_INVALID;
+ 			}
+ 		}
+ 	}
+@@ -1741,7 +1741,7 @@ extern "C" void jitcIcbiEA(uint32 ea)
+ {
+ 	uint32 pa;
+ 	const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+-	if (e.tag_r == (ea & 0xfffff000)) {
++	if (e.tag_r == JITC_TLB_TAG(ea)) {
+ 		pa = ea + e.addend - (uint32)(uintptr_t)gMemory;
+ 	} else if (ppc_effective_to_physical(*gCPU, ea, PPC_MMU_READ | PPC_MMU_NO_EXC, pa) != PPC_MMU_OK) {
+ 		return;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index c251b09..47b6ab6 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -546,10 +546,14 @@ extern byte *gJitcCodePage;
+ /*
+  * jit/0122: data soft-TLB (docs/jit_abi.md section 3). One direct-mapped
+  * table of 1024 entries indexed by EA bits 21:12, base pinned in r10.
+- * tag = EA page | 0 for a valid entry, JITC_TLB_INVALID otherwise: the
+- * inline compare value is EA & ~0xff0 & ~(size - 1)-ish, i.e. it never has
+- * bits 4-11 set, so an invalid tag never matches and a misaligned access
+- * (low bits set) misses into the slow path. Only RAM pages are inserted
++ * jit/0227: tag_r / tag_w = the EA page number (EA >> 12, JITC_TLB_TAG) of a
++ * valid entry, JITC_TLB_INVALID (more than 20 bits: never a page number)
++ * otherwise. The inline check is one teq of the tag with the EA of the
++ * access's last byte shifted right by 12 (an access that crosses the page
++ * never matches: its index comes from the first byte); it was the EA page
++ * with bits 4-11 forced clear (bic, bic, cmp: two words more per load and
++ * store). tag_x keeps the EA page | flags form (JITC_TLBX_INVALID when
++ * unused), read only by jitcLsFast / jitcLsStore_asm. Only RAM pages are inserted
+  * (never MMIO or ROM), tag_w never for pages with translated code
+  * (gJitcCodePage) and never under lock-step (its RAM write log sits in
+  * ppc_write_physical_*).
+@@ -564,10 +568,12 @@ struct JitcTlbEntry {
+ 	uint32 tag_r;
+ 	uint32 tag_w;
+ 	uint32 addend;   /* host address = ea + addend */
+-	uint32 tag_x;    /* jit/0167: EA page | JITC_TLBX_CODE_W for jitcLsFast, else JITC_TLB_INVALID */
++	uint32 tag_x;    /* jit/0167: EA page | JITC_TLBX_CODE_W for jitcLsFast, else JITC_TLBX_INVALID */
+ };
+ #define JITC_TLB_ENTRIES 1024
+-#define JITC_TLB_INVALID 0xff0u
++#define JITC_TLB_INVALID 0xffffffffu   /* jit/0227: tag_r / tag_w (was 0xff0) */
++#define JITC_TLB_TAG(ea) ((uint32)(ea) >> 12)
++#define JITC_TLBX_INVALID 0xff0u       /* tag_x */
+ /*
+  * jit/0167: accesses the inline code never takes, done by jitcLsFast (C,
+  * called from the gen_ls slow path before the interpreter) without the
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index d9f479b..cf0dc47 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -741,7 +741,7 @@ static inline uint32 *jitcTlbHost(uint32 ea, bool w)
+ {
+     if ((ea & 3) || !gJitcTlb) return NULL;
+     const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+-    if ((w ? e.tag_w : e.tag_r) != (ea & 0xfffff000)) return NULL;
++    if ((w ? e.tag_w : e.tag_r) != JITC_TLB_TAG(ea)) return NULL;
+     return (uint32 *)(uintptr_t)(ea + e.addend);
+ }
+ 
+@@ -756,7 +756,7 @@ static inline byte *jitcTlbHostB(uint32 ea, bool w, uint32 size)
+ {
+     if ((ea & 0xfff) > 0x1000 - size || !gJitcTlb) return NULL;
+     const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+-    if ((w ? e.tag_w : e.tag_r) != (ea & 0xfffff000)) return NULL;
++    if ((w ? e.tag_w : e.tag_r) != JITC_TLB_TAG(ea)) return NULL;
+     return (byte *)(uintptr_t)(ea + e.addend);
+ }
+ 
+@@ -2328,14 +2328,13 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+     jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
+     jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, store ? 4 : 0));
++    /* jit/0227: tag = page number of the last byte (teq r2, r3, lsr #12) */
+     if (size > 1) {
+         jitc.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r3, REG_r0, size - 1));
+-        jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r3, 0xeff));        /* #0xff0 */
++        jitc.emit32(arm_teq_reg(ARM_CC_AL, REG_r2, REG_r3, ARM_SHIFT_LSR, 12));
+     } else {
+-        jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r0, 0xeff));        /* #0xff0 */
++        jitc.emit32(arm_teq_reg(ARM_CC_AL, REG_r2, REG_r0, ARM_SHIFT_LSR, 12));
+     }
+-    jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r3, 0xf));
+-    jitc.asmCMPw(REG_r2, REG_r3);
+     NativeAddress toSlow = jitc.asmBccFixup(CC_NE);
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 8));
+     if (store) {
+@@ -2490,7 +2489,7 @@ extern "C" uint32 jitcLwarx(uint32 ea, uint32 rD)
+ {
+     if ((ea & 3) || !gJitcTlb) return 1;
+     const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+-    if (e.tag_r != (ea & 0xfffff000)) return 1;
++    if (e.tag_r != JITC_TLB_TAG(ea)) return 1;
+     PPC_CPU_State &c = *gCPU;
+     uint32 v = ppc_word_from_BE(*(const uint32 *)(uintptr_t)(ea + e.addend));
+     c.gpr[rD] = v;
+@@ -2503,7 +2502,7 @@ extern "C" uint32 jitcStwcx(uint32 ea, uint32 rS)
+ {
+     if ((ea & 3) || !gJitcTlb) return 1;
+     const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+-    if (e.tag_w != (ea & 0xfffff000)) return 1;
++    if (e.tag_w != JITC_TLB_TAG(ea)) return 1;
+     PPC_CPU_State &c = *gCPU;
+     c.cr &= 0x0fffffff;
+     if (c.have_reservation) {
+@@ -2589,9 +2588,9 @@ static NativeAddress gen_tlb_lookup(JITC &jitc, int size, bool store)
+     jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
+     jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, store ? 4 : 0));
+-    jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r0, 0xeff));            /* #0xff0 */
+-    if (size < 16) jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r3, REG_r3, 0xf & ~(size - 1)));
+-    jitc.asmCMPw(REG_r2, REG_r3);
++    /* jit/0227: page number, then (sizes 2-8) the alignment */
++    jitc.emit32(arm_teq_reg(ARM_CC_AL, REG_r2, REG_r0, ARM_SHIFT_LSR, 12));
++    if (size > 1 && size < 16) jitc.emit32(arm_tst_imm(ARM_CC_EQ, REG_r0, size - 1));
+     NativeAddress toSlow = jitc.asmBccFixup(CC_NE);
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 8));
+     return toSlow;

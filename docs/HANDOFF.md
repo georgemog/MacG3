@@ -410,6 +410,61 @@ the core.
   earlier. check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots
   clean Shut Down. Merged (main e6d8faa) and installed on both boards 2026-12-05 (user OK). Next: §24 "Next" (first-pass translator for 8.6's
   short-lived code, rfi through the hash, registers across blocks).
+- **JIT speed, round 6 (added 2026-12-05, coordinator: §24 "Next" items 1–2; branch `claude/jit-speed6-9c611b`, merged
+  f4a3d2a; `docs/jit_j5.md` §25).** jit/0224 `rfi` through the IB hash (jit/0160's old hang not reproduced: a diagnostic with
+  the old byte-swapped r10 reload boots, 56 s slower; most likely cause that reload, not proven), 0225 TB/DEC divide by
+  multiply, 0226 interpret-first re-entry. Candidate **e3 jitrom `658bad01`** (lock-step `adf2d9eb`, prof `2d728325`).
+  FINDER2 9.2.2 112.12 → 112.08 s, 8.6 vB1_10 52.33 → 52.45 s (both flat, 6 + 6 boots each); OS X Dock one shot (~14 s)
+  earlier on both e3 boots, menu bar same shot. Prof: 9.2.2 dispatches 6.22 → 4.59 M. Heat sweep on 8.6: default 8 best.
+  check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots clean Shut
+  Down. Merged (main f4a3d2a) and installed on both boards 2026-12-05 (user OK); kit checks 9.2.2 122 s, 8.6 53 s, OS X clean.
+- **JIT speed, round 7 (added 2026-12-05, coordinator: profile the flat 9.2.2 / 8.6 boots; branch
+  `claude/jit-speed7-efe894`, merged 82cdb4b; `docs/jit_j5.md` §26).** Profile:
+  boots are CPU-bound with a fixed guest instruction count, so the emitted templates are the lever. jit/0227 soft-TLB tags
+  are page numbers (one `teq r2, rX, lsr #12` per inline load/store, −2 words), 0228 forward same-page branches skip the
+  link-budget check (36 → 20–28 bytes; lock-step builds keep the old form), 0229 constant-EA pages' direct exits check
+  the link-cache tag only. Candidate **g3 jitrom `2c6f85ff`** (lock-step `fb40f96b`, prof `3d5acfe2`). Paired K x x K
+  ×2 vs kit e3: FINDER2 **9.2.2 112.0 → 106.4 s (−5.0 %)**, **8.6 vB1_10 52.3 → 50.3 s (−3.8 %)**, ranges disjoint; OS X
+  menu bar / Dock same shots, Shut Down 36 s. check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 +
+  8.6, all boots clean Shut Down. Merged (main 82cdb4b) and installed on both boards 2026-12-05 (user OK);
+  kit checks 9.2.2 118 s, 8.6 52 s, OS X clean. Not pushed. Next (§26): thread branch-to-branch cross-page exits, conditional returns in line, a second-level
+  soft-TLB in C.
+- **JIT speed, round 8 (added 2026-12-06, coordinator: §26's Next list; branch `claude/jit-speed8-914739`, not merged;
+  `docs/jit_j5.md` §27).** Prof counters first. jit/0230: conditional returns (`bclr` with a CR test) get their IB-hash
+  exit in line again instead of jit/0214's cold code: 95 % of their 131 M executions (9.2.2) are taken. Measured and
+  dropped: threading same-page jumps through one-instruction cross-page `b` blocks (only 1.2 M of 177 M link exits),
+  and a C second-level soft-TLB (32 % hits, but 0.3–0.5 s slower); their patches are in the session notes
+  (`jit-speed8-dropped/`). Candidate **h8 jitrom `b2d8dba4`** (lock-step `96a26dc3`, prof `e30ec39f`). Paired
+  `K h8 h7 K h7 h8 K h8 h7 K` vs kit g3: FINDER2 **9.2.2 107.15 → 103.97 s (−3.0 %)**, **8.6 vB1_10 50.63 → 49.60 s
+  (−2.0 %)**, ranges disjoint; OS X same shots, Shut Down 36 s. check_series pass (81 warnings), diffi 60/60 + SMC both
+  heats, lock-step 100 M clean. Waiting for the user's OK to merge and install. Next (§27): find what enters the hot far
+  direct exits, per-site layout of conditional bcctr, the asmDispatchRel emitAssure size mismatch.
+- **JIT speed, round 9 (added 2026-12-06, coordinator: §27's Next list; branch `claude/jit-speed9-137658`, merged b896eb8;
+  `docs/jit_j5.md` §28).** The hot far direct exits of §26/§27 were the translation cache's **fragment switches**: with
+  512-byte fragments a direct exit (176-byte assure) started a new, usually non-adjacent fragment a third of the time,
+  and every execution took a far `b` into a cold line: 352 M executed far switches to the 9.2.2 Finder (prof counter
+  jit/0231), 7.2 % of all samples on the landing word. jit/0232: 4 KB fragments (far switches 352 → 35 M, eviction batch
+  kept at 2 MB); jit/0233: `asmDispatchRel` assures the size it emits (§27 item 3). Candidate **i3 jitrom `d345895f`**
+  (lock-step `61da71a9`, prof `942384d5`). Paired `K i3 i3 K i3 K K i3` vs kit h8: FINDER2 **9.2.2 104.40 → 96.15 s
+  (−7.9 %)**, **8.6 vB1_10 49.70 → 46.45 s (−6.5 %)**, ranges disjoint; vs round 7's g3 in one chain −10.7 % / −8.3 %.
+  OS X: Dock in the first shot (157 s) vs K's second (170 s), Shut Down 31 vs 36 s. check_series pass (81 warnings),
+  diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots clean Shut Down. OS X runs in `s9/step.sh`
+  now end at 240 s. Merged (main b896eb8) and installed on both boards 2026-12-06 (user OK); kit checks 9.2.2 105 s,
+  8.6 49 s, OS X Shut Down 31 s, all clean. Not pushed. Next (§28): the far switches left (adjacent
+  allocation), dispatcher per-reason split, C load/store slow paths.
+- **JIT speed, round 10 (added 2026-12-06, coordinator: §28's Next list; branch `claude/jit-speed10-6334c0`, not merged;
+  `docs/jit_j5.md` §29).** Measured and dropped: the far fragment switches left (32.0 M of 33.9 M go to a fragment next
+  to one owned by another page; adjacent allocation would remove 1.9 M, ~0.05 s; patches in the session notes
+  `jit-speed10-dropped/`) and a dispatcher split (jit/0234, prof counter: 4.46 M entries on 9.2.2, program exceptions
+  1.46 M, IB conflicts 0.59 M, budget 0.2 M, the rest the way back from interpret-first blocks; no reason ≥ 1 %).
+  jit/0235: the page-table walk reads the PTEGs off `gMemory` and writes R/C back only when they change; jit/0236: the
+  walk skips the BAT loops for segments no valid BAT covers. Candidate **j5 jitrom `343e0c41`** (lock-step `3afd8313`,
+  prof `174e1edb`). Paired `K j5 j5 K j5 K K j5` vs kit i3: FINDER2 **9.2.2 95.75 → 94.90 s (−0.89 %, disjoint)**, 8.6
+  46.15 → 46.30 s (flat); 0236 alone vs j4 −0.33 s (overlapping), kept with 0235 (same function). OS X same shots,
+  Shut Down 31 s. check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all
+  56 boots clean Shut Down. `boot_lockstep.sh` default → `jitromls_j5.bin` (branch only). Register allocation across
+  blocks written up as a proposal (~2–3 %), not started. Campaign stop rule: not fired; one more round under 1 % on both
+  OSes fires it. Waiting for the user's OK to merge and install.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
   never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the
@@ -460,6 +515,12 @@ OF output on the screen (`output-device screen`, or why `" screen" output` stays
 with `phase5/0500`, the VBLANK interrupt to the PIC. **2026-11-23:** the RTL card is on the board (`ragepro_sys`,
 VRAM in DDR3, `docs/phase5.md` "Board"): Toolbox grey desktop + "?" on MiSTer1 HDMI (power-cycle the board before
 judging video). Open: 9.2.2 on the RTL card (§6.2), 2D throughput.
+
+**To do (added 2026-12-06, user): Rage Pro 3D support (Phase 5b).** The RTL card has the 2D engine only (`docs/phase5.md`:
+"No 3D (5b)"). Add the Rage Pro 3D engine (setup/triangle engine, texture mapping, Z buffer, alpha blend, scaler/overlay
+as the ATI drivers use them) so the Mac OS ATI 3D accelerator / RAVE / QuickDraw 3D and OpenGL paths run in hardware.
+Start: list which 3D registers and command paths the Mac OS 9 ATI drivers (ATI Rage Pro / RAVE engine) touch, in the sim
+first, then size the RTL against the ALM budget.
 
 ### 6.3a Phase 3 — finish the bring-up
 

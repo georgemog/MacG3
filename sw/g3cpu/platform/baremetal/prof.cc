@@ -190,7 +190,8 @@ void prof_report()
 		  gJpRecur[2], gJpRecur[3], gJpRecur[4], gJpRecur[5]);
 #endif
 #ifdef JP_INTERP_FIRST
-	fw_printf("[PROF] interp_first blocks %u insns %u\n", gJpInterp[0], gJpInterp[1]);
+	/* jit/0226: fast = blocks that skipped the dispatcher's lookups */
+	fw_printf("[PROF] interp_first blocks %u insns %u fast %u\n", gJpInterp[0], gJpInterp[1], gJpInterp[2]);
 #endif
 #ifdef JP_AS_LOG
 	/* jit/0177: context table resets from the fill log / whole table */
@@ -204,6 +205,47 @@ void prof_report()
 			if (gJpExit[k] || gJpExit[8 + k] || gJpExit[16 + k])
 				fw_printf("[PROF] exit %-7s hit %u slow %u link %u\n", kn[k], gJpExit[k], gJpExit[8 + k], gJpExit[16 + k]);
 	}
+#endif
+#ifdef JP_CBL
+	/* jit/0230: conditional bclr (0) / bcctr (1) sites: executions by taken-ratio tenth (weighted by
+	 * executions), taken totals, and the 8 busiest sites */
+	for (int kind = 0; kind < 2; kind++) {
+		uint32 ex[11] = {0}, tk[11] = {0}, sites = 0;
+		for (int i = 0; i < JP_CBL_SITES; i++) {
+			const uint32 *c = &gJpCbl[3 * i];
+			if (!c[0] || (int)(c[2] >> 31) != kind) continue;
+			uint32 b = c[0] >= 10 ? c[1] / (c[0] / 10) : c[1] * 10 / c[0];
+			if (b > 10) b = 10;
+			ex[b] += c[0]; tk[b] += c[1]; sites++;
+		}
+		fw_printf("[PROF] cbl%d sites %u (handed out %u) exec/taken by tenth:", kind, sites, gJpCblN);
+		for (int b = 0; b <= 10; b++) fw_printf(" %u/%u", ex[b], tk[b]);
+		fw_printf("\n");
+	}
+	{
+		uint32 top[8] = {0};
+		for (int i = 0; i < JP_CBL_SITES; i++)
+			for (int t = 0; t < 8; t++) {
+				if (top[t] && gJpCbl[3 * (top[t] - 1)] >= gJpCbl[3 * i]) continue;
+				for (int u = 7; u > t; u--) top[u] = top[u - 1];
+				top[t] = i + 1;
+				break;
+			}
+		for (int t = 0; t < 8 && top[t]; t++) {
+			const uint32 *c = &gJpCbl[3 * (top[t] - 1)];
+			fw_printf("[PROF] cbl top key %08x exec %u taken %u\n", c[2], c[0], c[1]);
+		}
+	}
+#endif
+#ifdef JP_FRAG
+	/* jit/0231: fragment switches by the emitAssure size (<= 8, <= 64, <= 160, more): executed far B, emitted far B, adjacent */
+	fw_printf("[PROF] frag far exec %u %u %u %u emitted %u %u %u %u adjacent %u %u %u %u\n", gJpFrag[0], gJpFrag[1],
+		gJpFrag[2], gJpFrag[3], gJpFrag[4], gJpFrag[5], gJpFrag[6], gJpFrag[7], gJpFrag[8], gJpFrag[9], gJpFrag[10], gJpFrag[11]);
+#endif
+#ifdef JP_DISPR
+	/* jit/0234: dispatcher entries by reason (ppc_cpu.cc) */
+	fw_printf("[PROF] dispr budget %u segment %u link %u program %u c_ib_hit %u newpc %u interp_blocks %u irq %u\n",
+		gJpDispR[0], gJpDispR[1], gJpDispR[2], gJpDispR[3], gJpDispR[4], gJpDispR[5], gJpDispR[6], gJpDispR[7]);
 #endif
 #ifdef JP_BAT
 	fw_printf("[PROF] bat_changed ibat %u dbat %u\n", gJpBat[0], gJpBat[1]);   /* jit/0185 */
