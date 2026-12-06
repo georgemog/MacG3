@@ -419,14 +419,15 @@ the core.
   check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all boots clean Shut
   Down. Merged (main f4a3d2a) and installed on both boards 2026-12-05 (user OK); kit checks 9.2.2 122 s, 8.6 53 s, OS X clean.
 - **JIT speed, round 7 (added 2026-12-05, coordinator: profile the flat 9.2.2 / 8.6 boots; branch
-  `claude/jit-speed7-efe894`, NOT merged / pushed / installed, waits for the user's OK; `docs/jit_j5.md` §26).** Profile:
+  `claude/jit-speed7-efe894`, merged 82cdb4b; `docs/jit_j5.md` §26).** Profile:
   boots are CPU-bound with a fixed guest instruction count, so the emitted templates are the lever. jit/0227 soft-TLB tags
   are page numbers (one `teq r2, rX, lsr #12` per inline load/store, −2 words), 0228 forward same-page branches skip the
   link-budget check (36 → 20–28 bytes; lock-step builds keep the old form), 0229 constant-EA pages' direct exits check
   the link-cache tag only. Candidate **g3 jitrom `2c6f85ff`** (lock-step `fb40f96b`, prof `3d5acfe2`). Paired K x x K
   ×2 vs kit e3: FINDER2 **9.2.2 112.0 → 106.4 s (−5.0 %)**, **8.6 vB1_10 52.3 → 50.3 s (−3.8 %)**, ranges disjoint; OS X
   menu bar / Dock same shots, Shut Down 36 s. check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 +
-  8.6, all boots clean Shut Down. Next (§26): thread branch-to-branch cross-page exits, conditional returns in line, a second-level
+  8.6, all boots clean Shut Down. Merged (main 82cdb4b) and installed on both boards 2026-12-05 (user OK);
+  kit checks 9.2.2 118 s, 8.6 52 s, OS X clean. Not pushed. Next (§26): thread branch-to-branch cross-page exits, conditional returns in line, a second-level
   soft-TLB in C.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
