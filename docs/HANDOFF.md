@@ -490,6 +490,12 @@ with `phase5/0500`, the VBLANK interrupt to the PIC. **2026-11-23:** the RTL car
 VRAM in DDR3, `docs/phase5.md` "Board"): Toolbox grey desktop + "?" on MiSTer1 HDMI (power-cycle the board before
 judging video). Open: 9.2.2 on the RTL card (§6.2), 2D throughput.
 
+**To do (added 2026-12-06, user): Rage Pro 3D support (Phase 5b).** The RTL card has the 2D engine only (`docs/phase5.md`:
+"No 3D (5b)"). Add the Rage Pro 3D engine (setup/triangle engine, texture mapping, Z buffer, alpha blend, scaler/overlay
+as the ATI drivers use them) so the Mac OS ATI 3D accelerator / RAVE / QuickDraw 3D and OpenGL paths run in hardware.
+Start: list which 3D registers and command paths the Mac OS 9 ATI drivers (ATI Rage Pro / RAVE engine) touch, in the sim
+first, then size the RTL against the ALM budget.
+
 ### 6.3a Phase 3 — finish the bring-up
 
 `docs/phase3.md` §5. Re-fit with the merged RTL done 2026-11-20 (box, Quartus 17.0): 16 115 ALMs (38 %), clk_sys setup
