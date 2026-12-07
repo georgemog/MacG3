@@ -331,6 +331,15 @@ the core.
 - **JIT speed campaign: STOPPED 2026-12-07 (user), kit stays at j5 `343e0c41`.** Rounds 1-11 done; round 11 kept
   nothing and the campaign stop rule fired (`docs/jit_j5.md` §30). The round entries below are history. Further
   work only as a redesign (register allocator ~2-3 %, op-specialised interpreter), on an explicit user request.
+- **JIT register map (added 2026-12-07, user request after the campaign stop; branch `claude/jit-regmap-b7e2`, not
+  merged; `docs/jit_j5.md` §31).** jit/0238: guest CR, XER, r29, r24, r4 pinned in host r4–r7/r9 across all blocks
+  (stores at the dispatch stubs, loads at `.Ljump`, helper calls through `jitcCallMap`), the jit/0151 GPR cache off
+  (its registers; alone it was a net loss: 9.2.2 −4.7 %, 8.6 −3.6 %). jit/0239: CR insert, CR tests and gen_ls use the
+  mapped registers in place. Candidate **m3 jitrom `103f71ab`** (lock-step `b0929ead`, prof `321241e0`). Paired vs
+  kit j5: FINDER2 **9.2.2 94.75 → 88.43 s (−6.7 %)**, **8.6 46.10 → 42.95 s (−6.8 %)**, disjoint. check_series pass
+  (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, OS X same shots, Shut Down 31 s,
+  91 boots clean. jit/0240 (cache off alone) and 0241 (ALU in place, −0.37 % on 9.2.2) in
+  `sw/g3cpu/patches/jit-pending/`. Waiting for the user's OK to merge and install.
 - **JIT speed, next round (added 2026-12-02, user; first round done 2026-12-02, branch `claude/gallant-ramanujan-263eff`,
   not merged/installed).** Items 1 + 4 as jit/0179–0189 (`docs/jit_j5.md` §19): dispatcher returns IB-hash hits
   directly, two-way IB hash, link budget, direct exits out of the page link through a per-site cache validated by IB

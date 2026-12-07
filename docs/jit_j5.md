@@ -2869,3 +2869,103 @@ interpreter for the hot ops with its own exactness tests, since lock-step never 
 
 **Decision (2026-12-07, user): campaign stopped.** Kit stays at j5 `343e0c41`. No more JIT speed rounds; a
 redesign (register allocator, op-specialised interpreter) only on a new, explicit user request.
+
+## 31. jit/0238–0241: the GPR cache off, guest CR, XER and three GPRs in host registers across blocks (2026-12-07)
+
+On a new explicit user request after §30's stop ("Work on Register allocator across blocks", §29 item 6). Branch
+`claude/jit-regmap-b7e2` (from main 4958a00), same box tree / board folders / scripts as §30 (`~/w/s11`,
+`/media/fat/macg3/s11`, `sw/g3cpu/tests/s11`); `build_s11.sh` now passes `JITFLAGS` to the firmware make. K = kit
+j5 `343e0c41` throughout.
+
+### Step 1: which guest state the translated code loads and stores
+
+Every `ldr`/`str rX, [r11, #ofs]` in the translation-cache dump at the Finder, weighted by the prof samples on it
+and the word after it (sampling skid), summed by `PPC_CPU_State` field (scratch `r11reg.py`, pK 9.2.2 and pk1 8.6
+dumps). Shares of all r11 load/store samples:
+
+| field | 9.2.2 | 8.6 |
+|---|---|---|
+| CR | 14.4 % | 18.4 % |
+| XER | 7.3 % | 7.6 % |
+| `current_code_base` (cross-page exits) | 6.9 % | 6.6 % |
+| guest r29 / r24 / r4 | 5.6 / 5.6 / 5.2 % | 6.1 / 5.3 / 5.5 % |
+| r27 / r3 / LR | 5.0 / 4.4 / 4.9 % | 4.6 / 5.2 / 4.6 % |
+| IB-hash exit loads (`jit_ib_hash`, `jit_ib_tag`) | 8.3 % | 7.6 % |
+
+The same set leads on both OSes (the 68k emulator's registers), so one static map fits both.
+
+### Side finding: the jit/0151 GPR cache is a net loss (n0)
+
+n0 = j5 built with `-DMACG3_JIT_NO_RC` (jitrom `1c1eaf65`, ls `9295011f`). The block-local cache loads operands into
+r4–r7/r9, moves them to the template registers and back, and writes them back at every non-ALU op; runs between
+memory ops are short, so that costs more than the loads it saves.
+
+| chain | OS | K | n0 | mean |
+|---|---|---|---|---|
+| c3 `K n0 n0 K n0 K K n0` | 9.2.2 (MiSTer1) | 94.8 / 95.0 / 94.8 / 95.0 | 90.4 / 90.2 / 90.5 / 90.5 | **94.90 → 90.40 s (−4.50 s, −4.7 %), disjoint** |
+| c3 | 8.6 (MiSTer2) | 45.6 / 46.1 / 45.7 / 46.4 | 44.6 / 44.2 / 44.2 / 44.1 | **45.95 → 44.28 s (−3.6 %), disjoint** |
+
+n0's code (cache off) is what jit/0238 builds too (the map takes the cache's registers). The cache switch alone as a
+patch is `sw/g3cpu/patches/jit-pending/0240` (`MACG3_JIT_RC` opt-in), not in the series: with 0238 it is redundant.
+
+### Changes
+
+| patch | what |
+|---|---|
+| jit/0238 | `jitc_map.h`: r4 = XER, r5–r7 = guest r29, r24, r4, r9 = CR in all translated code (the GPR cache is off with it). `asmLDRw_cpu` / `asmSTRw_cpu` turn accesses to them into moves. Memory is made exact at every way out to C: `exit_site` and `ppc_link_asm` store the five, `.Ljump` loads them, helper calls go through `jitcCallMap` (`stubs[PPC_STUB_MAPCALL]`: store, call r12, load), the load/store slow path stores a mapped rS and loads a mapped rD / rA, `divw`/`mftb`/prof helpers are called directly. Offsets for the asm side in `jitc_map.h` with a `static_assert` (`jitc_common.h`'s `cr`/`xer` leave out the padding before `fpr[]`: m1 stored CR into `fpr[31]` and failed the diff set 29/60). |
+| jit/0239 | `asmSrc_cpu`: the mapped register itself as a source. `gen_cr_insert` reads XER and inserts into CR in place (5 → 2 instructions after every compare and Rc = 1 op), the conditional branch tests CR in place, `gen_ls` computes the EA from a mapped rA/rB, stores a mapped rS and loads a mapped rD directly. |
+| jit/0241 | `asmDst_cpu` / `asmPut_cpu`: addi, addis, ori, the compares, add, subf, and, or (mr), xor and rlwinm read and write mapped registers in place. |
+
+Builds (`~/w/s11/<v>`): m2 = 0238 (jitrom `ed0dce2f`), **m3 = 0238–0239 (jitrom `103f71ab`, ls `b0929ead`, prof
+`321241e0`)**, m4 = 0238–0241 (jitrom `7e912880`, ls `db9b22c6`, prof `ab5d4307`). jit/0241 is not in the series
+(attribution below): it is in `sw/g3cpu/patches/jit-pending/` with 0240.
+
+### Correctness (m3 = the series 0234–0239)
+
+- `check_series.sh last` on 0227–0239 (`~/w/s11/cs4.log`): no offset/fuzz, 11/11, test_bcl / test_div / test_smc
+  pass, J1-U 364 cases, fpu_ieee 60000 vectors 0 failures, **81 `-Wall` warnings (same as j5)**. Also with 0241
+  (`cs3.log`): same.
+- Linux JIT diff set (`s11/diffi2.sh`, MiSTer2): **m2, m3, m4 60/60 + SMC (REGS 00) at heat 0 and 0x80000009**; the
+  cache-off testelf (`-DMACG3_JIT_NO_MAP -DMACG3_JIT_NO_RC`) and the map-off one (`-DMACG3_JIT_NO_MAP`) too. m1
+  (wrong asm offsets) 31/60 and 18/60: the diff set caught it.
+- Lock-step (`s11/ls.sh`): **m3 9.2.2 100 M instructions, 32.29 M blocks, clean** (ls `b0929ead`); **m3 8.6 100 M,
+  32.29 M blocks, clean**; also clean: n0, m2 and m4 on 9.2.2. The lock-step build carries the map, the stub
+  stores / `.Ljump` loads and the trampoline, so the state compared at every block end is the stored one.
+- Every boot of this work (9.2.2 and 8.6 chains, gates, prof boots, OS X) ended in a clean guest Shut Down (Cuda
+  POWER_DOWN), AXI errors 0, core #1 STOPPED.
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+| chain | OS (board) | A | B | mean A → B |
+|---|---|---|---|---|
+| c4 `n0 m2 m2 n0 …` | 8.6 | n0 44.1 / 44.1 / 44.1 / 44.2 | m2 44.3 / 44.2 / 44.3 / 44.3 | 44.13 → 44.28 s (+0.3 %): the map with moves alone, flat |
+| c5 `n0 m3 m3 n0 …` | 9.2.2 | n0 90.4 / 90.4 / 90.4 / 90.4 | m3 88.3 / 89.4 / 88.5 / 88.0 | **90.40 → 88.55 s (−2.0 %), disjoint** |
+| c5 | 8.6 | n0 44.2 / 44.1 / 44.1 / 44.2 | m3 43.0 / 43.2 / 43.1 / 43.1 | **44.15 → 43.10 s (−2.4 %), disjoint** |
+| c6 `n0 m4 m4 n0 …` | 9.2.2 | n0 90.7 / 90.2 / 90.4 / 90.7 | m4 88.3 / 88.6 / 88.0 / 88.4 | 90.50 → 88.33 s (−2.4 %), disjoint |
+| c6 | 8.6 | n0 44.1 / 44.2 / 44.1 / 44.0 | m4 43.0 / 43.2 / 43.1 / 43.0 | 44.10 → 43.08 s (−2.3 %), disjoint |
+| c9 `m3 m4 m4 m3 …` | 9.2.2 | m3 88.5 / 88.2 / 88.4 / 88.4 | m4 88.1 / 88.0 / 88.0 / 88.1 | 88.38 → 88.05 s (−0.37 %): under the 0.5 % bar, **0241 dropped** (8.6 flat: c5 vs c6) |
+| c7 `K m3 m3 K …` | 8.6 (MiSTer2) | K 46.1 / 46.1 / 46.1 / 46.1 | m3 43.0 / 43.0 / 42.9 / 42.9 | **46.10 → 42.95 s (−3.15 s, −6.8 %), disjoint** |
+| c10 `K m3 m3 K …` | 9.2.2 (MiSTer1) | K 95.0 / 94.7 / 94.8 / 94.5 | m3 88.2 / 88.5 / 88.7 / 88.3 | **94.75 → 88.43 s (−6.33 s, −6.7 %), disjoint** |
+
+Gate boots (first after a core load): m3 9.2.2 88.8 s, m3 8.6 43.1 s, m4 8.6 43.0 s. OS X 10.1 (MiSTer2, chain
+c8 `K m3 m3 K`, S = 240): menu bar and Dock in the first shot of all four boots (152–155 s, `osx_mbdock.py`), shot
+sizes the same K vs m3, guest Shut Down 31 s in all four, clean. 91 boots in all (MiSTer1 42, MiSTer2 49), every
+one a clean Shut Down.
+
+Where the gain comes from (same-day prof, 8.6 to the Finder, n0 → m4): r11 load/store weight (`r11reg.py`) 25.7 k →
+15.6 k (−39 %), translated code 68.4 → 66.8 % of samples, prof FINDER2 55.0 → 54.0 s. The map with moves alone (m2)
+was flat: a load off r11 hits the L1, and the map adds five stores and loads at every dispatcher exit and helper
+call. What pays is reading the registers in place (0239): the CR insert after every compare (5 → 2 instructions),
+the CR test of every conditional branch, and every load/store's EA and data.
+
+### Next
+
+- What is left of the r11 traffic is unmapped: guest r3, r27, LR, r5–r7, r1, r0 and the exits' `current_code_base`,
+  `jit_ib_hash`, `jit_ib_tag`. All five free callee-saved host registers are used (r8 budget, r10 soft-TLB, r11
+  `gCPU`, r12/lr are scratch / call), so a larger map needs one of those freed: not a local change.
+- Swapping XER (r4) for guest r3 is the one cheap variant left (r3 5.2–6.8 % of the remaining traffic vs XER's
+  ~5.5 %), ≤ 0.5 %.
+- jit/0241 (ALU templates in place) and jit/0240 (cache off alone) are in `sw/g3cpu/patches/jit-pending/`.
+
+Recommendation: candidate **m3 jitrom `103f71ab`** (lock-step `b0929ead`) for merge and install: 9.2.2 FINDER2
+−6.7 %, 8.6 −6.8 % vs the kit j5 in one chain each, every gate passed.
