@@ -2752,3 +2752,117 @@ Not fired, but close:
 - Time outside core #1: no (prof FINDER2 follows the product time; core #1 never idles before the Finder).
 - Only redesigns left: not yet (items 1–5 are local), but each is estimated < 1 %, and the one larger idea is the
   register-allocator redesign (~2–3 %, under the rule's ~5 %).
+
+## 30. jit/0237: stores into code pages in the cold stub tried twice, slower; every other item under its bound; the campaign stop rule fires (2026-12-07)
+
+Round 11: work §29's Next list from the kit j5 (`343e0c41`, jit/0234–0236, installed on both boards; K = j5 in every
+chain). Branch `claude/jit-speed11-b7e2`, base main 13435bb. Box tree `~/Development/MacG3-s11` (`cp -a` of
+`MacG3-s10`, so `pearpc` is there), builds `~/w/s11/<v>` (`build_s11.sh`), patch history `~/w/s11/pp` (git clone of
+s10's, base = the series to 0236; branch `k1-0237` holds attempt 1). Board folder **`/media/fat/macg3/s11/`** on both
+boards, scripts `sw/g3cpu/tests/s11/` (= s10's; `setup.sh` takes `run_main.sh` from s10, `boot_lockstep.sh` from
+`main/jr`). The hires session ran its own core on MiSTer2 between this round's boots; `run_main.sh` loads the s11 MGL
+(kit rbf `MacG3_c833ec0`) at every boot, so every boot here ran the kit core.
+
+### Item outcomes
+
+| §29 item | counted (9.2.2 to the Finder; 8.6 in brackets) | outcome |
+|---|---|---|
+| 1. stores into pages with translated code | 16.52 M stores finished by `jitcLsStore_asm` (line bit clear) (9.11 M); `jitcLsStore_asm` 0.94 % of prof samples (1.05 %) | **two attempts (jit/0237 k1, k2), both slower: dropped** |
+| 2. interpret-first cost | interpret-first ≈ 4 % of prof samples (≈ 7 % on 8.6): handlers `ppc_opc_*` 2.7 % (4.0 %), the loop inlined in `ppc_new_pc_common` ~1.6 % (~2.3 %), `jitcInterpFirst` 0.5 % (0.7 %) | dropped at step 2: the loop is ~35 ARM instructions an instruction, of which the `pc` / `npc` / `pc_ofs` / `current_opc` stores are 4, and every handler reads `current_opc` and may read `pc` / `npc` (exceptions, branches); removable ≤ ~0.2 s (9.2.2), ≤ ~0.3 s (8.6) |
+| 3. far fragment switches between pages | 32.0 M (§29) | dropped at step 2: 8 KB fragments ≤ ~0.45 s (0.5 %), at twice the per-page minimum |
+| 4. IB hash 15 bits | 0.59 M conflicts (0.25 M) (§29) | dropped at step 2: ≤ 0.6 s (0.6 %) before the extra D-cache misses |
+| 5. program exceptions without the C dispatcher | 1.46 M (0.20 M) (§29) | dropped at step 2: ≤ 1.46 M × ~0.6 µs = 0.9 s (0.9 %) if all of it went; 8.6 ≤ 0.12 s |
+| 6. register allocator across blocks | — | proposal (§29), not started: needs the user's OK |
+
+### Item 1: what was tried
+
+The 9.2.2 boot sends 16.5 M stores into lines of code pages that hold no translated word through the store's cold stub
+(jit/0210), a `bl jitcLsStore_asm` (jit/0217), and its `push {r4, r5}`, tag / page / line checks, info-word decode,
+`rS` load, store, `pop`, return, `cmp r0` / `beq`, reload, `b` back. Bound at step 2: `jitcLsStore_asm` alone is
+0.94 % of all prof samples, ~1.2 % product-equivalent with the call sequence: ≥ 1 %, so implemented.
+
+| build | jit/0237 variant | jitrom / ls / prof |
+|---|---|---|
+| k1 | the checks and the store emitted in every store's cold stub (~25 words a store); anything else `bl jitcLsFast` directly | `5ba634cf` / `cb50a434` / `c2c81e51` |
+| k2 | an 8-word stub: `add r3, r0, #size-1; bl jitcStoreCodeHost; beq slow; ldr rS; [rev]; str; [str rA]; b reload`, with the checks in one shared stackless helper `jitcStoreCodeHost` (`jitc_mmu.S`) | `3ea2d683` / `fa7f3029` / `c7c8890a` |
+
+Prof (9.2.2 to the Finder, same counters, j5 → k1 → k2): `jitcLsStore_asm` 0.94 % → 0 → 0 (`jitcStoreCodeHost` 0.57 %
+in k2), translated code 72.7 → 73.1 → 72.8 %, `emit_words` 30.57 → 36.76 → 33.02 M (+20 %, +8 %), translation cache
+evictions 1043 → 1246 → 1130, page creates 2252 → 2436 → 2321. 8.6: `emit_words` k1 20.9 M, k2 19.1 M.
+
+The C time went, and the product boot got slower in both chains, on both OSes (below). What the stub change adds is
+code in the translation cache: every store site's cold stub grows (k1 +~20 words, k2 +~6), the cache fills sooner
+(evictions +8–20 %), and the cold stubs sit after each run inside the same 4 KB fragments as the hot code, so the hot
+set spreads over more I-cache lines and pages. One shared routine that stays in the I-cache was cheaper than per-site
+code, the same lesson as §26 (shorter templates). A variant with no stub growth (a leaner `jitcLsStore_asm` without
+the `push`/`pop`) saves at most a few cycles of the ~0.9 %: under the bound.
+
+jit/0237 is not in the series (`sw/g3cpu/patches/jit` ends at 0236, as the kit): both versions are in the session
+notes `jit-speed11-dropped/` and on the box in `~/w/s11/dropped/` and `~/w/s11/pp` (branch `k1-0237`, `master` = k2).
+
+Same-day prof boots (MiSTer1, 9.2.2 to the Finder, prof FINDER2 / time in translated code / time in C):
+
+| prof build | FINDER2 | translated code | C | notes |
+|---|---|---|---|---|
+| pK (j5 prof `174e1edb`) | 122.0 s | 88.77 s | 33.23 s | `jitcLsStore_asm` 1.23 s |
+| pk1 | 123.4 s | 90.18 s (+1.41) | 33.22 s | `jitcLsStore_asm` −1.23 s, `JITC::coldFlush` +0.23 s, `platform_sync_icache` +0.10 s, small rises elsewhere |
+| pk2 | 123.3 s | 89.74 s (+0.97) | 33.56 s | `jitcStoreCodeHost` 0.70 s in place of `jitcLsStore_asm` |
+
+So the store path itself got cheaper in C, and translated code got slower by more than that: ~16 M executions of the
+per-site stub take longer than the shared call did, plus the spread of the hot code. Neither build is kept.
+
+### Correctness (both builds; neither is kept)
+
+- `check_series.sh last` on 0227–0237, k1 and k2 versions (`~/w/s11/cs.log`, `cs2.log`): no offset/fuzz, 11/11, test_bcl /
+  test_div / test_smc pass, J1-U 364 cases, fpu_ieee 60000 vectors 0 failures, **81 `-Wall` warnings (same as j5)**.
+- Linux JIT diff set (`s11/diffi2.sh`, MiSTer2): **k1 and k2 60/60 + SMC (REGS 00) at heat 0 and 0x80000009**.
+- Lock-step (`s11/ls.sh`, ls fw `cb50a434`): **k1 9.2.2 100 M instructions, 32.29 M blocks checked, clean**
+  (`s11/r/ls922_k1`). Under lock-step `tag_x` is never set, so this covers the stubs' fall-through to `jitcLsFast`, not
+  the new store; the diff set and the boots cover that.
+- Every boot this round (9.2.2 × 21 on MiSTer1, 8.6 × 20 on MiSTer2) ended in a clean guest Shut Down (Cuda
+  POWER_DOWN), AXI errors 0, core #1 STOPPED.
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+Paired chains, K = kit j5 `343e0c41`, FINDER2 = s after OF `ok`:
+
+| chain | OS (board) | K | candidate | mean K → candidate |
+|---|---|---|---|---|
+| c1 `K k1 k1 K k1 K K k1` | 9.2.2 (MiSTer1) | 94.6 / 94.8 / 94.7 / 95.0 | k1 95.3 / 95.6 / 95.7 / 95.6 | 94.78 → 95.55 s (**+0.77 s, +0.81 %, disjoint: slower**) |
+| c1 | 8.6 vB1_10 (MiSTer2) | 45.9 / 46.3 / 46.1 / 46.1 | k1 46.1 / 46.6 / 46.7 / 46.7 | 46.10 → 46.53 s (+0.43 s, +0.9 %, touching at 46.1: slower / flat) |
+| c2 `K k2 k2 K k2 K K k2` | 9.2.2 (MiSTer1) | 94.7 / 94.9 / 94.7 / 95.2 | k2 95.5 / 95.7 / 95.5 / 95.6 | 94.88 → 95.58 s (**+0.70 s, +0.74 %, disjoint: slower**) |
+| c2 | 8.6 vB1_10 (MiSTer2) | 46.1 / 45.5 / 46.5 / 46.4 | k2 47.0 / 46.8 / 46.9 / 46.6 | 46.13 → 46.83 s (**+0.70 s, +1.5 %, disjoint: slower**) |
+
+Gate boots (first after a core load, not in the chains): k1 9.2.2 96.8 s, 8.6 47.6 s; k2 9.2.2 95.3 s, 8.6 46.7 s.
+`run_main`'s 5-s-poll FINDER line reads 60–62 s for k1/k2 boots on 8.6 against 55–57 s for K: the same ~0.5 s,
+crossing a poll tick. No OS X chain: no candidate passed step 4.
+
+Round result: **no gain on either OS** (the only implemented item is slower on both); K = j5 stays the best build.
+
+### Next (ranked; 9.2.2 FINDER2 ~94.8 s, 8.6 ~46.1 s, kit j5)
+
+No local item left is estimated at ≥ 1 % on either OS:
+
+1. The register allocator across blocks (§29 proposal): ~2–3 % on 9.2.2 for a change to most templates, all stubs
+   and the slow paths. First step if wanted: a prof count of GPR / CR operand loads and stores by register.
+2. An op-specialised interpreter for interpret-first blocks (the 20 or so ops that make up most of the 25–32 M
+   interpreted instructions, decoded once, in one loop): interpret-first is ~4 % of 9.2.2 and ~7–9 % of 8.6; halving
+   it would be ~2 % / ~4 %, but it is a second interpreter to keep exact (lock-step does not cover it: it never
+   interprets first). A redesign in the rule's sense.
+3. The items dropped above at their bounds (8 KB fragments ≤ 0.5 %, IB hash 15 bits ≤ 0.6 %, program exceptions
+   ≤ 0.9 %), if a later change moves their counts.
+
+### Campaign stop rule (skill `jit-speed-round`): **fires**
+
+- Two consecutive rounds under 1 % on both 9.2.2 and 8.6: round 10 −0.89 % / flat, **round 11 no gain on either OS**
+  (the one implemented item is +0.7–0.8 % slower on 9.2.2 and +0.9–1.5 % on 8.6). **Fired.**
+- No Next item estimated at ≥ 1 %: true for every local item (above). The large buckets remain (inline loads/stores,
+  direct and hash exits, interpret-first), but what is left for them are redesigns.
+- Only redesigns left: yes. The register allocator (~2–3 %) and an op-specialised interpreter (~2 % / ~4 %) are each
+  under the rule's ~5 % and are written up here and in §29 instead of started.
+
+Recommendation: stop the JIT speed campaign at kit j5. Rounds 9–11 took the 9.2.2 Finder from 107.2 to ~94.8 s and
+8.6 from 50.5 to ~46.1 s, all of it in rounds 9–10; the next step is a redesign, best started only if boot time becomes the project's main
+goal again. What a redesign would need is in §29 (register allocator: a static map of 3–4 guest GPRs + CR to
+r4–r7/r9, stores/reloads at every way out to C, template rewrites, lock-step at block ends) and item 2 above (an
+interpreter for the hot ops with its own exactness tests, since lock-step never sees interpret-first blocks).
