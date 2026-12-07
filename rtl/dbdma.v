@@ -239,14 +239,28 @@ always @* begin
     end
 end
 
-/* next input unit for the picked channel */
+/* next input unit for the picked channel. The unit length and frame tail are
+   worked out for every channel in parallel with the pick and only the 3-bit
+   result is muxed by pick_c: a subtract + compare behind the round-robin mux
+   missed timing at 66.67 MHz (2026-12-07, -0.4 / -0.7 ns on two seeds). */
+reg  [2:0]  c_ni   [0:NCH-1];
+reg  [NCH-1:0] c_eof;
+integer kn;
+always @* begin
+    for (kn = 0; kn < NCH; kn = kn + 1) begin : per_ch
+        reg [2:0] n;
+        reg [2:0] rc;
+        n  = unit_len(d_addr[kn][1:0], d_req[kn] - d_done[kn]);
+        rc = dev_rcnt[kn * 3 +: 3];
+        c_eof[kn] = dev_eof[kn] && (rc <= n);   /* the unit takes the frame's tail */
+        c_ni[kn]  = c_eof[kn] ? rc : n;
+    end
+end
 wire [15:0] p_rem  = d_req[pick_c] - d_done[pick_c];
 wire [1:0]  p_off  = d_addr[pick_c][1:0];
-wire [2:0]  p_n    = unit_len(p_off, p_rem);
 wire [31:0] p_din  = dev_rdata[pick_c * 32 +: 32];
-wire [2:0]  p_rcnt = dev_rcnt[pick_c * 3 +: 3];
-wire        p_eof  = dev_eof[pick_c] && (p_rcnt <= p_n);   /* the unit takes the frame's tail */
-wire [2:0]  p_ni   = p_eof ? p_rcnt : p_n;
+wire        p_eof  = c_eof[pick_c];
+wire [2:0]  p_ni   = c_ni[pick_c];
 
 /* output unit for the current channel */
 wire [15:0] w_rem  = w_req - w_done;
