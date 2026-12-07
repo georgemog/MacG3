@@ -11,7 +11,7 @@ A retail-style full install of Mac OS 8.6, made by Apple's own installer in QEMU
 | Layout | Apple partition map, same as `macos922.img`: 2x `Apple_Driver43` (SCSI), 2x `Apple_Driver_ATA`, `Apple_FWDriver`, `Apple_Driver_IOKit`, `Apple_Patches`, `Apple_HFS` "Macintosh HD" at block 1544 (HFS wrapper + embedded HFS+), `Apple_Free` |
 | System | System 8.6, Finder 8.6 (`vers` 1); `Mac OS ROM` 1.1.2 file present (NewWorld only, unused on a Beige G3) |
 | Check | `fsck_hfs -n` clean (read-only attach on the Mac: `hdiutil attach -readonly -nomount -imagekey diskimage-class=CRawDiskImage`) |
-| Board | MiSTer2 2026-12-05: **Finder at 95 s**, clean Shut Down (Cuda POWER_DOWN) 26 s after the power key (§ Board test) |
+| Board | MiSTer2 2026-12-05, on the kit of that day (core `MacG3_c833ec0`, JIT `658bad01`): **Finder at 95 s** (first boot), clean Shut Down (Cuda POWER_DOWN) 26 s after the power key (§ Board test). Not re-measured on the current kit (hires core `b8db5f20` + JIT m3 `103f71ab`, 8.6 Finder ~42 s on `macos86_scsi.img`) |
 
 Checkpoint without QuickDraw 3D: `~/Development/qemu/macos86_full_noqd3d.img` (md5 `07545c0c2d44a4812150e3153d231f6c`).
 
@@ -91,6 +91,11 @@ opens anything by name), relative `input-send-event` moves (Mac OS acceleration 
 image on the host (used to find the installer pieces and the machine list).
 
 ## Board test (MiSTer2, 2026-12-05, with the user's OK)
+
+Measured on the kit as it was on 2026-12-05 (core `MacG3_c833ec0`, JIT `658bad01`). The kit has since moved to hires core
+`b8db5f20` + JIT m3 `103f71ab` (2026-12-07; 8.6 Finder ~42 s on `macos86_scsi.img`, docs/boards.md); the q86 test
+kit below was set up with the old core path and firmware copy, and `macos86_full.img` has not been timed on the new kit. The kit
+image is still `macos86_scsi.img` (swapping it for the full install needs the user's OK).
 
 Test kit `/media/fat/macg3/q86/`: copies of `macg3/main`'s `run_main.sh`, `g3core`, `g3disk`, `g3mem.ko`,
 `jitrom.bin` (md5 `658bad01…`), `lowmem`, `dfa_alert.py`, `macg3_net`, `mmidle.so`, `nvram_ab_false.bin`, `pram.bin`,
