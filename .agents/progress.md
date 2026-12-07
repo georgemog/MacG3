@@ -3045,3 +3045,34 @@ diffi g3 60/60 + SMC both heats. Singles: 9.2.2 g1 109.5/112.4 (disagree), g2 10
 2026-12-07 jit-regmap: resumed (coordinator relayed user "continue"). Results from the queue: c6 9.2.2 n0 90.50 vs m4 88.33 (-2.4 %, disjoint); c7 8.6 K 46.10 vs m3 42.95 (-6.8 %, disjoint, one chain); lock-step 100 M clean: 922 m3, 922 m4, 86 m3; check_series cs3 (0238/0239/0241) pass, 81 warnings. OS X c8 K m3 m3 K running (first two clean, SD 31 s). Started c9 922 m3 vs m4 (attribution of 0241, flat on 8.6). §31 draft started. hireskit staging on boards not touched.
 2026-12-07 jit-regmap: OS X c8 K m3 m3 K (S=240): menu bar + Dock in the first shot of all 4 (152-155 s), Shut Down 31 s x4, AXI 0. c9 922 m3 88.38 vs m4 88.05 (-0.37 %, under the 0.5 % bar; 8.6 flat) -> jit/0241 dropped to patches/jit-pending (box ~/w/s11/dropped). Candidate m3 = 0238+0239 (jitrom 103f71ab, ls b0929ead). check_series cs4 on 0227-0239 pass, 81 warnings. c10 922 K vs m3 running (last gate). §31 Correctness + Results written.
 2026-12-07 jit-regmap: c10 922 K 94.75 vs m3 88.43 (-6.7 %, disjoint); with c7 8.6 K 46.10 vs m3 42.95 (-6.8 %). All gates pass for m3 (jitrom 103f71ab, ls b0929ead): check_series 81 warnings, diffi 60/60+SMC both heats, lock-step 922 + 86 100 M clean, OS X same shots / SD 31 s, 91 boots clean. §31 + HANDOFF written. Recommend m3 for merge + install; awaiting user OK. Kit j5 untouched; hireskit staging untouched.
+2026-12-04 qemu-86-disk (full 8.6 install in QEMU 11.1, WIP): 8.6 CD (~/Development/qemu/Mac-OS-8.6-apm.iso) Mac OS ROM
+bootinfo is <COMPATIBLE>iMac,1 PowerMac1,1 PowerBook1,1, so OpenBIOS refuses it on g3beige and mac99. OF patch (short
+lines, OpenBIOS cuts input at ~75 chars): dev / " compatible" delete-property, " PowerMac1,1" encode-string " MacRISC"
+encode-string encode+ " compatible" property, plus dummy /rtas node (new-device " rtas" device-name finish-device).
+g3beige then fails "unable to find an interrupt controller node"; mac99 gets past that and hangs (100 % CPU, NIP
+00f11xxx, MMU off) - still checking. 9.2.2 CD also fails on g3beige (same IC message), boots on mac99,via=pmu. Done:
+~/Development/qemu/macos86_full.img (2 GB raw) initialised by 9.2.2 CD Drive Setup on mac99: same partition map as
+macos922.img (Driver43 x2, Driver_ATA x2, FWDriver, IOKit, Patches, HFS "Macintosh HD" at block 1544). Running 8.6
+"Mac OS Install" under 9.2.2/mac99: "This program cannot run on your computer"; its pieces are Installer scripts in
+Full Install Pieces:Software Installers (8.5 System Software needs Installer 4.5.1, then Mac OS 8.6 Update, then
+components). Scripts: ~/Development/qemu/run86full.sh (inst|cd86|disk), QMP helper q.py + HFS lister hfsls.py in scratchpad.
+2026-12-05 qemu-86-disk: 8.6 CD on mac99 with compatible=PowerMac1,1 + dummy /rtas gets past the IC check but loops
+forever (68k emu at 68061034 re-trapping, NIP 00f11xxx MMU off): 8.6 cannot boot in QEMU 11.1. Installer route instead:
+9.2.2 CD on mac99 + copy of the 8.6 CD, Mac-OS-8.6-apm-pm31.iso, 1 byte patched: STR# 13577 of "Full Install
+Pieces:Install Mac OS 8.6" (NewWorld compatible-name list checked by the IncompatHW plug-in) PowerMac1,1 ->
+PowerMac3,1. Retyping IncompatHW does not work (shell requires it). Mac OS Install then runs; user accepted the licence;
+Options: "Update Apple Hard Disk Drivers" off (8.6 Drive Setup Lite cannot open on 9.2.2/mac99 and the 9.2.2 Drive
+Setup drivers are the ones that boot on the core). Install started as Recommended (Start clicked before Customize).
+2026-12-05 qemu-86-disk: Recommended install (8.6 System/Finder, Internet Access, ARA, Web Sharing) done, then the
+QuickDraw 3D sub-installer hung the whole 9.2.2/mac99 guest (no Force Quit) -> hard power-off; fsck_hfs -n on a copy
+clean (HFS wrapper + HFS+, mountable read-only on macOS via hdiutil -nomount + diskutil mount readOnly). Re-ran Mac OS
+Install "Add/Remove": TTS + MRJ installed OK; ColorSync + English Speech Recognition running; QD3D to try alone last
+(skip if it hangs again). Recommended picked iMac-ish extras (iMac ATI Driver, iMac Modem Extension) for mac99.
+2026-12-05 qemu-86-disk done (QEMU part): QD3D installed on its own (its splash + licence were hidden under Mac OS
+Install = the earlier hang; user agreed the licence). Final sw/disks/macos86_full.img 2 GiB md5
+258fdad6cb3dcc779d8717a86046207b, fsck_hfs -n clean, System/Finder 8.6, same APM/driver layout as macos922.img.
+Doc docs/disk_86_full.md. Board test on MiSTer2 (q86/ folder) waits for the user's OK.
+2026-12-05 qemu-86-disk board test (user OK): MiSTer2 test kit /media/fat/macg3/q86 (copies of main's tools +
+jitrom.bin 658bad01, MGL -> /media/usb0/games/MacG3/macos86_full.img, + .pristine). Needs IMGOVR=<img> with OS=86.
+macos86_full.img: FINDER at 95 s (first boot, DDR write-through, NET=1), derr 0, clean Shut Down (Cuda POWER_DOWN)
+26 s after the power key; 0 AXI errors. main/ and macos86_scsi.img untouched. Kit image swap not done (needs OK).
