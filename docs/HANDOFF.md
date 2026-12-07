@@ -328,6 +328,9 @@ the core.
   the ROM and the Mac OS floppy driver see a 1.44 MB drive; insert/eject via the MiSTer OSD; tests: ROM probe,
   Mac OS 8.6/9.2.2 mount + read/write + eject, OS X if supported. Cost: RTL + HPS image glue + core build + board
   tests (days). Refs: MAME `swim3.cpp`/`mac.cpp` and the Heathrow notes in `docs/phase2.md`.
+- **JIT speed campaign: STOPPED 2026-12-07 (user), kit stays at j5 `343e0c41`.** Rounds 1-11 done; round 11 kept
+  nothing and the campaign stop rule fired (`docs/jit_j5.md` §30). The round entries below are history. Further
+  work only as a redesign (register allocator ~2-3 %, op-specialised interpreter), on an explicit user request.
 - **JIT speed, next round (added 2026-12-02, user; first round done 2026-12-02, branch `claude/gallant-ramanujan-263eff`,
   not merged/installed).** Items 1 + 4 as jit/0179–0189 (`docs/jit_j5.md` §19): dispatcher returns IB-hash hits
   directly, two-way IB hash, link budget, direct exits out of the page link through a per-site cache validated by IB

@@ -2866,3 +2866,6 @@ Recommendation: stop the JIT speed campaign at kit j5. Rounds 9–11 took the 9.
 goal again. What a redesign would need is in §29 (register allocator: a static map of 3–4 guest GPRs + CR to
 r4–r7/r9, stores/reloads at every way out to C, template rewrites, lock-step at block ends) and item 2 above (an
 interpreter for the hot ops with its own exactness tests, since lock-step never sees interpret-first blocks).
+
+**Decision (2026-12-07, user): campaign stopped.** Kit stays at j5 `343e0c41`. No more JIT speed rounds; a
+redesign (register allocator, op-specialised interpreter) only on a new, explicit user request.
