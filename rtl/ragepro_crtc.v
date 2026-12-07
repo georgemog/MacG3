@@ -195,7 +195,7 @@ reg  [32:0] q_din;
 reg         q_clr;
 wire        q_rd;
 
-ragepro_fifo #(.AW(FIFO_AW), .W(33)) u_q (
+ragepro_fifo_fr #(.AW(FIFO_AW), .W(33)) u_q (
     .clk(clk), .rst_n(rst_n), .clr(q_clr),
     .wr(q_wr), .din(q_din), .full(q_full), .count(q_count),
     .rd(q_rd), .dout(q_dout), .empty(q_empty)
@@ -478,6 +478,81 @@ always @(posedge clk) begin
             pix_r <= ~c_r; pix_g <= ~c_g; pix_b <= ~c_b;
         end else begin
             pix_r <= c_r; pix_g <= c_g; pix_b <= c_b;
+        end
+    end
+end
+
+endmodule
+
+
+/* First-word-fall-through FIFO at full rate: one pop every clock (the
+ * shared ragepro_fifo in ragepro_ram.v refetches its head from the RAM
+ * after a pop, one word per two clocks: that capped 32 bpp scanout at
+ * clk/2 words, docs/hires.md section 3). A staging register behind the head
+ * holds the word a RAM read in flight brings while the head is not popped.
+ * Same ports and count semantics as ragepro_fifo. */
+module ragepro_fifo_fr #(
+    parameter AW = 4,
+    parameter W  = 32
+) (
+    input  wire          clk,
+    input  wire          rst_n,
+    input  wire          clr,            /* synchronous flush */
+    input  wire          wr,
+    input  wire [W-1:0]  din,
+    output wire          full,
+    output wire [AW:0]   count,          /* entries held, incl. the head */
+    input  wire          rd,
+    output reg  [W-1:0]  dout,
+    output reg           empty
+);
+
+reg  [W-1:0] mem [0:(1<<AW)-1];
+reg  [AW-1:0] wp, rp;
+reg  [AW:0]   n_ram;                     /* entries in RAM, not yet read out */
+reg  [W-1:0]  rd_q;
+reg           rd_valid;                  /* rd_q loaded last clock */
+reg  [W-1:0]  stg;
+reg           stg_v;
+
+integer i;
+initial for (i = 0; i < (1 << AW); i = i + 1) mem[i] = {W{1'b0}};
+
+wire       take = rd && !empty;
+/* head + staging + the word arriving now, less the pop: at most one of
+   the two output places may be taken when the next RAM read lands */
+wire [1:0] occ  = {1'b0, !empty} + {1'b0, stg_v} + {1'b0, rd_valid} - {1'b0, take};
+wire       fetch = (n_ram != 0) && (occ <= 2'd1);
+
+assign full  = (n_ram >= (1 << AW) - 1);
+assign count = n_ram + (empty ? 1'b0 : 1'b1) + (stg_v ? 1'b1 : 1'b0) + (rd_valid ? 1'b1 : 1'b0);
+
+always @(posedge clk) begin
+    if (wr && !full) mem[wp] <= din;
+    rd_q <= mem[rp];
+end
+
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        wp <= 0; rp <= 0; n_ram <= 0; rd_valid <= 1'b0; empty <= 1'b1; dout <= {W{1'b0}};
+        stg <= {W{1'b0}}; stg_v <= 1'b0;
+    end else if (clr) begin
+        wp <= 0; rp <= 0; n_ram <= 0; rd_valid <= 1'b0; empty <= 1'b1; stg_v <= 1'b0;
+    end else begin
+        if (wr && !full) wp <= wp + 1'b1;
+        if (fetch) rp <= rp + 1'b1;
+        n_ram <= n_ram + ((wr && !full) ? 1'b1 : 1'b0) - (fetch ? 1'b1 : 1'b0);
+        rd_valid <= fetch;
+        if (empty || take) begin
+            if (stg_v) begin
+                dout <= stg; empty <= 1'b0;
+                if (rd_valid) stg <= rd_q; else stg_v <= 1'b0;
+            end else if (rd_valid) begin
+                dout <= rd_q; empty <= 1'b0;
+            end else
+                empty <= 1'b1;
+        end else if (rd_valid) begin
+            stg <= rd_q; stg_v <= 1'b1;
         end
     end
 end

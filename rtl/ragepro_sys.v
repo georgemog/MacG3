@@ -13,6 +13,10 @@ module ragepro_sys #(
     parameter        VRAM_SIZE  = 2*1024*1024,
     parameter        PIX_NUM    = 9,
     parameter        PIX_DEN    = 20,
+    parameter        PIX_DYN    = 0,      /* 1: pixel clock from the PLL registers */
+    parameter [16:0] PIX_K        = 17'd28151,
+    parameter [16:0] PIX_CAP      = 17'd65536,
+    parameter [16:0] PIX_CAP_DEEP = 17'd43691,
     parameter        SCAN_BURST = 32,
     parameter [31:0] VRAM_BASE  = 32'h3C000000
 ) (
@@ -72,7 +76,8 @@ assign dbg_idle    = card_idle && !vram_busy;
 assign dbg_quiet   = card_quiet && !vram_busy;
 assign dbg_hd_wait = card_quiet && !card_idle;
 
-ragepro #(.VRAM_SIZE(VRAM_SIZE), .PIX_NUM(PIX_NUM), .PIX_DEN(PIX_DEN), .SCAN_BURST(SCAN_BURST)) u_card (
+ragepro #(.VRAM_SIZE(VRAM_SIZE), .PIX_NUM(PIX_NUM), .PIX_DEN(PIX_DEN), .PIX_DYN(PIX_DYN), .PIX_K(PIX_K),
+          .PIX_CAP(PIX_CAP), .PIX_CAP_DEEP(PIX_CAP_DEEP), .SCAN_BURST(SCAN_BURST)) u_card (
     .clk(clk), .rst_n(rst_n),
     .pci_req(pci_req), .pci_cfg(pci_cfg), .pci_io(pci_io), .pci_we(pci_we),
     .pci_addr(pci_addr), .pci_wdata(pci_wdata), .pci_size(pci_size),

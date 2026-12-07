@@ -789,6 +789,115 @@ static int run_perf()
     return 0;
 }
 
+/* ---------------- high resolutions (docs/hires.md) ----------------
+ * Per mode and depth: program the PLL like the driver (REF_DIV, VCLKn_FB_DIV,
+ * post divider, CLOCK_SEL) and the CRTC, fill the framebuffer at random,
+ * compare the frame with the model, measure the frame period against the
+ * expected (capped) pixel clock, count underflows idle and while filling.
+ * Needs the RTL built with PIX_DYN=1 (sim/Makefile RP_PIXDYN) and -v 6. */
+static const double XTAL = 14.31818, FCLK = 200.0 / 3.0;
+static const uint32_t PIX_K = 28151, CAP = 65536;
+static uint32_t CAP_DEEP = 43691;        /* TB_CAP_DEEP: as the RTL's PIX_CAP_DEEP */
+static void pll_w(uint32_t idx, uint32_t v, uint32_t sel)
+{
+    W(R_CLOCK_CNTL, (v << 16) | (idx << 10) | 0x200u | sel);
+}
+static int run_hires(long ops)
+{
+    run_synth(11, 0);                            /* config */
+    if (const char *e = getenv("TB_CAP_DEEP")) CAP_DEEP = (uint32_t)atoi(e);
+    struct Md { uint32_t w, h, ht, vt, hss, hsw, vss, vsw; double mhz; } md[] = {
+        {  640,  480,  864,  525,  664, 64,  483, 3,  30.24 },
+        {  800,  600, 1056,  625,  816, 80,  601, 3,  49.5  },
+        {  832,  624, 1152,  667,  864, 64,  625, 3,  57.28 },
+        { 1024,  768, 1312,  800, 1040, 96,  769, 3,  78.75 },
+        { 1152,  870, 1456,  915, 1184,128,  873, 3, 100.0  },
+        { 1280, 1024, 1728, 1066, 1296,144, 1025, 3, 135.0  },
+    };
+    int nbad0 = (int)(n_bad + n_fbad);
+    for (auto &m : md) {
+        for (uint32_t pw : { 2u, 4u, 6u }) {
+            uint32_t bpb = pw == 2 ? 1 : pw == 4 ? 2 : 4;
+            if (m.w * m.h * bpb > R->vram_size()) continue;
+            /* PLL: ref 33, post p in {1,2,4,8} with fb in 128..255 */
+            uint32_t ref = 33, pi = 0, post = 1, fb = 0;
+            for (pi = 0; pi < 4; ++pi) {
+                post = 1u << pi;
+                fb = (uint32_t)(m.mhz * ref * post / (2 * XTAL) + 0.5);
+                if (fb >= 128) break;
+            }
+            uint32_t sel = rr(4);
+            pll_w(2, ref, sel);
+            pll_w(7 + sel, fb, sel);
+            pll_w(6, pi << (2 * sel), sel);
+            pll_w(11, 0, sel);
+            double f_set = 2 * XTAL * fb / (ref * post);
+            uint32_t step = (uint32_t)((uint64_t)fb * PIX_K / (ref * post));
+            uint32_t cap = (pw == 5 || pw == 6) ? CAP_DEEP : CAP;
+            if (step > cap) step = cap;
+            double exp_per = (double)m.ht * m.vt * 65536.0 / step;
+
+            g_w = m.w; g_h = m.h; g_pw = pw; g_pitch = m.w;
+            W(R_CRTC_H_TOTAL_DISP, ((m.w / 8 - 1) << 16) | (m.ht / 8 - 1));
+            W(R_CRTC_H_SYNC_STRT_WID, ((m.hsw / 8) << 16) | (m.hss / 8));
+            W(R_CRTC_V_TOTAL_DISP, ((m.h - 1) << 16) | (m.vt - 1));
+            W(R_CRTC_V_SYNC_STRT_WID, (m.vsw << 16) | m.vss);
+            W(R_CRTC_OFF_PITCH, (m.w / 8) << 22);
+            W(R_CRTC_GEN_CNTL, (pw << 8) | CRTC_EN);
+            W(R_DAC_CNTL, 0x100);
+            W(R_MEM_CNTL, 0x00651a73u);
+            W(R_DST_OFF_PITCH, (m.w / 8) << 22); W(R_SRC_OFF_PITCH, (m.w / 8) << 22);
+            random_palette();
+            W(R_GEN_TEST_CNTL, 0);                       /* no cursor */
+            random_fb(m.w * m.h * bpb);
+            char why[96];
+            snprintf(why, sizeof why, "%ux%u pw %u", m.w, m.h, pw);
+            frame_compare(why);
+            /* frame period over 2 frames */
+            uint64_t f0 = R->frames();
+            while (R->frames() < f0 + 1) R->clock();
+            uint64_t c0f = R->cycles(), u0 = R->underflows();
+            while (R->frames() < f0 + 3) R->clock();
+            double per = (R->cycles() - c0f) / 2.0;
+            uint64_t uidle = R->underflows() - u0;
+            bool per_ok = per > exp_per * 0.995 && per < exp_per * 1.005;
+            /* 2D fills while scanning out */
+            W(R_SC_LEFT, 0); W(R_SC_RIGHT, 4095); W(R_SC_TOP, 0); W(R_SC_BOTTOM, 16383);
+            W(R_DP_WRITE_MASK, 0xFFFFFFFFu); W(R_DST_CNTL, 3); W(R_SRC_CNTL, 0); W(R_DP_PIX_WIDTH, 0);
+            W(R_DP_MIX, 0x00070007); W(R_DP_SRC, 0x100);
+            u0 = R->underflows();
+            uint64_t cf = R->cycles();
+            for (long k = 0; k < ops; ++k) {
+                W(R_DP_FRGD_CLR, rnd());
+                W(R_DST_X, 0); W(R_DST_Y, 0); W(R_DST_HEIGHT_WIDTH, (m.w << 16) | m.h);
+                run_until_quiet(true);
+            }
+            cf = R->cycles() - cf;
+            uint64_t ufill = R->underflows() - u0;
+            printf("%4ux%-4u %2u bpp: PLL ref %u fb %u post %u sel %u = %.2f MHz, step %u (%.2f MHz) -> "
+                   "frame %.0f clk (want %.0f) %.1f Hz %s; underflows idle %llu, fills %llu (%ld fills, %.1f ms each)\n",
+                   m.w, m.h, bpb * 8, ref, fb, post, sel, f_set, step, step * FCLK / 65536, per, exp_per,
+                   FCLK * 1e6 / per, per_ok ? "ok" : "BAD", (unsigned long long)uidle, (unsigned long long)ufill,
+                   ops, ops ? cf / (double)ops / FCLK / 1000 : 0.0);
+            if (!per_ok) ++n_bad;
+            if (uidle) ++n_fbad;
+            frame_compare("after fills");
+        }
+    }
+    /* PLL cleared (REF_DIV 0): back to the fixed 9/20 step */
+    pll_w(2, 0, 0);
+    uint64_t f0 = R->frames();
+    while (R->frames() < f0 + 1) R->clock();
+    uint64_t c1 = R->cycles();
+    while (R->frames() < f0 + 2) R->clock();
+    double per = (double)(R->cycles() - c1), want = 1728.0 * 1066 * 65536 / 29491;
+    printf("PLL unset: frame %.0f clk (want %.0f, fixed 9/20) %s\n", per, want,
+           (per > want * 0.995 && per < want * 1.005) ? "ok" : "BAD");
+    if (!(per > want * 0.995 && per < want * 1.005)) ++n_bad;
+    printf("hires: %d failures\n", (int)(n_bad + n_fbad) - nbad0);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     Verilated::commandArgs(argc, argv);
@@ -802,7 +911,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-q")) quiet_mode = true;
     }
     if (i >= argc) {
-        fprintf(stderr, "usage: %s [-v mb] [-l lat] [-b busy%%] [-q] synth [seed] [ops] | trace <file>...\n", argv[0]);
+        fprintf(stderr, "usage: %s [-v mb] [-l lat] [-b busy%%] [-q] synth [seed] [ops] | perf | hires [fills] | trace <file>...\n", argv[0]);
         return 1;
     }
     M = new RagePro;
@@ -820,6 +929,8 @@ int main(int argc, char **argv)
         run_synth(seed, ops);
     } else if (!strcmp(argv[i], "perf")) {
         run_perf();
+    } else if (!strcmp(argv[i], "hires")) {
+        run_hires(i + 1 < argc ? atol(argv[i + 1]) : 2);
     } else if (!strcmp(argv[i], "trace")) {
         for (int k = i + 1; k < argc; ++k) run_trace(argv[k]);
     } else { fprintf(stderr, "unknown mode %s\n", argv[i]); return 1; }
