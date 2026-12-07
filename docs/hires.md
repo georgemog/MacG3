@@ -27,7 +27,7 @@ Sense codes and their mode lists (Apple Display Manager `kESC*` codes; mode list
 |---|---|---|---|
 | **13" RGB (default)** | 6 / 0x2B | `kESCSixStandard` | 640×480 @ 67 (30.24 MHz) — today's behaviour |
 | Multiple Scan 17 | 6 / 0x0B | `kESCSixMSB2` | 640×480 @ 67, 832×624 @ 75, 1024×768 @ 75 |
-| Multiple Scan 20/21 | 6 / 0x23 | `kESCSixMSB3` | 640×480 @ 67, 832×624 @ 75, 1024×768 @ 75, 1152×870 @ 75, 1280×960 @ 75, 1280×1024 @ 75 |
+| Multiple Scan 20/21 | 6 / 0x23 | `kESCSixMSB3` | 832×624 @ 75, 1024×768 @ 75, 1152×870 @ 75 recommended (board, OS X 10.1); the rest up to 1280×1024 selectable as non-recommended (§6) |
 | VGA / SVGA | 7 / 0x17 | `kESCSevenVGA` | 640×480 @ 60, 800×600 @ 60/72/75, 1024×768 @ 60/70/75, 1280×960 @ 75, 1280×1024 @ 75 |
 
 No single code lists all four target modes: 800×600 is VGA-only, 1152×870 multiscan-only. Hence an OSD choice
@@ -131,15 +131,66 @@ driver (REF_DIV, FB_DIV, post divider, CLOCK_SEL), the CRTC totals/sync and a ra
 frame equals the model's dump, the measured frame period equals the expected (capped) clock × totals, and count
 scanout underflows with DDR latency/busy (`-l`/`-b`), idle and during 2D fills.
 
-## 6. Board test
+## 6. Board test (MiSTer2, 2026-12-07)
 
-Core built on the box, MGL from my own folder (not the kit), under `board.lock`:
+### Fit
 
-1. Default (13" RGB): boot 9.2.2 (MiSTer1) and 8.6 (MiSTer2); Finder time vs the kit numbers (9.2.2 ~149–155 s,
-   8.6 ~64–65 s); MiSTer video info shows 640×480 ~66.7 Hz.
-2. VGA / SVGA and Multiple Scan 20: Monitors control panel lists; switch to 800×600, 1024×768, 1152×870,
-   1280×1024 at 256 / Thousands / Millions; picture correct on HDMI; video info rate as §2.
-3. OS X 10.1 (MiSTer2): Displays preference lists and switches the same modes.
+Box `~/Development/MacG3-hires`, branch merged with `main` 13435bb. The first fits of the hires RTL failed timing on
+`clk_sys`, **not in hires logic** but on the existing DBDMA channel pick: `elig` → round-robin `pick_c` → mux of
+`d_req`/`d_done` → 16-bit subtract → `unit_len` → `p_ni` (seed 1 −0.719 ns, seed 2 −0.409 ns; the disk-ddr work met
+the same path family on 2026-12-02 and dodged it with a seed). Fix in `rtl/dbdma.v` (add5ee0): the unit length and
+frame tail are computed for all 16 channels in parallel with the pick, and only the 3-bit result is muxed by
+`pick_c`. `make tb` 415/415. Fit seed 1 (repo qsf): **28,301 ALMs (68 %)**, 166 RAM blocks, 44 DSP; worst setup
+`clk_sys` **+0.292 ns**, HDMI +0.282 ns, hold ≥ +0.197 ns; rbf md5 `b8db5f20`. Kit core a122f61c: 28,080 ALMs, so
+hires + the DBDMA change cost ~220 ALMs.
+
+### Test set-up
+
+MiSTer2 only, under `board.lock`, kit untouched: `/media/fat/macg3/hires/` holds `MacG3_hires.rbf`, MGLs
+mounting copies of the disks (`macos86_hires.img`, `MacOSPuma2_hires.img`), the kit's firmware (j5 343e0c41) and
+tools; runs via `KIT=/media/fat/macg3/hires IMGOVR=<copy> run_main.sh` (`q.sh` waits for other sessions' chains
+to finish first). MiSTer2 has no 9.2.2 image, so the default-mode check is 8.6 + OS X 10.1. The monitor is chosen
+in the OSD by hand; the core load at the start of a run resets the OSD status, so the hires runs used
+`NOLOAD=1` after the OSD change (the guest re-reads the sense lines at restart). Mode switching: the 8.6 image has
+no Monitors & Sound control panel (Control Panels holds only AppleTalk, TCP/IP, Startup Disk), so modes were
+switched in OS X 10.1 System Preferences ▸ Displays, driven over ADB (`macg3_mouse.py` with a screenshot-matched
+OS X pointer). Each mode checked by a Main_MiSTer HDMI screenshot (native size, e.g. 1280×1024) and the CRTC
+registers read with `devmem` (BAR0 + 0x7FFC00).
+
+### Default monitor (13" RGB): no regression
+
+| Run | Result | Kit |
+|---|---|---|
+| 8.6 boot, SECS=240 | Finder **46 s**, clean Shut Down 20 s, g3disk AXI errors 0, 640×480 desktop correct | 47 s |
+| OS X 10.1 boot, SECS=240 | desktop at 640×480, clean Shut Down **31 s**, AXI 0 | 31 s |
+
+### Multiple Scan 21 (sense 6 / 0x23)
+
+On restart with the new sense both OSes came up by themselves at **1152×870** (8.6 at 256 colours: Finder 42 s
+after the restart, clean Shut Down 20 s, AXI 0). OS X names the display "Multiple Scan Display"; with "Show modes
+recommended by display" ticked it offers 832×624, 1024×768, 1152×870 (640×480, 800×600, 1280×960, 1280×1024
+greyed: the §1 table's MSB3 list was too long, the driver recommends only those three). Unticked, all seven are
+selectable (the non-recommended ones ask for Confirm). OS X itself greys 256 colours.
+
+| Mode | Depth | CRTC (disp / total) | Picture | Shot |
+|---|---|---|---|---|
+| 640×480 | Millions | 640/840 × 480/500 | correct | |
+| 800×600 | Millions | 800/1056 × 600/625 | correct | |
+| 832×624 | Thousands, Millions | 832/1152 × 624/667 | correct | |
+| 1024×768 | Thousands, Millions | 1024/1312 × 768/800 | correct | |
+| 1152×870 | 256 (8.6), Thousands, Millions | 1152/1456 × 870/915 | correct | `hires/86_1152x870_256.png`, `hires/osx_1152x870_millions.png` |
+| 1280×960 | Millions | 1280/1680 × 960/1000 | correct | |
+| 1280×1024 | Thousands, Millions | 1280/1688 × 1024/1066 | correct | `hires/osx_1280x1024_millions.png` |
+
+No mode showed scanout underflow (torn or shifted lines), wrong geometry or artefacts, including the worst case
+1280×1024 Millions (44.44 MHz cap, ~25 Hz frame). After a switch to a larger mode, OS X 10.1 repaints the desktop
+picture outside the old area a few seconds later: the Finder's redraw, not the card. OS X clean Shut Down at
+832×624 Thousands: 36 s, AXI 0. Displays pane: `hires/osx_displays_msb3.png`.
+
+Not covered on the board: MultiScan 17 and VGA/SVGA sense lists (each needs another OSD change by hand; every
+resolution they would offer was already shown via MSB3 with "recommended" unticked), 9.2.2 (no image on MiSTer2),
+8 bpp above 1152×870 (8.6 has no Monitors panel, OS X greys 256), and the refresh rate (not measured; §2 gives the
+capped rates).
 
 ## 7. Left / options
 
