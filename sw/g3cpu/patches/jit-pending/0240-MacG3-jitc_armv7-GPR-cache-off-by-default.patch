@@ -1,0 +1,40 @@
+From f748b35af8743d9031be62df634e329d70983000 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 13:50:07 +0000
+Subject: [PATCH] MacG3: jitc_armv7: GPR cache off by default
+
+jit/0240: the jit/0151 block-local GPR cache is only built with MACG3_JIT_RC: it is a net loss on the current templates (9.2.2 -4.7 %, 8.6 -3.6 % with it off).
+---
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 07a03f8..7bdbd24 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -1347,9 +1347,21 @@ static inline bool rcOperands(uint32 opc, uint32 &rd, uint32 &wr)
+     return true;
+ }
+ 
++/*
++ * jit/0240: the jit/0151 GPR cache is off unless MACG3_JIT_RC is defined
++ * (was on unless MACG3_JIT_NO_RC). Paired chains against the kit j5 with
++ * it off (docs/jit_j5.md section 31): 9.2.2 FINDER2 94.90 -> 90.40 s
++ * (-4.7 %), 8.6 45.95 -> 44.28 s (-3.6 %), ranges disjoint. Its loads
++ * into r4-r7/r9, the moves to and from the template registers and the
++ * write-backs at every non-ALU op cost more than the loads they save on
++ * the current templates (runs between memory ops are short).
++ */
++#if defined(MACG3_JIT_RC) && !defined(MACG3_JIT_NO_RC)
++#define JITC_RC_ON 1
++#endif
+ JITCFlow FASTCALL ppc_gen_opc(JITC &aJITC)
+ {
+-#ifndef MACG3_JIT_NO_RC
++#ifdef JITC_RC_ON
+     {
+         uint32 rd, wr;
+         if (rcLsOperands(aJITC.current_opc, rd, wr)) {
+-- 
+2.17.1
+
