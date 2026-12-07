@@ -1,0 +1,454 @@
+From 80831f4c07cf006553aad44365c2976c20405bad Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 13:11:31 +0000
+Subject: [PATCH] MacG3: jitc_armv7: guest CR, XER and three GPRs pinned in
+ host registers
+
+jit/0238: r4 = XER, r5-r7 = gpr[29], gpr[24], gpr[4], r9 = CR in all translated code (jitc_map.h). asmLDRw_cpu / asmSTRw_cpu emit moves for them; the dispatch stubs store them, .Ljump loads them, helper calls go through jitcCallMap, the load/store slow path stores rS and loads rD / rA when mapped. The jit/0151 GPR cache is off with the map (same registers).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 95 +++++++++++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.h     |  6 ++
+ src/cpu/cpu_jitc_armv7/jitc_asm.h |  1 +
+ src/cpu/cpu_jitc_armv7/jitc_map.h | 51 +++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc_mmu.S | 40 +++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc |  2 +-
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc |  3 +
+ src/cpu/cpu_jitc_armv7/ppc_cpu.h  |  2 +
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  2 +-
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc |  8 ++-
+ 10 files changed, 201 insertions(+), 9 deletions(-)
+ create mode 100644 src/cpu/cpu_jitc_armv7/jitc_map.h
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 74c4e46..8a3c160 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2537,6 +2537,46 @@ void JITC::asmMOV(NativeReg rd, NativeReg rs)
+ /* jit/0151: GPR cache (jitc.h) */
+ static const NativeReg gRcHost[JITC::RC_SLOTS] = { REG_r4, REG_r5, REG_r6, REG_r7, REG_r9 };
+ #define RC_GPR0 ((uint32)offsetof(PPC_CPU_State, gpr))
++#ifdef JITC_MAP
++static_assert(offsetof(PPC_CPU_State, gpr) == JITC_OFS_GPR0 && offsetof(PPC_CPU_State, cr) == JITC_OFS_CR &&
++              offsetof(PPC_CPU_State, xer) == JITC_OFS_XER, "jitc_map.h offsets");
++/* jit/0238: the host register a PPC_CPU_State word is pinned to (jitc_map.h), or -1 */
++static inline int jitcMapReg(uint32 ofs)
++{
++	switch (ofs) {
++	case offsetof(PPC_CPU_State, xer): return REG_r4;
++	case RC_GPR0 + 4 * JITC_MAP_GA: return REG_r5;
++	case RC_GPR0 + 4 * JITC_MAP_GB: return REG_r6;
++	case RC_GPR0 + 4 * JITC_MAP_GC: return REG_r7;
++	case offsetof(PPC_CPU_State, cr): return REG_r9;
++	}
++	return -1;
++}
++static inline int jitcMapGpr(int g)
++{
++	return jitcMapReg(RC_GPR0 + 4 * (uint32)g);
++}
++/* the load/store slow path (jitcLsFast, jitcLsStore_asm) reads rS of a
++ * store from gCPU and writes rD of a load and rA of the update forms */
++void jitcMapLsPre(JITC &j, uint32 info)
++{
++	if (!(info & JITC_LSF_STORE)) return;
++	int rS = info & 31, m = jitcMapGpr(rS);
++	if (m >= 0) j.emit32(arm_str_imm(ARM_CC_AL, m, REG_r11, (int)(RC_GPR0 + 4 * rS)));
++}
++void jitcMapLsPost(JITC &j, uint32 info)
++{
++	int rD = info & 31, rA = (info >> 5) & 31, m;
++	if (!(info & JITC_LSF_STORE) && (m = jitcMapGpr(rD)) >= 0)
++		j.emit32(arm_ldr_imm(ARM_CC_AL, m, REG_r11, (int)(RC_GPR0 + 4 * rD)));
++	if (rA && (m = jitcMapGpr(rA)) >= 0)
++		j.emit32(arm_ldr_imm(ARM_CC_AL, m, REG_r11, (int)(RC_GPR0 + 4 * rA)));
++}
++#else
++void jitcMapLsPre(JITC &, uint32) {}
++void jitcMapLsPost(JITC &, uint32) {}
++#endif
++
+ static inline int rcGprOf(uint32 offset)
+ {
+ 	return (offset - RC_GPR0 < 128 && !(offset & 3)) ? (int)((offset - RC_GPR0) >> 2) : -1;
+@@ -2593,6 +2633,9 @@ void JITC::rcFlush()
+ 
+ void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
+ {
++#ifdef JITC_MAP
++	return;   /* jit/0238: the cache registers hold the map */
++#endif
+ 	uint32 gprMask = readMask | writeMask;
+ 	/* keep every operand of this op: never evict one for another */
+ 	for (int i = 0; i < RC_SLOTS; i++)
+@@ -2622,6 +2665,12 @@ void JITC::rcPrepare(uint32 readMask, uint32 writeMask)
+ 
+ void JITC::asmLDRw_cpu(NativeReg rd, uint32 offset)
+ {
++#ifdef JITC_MAP
++	{
++		int m = jitcMapReg(offset);
++		if (m >= 0) { if (m != (int)rd) emit32(arm_mov_reg(ARM_CC_AL, 0, rd, m)); return; }
++	}
++#endif
+ 	int g = rcGprOf(offset), i;
+ 	if (g >= 0) JPROF(rcFind(g) >= 0 ? JP_EMIT_RC_MOV : JP_EMIT_GPR_LD);
+ 	if (g >= 0 && (i = rcFind(g)) >= 0) {
+@@ -2635,6 +2684,12 @@ void JITC::asmLDRw_cpu(NativeReg rd, uint32 offset)
+ 
+ void JITC::asmSTRw_cpu(NativeReg rs, uint32 offset)
+ {
++#ifdef JITC_MAP
++	{
++		int m = jitcMapReg(offset);
++		if (m >= 0) { if (m != (int)rs) emit32(arm_mov_reg(ARM_CC_AL, 0, m, rs)); return; }
++	}
++#endif
+ 	int g = rcGprOf(offset), i;
+ 	if (g >= 0) JPROF(rcActive && rcFind(g) >= 0 ? JP_EMIT_RC_MOV : JP_EMIT_GPR_ST);
+ 	if (g >= 0 && (i = rcFind(g)) >= 0) {
+@@ -2653,17 +2708,47 @@ void JITC::asmSTRw_cpu(NativeReg rs, uint32 offset)
+ 
+ void JITC::asmLDR_cpu(NativeReg rd, uint32 offset)
+ {
++#ifdef JITC_MAP
++	if (jitcMapReg(offset) >= 0) { asmLDRw_cpu(rd, offset); return; }
++#endif
+ 	emit32(arm_ldr_imm(ARM_CC_AL, rd, REG_r11, (int)offset));
+ }
+ 
+ void JITC::asmSTR_cpu(NativeReg rs, uint32 offset)
+ {
++#ifdef JITC_MAP
++	if (jitcMapReg(offset) >= 0) { asmSTRw_cpu(rs, offset); return; }
++#endif
+ 	emit32(arm_str_imm(ARM_CC_AL, rs, REG_r11, (int)offset));
+ }
+ 
+ /* ---------- Control flow ---------- */
+ 
++/*
++ * jit/0238: a helper may read or write any guest state in gCPU: with the
++ * map (jitc_map.h) the call goes through jitcCallMap (jitc_mmu.S), which
++ * stores the mapped words, calls r12 and loads them again:
++ *   movw/movt r12, #to ; ldr lr, [r11, #stubs[MAPCALL]] ; blx lr
++ */
+ void JITC::asmCALL(NativeAddress to)
++{
++#ifdef JITC_MAP
++	emitAssure(16);
++	asmMOV(REG_r12, (uint32)(uintptr_t)to);
++	emit32(arm_ldr_imm(ARM_CC_AL, REG_r14, REG_r11,
++	                   (int)(offsetof(PPC_CPU_State, stubs) + PPC_STUB_MAPCALL * sizeof(NativeAddress))));
++	emit32(arm_blx_reg(ARM_CC_AL, REG_r14));
++#else
++	asmCALLraw(to);
++#endif
++}
++
++void JITC::asmCALLpure(NativeAddress to)
++{
++	asmCALLraw(to);
++}
++
++void JITC::asmCALLraw(NativeAddress to)
+ {
+ 	/* jit/0119: BL reaches imm24 words from pc + 8, i.e. +-32 MB (was
+ 	 * checked as +-64 MB: on bare metal the firmware text at 0x24000000
+@@ -3485,7 +3570,7 @@ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+ 		uint32 op = jitc.current_opc, pri = op >> 26;
+ 		uint32 xo = (pri == 19 || pri == 31 || pri == 59 || pri == 63) ? (op >> 1) & 0x3ff : 0;
+ 		jitc.asmMOV(REG_r0, (pri << 10) | xo);
+-		jitc.asmCALL((NativeAddress)jprof_interp);
++		jitc.asmCALLpure((NativeAddress)jprof_interp);
+ 	}
+ #endif
+ 	jitc.asmMOV(REG_r0, jitc.current_opc);
+@@ -3625,19 +3710,21 @@ void JITC::coldFlush()
+ 		}
+ #ifdef MACG3_JIT_PROF
+ 		asmMOV(REG_r2, s.profKey);
+-		asmCALL((NativeAddress)jprof_ls);
++		asmCALLpure((NativeAddress)jprof_ls);
+ #endif
++		jitcMapLsPre(*this, s.info);   /* jit/0238 */
+ 		asmMOV(REG_r1, s.info);
+ 		/* jit/0217: stores through jitcLsStore_asm (code pages), which goes on to jitcLsFast */
+-		asmCALL((NativeAddress)((s.info & JITC_LSF_STORE) ? jitcLsStore_asm : jitcLsFast));
++		asmCALLraw((NativeAddress)((s.info & JITC_LSF_STORE) ? jitcLsStore_asm : jitcLsFast));
+ 		NativeAddress toFast = asmCBZwFixup(REG_r0);
+ 		rcMemOp = true;    /* the prologue's clobberAll must not store the cache */
+ 		rcActive = false;
+ 		ppc_opc_gen_interpret(*this, s.slow);
+ #ifdef MACG3_JIT_PROF
+-		asmCALL((NativeAddress)jprof_ls_finish);
++		asmCALLpure((NativeAddress)jprof_ls_finish);
+ #endif
+ 		asmResolveFixup(toFast);
++		jitcMapLsPost(*this, s.info);   /* jit/0238 */
+ 		for (int k = 0; k < s.nReload; k++) {
+ 			JPROF(JP_EMIT_GPR_LD);
+ 			emit32(arm_ldr_imm(ARM_CC_AL, gRcHost[(int)s.reloadSlot[k]], REG_r11,
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 4e657ac..dccd8e7 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -382,6 +382,8 @@ public:
+ 	void asmSTR_cpu(NativeReg rs, uint32 offset);
+ 
+ 	void asmCALL(NativeAddress to);
++	void asmCALLraw(NativeAddress to);    /* jit/0238: no map store / load */
++	void asmCALLpure(NativeAddress to);   /* jit/0238: a helper that reads and writes no guest state */
+ 	/* jit/0116: LDR ip, [r11, #stub]; BLX ip; .word <page offset of the
+ 	 * current guest instruction>. Every asmCALL_cpu() target is a dispatch
+ 	 * stub that never returns; the stub reads the word through lr, so the
+@@ -613,6 +615,10 @@ extern "C" uint32 jitcLsFast(uint32 ea, uint32 info);
+ /* jit/0217: same call for stores: a store into a code page's line with no
+  * translated or counted word in asm (jitc.cc gJitcLineMap), else jitcLsFast */
+ extern "C" uint32 jitcLsStore_asm(uint32 ea, uint32 info);
++/* jit/0238: around those calls, the mapped rS stored / rD, rA loaded (jitc_map.h) */
++class JITC;
++void jitcMapLsPre(JITC &j, uint32 info);
++void jitcMapLsPost(JITC &j, uint32 info);
+ extern "C" JitcTlbEntry *gJitcTlb;
+ /*
+  * jit/0159: address-space contexts. Every changed mtsr flushed both DR = 1
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_asm.h b/src/cpu/cpu_jitc_armv7/jitc_asm.h
+index aa2e416..adc96d9 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_asm.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_asm.h
+@@ -48,6 +48,7 @@ extern "C" void ppc_dsi_exception_special_asm();
+ extern "C" void ppc_program_exception_asm();
+ extern "C" void ppc_no_fpu_exception_asm();
+ extern "C" void ppc_link_asm();          /* jit/0121 */
++extern "C" void jitcCallMap();   /* jit/0238: helper call with the map stored and loaded (jitc_mmu.S) */
+ extern "C" void ppc_no_vec_exception_asm();
+ extern "C" void ppc_sc_exception_asm();
+ extern "C" void ppc_sc_raise_asm();
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_map.h b/src/cpu/cpu_jitc_armv7/jitc_map.h
+new file mode 100644
+index 0000000..7f22187
+--- /dev/null
++++ b/src/cpu/cpu_jitc_armv7/jitc_map.h
+@@ -0,0 +1,51 @@
++/*
++ *  PearPC / MacG3  --  ARMv7 JIT
++ *  jitc_map.h  --  jit/0238: guest state words pinned in host registers
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License version 2 as
++ *  published by the Free Software Foundation.
++ *
++ * Five 32-bit words of PPC_CPU_State live in callee-saved host registers
++ * in all translated code, the same in every block, so direct links,
++ * link-cache exits and IB-hash exits between blocks translated at
++ * different times agree where they are:
++ *
++ *   r4 = XER, r5 = gpr[JITC_MAP_GA], r6 = gpr[JITC_MAP_GB],
++ *   r7 = gpr[JITC_MAP_GC], r9 = CR
++ *
++ * The set is the most used by operand loads and stores off r11 in the
++ * Mac OS 8.6 and 9.2.2 boots (docs/jit_j5.md section 31): CR, XER and the
++ * 68k emulator's r29, r24 and r4. JITC::asmLDRw_cpu / asmSTRw_cpu turn
++ * accesses to them into register moves. Memory is made exact at every way
++ * out to C: the dispatch stubs (jitc_mmu.S exit_site, ppc_link_asm) store
++ * them, .Ljump loads them before entering translated code, helper calls go
++ * through jitcCallMap (store, call, load), and the load/store slow path
++ * stores rS / loads rD and rA when they are mapped. The registers are the
++ * jit/0151 GPR cache's, so the cache is off with the map.
++ * MACG3_JIT_NO_MAP: no map (the cache as before).
++ * Asm-safe: only preprocessor definitions.
++ */
++#ifndef __JITC_MAP_H__
++#define __JITC_MAP_H__
++#ifndef MACG3_JIT_NO_MAP
++#define JITC_MAP 1
++#ifndef JITC_MAP_GA
++#define JITC_MAP_GA 29
++#endif
++#ifndef JITC_MAP_GB
++#define JITC_MAP_GB 24
++#endif
++#ifndef JITC_MAP_GC
++#define JITC_MAP_GC 4
++#endif
++#ifndef MACG3_JIT_NO_RC
++#define MACG3_JIT_NO_RC
++#endif
++/* PPC_CPU_State offsets for jitc_mmu.S (checked against offsetof in jitc.cc;
++ * jitc_common.h's cr / xer leave out the padding before fpr[]) */
++#define JITC_OFS_GPR0 4
++#define JITC_OFS_CR   392
++#define JITC_OFS_XER  400
++#endif
++#endif
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index 681be4a..ec4933a 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -32,6 +32,27 @@
+  */
+ 
+ #include "jitc_common.h"
++#include "jitc_map.h"
++
++/* jit/0238: the guest words pinned in host registers (jitc_map.h) */
++	.macro map_store
++#ifdef JITC_MAP
++	str	r4, [r11, #JITC_OFS_XER]
++	str	r5, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GA)]
++	str	r6, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GB)]
++	str	r7, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GC)]
++	str	r9, [r11, #JITC_OFS_CR]
++#endif
++	.endm
++	.macro map_load
++#ifdef JITC_MAP
++	ldr	r4, [r11, #JITC_OFS_XER]
++	ldr	r5, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GA)]
++	ldr	r6, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GB)]
++	ldr	r7, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GC)]
++	ldr	r9, [r11, #JITC_OFS_CR]
++#endif
++	.endm
+ 
+ /*
+  * ppc_start_jitc_asm — dispatcher entry from C
+@@ -109,6 +130,7 @@ jitc_exit_asm:
+  * stub arguments; r2, r3 are free.
+  */
+ 	.macro exit_site
++	map_store			@ jit/0238
+ 	ldr	r2, [lr]
+ 	ldr	r3, =gJitcExitOfs
+ 	str	r2, [r3]
+@@ -147,6 +169,7 @@ ppc_no_fpu_exception_asm:
+ .Ljump:
+ 	cmp	r0, #0
+ 	beq	jitc_exit_asm
++	map_load			@ jit/0238
+ 	ldr	r10, =gJitcTlb		@ jit/0146: the current context's soft-TLB
+ 	ldr	r10, [r10]
+ 	ldr	r8, =gJitcSeg		@ jit/0121: segment entry for the counts
+@@ -163,6 +186,7 @@ ppc_no_fpu_exception_asm:
+ 	.global ppc_link_asm
+ 	.type   ppc_link_asm, %function
+ ppc_link_asm:
++	map_store			@ jit/0238
+ 	ldr	r3, =gJitcSeg
+ 	str	r8, [r3]
+ 	mov	r1, lr
+@@ -258,6 +282,22 @@ jitcLsStore_asm:
+ 8:	pop	{r4, r5}
+ 9:	b	jitcLsFast
+ 
++/*
++ * jit/0238: helper call from translated code with the map (jitc_map.h):
++ * r12 = the helper, r0-r3 its arguments. The mapped words are stored for
++ * it and loaded again after it (it may have written them), r0/r1 = its
++ * result. Reached through gCPU->stubs[PPC_STUB_MAPCALL] (blx lr).
++ */
++	.global jitcCallMap
++	.type   jitcCallMap, %function
++jitcCallMap:
++	map_store
++	push	{r4, lr}		@ 8-byte aligned frame for the AAPCS call
++	blx	r12
++	pop	{r4, lr}
++	map_load
++	bx	lr
++
+ /*
+  * Heartbeat entry for future block-linked code (J2): poll the DEC deadline and
+  * the bus IRQ word, preserving r0 (the PC argument). The dispatcher above
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 04f1bcc..f033693 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1371,7 +1371,7 @@ static JITCFlow gen_div(JITC &jitc, NativeAddress helper)
+     PPC_OPC_TEMPL_XO(jitc.current_opc, rD, rA, rB);
+     jitc.asmLDRw_cpu(W0, GPR_OFS(rA));
+     jitc.asmLDRw_cpu(W1, GPR_OFS(rB));
+-    jitc.asmCALL(helper);   /* AAPCS: r4-r11 kept */
++    jitc.asmCALLpure(helper);   /* AAPCS: r4-r11 kept; jit/0238: divw/divwu read no guest state */
+     jitc.asmMOV(W16, W0);
+     jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
+     RC_UPDATE(W16);
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 7e60e3b..51a90cb 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -870,6 +870,9 @@ bool ppc_cpu_init()
+ 	gCPU->stubs[PPC_STUB_PROGRAM_EXC] = (NativeAddress)ppc_program_exception_asm;
+ 	gCPU->stubs[PPC_STUB_NO_FPU_EXC] = (NativeAddress)ppc_no_fpu_exception_asm;
+ 	gCPU->stubs[PPC_STUB_LINK] = (NativeAddress)ppc_link_asm;
++#ifdef JITC_MAP
++	gCPU->stubs[PPC_STUB_MAPCALL] = (NativeAddress)jitcCallMap;   /* jit/0238 */
++#endif
+ 
+ 	ppc_dec_init();
+ 	jitcLockstepInit();
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.h b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+index c01e85e..e805b2e 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.h
+@@ -25,6 +25,7 @@
+ #include <stddef.h>
+ #include "system/types.h"
+ #include "cpu/common.h"
++#include "jitc_map.h"   /* jit/0238 */
+ 
+ #define PPC_MHz(v) ((v) * 1000 * 1000)
+ 
+@@ -194,6 +195,7 @@ enum {
+     PPC_STUB_WRITE_DWORD,
+     PPC_STUB_DCBZ,
+     PPC_STUB_LINK,          /* jit/0121: linkable same-page branch */
++    PPC_STUB_MAPCALL,       /* jit/0238: helper call with the map stored and loaded */
+     PPC_STUB_COUNT
+ };
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 07a03f8..722fcbf 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -138,7 +138,7 @@ JITCFlow ppc_opc_gen_mftb(JITC &jitc)
+         return flowContinue;
+     }
+     jitc.clobberAll();
+-    jitc.asmCALL((NativeAddress)(spr1 == 12 ? jitc_mftb_lo : jitc_mftb_hi));
++    jitc.asmCALLpure((NativeAddress)(spr1 == 12 ? jitc_mftb_lo : jitc_mftb_hi));   /* jit/0238 */
+     jitc.asmSTRw_cpu(REG_r0, offsetof(PPC_CPU_State, gpr) + 4 * rD);
+     return flowContinue;
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 104b4ae..57d6a68 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2453,19 +2453,21 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+         uint32 key = (pri << 10) | (pri == 31 ? (op >> 1) & 0x3ff : 0);
+         uint32 lg = size == 4 ? 2 : size == 2 ? 1 : 0;
+         jitc.asmMOV(REG_r2, key << 16 | (store ? 1u << 15 : 0) | lg << 12 | ((uint32)jitc.pc & 0xffc) >> 2);
+-        jitc.asmCALL((NativeAddress)jprof_ls);
++        jitc.asmCALLpure((NativeAddress)jprof_ls);
+     }
+ #endif
+     /* jit/0167: I/O and stores into code pages without the interpreter
+      * (jitcLsFast, r0 = EA); 1 = not handled */
++    jitcMapLsPre(jitc, lsInfo);   /* jit/0238 */
+     jitc.asmMOV(REG_r1, lsInfo);
+-    jitc.asmCALL((NativeAddress)(store ? jitcLsStore_asm : jitcLsFast));   /* jit/0217 */
++    jitc.asmCALLraw((NativeAddress)(store ? jitcLsStore_asm : jitcLsFast));   /* jit/0217 */
+     NativeAddress toFast = jitc.asmCBZwFixup(REG_r0);
+     ppc_opc_gen_interpret(jitc, slow);
+ #ifdef MACG3_JIT_PROF
+-    jitc.asmCALL((NativeAddress)jprof_ls_finish);
++    jitc.asmCALLpure((NativeAddress)jprof_ls_finish);
+ #endif
+     jitc.asmResolveFixup(toFast);
++    jitcMapLsPost(jitc, lsInfo);   /* jit/0238 */
+     if (jitc.rcMemOp) jitc.rcReloadAfterSlow();   /* jit/0155: what the interpreter wrote */
+     jitc.asmResolveFixup(toDone);
+     return flowContinue;
+-- 
+2.17.1
+

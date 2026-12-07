@@ -1,0 +1,174 @@
+From 8dadf71bc95c86532687d8654aa4dfb9db2a57c2 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 13:37:46 +0000
+Subject: [PATCH] MacG3: jitc_armv7: mapped words read and written in place by
+ the CR insert, the CR test and gen_ls
+
+jit/0239: asmSrc_cpu returns the host register of a mapped word (else loads it); gen_cr_insert reads XER and inserts into CR in place, the conditional branch tests CR in place, gen_ls computes the EA from mapped rA/rB, stores a mapped rS and loads a mapped rD directly.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 12 +++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h     |  5 ++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 14 +++++-----
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 43 +++++++++++++++++++------------
+ 4 files changed, 51 insertions(+), 23 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 8a3c160..f61af2e 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2572,7 +2572,9 @@ void jitcMapLsPost(JITC &j, uint32 info)
+ 	if (rA && (m = jitcMapGpr(rA)) >= 0)
+ 		j.emit32(arm_ldr_imm(ARM_CC_AL, m, REG_r11, (int)(RC_GPR0 + 4 * rA)));
+ }
++int jitcMapGprReg(int g) { return jitcMapGpr(g); }
+ #else
++int jitcMapGprReg(int) { return -1; }
+ void jitcMapLsPre(JITC &, uint32) {}
+ void jitcMapLsPost(JITC &, uint32) {}
+ #endif
+@@ -2682,6 +2684,16 @@ void JITC::asmLDRw_cpu(NativeReg rd, uint32 offset)
+ 	emit32(arm_ldr_imm(ARM_CC_AL, rd, REG_r11, (int)offset));
+ }
+ 
++NativeReg JITC::asmSrc_cpu(NativeReg tmp, uint32 offset)
++{
++#ifdef JITC_MAP
++	int m = jitcMapReg(offset);
++	if (m >= 0) return (NativeReg)m;
++#endif
++	asmLDRw_cpu(tmp, offset);
++	return tmp;
++}
++
+ void JITC::asmSTRw_cpu(NativeReg rs, uint32 offset)
+ {
+ #ifdef JITC_MAP
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index dccd8e7..d6ec23e 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -382,6 +382,9 @@ public:
+ 	void asmSTR_cpu(NativeReg rs, uint32 offset);
+ 
+ 	void asmCALL(NativeAddress to);
++	/* jit/0239: a source operand: the host register a mapped word lives in
++	 * (jitc_map.h), else loaded into tmp; returns the register to read */
++	NativeReg asmSrc_cpu(NativeReg tmp, uint32 offset);
+ 	void asmCALLraw(NativeAddress to);    /* jit/0238: no map store / load */
+ 	void asmCALLpure(NativeAddress to);   /* jit/0238: a helper that reads and writes no guest state */
+ 	/* jit/0116: LDR ip, [r11, #stub]; BLX ip; .word <page offset of the
+@@ -619,6 +622,8 @@ extern "C" uint32 jitcLsStore_asm(uint32 ea, uint32 info);
+ class JITC;
+ void jitcMapLsPre(JITC &j, uint32 info);
+ void jitcMapLsPost(JITC &j, uint32 info);
++/* jit/0239: the host register guest GPR g is pinned to, or -1 */
++int jitcMapGprReg(int g);
+ extern "C" JitcTlbEntry *gJitcTlb;
+ /*
+  * jit/0159: address-space contexts. Every changed mtsr flushed both DR = 1
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index f033693..235dd1c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -162,11 +162,12 @@ static void gen_cr_insert(JITC &jitc, int crfD, bool sgn)
+     jitc.emit32(arm_mov_imm(ARM_CC_AL, 0, W0, 2));
+     jitc.emit32(arm_mov_imm(sgn ? CC_LT : CC_CC, 0, W0, 8));
+     jitc.emit32(arm_mov_imm(sgn ? CC_GT : CC_HI, 0, W0, 4));
+-    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, xer));
+-    jitc.asmADDw_lsr(W0, W0, W1, 31);
+-    jitc.asmLDRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+-    jitc.asmBFIw(W1, W0, (7 - crfD) * 4, 4);
+-    jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
++    /* jit/0239: XER and CR read (and CR written) in place when mapped */
++    NativeReg x = jitc.asmSrc_cpu(W1, offsetof(PPC_CPU_State, xer));
++    jitc.asmADDw_lsr(W0, W0, x, 31);
++    NativeReg c = jitc.asmSrc_cpu(W1, offsetof(PPC_CPU_State, cr));
++    jitc.asmBFIw(c, W0, (7 - crfD) * 4, 4);
++    if (c == W1) jitc.asmSTRw_cpu(W1, offsetof(PPC_CPU_State, cr));
+     jitc.crfEnd = jitc.asmHERE();   /* jit/0212 */
+     jitc.crfPc = jitc.pc;
+     jitc.crfField = crfD;
+@@ -204,8 +205,7 @@ static int gen_cr_flags_cond(JITC &jitc, uint32 BI)
+ static A32Cond gen_cr_take_cond(JITC &jitc, uint32 BO, uint32 BI, int fc)
+ {
+     if (fc >= 0) return (A32Cond)((BO & 8) ? fc : (fc ^ 1));
+-    jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, cr));
+-    jitc.asmTSTw_val(W16, 1u << (31 - BI));
++    jitc.asmTSTw_val(jitc.asmSrc_cpu(W16, offsetof(PPC_CPU_State, cr)), 1u << (31 - BI));   /* jit/0239 */
+     return (BO & 8) ? CC_NE : CC_EQ;
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 57d6a68..f0fc007 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2371,18 +2371,22 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+     }
+     jitc.clobberAll();
+     /* EA */
++    /* jit/0239: mapped base / index registers read in place */
+     if (xform) {
+-        jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rB));
++        NativeReg b = jitc.asmSrc_cpu(REG_r0, GPR_OFS(rB));
+         if (rA) {
+-            jitc.asmLDRw_cpu(REG_r1, GPR_OFS(rA));
+-            jitc.asmADDw(REG_r0, REG_r0, REG_r1);
++            NativeReg a = jitc.asmSrc_cpu(REG_r1, GPR_OFS(rA));
++            jitc.asmADDw(REG_r0, b, a);
++        } else if (b != REG_r0) {
++            jitc.asmMOV(REG_r0, b);
+         }
+     } else if (rA == 0) {
+         jitc.asmMOV(REG_r0, d);
+     } else {
+-        jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rA));
+-        if ((sint32)d > 0) jitc.asmADDw(REG_r0, REG_r0, d);
+-        else if ((sint32)d < 0) jitc.asmSUBw(REG_r0, REG_r0, (uint32)-(sint32)d);
++        NativeReg a = jitc.asmSrc_cpu(REG_r0, GPR_OFS(rA));
++        if ((sint32)d > 0) jitc.asmADDw(REG_r0, a, d);
++        else if ((sint32)d < 0) jitc.asmSUBw(REG_r0, a, (uint32)-(sint32)d);
++        else if (a != REG_r0) jitc.asmMOV(REG_r0, a);
+     }
+     /*
+      * jit/0152: a misaligned access inside one page takes the fast path
+@@ -2406,20 +2410,27 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+     NativeAddress toSlow = jitc.asmBccFixup(CC_NE);
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 8));
+     if (store) {
+-        jitc.asmLDRw_cpu(REG_r3, GPR_OFS(rD));
+-        if (swap && size == 4) jitc.asmREVw(REG_r3, REG_r3);
+-        if (swap && size == 2) jitc.asmREV16w(REG_r3, REG_r3);
+-        if (size == 4) jitc.emit32(arm_str_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2, 0));
+-        if (size == 2) jitc.emit32(arm_strh_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2));
+-        if (size == 1) jitc.emit32(arm_strb_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2));
++        /* jit/0239: a mapped rS stored from its register */
++        NativeReg v = jitc.asmSrc_cpu(REG_r3, GPR_OFS(rD));
++        if (swap && size == 4) { jitc.asmREVw(REG_r3, v); v = REG_r3; }
++        if (swap && size == 2) { jitc.asmREV16w(REG_r3, v); v = REG_r3; }
++        if (size == 4) jitc.emit32(arm_str_reg(ARM_CC_AL, v, REG_r0, REG_r2, 0));
++        if (size == 2) jitc.emit32(arm_strh_reg(ARM_CC_AL, v, REG_r0, REG_r2));
++        if (size == 1) jitc.emit32(arm_strb_reg(ARM_CC_AL, v, REG_r0, REG_r2));
+     } else {
+-        if (size == 4) jitc.asmLDRw_reg(REG_r3, REG_r0, REG_r2, false);
+-        if (size == 2) jitc.emit32(arm_ldrh_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2));
+-        if (size == 1) jitc.emit32(arm_ldrb_reg(ARM_CC_AL, REG_r3, REG_r0, REG_r2));
++        /* jit/0239: a mapped rD loaded into its register when nothing follows */
++        NativeReg t = REG_r3;
++        if (!swap && !sext) {
++            int mr = jitcMapGprReg(rD);
++            if (mr >= 0) t = (NativeReg)mr;
++        }
++        if (size == 4) jitc.asmLDRw_reg(t, REG_r0, REG_r2, false);
++        if (size == 2) jitc.emit32(arm_ldrh_reg(ARM_CC_AL, t, REG_r0, REG_r2));
++        if (size == 1) jitc.emit32(arm_ldrb_reg(ARM_CC_AL, t, REG_r0, REG_r2));
+         if (swap && size == 4) jitc.asmREVw(REG_r3, REG_r3);
+         if (swap && size == 2) jitc.asmREV16w(REG_r3, REG_r3);
+         if (sext) jitc.asmSXTHw(REG_r3, REG_r3);
+-        jitc.asmSTRw_cpu(REG_r3, GPR_OFS(rD));
++        if (t == REG_r3) jitc.asmSTRw_cpu(REG_r3, GPR_OFS(rD));
+     }
+     if (update) jitc.asmSTRw_cpu(REG_r0, GPR_OFS(rA));
+     uint32 lsInfo = JITC_LSF_RD(rD) | (update ? JITC_LSF_RA(rA) : 0) |
+-- 
+2.17.1
+
