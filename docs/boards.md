@@ -16,7 +16,7 @@ run, put files under `/media/fat/macg3`, never `/tmp`.
 | Kernel cmdline | stock: `… mem=511M memmap=513M$511M …` | same |
 | `linux/u-boot.txt` | `ethaddr=…` only | `ethaddr=…` only |
 | `_Computer/MacG3.txt` | `v=loglevel=4 maxcpus=1` + `scrtest=…` | same file (`41ed2151`) |
-| `_Computer/MacG3.rbf` | core **`a122f61c`** (main f370a66 = 48501ecf RTL + Rage Pro cursor top-edge fix c833ec0, seam v3.9 with the disk DDR engine, `docs/phase5.md` "Cursor at the top edge"; installed 2026-12-04 09:47, also `macg3/main/MacG3_c833ec0.rbf`, kit MGLs name it); previous `48501ecf` in `macg3/backup/MacG3_48501ecf.rbf`, before that `5da5003c`, `8e190970`, `8b78b09d`, `4a24ac6a` | same core `a122f61c` (installed 09:44, same script); previous `48501ecf` in `macg3/backup/MacG3_48501ecf.rbf` |
+| `_Computer/MacG3.rbf` | core **`b8db5f20`** (main ff4d211 = RTL add5ee0: hires video, OSD monitor sense with default 13" RGB 640x480, pixel clock from the Rage Pro PLL, full-rate scanout FIFO, DBDMA pick timing fix; seam v3.9; `docs/hires.md`; installed 2026-12-07 16:37, also `macg3/main/MacG3_add5ee0.rbf`, kit MGLs name it); previous `a122f61c` (Rage Pro cursor top-edge fix c833ec0) in `macg3/backup/MacG3_a122f61c.rbf`, before that `48501ecf`, `5da5003c`, `8e190970`, `8b78b09d`, `4a24ac6a` | same core `b8db5f20` (installed 16:37, same script); previous `a122f61c` in `macg3/backup/MacG3_a122f61c.rbf` |
 | Kit `macg3/main/run_main.sh` | **`e9582234`** (2026-12-04: `MMIDLE=20` default, Main_MiSTer under `main/mmidle.so` `b0547a75`, docs/main_mister.md); previous `d34c658e` (2026-12-03, `DISK=ddr` default) in `macg3/backup/mmidle_20261204/run_main.sh`. Before: `036f1285` (2026-12-02 09:07: `NET=1` default = guest Ethernet on the LAN through `macg3_net`, `NET=0` = no cable, a daemon that cannot start = no cable + log line; `IMGOVR`; branch claude/bmac-install 3d78f98); previous `309d59d7` in `macg3/backup/run_main_309d59d7.sh`. Before: `309d59d7` (lsfix 2026-12-01: RUNNING after stop -> heartbeat 2 s + MPUMODRST check; frozen + held in reset = stale, boot; frozen not in reset = "core #1 jammed", exit 2; jit_j5.md §18); previous `a3acdd70` in `macg3/backup/run_main_a3acdd70.sh`, before that `4bf8db3a`, `5f053ef2`, `1c9bec42` | same `e9582234` + `mmidle.so` (2026-12-04); previous `backup/mmidle_20261204/run_main.sh` (`d34c658e`), before `036f1285` (09:35) |
 | Kit `macg3/main/macg3_net` | `20cf317d` (static armhf, `sw/g3cpu/tools/macg3_net`; guest MAC 02:47:33:ce:fa:25 = 02:47:33 + eth0's last 3 bytes; guest lease 192.168.1.152) | same `20cf317d` (09:35; guest MAC 02:47:33:2b:47:6c, OS X lease 192.168.1.5) |
 | Standard kit | `macg3/main` (§1a), 9.2.2; MGL core `MacG3_eae4966` (5da5003c, SWIM3 + BMac) since 2026-12-02 09:07 (old MGLs in `backup/mgl_fd5a86eff/`) | `macg3/main` (§1a), 8.6 + Mac OS X 10.1; same MGL core `MacG3_eae4966` (09:35) |
@@ -328,6 +328,16 @@ loaded uncompressed with `insmod`.
   `main/rt/fw_install_rt6.sh` under `board.lock`, md5 checked against the box build: `main/jitrom.bin` `e509014c`,
   `main/jitromls_rt6.bin` `19f0fa40`; old fw `backup/jitrom_b4c8e730.bin` with a `backup/README.txt` line.
   `run_main.sh` unchanged.
+- **2026-12-07: hires video core in the standard kit (both boards, user OK "Yes, install").** `hireskit/hk.sh` (repo
+  `sw/g3cpu/tests/hireskit/`: waits until no JIT chain runs, then `hires_install.sh` under board.lock, then the kit
+  smoke) on both boards at 16:37: `_Computer/MacG3.rbf` and `main/MacG3_add5ee0.rbf` = **`b8db5f20`** (main ff4d211,
+  RTL add5ee0; `docs/hires.md`); kit MGLs `main/macg3_main_*.mgl` name `macg3/main/MacG3_add5ee0`. md5 checked on the
+  Mac and both boards. Firmware, g3disk, run_main.sh, mmidle.so, macg3_net, `MacG3.txt` unchanged; `main/MacG3_c833ec0.rbf`
+  (a122f61c) kept. Neither board has a saved `config/MacG3.CFG`, so the OSD monitor is the default 13" RGB 640x480
+  (status 0). Backups: `backup/MacG3_a122f61c.rbf`, `backup/mgl_c833ec0/`, README line. Undo: copy those back. Kit
+  smoke (SECS=240, `hireskit/smoke_*.out`): MiSTer1 9.2.2 (fw j5 `343e0c41`) Finder 107 s (j5 kit check 102 s),
+  Shut Down 21 s; MiSTer2 8.6 (j5) Finder 47 s (47), Shut Down 20 s; OS X Shut Down 31 s (31), run with fw m3
+  `103f71ab`, which the coordinator installed at 16:42 between the 8.6 and OS X runs. All AXI errors 0, core #1 STOPPED.
 - **2026-12-06: JIT speed round 10, j5, in the standard kit (both boards, user OK "Merge and install").** `main/jitrom.bin`
   **`343e0c41`** (i3 + jit/0234-0236, main eb34ba1), backup `main/jitrom_d345895f.bin`; `main/jitromls_j5.bin` `3afd8313`;
   `jr/boot_lockstep.sh` `84f52393` (default `jitromls_j5.bin`; old `jr/boot_lockstep_i3.sh`). Kit check (SECS=240,
