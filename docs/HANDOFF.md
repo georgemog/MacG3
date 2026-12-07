@@ -452,7 +452,7 @@ the core.
   now end at 240 s. Merged (main b896eb8) and installed on both boards 2026-12-06 (user OK); kit checks 9.2.2 105 s,
   8.6 49 s, OS X Shut Down 31 s, all clean. Not pushed. Next (§28): the far switches left (adjacent
   allocation), dispatcher per-reason split, C load/store slow paths.
-- **JIT speed, round 10 (added 2026-12-06, coordinator: §28's Next list; branch `claude/jit-speed10-6334c0`, not merged;
+- **JIT speed, round 10 (added 2026-12-06, coordinator: §28's Next list; branch `claude/jit-speed10-6334c0`, merged eb34ba1;
   `docs/jit_j5.md` §29).** Measured and dropped: the far fragment switches left (32.0 M of 33.9 M go to a fragment next
   to one owned by another page; adjacent allocation would remove 1.9 M, ~0.05 s; patches in the session notes
   `jit-speed10-dropped/`) and a dispatcher split (jit/0234, prof counter: 4.46 M entries on 9.2.2, program exceptions
@@ -464,7 +464,18 @@ the core.
   Shut Down 31 s. check_series pass (81 warnings), diffi 60/60 + SMC both heats, lock-step 100 M clean 9.2.2 + 8.6, all
   56 boots clean Shut Down. `boot_lockstep.sh` default → `jitromls_j5.bin` (branch only). Register allocation across
   blocks written up as a proposal (~2–3 %), not started. Campaign stop rule: not fired; one more round under 1 % on both
-  OSes fires it. Waiting for the user's OK to merge and install.
+  OSes fires it. Merged (main eb34ba1) and installed on both boards 2026-12-06 (user OK): kit firmware j5 `343e0c41`.
+- **JIT speed, round 11 (added 2026-12-07, coordinator: §29's Next list; branch `claude/jit-speed11-b7e2`, not merged;
+  `docs/jit_j5.md` §30). Campaign stop rule fired: recommend stopping JIT speed work at kit j5.** Item 1 (stores into
+  code pages, 16.5 M to the 9.2.2 Finder) tried twice as jit/0237: k1 (checks + store in every store's cold stub) and
+  k2 (8-word stub + shared stackless `jitcStoreCodeHost`). Both passed every gate (check_series 81 warnings, diffi
+  60/60 + SMC both heats, k1 lock-step 9.2.2 100 M clean) and both were slower in paired chains vs K = j5: 9.2.2
+  +0.81 % (k1) / +0.74 % (k2), disjoint; 8.6 +0.9 % / +1.5 %. Same-day prof: `jitcLsStore_asm` −1.23 s, translated
+  code +1.41 s / +0.97 s (bigger stubs: emitted words +20 % / +8 %, evictions +20 % / +8 %). jit/0237 not in the
+  series (patches in the session notes `jit-speed11-dropped/`). Items 2–5 (interpret-first loop, 8 KB fragments, IB
+  hash 15 bits, program exceptions) dropped at step 2, bounds ≤ 0.2–0.9 %. 41 boots, all clean Shut Down. Left: two
+  redesigns, each under ~5 % (register allocator ~2–3 %, op-specialised interpret-first interpreter ~2 % / ~4 %),
+  written up in §29/§30, not started. Nothing to install; kit stays j5.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
   never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the
