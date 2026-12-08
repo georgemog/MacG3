@@ -79,6 +79,7 @@ module macg3_top #(
     /* Cuda PRAM (0x000-0x0FF) / RTC (0x100-0x103) backdoor */
     input  wire [8:0]  bd_addr,
     input  wire        bd_we,
+    input  wire [31:0] ram_size,     /* guest RAM bytes (seam RAM_SIZE; 0 = 128 MB): DIMM SPD */
     input  wire [7:0]  bd_wdata,
     output wire [7:0]  bd_rdata,
 
@@ -313,6 +314,7 @@ heathrow_top u_heathrow (
     .bd_we        (bd_we),
     .bd_wdata     (bd_wdata),
     .bd_rdata     (bd_rdata),
+    .ram_size     (ram_size),
     .adb_kbd_code (adb_kbd_code),
     .adb_kbd_stb  (adb_kbd_stb),
     .adb_mouse_dx (adb_mouse_dx),

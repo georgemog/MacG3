@@ -23,6 +23,19 @@
  *
  * Data comes through a sector buffer and the same block-device port as
  * ata.v (blk_req / blk_ack, buffer words = {byte 2i, byte 2i+1}).
+ *
+ * CD-ROM media handling (IS_CD, 2026-12-08): before the first disc the drive
+ * is off the bus (selection timeout, as before). Once a disc has been in it
+ * stays on the bus (on_bus) like a real drive with an empty tray:
+ *   - START STOP UNIT with LoEj and not Start ejects (the disc is ignored
+ *     until the host mounts one again); LoEj + Start reloads a present disc.
+ *   - no disc (none mounted, or ejected): TEST UNIT READY, READ(6/10), READ
+ *     CAPACITY and READ TOC give CHECK CONDITION, NOT READY / 3A.
+ *   - a media change (disk_present rising again, i.e. a new mount; the host
+ *     drops disk_present for a clock on every mount, macg3_hpsdisk.v) or a
+ *     reload sets UNIT ATTENTION / 28: the next command other than INQUIRY
+ *     gets CHECK CONDITION 6/28 (REQUEST SENSE returns it), once.
+ * A disk_present drop aborts the command in progress (bus free).
  */
 `include "macg3_bus.vh"
 
@@ -43,6 +56,7 @@ module scsi_disk #(
     input  wire        release_bus,  /* pulse: message accepted, go bus free */
     output reg         connected,
     output wire [2:0]  phase,
+    output wire        on_bus,       /* answers selection: disk_present, or a CD drive that has had a disc */
 
     /* initiator -> target */
     output wire        in_ready,
@@ -135,6 +149,11 @@ reg [2:0]  gk;                     /* generated data kind */
 reg [7:0]  gi, glen;
 reg        lun_bad;
 reg [15:0] disc;                   /* MODE SELECT bytes to discard */
+reg        seen;                   /* CD: a disc has been in the drive since reset (drive stays on the bus) */
+reg        ejected;                /* CD: ejected by START STOP UNIT until the next mount / load */
+reg        ua;                     /* CD: UNIT ATTENTION 28 (medium may have changed) pending */
+wire       has_disc = disk_present && !ejected;
+assign on_bus = disk_present || (IS_CD && seen);
 
 assign a_addr = bi[12:1];
 
@@ -289,6 +308,7 @@ always @(posedge clk or negedge rst_n) begin
         is_write <= 1'b0; gk <= 3'h0; gi <= 8'h0; glen <= 8'h0; lun_bad <= 1'b0; disc <= 16'h0;
         blk_req <= 1'b0; blk_write <= 1'b0; blk_lba <= 32'h0; blk_cnt <= 5'h0;
         a_we <= 1'b0; a_waddr <= 12'h0; a_wdata <= 16'h0;
+        seen <= 1'b0; ejected <= 1'b0; ua <= 1'b0;
     end else begin
         a_we <= 1'b0;
 
@@ -301,6 +321,9 @@ always @(posedge clk or negedge rst_n) begin
             msf_s    <= 8'h0;
             msf_done <= 1'b0;
             bs2k     <= IS_CD;
+            seen     <= 1'b1;
+            ejected  <= 1'b0;
+            if (IS_CD && seen) ua <= 1'b1;         /* a new disc (not the first since reset) */
         end else if (present_q && !msf_done) begin
             if (msf_rem >= 32'd4500)    begin msf_rem <= msf_rem - 32'd4500; msf_m <= msf_m + 8'h1; end
             else if (msf_rem >= 32'd75) begin msf_rem <= msf_rem - 32'd75;   msf_s <= msf_s + 8'h1; end
@@ -308,7 +331,7 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         case (st)
-        T_FREE: if (sel && disk_present) begin
+        T_FREE: if (sel && on_bus) begin
             connected <= 1'b1;
             ci <= 4'h0;
             st <= sel_atn ? T_MSGOUT : T_CMD;
@@ -327,12 +350,29 @@ always @(posedge clk or negedge rst_n) begin
             stat_byte <= 8'h00;
             if (cdb[1][7:5] != 3'h0 && op != 8'h12 && op != 8'h03)
                 check(4'h5, 8'h25);
+            else if (IS_CD && ua && op != 8'h12 && op != 8'h03) begin
+                ua <= 1'b0;
+                check(4'h6, 8'h28);                 /* UNIT ATTENTION: medium may have changed */
+            end else if (IS_CD && !has_disc && (op == 8'h00 || op == 8'h08 || op == 8'h28 ||
+                                               op == 8'h25 || op == 8'h43))
+                check(4'h2, 8'h3A);                 /* NOT READY: medium not present */
             else case (op)
-            8'h00, 8'h01, 8'h04, 8'h0B, 8'h16, 8'h17, 8'h1B, 8'h1E, 8'h2B, 8'h2F, 8'h35:
+            8'h00, 8'h01, 8'h04, 8'h0B, 8'h16, 8'h17, 8'h1E, 8'h2B, 8'h2F, 8'h35:
                 st <= T_STAT;
+            8'h1B: begin                        /* START STOP UNIT: byte 4 bit 1 LoEj, bit 0 Start */
+                if (IS_CD && cdb[4][1]) begin
+                    if (!cdb[4][0]) ejected <= 1'b1;
+                    else if (ejected && disk_present) begin ejected <= 1'b0; ua <= 1'b1; end
+                end
+                st <= T_STAT;
+            end
             8'h03: begin
                 gen(G_SENSE, 8'd18, cdb[4]);
-                rs_key <= s_key; rs_asc <= s_asc;
+                if (IS_CD && ua && s_key == 4'h0) begin   /* pending UNIT ATTENTION is the sense */
+                    rs_key <= 4'h6; rs_asc <= 8'h28; ua <= 1'b0;
+                end else begin
+                    rs_key <= s_key; rs_asc <= s_asc;
+                end
                 s_key <= 4'h0; s_asc <= 8'h0;    /* sense is cleared once read */
             end
             8'h12: gen(G_INQ, 8'd36, cdb[4]);
@@ -455,7 +495,7 @@ always @(posedge clk or negedge rst_n) begin
         default: st <= T_FREE;
         endcase
 
-        if (bus_reset || !disk_present) begin
+        if (bus_reset || (present_q && !disk_present) || !on_bus) begin
             st <= T_FREE;
             connected <= 1'b0;
             blk_req <= 1'b0;

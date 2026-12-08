@@ -3077,3 +3077,46 @@ jitrom.bin 658bad01, MGL -> /media/usb0/games/MacG3/macos86_full.img, + .pristin
 macos86_full.img: FINDER at 95 s (first boot, DDR write-through, NET=1), derr 0, clean Shut Down (Cuda POWER_DOWN)
 26 s after the power key; 0 AXI errors. main/ and macos86_scsi.img untouched. Kit image swap not done (needs OK).
 2026-12-07 qemu-86-disk merge (task from coordinator): merged claude/qemu-86-disk-db32b3 (2533a68, 2a906d8) into main --no-ff, progress conflict kept both sides (+31/-0). docs/disk_86_full.md: 95 s Finder framed as measured on the 2026-12-05 kit (core MacG3_c833ec0, JIT 658bad01); not re-timed on current kit (hires b8db5f20 + JIT m3 103f71ab, 8.6 Finder ~42 s on macos86_scsi.img); kit image still macos86_scsi.img. 21 uncommitted progress lines in the main checkout set aside and re-appended unchanged. Not pushed; branch left for coordinator cleanup.
+2026-12-08 cdboot-osd (user "Add cdrom boot support and main-mister settings save"; branch claude/cdboot-osd): Main_MiSTer already has OSD System page > "Save settings" (config/MacG3.CFG, reloaded at every core load), so settings save = make the OSD carry what run_main.sh needs: CONF_STR "Boot from" (O[5]) + "RAM" (O[7:6] 128/256/64), seam v3.10 OSD register 0x94 (status[31:0]); run_main.sh reads it each boot (RAM=/BOOT= env win), CD=<iso> (MGL slot 2 + g3disk -c), BOOT=cd holds ADB C. Core compiling on box (~/Development/MacG3-cdboot). MiSTer2 (kit core): BOOT=cd boots the 9.2.2 CD (52 s Finder, clean SD) BUT BOOT=hd with a disc in the drive also boots the CD: the template NVRAM's xPRAM is blank (no NuMc), the ROM re-inits it and scans, CD wins; writing refnum -33 at 0x1378 is wiped for the same reason. Testing a valid xPRAM block (from MiSTer1 nvram_922.bin, 0xB1=0) as is (e1) and with -33 (e2).
+2026-12-08 cdboot-osd done (not merged/installed): valid xPRAM + refnum -33 (e2) boots the disk with a CD in; final script f1 hd -> 8.6 disk, f2 cd -> 9.2.2 CD, f3 no CD -> NVRAM untouched (42 s); new core 9d80b94a (28,691 ALMs, slack +0.113): g1 MacG3.CFG 0x60 -> OSD reg 0x60 -> RAM 256 + CD boot with no env, g2 no CFG -> 128 MB disk; all clean Shut Down, AXI 0. CFG removed after. Inserted xPRAM boots slower (62/73 vs 42-52 s), noted. docs/cdrom_boot.md. Board job dir /media/fat/macg3/cdboot (MiSTer2: test core, ISOs in /media/usb0/games/MacG3).
+2026-12-08 cdboot-followups (branch claude/cdboot-followups-355c3f, on 6837c74; task from coordinator): item 1 slow
+xPRAM boots, MiSTer2 x1/ runs (OS=86, NO CD, NVF= test NVRAM): c0 template 42 s; A = xpram_beige+-33 62 s (so the
+xPRAM alone, not the disc); M = ROM-default xPRAM (captured live at bye+6 s from a template boot, 0xB1=0, map 0) +-33
+63 s; V1 = M with 0x6666 at 0x7A 41 s. => the startup-device field itself costs ~21 s, not a stray byte. 7 s after bye
+the slow runs have disk DMA flat and ATA count 9 (fast: 0x10): the ROM waits before booting the named device. MiSTer2
+dropped off the network at ~08:00 during the sampler run (chain D); asked coordinator. Item 3: g3disk counters were
+right; run_main's "g3disk done" grepped only the last unit line (cd); now prints every unit (f1: scsi R 3438 + W 158 +
+cd R 47 = 3643 engine copies). Item 5: scsi_disk.v CD eject (START STOP LoEj) / NOT READY 3A / UNIT ATTENTION 28,
+drive stays on the bus after its first disc (on_bus to mesh.v), hpsdisk drops unit-2 present for the mount clock;
+tb_blocks 430/430 (9 new checks fail on old RTL), tb_blk 17526/17526; core build on box ~/Development/MacG3-cdfu.
+2026-12-08 cdboot-followups: MiSTer1 (coordinator OK, job dir /media/fat/macg3/cdboot as KIT=, cow overlay of
+games/MacG3/cdb/ copies). Item 1 DONE: sampler (jitromprof_e3) put the 18 s at ROM 0xFFC020B4 = _InternalWait
+default-drive loop; xPRAM 0x01 = timeout/flags (0x40: 25 s, no skip). xpram_beige 0x01 = 0xC0 + run_main ORs 0x80
+into NVRAM 0x1301: h1/h3/h4 8.6 41-42 s, c1/c2 CD 52/47 s, startup device honoured. Item 2 CHECKED, BROKEN: RAM=256 MB
+-> About This Computer "Built-in Memory 128 MB"; RAM=64 MB hangs in ROM (pc 0xFFFFFFFC) on 8.6 and 9.2.2. Item 3 done
+(summary bug, board-verified). Item 4 BLOCKED: Puma CD stub writes OF patch + boot-device scsi/@3,0:0; 0 bootr reads
+nothing from the CD (also via scsi-int/sd@3:9): needs ATAPI CD on IDE. Item 5 DONE: core 43fef1a9 (seed 2, +0.264 ns,
+28,748 ALMs): guest eject, OSD remount and swap all mount/unmount as expected; empty-at-boot insert not seen
+(documented). Item 6: design note only. MiSTer1 back on kit core, no CFG.
+2026-12-08 cdboot-followups RAM fix (coordinator relayed user "Fix RAM sizes"): OF /memory reg = 0..0x08000000 at
+RAM 64/128/256 alike (MiSTer1 ofprobe at the ok prompt) -> OF sizes RAM from the DIMM SPD cuda_via.v serves over Cuda
+I2C (fixed DIMM1_MB=128), not by probing; 64 MB crashed because Mac OS used RAM above 64 MB. Fix f121336: cuda_via
+ram_size input from seam RAM_SIZE, SPD for 32/64/128/256 MB; tb_blocks 434/434. Core building on box (MacG3-cdfu,
+seed 2). MiSTer2 came back, then dropped again right after a load_core from the Menu core + cat /dev/ttyS1 I/O
+error (told coordinator); tests stay on MiSTer1. ppc sim (scratchpad bx86) too slow to reach OF memory sizing.
+2026-12-08 cdboot-followups: both MiSTer2 drop-outs were mine, not the board. (1) 08:07:52 chain D: samp.sh started
+in parallel with run1.sh and its "until grep sent progress.txt" matched the PREVIOUS run's stale progress.txt, so it
+began devmem/g3core-status LW reads while run_main was restarting Main_MiSTer + load_core (M.samp: 1 line at
+08:07:52 with the old run's counters; Ms.log 0 bytes). (2) 10:32 ofprobe.sh: load_core from the Menu core with a fixed
+10 s sleep (run_main waits for CORENAME + 5 s), skipped the cpu1 offline step (fresh boot; g3core refused "cpu1 is
+online"), then devmem on the LW bridge (chipset reset pulse) and /dev/ttyS1 gave I/O error -> hang. Rule: never touch
+the LW/H2F bridge (devmem, g3core, ttyS1) until the core load has finished; start samplers only after the new run's
+own marker (rm progress first, then wait). MiSTer1 runs were safe (sampler started 3 s after run1's rm; ofprobe only
+with MacG3 already loaded).
+2026-12-08 cdboot-followups RAM: user moved the RAM tests to MiSTer2 (name did not resolve; used 192.168.1.98). Core
+3245a5f7 (SPD = RAM size, seed 2, +0.226 ns, 67 % ALMs). OF /memory reg 0x04000000/0x08000000/0x10000000 at 64/128/256;
+8.6 disk Finder 41/42/42 s, 9.2.2 CD 53/47/47 s, BufPtr 61/123/245 MB, all clean Shut Down. run_main refuses from
+the Menu core: load_core + wait CORENAME + 5 s first. About This Computer screenshots re-running with slower clicks.
+2026-12-08 cdboot-followups RAM done: 8.6 About This Computer 64 MB / 256 MB (MiSTer2, core 3245a5f7), 9.2.2 boots at
+64/128/256 with BufPtr 61/123/245 MB (About box not reachable: injected mouse moves dropped while the 9.2.2 Apple menu
+tracks). MiSTer2 back on the kit core (seam v3.9), no CFG. No firmware change, so no diffi/SMC run needed.

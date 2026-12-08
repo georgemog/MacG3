@@ -142,7 +142,8 @@ int main(int argc, char **argv)
 
     /* seam still there, version bumped, block ID */
     check(rd(0x00) == 0x4D473353, "seam ID", rd(0x00), 0x4D473353);
-    check(rd(0x04) == 0x00030009, "seam VERSION", rd(0x04), 0x00030009);
+    check(rd(0x04) == 0x0003000A, "seam VERSION", rd(0x04), 0x0003000A);
+    check(rd(0x94) == 0x000000A5, "seam OSD", rd(0x94), 0x000000A5);
 
     /* POWER (0x78, v3.5): Cuda power request, mirrored in STATUS bits 3/4;
        read-only and not cleared by seam writes (the chipset reset clears it
@@ -302,6 +303,14 @@ int main(int argc, char **argv)
     check(t->t_present == 3 && t->t_wp == 1, "hps mount present/wp", t->t_present, 3);
     check(t->t_size1 == 1300000 && t->t_size0 == 8388608, "hps mount sizes");
     mount(2, 1ull << 42, 1);
+    /* CD remount (disc swap): present drops for the mount clock (media change for scsi_disk.v), units 0/1 do not */
+    t->img_size = 1ull << 42; t->img_mounted = 4; tick();
+    check(t->t_present == 3, "CD remount: unit 2 present low for a clock, 0/1 kept", t->t_present, 3);
+    t->img_mounted = 0; tick();
+    check(t->t_present == 7, "CD remount: present again", t->t_present, 7);
+    t->img_size = 8388608ull * 512; t->img_mounted = 1; tick();
+    check(t->t_present == 7, "disk remount: no drop", t->t_present, 7);
+    t->img_mounted = 0; tick();
     check(t->t_size2 == 0xFFFFFFFFu, "hps size saturates", t->t_size2, 0xFFFFFFFFu);
     auto wait_sd = [](int u, bool w) {
         int g = 0;

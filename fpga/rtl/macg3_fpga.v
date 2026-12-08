@@ -23,6 +23,7 @@ module macg3_fpga (
     input  wire        clk,
     input  wire        reset,         /* MiSTer reset (active high) */
     input  wire [1:0]  mon_sel,       /* OSD monitor: 0 13" RGB, 1 MultiScan 17, 2 MultiScan 21, 3 VGA */
+    input  wire [31:0] osd_status,    /* OSD status[31:0] for the HPS (seam OSD 0x94; run_main.sh boot device, RAM) */
 
     /* Rage Pro: VRAM (MiSTer DDRAM_*, clocked by clk) and pixel stream */
     output wire [28:0] ddr_addr,
@@ -275,6 +276,8 @@ wire        pci_req, pci_cfg, pci_io, pci_we, pci_ack, pci_devsel, pci_irq;
 wire [31:0] pci_addr, pci_wdata, pci_rdata;
 wire [1:0]  pci_size;
 
+wire [31:0] ram_base, ram_size, rom_base, rom_size, irq_addr;
+
 macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
     .clk(clk), .rst_n(chip_rst_n),
     .cpu_addr(cpu_addr), .cpu_wdata(cpu_wdata), .cpu_rdata(cpu_rdata),
@@ -283,6 +286,7 @@ macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
     .escc_tx_char(tx_char), .escc_tx_valid(tx_valid), .escc_tx_ready(tx_ready),
     .escc_rx_char(esc_rx_char), .escc_rx_valid(esc_rx_valid), .escc_rx_ready(esc_rx_ready),
     .bd_addr(pr_addr), .bd_we(pr_we), .bd_wdata(pr_wdata), .bd_rdata(pr_rdata),
+    .ram_size(ram_size),
     .adb_kbd_code(adb_kbd_code), .adb_kbd_stb(adb_kbd_stb),
     .adb_mouse_dx(adb_mouse_dx), .adb_mouse_dy(adb_mouse_dy), .adb_mouse_btn(adb_mouse_btn),
     .adb_mouse_stb(adb_mouse_stb),
@@ -356,7 +360,6 @@ ragepro_sys #(
 /* Seam registers                                                       */
 /* ------------------------------------------------------------------ */
 wire        dma_en, irq_en;
-wire [31:0] ram_base, ram_size, rom_base, rom_size, irq_addr;
 wire        dma_stb, dma_err, dma_romwr, irqwr_stb, uart_tx_empty;
 wire        uart_rx_byte, uart_rx_ovr;
 wire [7:0]  seam_rx_char, uart_rx_char;
@@ -395,7 +398,8 @@ macg3_seam u_seam (
     .bk_ack(sb_ack), .bk_rdata(sb_rdata),
     .fd_eject(fd_eject), .fd_insert(fd_insert), .fd_speed(fd_speed),
     .fd_dbg(fd_dbg), .fd_dbg_cnt(fd_dbg_cnt),
-    .fd_trc_arm(fd_trc_arm), .fd_trc_pop(fd_trc_pop), .fd_trc_q(fd_trc_q), .fd_trc_n(fd_trc_n)
+    .fd_trc_arm(fd_trc_arm), .fd_trc_pop(fd_trc_pop), .fd_trc_q(fd_trc_q), .fd_trc_n(fd_trc_n),
+    .osd_status(osd_status)
 );
 
 /* ------------------------------------------------------------------ */

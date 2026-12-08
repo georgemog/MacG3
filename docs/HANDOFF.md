@@ -488,6 +488,14 @@ the core.
   hash 15 bits, program exceptions) dropped at step 2, bounds ≤ 0.2–0.9 %. 41 boots, all clean Shut Down. Left: two
   redesigns, each under ~5 % (register allocator ~2–3 %, op-specialised interpret-first interpreter ~2 % / ~4 %),
   written up in §29/§30, not started. Nothing to install; kit stays j5.
+- **CD-ROM boot + saved OSD settings (added 2026-12-08, user; branch `claude/cdboot-osd`, not merged, not installed;
+  `docs/cdrom_boot.md`).** OSD "Boot from" (Hard disk / CD-ROM) and "RAM" (128/256/64 MB), seam v3.10 OSD register
+  0x94, kept across core loads by stock Main_MiSTer System > "Save settings" (`config/MacG3.CFG`). `run_main.sh`:
+  `CD=<iso>`, `BOOT=hd|cd` (default from the OSD), holds ADB C for a CD boot, and while a disc is in the drive sets
+  the xPRAM default startup device (blank template xPRAM replaced by `xpram_beige.bin`, else the ROM boots any CD).
+  MiSTer2: 9.2.2 CD boots, hard disk boots with the CD in the drive, no-CD boots unchanged, CFG -> OSD -> run_main
+  end to end on core `9d80b94a` (28,691 ALMs, slack +0.113 ns). Left: OS X CDs, eject/media change, slower boots from
+  the inserted xPRAM.
 - **Main_MiSTer busy loop (added 2026-12-03, coordinator; measured 2026-12-04, main-mister, branch
   `claude/affectionate-lamport-4fa035`, not merged; installed on both boards 2026-12-04, user OK).** `docs/main_mister.md`. Stock Main_MiSTer
   never sleeps on a core (input `poll()` timeout 0): ~37 % of core #0 during a boot, ~9-14 M L1I refills/s into the

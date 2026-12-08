@@ -260,6 +260,12 @@ static void cmd_seam(void)
 		printf("%-10s %08x\n", "ATA_CNT", seam[G3SEAM_ATA_CNT / 4]);
 	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_POWER)
 		printf("%-10s %08x\n", "POWER", seam[G3SEAM_POWER / 4]);
+	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_OSD) {
+		uint32_t o = seam[G3SEAM_OSD / 4];
+		static const char *ram[] = { "128 MB", "256 MB", "64 MB", "128 MB?" };
+		printf("%-10s %08x  (boot %s, RAM %s, monitor %u)\n", "OSD", o,
+		       (o & G3OSD_BOOT_CD) ? "CD-ROM" : "hard disk", ram[G3OSD_RAM(o)], (o >> 3) & 3);
+	}
 }
 
 static void cmd_console(void)
