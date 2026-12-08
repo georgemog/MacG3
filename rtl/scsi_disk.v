@@ -282,8 +282,10 @@ wire [16:0] cnt10 = (op == 8'hA8) ? {1'b0, cdb[8], cdb[9]} : {1'b0, cdb[7], cdb[
 wire        g0    = op[7:5] == 3'd0;
 wire [31:0] x_lba = g0 ? lba6 : lba10;
 wire [16:0] x_cnt = g0 ? cnt6 : cnt10;
-wire [33:0] xs_lba = bs2k ? {x_lba, 2'b00} : {2'b00, x_lba};      /* in image sectors */
-wire [18:0] xs_cnt = bs2k ? {x_cnt, 2'b00} : {2'b00, x_cnt};
+wire        rdcd  = IS_CD && op == 8'hBE;                         /* READ CD: always 2048-byte user data */
+wire        x_wr  = op[1] && !rdcd;                               /* WRITE(6/10) (READ CD has bit 1 set too) */
+wire [33:0] xs_lba = (bs2k || rdcd) ? {x_lba, 2'b00} : {2'b00, x_lba};      /* in image sectors */
+wire [18:0] xs_cnt = (bs2k || rdcd) ? {x_cnt, 2'b00} : {2'b00, x_cnt};
 wire        x_bad  = xs_lba + {15'h0, xs_cnt} > {2'b00, disk_size};
 
 task check(input [3:0] key, input [7:0] asc);
@@ -357,7 +359,7 @@ always @(posedge clk or negedge rst_n) begin
                 ua <= 1'b0;
                 check(4'h6, 8'h28);                 /* UNIT ATTENTION: medium may have changed */
             end else if (IS_CD && !has_disc && (op == 8'h00 || op == 8'h08 || op == 8'h28 || op == 8'hA8 ||
-                                               op == 8'h25 || op == 8'h43))
+                                               op == 8'h25 || op == 8'h43 || op == 8'hBE))
                 check(4'h2, 8'h3A);                 /* NOT READY: medium not present */
             else case (op)
             8'h00, 8'h01, 8'h04, 8'h0B, 8'h16, 8'h17, 8'h1E, 8'h2B, 8'h2F, 8'h35:
@@ -398,16 +400,19 @@ always @(posedge clk or negedge rst_n) begin
                 dpos <= (op == 8'h15) ? 16'd0 : 16'hFFFC;        /* (10): 4 more header bytes */
                 st   <= ((op == 8'h15) ? (cdb[4] == 8'h0) : ({cdb[7], cdb[8]} == 16'h0)) ? T_STAT : T_DISCARD;
             end
-            8'h08, 8'h28, 8'h0A, 8'h2A, 8'hA8: begin
-                if (x_cnt == 17'h0) st <= T_STAT;
-                else if (wprot && op[1]) check(4'h7, 8'h27);          /* write protected */
+            8'h08, 8'h28, 8'h0A, 8'h2A, 8'hA8, 8'hBE: begin
+                /* READ CD (MMC, the Mac ROM's ATAPI boot read): only user data without sync/header/subchannel
+                   (byte 9 = 0x10), any or Mode 1 expected sector type */
+                if (op == 8'hBE && (!IS_CD || cdb[9][7:3] != 5'h02 || cdb[10][2:0] != 3'h0)) check(4'h5, 8'h24);
+                else if (x_cnt == 17'h0) st <= T_STAT;
+                else if (wprot && x_wr) check(4'h7, 8'h27);          /* write protected */
                 else if (x_bad) check(4'h5, 8'h21);
                 else begin
                     cur_lba  <= xs_lba[31:0];
                     left     <= xs_cnt;
-                    is_write <= op[1];
+                    is_write <= x_wr;
                     bi       <= 13'h0;
-                    if (op[1]) begin
+                    if (x_wr) begin
                         nblk <= min5(xs_cnt, BUF_SECTORS);
                         st   <= T_DOUT;
                     end else

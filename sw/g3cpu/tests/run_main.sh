@@ -40,7 +40,7 @@
 # BLK DRIVES bit 2), each OS 8/9 boot uses a copy of its NVRAM, nvram_boot.bin: a blank xPRAM is replaced by XPRAM
 # (default xpram_beige.bin, sw/g3cpu/tools: MiSTer1's saved 9.2.2 xPRAM with 0xB1 = 0, the 8.6 slow-boot byte, and the
 # map location 0xE4-0xEF zeroed), then the default startup device (xPRAM 0x78-0x7B = 0, 0, driver refnum; NVRAM
-# 0x1378) is set to the SCSI disk at ID 0 (refnum -33: BOOT=hd) or the CD-ROM at ID 3 (-36: BOOT=cd), and bit 7 of
+# 0x1378) is set to the SCSI disk at ID 0 (refnum -33: BOOT=hd) or the CD-ROM at ID 3 (-36: BOOT=cd; -59 for the ATAPI CD-ROM, CDBUS=ide1), and bit 7 of
 # xPRAM 0x01 (NVRAM 0x1301) is set. xPRAM 0x01 is the ROM's _InternalWait byte (Beige ROM 0xFFC02782: low 5 bits
 # timeout in s, 0 = 25 s; bits 5-7 wait flags): with a default startup device set the ROM waits up to the timeout for
 # that drive (ROM 0xFFC02012, 15-tick polls) and on this core never sees it in time, so every such boot lost ~20 s
@@ -370,7 +370,8 @@ boot() {
       if [ -e "$XPRAM" ]; then dd if=$XPRAM of=$NV bs=256 seek=$((0x13)) count=1 conv=notrunc 2> /dev/null
       else log "boot $boots: no $XPRAM: blank xPRAM, the ROM may boot the CD whatever BOOT says"; fi
     fi
-    if [ "$BOOTDEV" = cd ]; then printf '\000\000\377\334'; else printf '\000\000\377\337'; fi | \
+    if [ "$BOOTDEV" != cd ]; then printf '\000\000\377\337'; elif [ "$CDBUS" = ide1 ]; then printf '\000\000\377\305'
+    else printf '\000\000\377\334'; fi | \
       dd of=nvram_boot.bin bs=1 seek=$((0x1378)) conv=notrunc 2> /dev/null
     w=$(( $(od -An -tu1 -j $((0x1301)) -N 1 nvram_boot.bin) | 0x80 ))   # no wait for the default drive (header)
     printf "\\$(printf %o $w)" | dd of=nvram_boot.bin bs=1 seek=$((0x1301)) conv=notrunc 2> /dev/null

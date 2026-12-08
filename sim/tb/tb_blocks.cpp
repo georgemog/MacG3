@@ -1276,6 +1276,14 @@ int main()
         m = packet({0xA8, 0, 0, 0, 0, 3, 0, 0, 0, 1}, 0xFFFE, b) == 0x50 && b.size() == 2048;
         for (uint32_t j = 0; m && j < 2048; ++j) m = b[j] == pat(12 + j / 512, j % 512);
         CHECK(m, "READ(12) block 3");
+        /* READ CD as the Mac ROM sends it to boot (user data only, byte 9 = 0x10) */
+        m = packet({0xBE, 0, 0, 0, 0, 6, 0, 0, 1, 0x10, 0, 0}, 0xFFFE, b) == 0x50 && b.size() == 2048;
+        for (uint32_t j = 0; m && j < 2048; ++j) m = b[j] == pat(24 + j / 512, j % 512);
+        CHECK(m, "READ CD (BE) block 6, user data");
+        CHECK(packet({0xBE, 0, 0, 0, 0, 6, 0, 0, 1, 0xF8, 0, 0}, 0xFFFE, b) == 0x51 && rd(ar(1), 1) == 0x50,
+              "READ CD with sync/header: ILLEGAL REQUEST (%02x)", rd(ar(1), 1));
+        CHECK(packet({0x03, 0, 0, 0, 18}, 0xFFFE, b) == 0x50 && b.size() == 18 && (b[2] & 15) == 5 && b[12] == 0x24,
+              "REQUEST SENSE after bad READ CD: 5/24");
         CHECK(packet({0x28, 0, 0, 0, 0, 20, 0, 0, 1}, 0xFFFE, b) == 0x51 && rd(ar(1), 1) == 0x50,
               "READ past the end: ERR, error = ILLEGAL REQUEST << 4 (%02x)", rd(ar(1), 1));
         CHECK(packet({0x03, 0, 0, 0, 18}, 0xFFFE, b) == 0x50 && b.size() == 18 && (b[2] & 15) == 5 && b[12] == 0x21,
