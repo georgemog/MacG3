@@ -3117,3 +3117,6 @@ with MacG3 already loaded).
 3245a5f7 (SPD = RAM size, seed 2, +0.226 ns, 67 % ALMs). OF /memory reg 0x04000000/0x08000000/0x10000000 at 64/128/256;
 8.6 disk Finder 41/42/42 s, 9.2.2 CD 53/47/47 s, BufPtr 61/123/245 MB, all clean Shut Down. run_main refuses from
 the Menu core: load_core + wait CORENAME + 5 s first. About This Computer screenshots re-running with slower clicks.
+2026-12-08 cdboot-followups RAM done: 8.6 About This Computer 64 MB / 256 MB (MiSTer2, core 3245a5f7), 9.2.2 boots at
+64/128/256 with BufPtr 61/123/245 MB (About box not reachable: injected mouse moves dropped while the 9.2.2 Apple menu
+tracks). MiSTer2 back on the kit core (seam v3.9), no CFG. No firmware change, so no diffi/SMC run needed.

@@ -10,7 +10,7 @@ OSD (core seam v3.10, `fpga/MacG3.sv` CONF_STR), below "Monitor":
 | Item | Values | status bits |
 |---|---|---|
 | Boot from | Hard disk, CD-ROM | `[5]` |
-| RAM | 128 MB, 256 MB, 64 MB | `[7:6]` |
+| RAM | 128 MB, 256 MB, 64 MB (guest sees it with the follow-up core: §3) | `[7:6]` |
 
 Plus two hint lines: "Boot/RAM: read at each boot" and "Keep: System > Save settings".
 
@@ -148,7 +148,21 @@ seed 2): 28,209 ALMs (67 %), setup +0.226 ns, hold +0.250 ns.
 Results on MiSTer2 with core `3245a5f7` + kit fw m3, OF `/memory` from `dev /memory .properties` at the `ok` prompt,
 About This Computer via ADB mouse (screenshots `x1/<run>_about.png` in the MiSTer2 job folder):
 
-RAMTABLE
+| RAM | OF `/memory` `reg` | OS | Boot volume | Finder | About This Computer | `BufPtr` (top of RAM in use) | Shut Down |
+|---|---|---|---|---|---|---|---|
+| 64 MB | `0 04000000` (avail. to `03B00000`) | 8.6 disk | 8.6 (−33) | 41 s | **Built-in Memory 64 MB** (largest block 49 MB) | `0x3D5EEE8` | clean 20 s |
+| 128 MB | `0 08000000` | 8.6 disk | 8.6 (−33) | 41–42 s | (128 MB, unchanged) | `0x7ADAEE8` | clean 20–21 s |
+| 256 MB | `0 10000000` (avail. to `0FB00000`) | 8.6 disk | 8.6 (−33) | 42 s | **Built-in Memory 256 MB** (largest block 233.2 MB) | `0xF5DBEE8` | clean 20–21 s |
+| 64 MB | as above | 9.2.2 CD | 9.2.2 (−36) | 48–53 s | not captured | `0x3D596F6` | clean 21 s |
+| 128 MB | as above | 9.2.2 CD | 9.2.2 (−36) | 47–48 s | not captured | `0x7AD16F6` | clean 20–21 s |
+| 256 MB | as above | 9.2.2 CD | 9.2.2 (−36) | 47–49 s | not captured | `0xF5CA6F6` | clean 20–21 s |
+
+Two passes per row (runs `r*`, `a*`, and the held guests `h86_64`/`h86_256`/`h92_256`), all clean. `BufPtr` scales with
+the size on both systems (61 / 123 / 245 MB), where before the fix it was `0x7ADAEE8` at 256 MB too. On 9.2.2 the
+Apple menu opens under injected ADB clicks, but mouse moves are dropped while the menu is tracking, so the About box
+could not be opened there; the OF `/memory` node and `BufPtr` are the evidence for 9.2.2. 64 MB now boots on both
+(before: ROM exception loop). Screenshot method for 8.6: pointer to the top-left corner, (+10,+2) twice, click,
+wait 2 s, four (+1,+4) moves 0.5 s apart, click.
 
 **Disc eject and swap** (core `43fef1a9`, below; MiSTer1, 8.6 disk + `Mac-OS-9.2.2.iso` on hps_io slot 2 from the
 MGL, OSD driven by injected keys, `sw/g3cpu/tests/fd/osdkey.py`; volumes from vcb.py, drive size from `G3BLK_DSIZE`
