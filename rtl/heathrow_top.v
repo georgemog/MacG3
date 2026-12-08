@@ -69,6 +69,7 @@ module heathrow_top (
     /* Cuda PRAM/RTC backdoor (HPS / sim save-restore) */
     input  wire [8:0]  bd_addr,
     input  wire        bd_we,
+    input  wire [31:0] ram_size,     /* guest RAM bytes, for the DIMM SPD (cuda_via.v) */
     input  wire [7:0]  bd_wdata,
     output wire [7:0]  bd_rdata,
 
@@ -452,6 +453,7 @@ wire        via_ack;
 cuda_via u_via (
     .clk    (clk),
     .rst_n  (rst_n),
+    .ram_size(ram_size),
     .addr   (h_off[23:0]),
     .wdata  (i_wdata),
     .rdata  (via_rdata),

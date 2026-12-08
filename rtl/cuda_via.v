@@ -79,7 +79,9 @@
  *     configuration (2002-12-05, PRAM zero) and the host saves/restores
  *     them through the backdoor (seam v3.6 PRAM window).
  *   - I2C (Cuda-attached on Gossamer): SPD EEPROMs of the RAM DIMMs at
- *     0x57/0x56/0x55 (DIMM1 = DIMM1_MB, others empty), Athens clock
+ *     0x57/0x56/0x55 (DIMM1 = the guest RAM size from ram_size, 32/64/
+ *     128/256 MB; ram_size 0 = DIMM1_MB; others empty; Open Firmware sizes
+ *     the guest's memory from this SPD, not by probing), Athens clock
  *     generator at 0x28 (register file), personality-card ID EEPROM at
  *     0x53 (Whisper card), TDA7433 audio processor at 0x45 (sub-address +
  *     7 registers; POST programs it once the Screamer is seen). Absent
@@ -97,6 +99,7 @@ module cuda_via #(
 ) (
     input  wire        clk,
     input  wire        rst_n,
+    input  wire [31:0] ram_size,     /* guest RAM bytes (seam RAM_SIZE); 0 = DIMM1_MB */
 
     input  wire [23:0] addr,
     input  wire [31:0] wdata,
@@ -221,16 +224,23 @@ reg [7:0]  tda [0:7];                 /* TDA7433 audio processor @0x45 */
 /* ------------------------------------------------------------------ */
 /* I2C device model: presence and read data                             */
 /* ------------------------------------------------------------------ */
+/* DIMM in slot 1: the guest RAM size, rounded down to a size the SPD below describes */
+wire [8:0] dimm_mb = (ram_size == 32'h0)       ? DIMM1_MB[8:0] :
+                     (ram_size >= 32'h10000000) ? 9'd256 :
+                     (ram_size >= 32'h08000000) ? 9'd128 :
+                     (ram_size >= 32'h04000000) ? 9'd64  :
+                     (ram_size >= 32'h02000000) ? 9'd32  : 9'd0;
+
 function i2c_present(input [6:0] dev);
-    i2c_present = (dev == 7'h57 && DIMM1_MB != 0) ||
+    i2c_present = (dev == 7'h57 && dimm_mb != 9'd0) ||
                   (dev == 7'h28) || (dev == 7'h53) || (dev == 7'h45);
 endfunction
 
-/* JEDEC PC100 SDRAM SPD for one single-row DIMM of DIMM1_MB. */
+/* JEDEC PC100 SDRAM SPD for one single-row DIMM of dimm_mb. */
 function [7:0] spd_byte(input [7:0] a);
     reg [7:0] cols, dens;
     begin
-        case (DIMM1_MB)
+        case (dimm_mb)
             32:      begin cols = 8'd8;  dens = 8'h08; end
             64:      begin cols = 8'd9;  dens = 8'h10; end
             256:     begin cols = 8'd11; dens = 8'h40; end

@@ -470,6 +470,8 @@ void sim_top_drive_close(int u)
     d.ovl.clear();
 }
 
+void sim_top_set_ram_size(uint32_t bytes) { if (top) top->ram_size = bytes; }
+
 void sim_top_drive_stats(int u, uint64_t *rq, uint64_t *rs, uint64_t *wq, uint64_t *ws)
 {
     const Drive &d = drives[u < 0 || u > 3 ? 0 : u];

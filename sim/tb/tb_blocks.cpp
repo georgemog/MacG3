@@ -1342,6 +1342,15 @@ int main()
     /* SPD byte 2..5 of DIMM 1 (I2C 0x57 -> 0xAE/0xAF) */
     CHECK(cuda_read_n({0x01, 0x25, 0xAE, 0x02, 0xAF}, 4, r) && r.size() == 7 &&
           r[3] == 0x04 && r[4] == 12 && r[5] == 10 && r[6] == 1, "SPD -> %s", hex(r).c_str());
+    /* the SPD follows the guest RAM size (seam RAM_SIZE): column bits 9 / 11, row density (byte 31) 0x10 / 0x40 */
+    for (auto sz : std::vector<std::pair<uint32_t, int>>{{0x04000000u, 9}, {0x10000000u, 11}, {0x08000000u, 10}, {0u, 10}}) {
+        sim_top_set_ram_size(sz.first);
+        std::vector<uint8_t> d;
+        bool ok = cuda_read_n({0x01, 0x25, 0xAE, 0x04, 0xAF}, 1, r) && r.size() == 4 && r[3] == sz.second &&
+                  cuda_read_n({0x01, 0x25, 0xAE, 0x1F, 0xAF}, 1, d) && d.size() == 4 &&
+                  d[3] == (sz.second == 9 ? 0x10 : sz.second == 11 ? 0x40 : 0x20);
+        CHECK(ok, "RAM %u MB: SPD cols %s dens %s", sz.first >> 20, hex(r).c_str(), hex(d).c_str());
+    }
     /* TDA7433 audio processor (I2C 0x45 -> 0x8A/0x8B): sub-address 1, write, read back */
     CHECK(cuda_send_recv({0x01, 0x22, 0x8A, 0x01, 0x6F}, r) && r.size() >= 3 && r[0] == 1 && r[1] == 0,
           "TDA7433 write -> %s", hex(r).c_str());

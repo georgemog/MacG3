@@ -94,6 +94,8 @@ void sim_top_disk_stats(uint64_t *rd_req, uint64_t *rd_sect, uint64_t *wr_req, u
 int  sim_top_drive_open(int unit, const char *path, int writable);
 void sim_top_drive_close(int unit);
 void sim_top_drive_stats(int unit, uint64_t *rd_req, uint64_t *rd_sect, uint64_t *wr_req, uint64_t *wr_sect);
+/* guest RAM bytes for the DIMM SPD the ROM reads over Cuda I2C (rtl/cuda_via.v); 0 = 128 MB */
+void sim_top_set_ram_size(uint32_t bytes);
 
 /* ADB input script (see sim_top.cpp "ADB input"): a file of events, or
    "-" for stdin read without blocking (events can be piped in live).
