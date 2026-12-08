@@ -1183,6 +1183,137 @@ int main()
         remove(dpath.c_str());
     }
 
+    /* ---- ATAPI CD-ROM on IDE1 (+0x21000), DBDMA channel 12, PIC 14 / DMA 3 ---- */
+    {
+        const uint32_t A1 = 0xF3021000, D12 = 0xF3008C00;
+        auto ar = [&](int r) { return A1 + (uint32_t)r * 0x10; };
+        auto pat = [](uint32_t s5, uint32_t j) { return (uint8_t)(s5 * 11 + j * 5 + (j >> 8)); };
+        const char *df = getenv("TB_DISK_FILE");
+        std::string cpath = std::string(df ? df : "tb_disk.img") + ".atapi";
+        {
+            FILE *f = fopen(cpath.c_str(), "wb");
+            for (uint32_t l = 0; l < 64; ++l)
+                for (uint32_t j = 0; j < 512; ++j) fputc(pat(l, j), f);
+            fclose(f);
+        }
+        CHECK(rd(ar(7), 1) == 0 && rd(ar(4), 1) == 0, "IDE1 with the CD on SCSI: empty bus (reads 0)");
+        sim_top_set_cd_atapi(1);
+        clocks(50);
+        CHECK(rd(ar(4), 1) == 0x14 && rd(ar(5), 1) == 0xEB && rd(ar(2), 1) == 1 && rd(ar(3), 1) == 1 &&
+              rd(ar(7), 1) == 0x00, "ATAPI signature (count 1, sector 1, cyl EB14, status 00)");
+        auto wnb = [&]() { for (int k = 0; k < 40000; ++k) { uint32_t s = rd(ar(0x16), 1); if (!(s & 0x80)) return s; clocks(20); } return 0xFFu; };
+        wr(ar(0x16), 0x0E, 1);
+        CHECK(rd(ar(0x16), 1) == 0x80, "IDE1 SRST -> BSY");
+        wr(ar(4), 0x00, 1);
+        wr(ar(0x16), 0x0A, 1);
+        CHECK(wnb() == 0x00 && rd(ar(4), 1) == 0x14 && rd(ar(5), 1) == 0xEB, "SRST released: ATAPI signature, status 00");
+        wr(ar(6), 0xB0, 1);
+        CHECK(rd(ar(7), 1) == 0, "IDE1 slave: absent (status 0)");
+        wr(ar(6), 0xA0, 1);
+        wr(ar(7), 0xEC, 1);
+        CHECK(wnb() == 0x51 && rd(ar(1), 1) == 0x04 && rd(ar(4), 1) == 0x14 && rd(ar(5), 1) == 0xEB,
+              "IDENTIFY DEVICE -> abort with the ATAPI signature");
+        wr(0xF3000024, bswap((1u << 14) | (1u << 3)), 4);
+        wr(ar(0x16), 0x08, 1);                             /* nIEN clear */
+        wr(ar(7), 0xA1, 1);
+        CHECK(wnb() == 0x58 && sim_top_poll_irq(4) == 1, "IDENTIFY PACKET DEVICE -> DRQ, INTRQ on PIC 14");
+        std::vector<uint16_t> id(256);
+        for (int k = 0; k < 256; ++k) { uint32_t w = rd(ar(0), 2); id[k] = (uint16_t)((w >> 8) | (w << 8)); }
+        CHECK(id[0] == 0x85C0 && id[49] == 0x0300 && id[63] == 0x0407 && (id[27] >> 8) == 'M',
+              "IDENTIFY PACKET words 0/49/63/27 %04x %04x %04x %04x", id[0], id[49], id[63], id[27]);
+        CHECK(rd(ar(7), 1) == 0x50 && !(bswap(rd(0xF300002C, 4)) & (1u << 14)), "status read clears INTRQ");
+        wr(0xF3000028, bswap(1u << 14), 4);
+
+        CHECK(sim_top_drive_open(2, cpath.c_str(), 0) == 0, "CD image on the ATAPI drive");
+        clocks(2000);
+        /* PACKET, PIO: returns the final status; data in -> out, data out <- dout */
+        int nchunks = 0;
+        auto packet = [&](std::vector<uint8_t> cdb, uint16_t bcl, std::vector<uint8_t> &out, bool dma = false,
+                          const std::vector<uint8_t> &dout = {}) -> uint32_t {
+            out.clear(); nchunks = 0;
+            cdb.resize(12, 0);
+            wr(ar(1), dma ? 1 : 0, 1); wr(ar(4), bcl & 0xFF, 1); wr(ar(5), bcl >> 8, 1);
+            wr(ar(7), 0xA0, 1);
+            if (wnb() != 0x58 || (rd(ar(2), 1) & 3) != 1) return 0x100;
+            for (int k = 0; k < 12; k += 2) wr(ar(0), (uint32_t)cdb[k] << 8 | cdb[k + 1], 2);
+            size_t di = 0;
+            for (int guard = 0; guard < 64; ++guard) {
+                uint32_t s = wnb(), ir = rd(ar(2), 1) & 3;
+                if (s & 0x08) {
+                    uint32_t n = rd(ar(4), 1) | rd(ar(5), 1) << 8;
+                    ++nchunks;
+                    if (ir == 2) {
+                        for (uint32_t k = 0; k < (n + 1) / 2; ++k) {
+                            uint32_t w = rd(ar(0), 2);
+                            out.push_back((uint8_t)(w >> 8)); if (2 * k + 1 < n) out.push_back((uint8_t)w);
+                        }
+                    } else if (ir == 0) {
+                        for (uint32_t k = 0; k < (n + 1) / 2; ++k, di += 2)
+                            wr(ar(0), (uint32_t)(di < dout.size() ? dout[di] : 0) << 8 | (di + 1 < dout.size() ? dout[di + 1] : 0), 2);
+                    } else return 0x200 | s;
+                } else
+                    return ir == 3 ? s : (0x300 | s);
+            }
+            return 0x400;
+        };
+        std::vector<uint8_t> b;
+        CHECK(packet({0x00}, 0, b) == 0x50, "TEST UNIT READY: GOOD (status 50, reason IO|CoD)");
+        CHECK(sim_top_poll_irq(4) == 1, "packet completion interrupts (PIC 14)");
+        rd(ar(7), 1); wr(0xF3000028, bswap(1u << 14), 4);
+        CHECK(packet({0x12, 0, 0, 0, 36}, 0xFFFE, b) == 0x50 && b.size() == 36 && b[0] == 0x05 && b[1] == 0x80 &&
+              std::string(b.begin() + 16, b.begin() + 31) == "SIM SCSI CD-ROM", "INQUIRY: CD-ROM, removable");
+        CHECK(packet({0x12, 0, 0, 0, 35}, 0xFFFE, b) == 0x50 && b.size() == 35, "INQUIRY 35 bytes: odd byte count");
+        CHECK(packet({0x25}, 8, b) == 0x50 && b.size() == 8 && b[3] == 15 && b[6] == 0x08, "READ CAPACITY: 16 x 2048");
+        bool m = packet({0x28, 0, 0, 0, 0, 2, 0, 0, 1}, 0xFFFE, b) == 0x50 && b.size() == 2048 && nchunks == 1;
+        for (uint32_t j = 0; m && j < 2048; ++j) m = b[j] == pat(8 + j / 512, j % 512);
+        CHECK(m, "READ(10) block 2 (PIO, one chunk)");
+        m = packet({0x28, 0, 0, 0, 0, 1, 0, 0, 3}, 0x1000, b) == 0x50 && b.size() == 6144 && nchunks == 3;
+        for (uint32_t j = 0; m && j < 6144; ++j) m = b[j] == pat(4 + j / 512, j % 512);
+        CHECK(m, "READ(10) blocks 1-3 in 2048-byte chunks (%d chunks, %zu bytes)", nchunks, b.size());
+        m = packet({0x28, 0, 0, 0, 0, 5, 0, 0, 1}, 512, b) == 0x50 && b.size() == 2048 && nchunks == 4;
+        for (uint32_t j = 0; m && j < 2048; ++j) m = b[j] == pat(20 + j / 512, j % 512);
+        CHECK(m, "byte count limit 512: four chunks (%d)", nchunks);
+        m = packet({0xA8, 0, 0, 0, 0, 3, 0, 0, 0, 1}, 0xFFFE, b) == 0x50 && b.size() == 2048;
+        for (uint32_t j = 0; m && j < 2048; ++j) m = b[j] == pat(12 + j / 512, j % 512);
+        CHECK(m, "READ(12) block 3");
+        CHECK(packet({0x28, 0, 0, 0, 0, 20, 0, 0, 1}, 0xFFFE, b) == 0x51 && rd(ar(1), 1) == 0x50,
+              "READ past the end: ERR, error = ILLEGAL REQUEST << 4 (%02x)", rd(ar(1), 1));
+        CHECK(packet({0x03, 0, 0, 0, 18}, 0xFFFE, b) == 0x50 && b.size() == 18 && (b[2] & 15) == 5 && b[12] == 0x21,
+              "REQUEST SENSE: 5/21");
+        CHECK(packet({0x15, 0x10, 0, 0, 12}, 0xFFFE, b, false, {0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0x08, 0}) == 0x50,
+              "MODE SELECT(6), 12 bytes data out (PIO)");
+        CHECK(packet({0x43, 0, 0, 0, 0, 0, 0, 0, 20}, 0xFFFE, b) == 0x50 && b.size() == 20 && b[2] == 1 && b[19] == 16,
+              "READ TOC: lead-out 16");
+        /* READ(10) blocks 4-5 by DMA: INPUT_LAST 4096 to 0x6000 on channel 12 */
+        memset(tb_ram + 0x6000, 0, 0x1100);
+        desc(0x1600, 0x3030, 0x1000, 0x6000, 0);
+        desc(0x1610, 0x7000, 0, 0, 0);
+        wr(D12 + 0x0C, bswap(0x1600), 4);
+        wr(D12, 0x008000F0, 4);
+        uint32_t st = packet({0x28, 0, 0, 0, 0, 4, 0, 0, 2}, 0xFFFE, b, true);
+        m = st == 0x50 && b.empty();
+        for (uint32_t j = 0; m && j < 4096; ++j) m = tb_ram[0x6000 + j] == pat(16 + j / 512, j % 512);
+        CHECK(m && tb_ram[0x7000] == 0, "READ(10) by DMA through channel 12 (status %x)", st);
+        CHECK(bswap(rd(0xF300002C, 4)) & (1u << 3), "PIC DMA level 3 (IDE1 DMA)");
+        wr(D12, 0x000000F0, 4);
+        rd(ar(7), 1); wr(0xF3000028, bswap((1u << 14) | (1u << 3)), 4);
+        CHECK(packet({0x1B, 0, 0, 0, 0x02}, 0, b) == 0x50, "START STOP UNIT eject");
+        CHECK(packet({0x00}, 0, b) == 0x51 && rd(ar(1), 1) == 0x20, "ejected: TUR -> NOT READY (error %02x)", rd(ar(1), 1));
+        CHECK(packet({0x1B, 0, 0, 0, 0x03}, 0, b) == 0x50 && packet({0x00}, 0, b) == 0x51 && rd(ar(1), 1) == 0x60 &&
+              packet({0x00}, 0, b) == 0x50, "load: UNIT ATTENTION once, then GOOD");
+        uint64_t rq, rs, wq, ws;
+        sim_top_drive_stats(2, &rq, &rs, &wq, &ws);
+        CHECK(wq == 0 && rq >= 6, "ATAPI block requests %llu/%llu", (unsigned long long)rq, (unsigned long long)rs);
+        sim_top_drive_close(2);
+        clocks(100);
+        CHECK(packet({0x00}, 0, b) == 0x51 && rd(ar(1), 1) == 0x20, "no disc: drive still answers, NOT READY");
+        wr(0xF3000024, 0, 4);
+        sim_top_set_cd_atapi(0);
+        clocks(20);
+        CHECK(rd(ar(7), 1) == 0 && rd(ar(4), 1) == 0, "CD back on SCSI: IDE1 empty again");
+        remove(cpath.c_str());
+    }
+
     /* ---- Cuda ---- */
     std::vector<uint8_t> r;
     /* sync like the ROM: TIP negated, byte ack low then high */

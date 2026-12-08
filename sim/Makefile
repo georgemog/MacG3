@@ -42,6 +42,7 @@ RTL_SRCS := \
     $(RTL_DIR)/mesh.v \
     $(RTL_DIR)/scsi_disk.v \
     $(RTL_DIR)/ata.v \
+    $(RTL_DIR)/atapi_cd.v \
     $(RTL_DIR)/nvram.v
 
 # C++ sources compiled into the Verilated executable

@@ -12,7 +12,7 @@
  * taken and ignored; the controller marks the last byte), then COMMAND.
  *
  * Commands: 00 TEST UNIT READY, 03 REQUEST SENSE, 08/28 READ(6/10),
- * 0A/2A WRITE(6/10), 12 INQUIRY, 15/55 MODE SELECT (data ignored),
+ * 0A/2A WRITE(6/10), A8 READ(12) (16-bit count), 12 INQUIRY, 15/55 MODE SELECT (data ignored),
  * 1A/5A MODE SENSE (header + one block descriptor), 25 READ CAPACITY,
  * 01/04/0B/16/17/1B/1E/2B/2F/35 accepted with GOOD status. Anything else:
  * CHECK CONDITION, sense ILLEGAL REQUEST / 20 (invalid opcode); past the end:
@@ -41,7 +41,8 @@
 
 module scsi_disk #(
     parameter BUF_SECTORS = 16,
-    parameter IS_CD       = 0       /* 1: CD-ROM (type 5, removable, 2048-byte blocks, read only) */
+    parameter IS_CD       = 0,      /* 1: CD-ROM (type 5, removable, 2048-byte blocks, read only) */
+    parameter ALWAYS_ON   = 0       /* CD: on the bus from reset, disc or not (ATAPI drive, atapi_cd.v) */
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -57,6 +58,7 @@ module scsi_disk #(
     output reg         connected,
     output wire [2:0]  phase,
     output wire        on_bus,       /* answers selection: disk_present, or a CD drive that has had a disc */
+    output wire [3:0]  sense_key,    /* current sense key (ATAPI error register) */
 
     /* initiator -> target */
     output wire        in_ready,
@@ -153,7 +155,8 @@ reg        seen;                   /* CD: a disc has been in the drive since res
 reg        ejected;                /* CD: ejected by START STOP UNIT until the next mount / load */
 reg        ua;                     /* CD: UNIT ATTENTION 28 (medium may have changed) pending */
 wire       has_disc = disk_present && !ejected;
-assign on_bus = disk_present || (IS_CD && seen);
+assign on_bus = disk_present || (IS_CD && (seen || ALWAYS_ON));
+assign sense_key = s_key;
 
 assign a_addr = bi[12:1];
 
@@ -275,7 +278,7 @@ wire [7:0]  op    = cdb[0];
 wire [31:0] lba6  = {11'h0, cdb[1][4:0], cdb[2], cdb[3]};
 wire [31:0] lba10 = {cdb[2], cdb[3], cdb[4], cdb[5]};
 wire [16:0] cnt6  = (cdb[4] == 8'h0) ? 17'd256 : {9'h0, cdb[4]};
-wire [16:0] cnt10 = {1'b0, cdb[7], cdb[8]};
+wire [16:0] cnt10 = (op == 8'hA8) ? {1'b0, cdb[8], cdb[9]} : {1'b0, cdb[7], cdb[8]};   /* READ(12): low 16 bits */
 wire        g0    = op[7:5] == 3'd0;
 wire [31:0] x_lba = g0 ? lba6 : lba10;
 wire [16:0] x_cnt = g0 ? cnt6 : cnt10;
@@ -353,7 +356,7 @@ always @(posedge clk or negedge rst_n) begin
             else if (IS_CD && ua && op != 8'h12 && op != 8'h03) begin
                 ua <= 1'b0;
                 check(4'h6, 8'h28);                 /* UNIT ATTENTION: medium may have changed */
-            end else if (IS_CD && !has_disc && (op == 8'h00 || op == 8'h08 || op == 8'h28 ||
+            end else if (IS_CD && !has_disc && (op == 8'h00 || op == 8'h08 || op == 8'h28 || op == 8'hA8 ||
                                                op == 8'h25 || op == 8'h43))
                 check(4'h2, 8'h3A);                 /* NOT READY: medium not present */
             else case (op)
@@ -395,7 +398,7 @@ always @(posedge clk or negedge rst_n) begin
                 dpos <= (op == 8'h15) ? 16'd0 : 16'hFFFC;        /* (10): 4 more header bytes */
                 st   <= ((op == 8'h15) ? (cdb[4] == 8'h0) : ({cdb[7], cdb[8]} == 16'h0)) ? T_STAT : T_DISCARD;
             end
-            8'h08, 8'h28, 8'h0A, 8'h2A: begin
+            8'h08, 8'h28, 8'h0A, 8'h2A, 8'hA8: begin
                 if (x_cnt == 17'h0) st <= T_STAT;
                 else if (wprot && op[1]) check(4'h7, 8'h27);          /* write protected */
                 else if (x_bad) check(4'h5, 8'h21);

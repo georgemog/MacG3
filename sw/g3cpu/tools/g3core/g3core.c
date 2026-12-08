@@ -263,9 +263,13 @@ static void cmd_seam(void)
 	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_OSD) {
 		uint32_t o = seam[G3SEAM_OSD / 4];
 		static const char *ram[] = { "128 MB", "256 MB", "64 MB", "128 MB?" };
-		printf("%-10s %08x  (boot %s, RAM %s, monitor %u)\n", "OSD", o,
-		       (o & G3OSD_BOOT_CD) ? "CD-ROM" : "hard disk", ram[G3OSD_RAM(o)], (o >> 3) & 3);
+		printf("%-10s %08x  (boot %s, RAM %s, monitor %u, CD-ROM on %s)\n", "OSD", o,
+		       (o & G3OSD_BOOT_CD) ? "CD-ROM" : "hard disk", ram[G3OSD_RAM(o)], (o >> 3) & 3,
+		       (o & G3OSD_CD_ATAPI) ? "IDE1" : "SCSI");
 	}
+	if (seam[G3SEAM_VERSION / 4] >= G3SEAM_VERSION_CFG)
+		printf("%-10s %08x  (CD-ROM on %s)\n", "CFG", seam[G3SEAM_CFG / 4],
+		       (seam[G3SEAM_CFG / 4] & G3CFG_CD_ATAPI) ? "IDE1 (ATAPI)" : "SCSI ID 3 (unless OSD)");
 }
 
 static void cmd_console(void)

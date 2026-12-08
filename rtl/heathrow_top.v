@@ -19,7 +19,8 @@
  *   +0x15000..+0x15FFF  SWIM3 floppy (swim3.v: one 1.44 MB drive, DBDMA channel 1, PIC source 19)
  *   +0x16000..+0x17FFF  Cuda / 6522 VIA
  *   +0x20000..+0x20FFF  ATA 0 (ata.v: one ATA disk, DBDMA channel 11)
- *   +0x21000..+0x21FFF  ATA 1 (not modelled: ack, reads 0)
+ *   +0x21000..+0x21FFF  ATA 1 (atapi_cd.v: the CD-ROM as an ATAPI drive when cd_atapi = 1,
+ *                       DBDMA channel 12, PIC source 14; else an empty bus, reads 0)
  *   +0x60000..+0x7FFFF  NVRAM (8 KB, byte-mapped every 16 bytes)
  *   anything else in the window: ack, reads 0 (no bus timeouts)
  *
@@ -70,6 +71,7 @@ module heathrow_top (
     input  wire [8:0]  bd_addr,
     input  wire        bd_we,
     input  wire [31:0] ram_size,     /* guest RAM bytes, for the DIMM SPD (cuda_via.v) */
+    input  wire        cd_atapi,     /* CD-ROM block unit on IDE1 (ATAPI) instead of MESH ID 3 */
     input  wire [7:0]  bd_wdata,
     output wire [7:0]  bd_rdata,
 
@@ -247,9 +249,10 @@ wire cs_via   = (h_off[23:13] == 11'h00B);          /* +0x16000..+0x17FFF (VIA r
 wire cs_mesh  = (h_off[23:12] == 12'h010);         /* +0x10000..+0x10FFF */
 wire cs_nvram = (h_off[23:17] == 7'h03);            /* +0x60000..+0x7FFFF */
 wire cs_ata0  = (h_off[23:12] == 12'h020);         /* +0x20000..+0x20FFF */
+wire cs_ata1  = (h_off[23:12] == 12'h021);         /* +0x21000..+0x21FFF */
 wire cs_bmac  = (h_off[23:12] == 12'h011);         /* +0x11000..+0x11FFF */
 wire cs_known = cs_pic || cs_dbdma || cs_escc || cs_awacs || cs_swim3 ||
-                cs_via || cs_mesh || cs_nvram || cs_ata0 || cs_bmac;
+                cs_via || cs_mesh || cs_nvram || cs_ata0 || cs_ata1 || cs_bmac;
 
 /* Misc system registers handled here (little-endian on the chip; kept
    as raw bus values, byte-swapped where the value is defined):
@@ -277,6 +280,7 @@ wire        irq_pic;
 wire        via_irq;
 wire        mesh_irq;
 wire        ata0_irq;
+wire        ata1_irq;
 wire        escc_irq_a, escc_irq_b;
 wire        bmac_irq;
 wire        swim3_irq;
@@ -291,9 +295,9 @@ heathrow_pic u_pic (
     .we     (i_we && cs_pic && !cs_sys),
     .re     (i_re && cs_pic && !cs_sys),
     .ack    (pic_ack),
-    .src1   ({9'h0, pci_irq, 2'h0, swim3_irq, via_irq, 1'b0, escc_irq_b, escc_irq_a, 1'b0, ata0_irq, mesh_irq, 12'h0}),
+    .src1   ({9'h0, pci_irq, 2'h0, swim3_irq, via_irq, 1'b0, escc_irq_b, escc_irq_a, ata1_irq, ata0_irq, mesh_irq, 12'h0}),
                                      /* 22 = Rage Pro (OF AAPL,interrupts 0x16), 19 = SWIM3, 18 = VIA/Cuda,
-                                        16/15 = SCC B/A, 13 = IDE0, 12 = MESH */
+                                        16/15 = SCC B/A, 14 = IDE1, 13 = IDE0, 12 = MESH */
     .src2   ({21'h0, bmac_irq, 10'h0}),  /* 42 = BMac (group 2 bit 10) */
     .dma1_set({1'b0, dma_irq[9:4], dma_irq[12:11], dma_irq[1:0]}),  /* 9..4 audio/ESCC, 3/2 IDE, 1 floppy, 0 MESH */
     .dma2_set(dma_irq[3:2]),                                   /* Ethernet rx/tx */
@@ -313,6 +317,8 @@ wire        awacs_in_ready;
 wire [31:0] awacs_in_data;
 wire        ata0_dma_ready;
 wire [31:0] ata0_dma_rdata;
+wire        ata1_dma_ready;
+wire [31:0] ata1_dma_rdata;
 wire        mesh_dma_ready;
 wire [31:0] mesh_dma_rdata;
 wire [7:0]  mesh_dma_s;
@@ -340,12 +346,12 @@ dbdma u_dbdma (
     .m_be      (m_be),
     .m_rdata   (m_rdata),
     .m_ack     (m_ack),
-    .dev_ready ({4'h0, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 4'h0, bmac_rx_ready, bmac_tx_ready, swim3_dma_ready, mesh_dma_ready}),
+    .dev_ready ({3'h0, ata1_dma_ready, ata0_dma_ready, 1'b0, awacs_in_ready, awacs_dma_ready, 4'h0, bmac_rx_ready, bmac_tx_ready, swim3_dma_ready, mesh_dma_ready}),
     .dev_stb   (dma_dev_stb),
     .dev_wdata (dma_dev_wdata),
     .dev_nbytes(dma_dev_nbytes),
     .dev_last  (dma_dev_last),
-    .dev_rdata ({{4{32'h0}}, ata0_dma_rdata, 32'h0, awacs_in_data, {5{32'h0}}, bmac_rx_data, 32'h0, swim3_dma_rdata, mesh_dma_rdata}),
+    .dev_rdata ({{3{32'h0}}, ata1_dma_rdata, ata0_dma_rdata, 32'h0, awacs_in_data, {5{32'h0}}, bmac_rx_data, 32'h0, swim3_dma_rdata, mesh_dma_rdata}),
     .dev_eof   ({12'h0, bmac_rx_eof, 3'b000}),
     .dev_rcnt  ({{12{3'b000}}, bmac_rx_rcnt, {3{3'b000}}}),
     .dev_s     ({{12{8'h00}}, 1'b0, bmac_rx_s6, 6'h00, 2'b00, bmac_tx_s5, 5'h00, 8'h00, mesh_dma_s}),
@@ -475,6 +481,12 @@ cuda_via u_via (
     .pwr_restart  (pwr_restart)
 );
 
+/* CD-ROM block unit wires (MESH ID 3 or IDE1 ATAPI, mux below) */
+wire        m_cd_req, m_cd_write, a_cd_req, a_cd_write;
+wire [31:0] m_cd_lba, a_cd_lba;
+wire [4:0]  m_cd_cnt, a_cd_cnt;
+wire [15:0] m_cd_buf_rdata, a_cd_buf_rdata;
+
 /* MESH SCSI, one disk target */
 wire [31:0] mesh_rdata;
 wire        mesh_ack;
@@ -507,17 +519,57 @@ mesh u_mesh (
     .blk_buf_wdata(scsi_buf_wdata),
     .blk_buf_we   (scsi_buf_we),
     .blk_buf_rdata(scsi_buf_rdata),
-    .cd_present   (cd_present),
+    .cd_present   (cd_present && !cd_atapi),
     .cd_size      (cd_size),
-    .cd_req       (cd_req),
-    .cd_write     (cd_write),
-    .cd_lba       (cd_lba),
-    .cd_cnt       (cd_cnt),
-    .cd_ack       (cd_ack),
+    .cd_req       (m_cd_req),
+    .cd_write     (m_cd_write),
+    .cd_lba       (m_cd_lba),
+    .cd_cnt       (m_cd_cnt),
+    .cd_ack       (cd_ack && !cd_atapi),
     .cd_buf_addr  (cd_buf_addr),
     .cd_buf_wdata (cd_buf_wdata),
-    .cd_buf_we    (cd_buf_we),
-    .cd_buf_rdata (cd_buf_rdata)
+    .cd_buf_we    (cd_buf_we && !cd_atapi),
+    .cd_buf_rdata (m_cd_buf_rdata)
+);
+
+/* CD-ROM block unit: MESH ID 3 or the ATAPI drive on IDE1 (cd_atapi) */
+assign cd_req       = cd_atapi ? a_cd_req       : m_cd_req;
+assign cd_write     = cd_atapi ? a_cd_write     : m_cd_write;
+assign cd_lba       = cd_atapi ? a_cd_lba       : m_cd_lba;
+assign cd_cnt       = cd_atapi ? a_cd_cnt       : m_cd_cnt;
+assign cd_buf_rdata = cd_atapi ? a_cd_buf_rdata : m_cd_buf_rdata;
+
+/* ATA 1: the CD-ROM as an ATAPI drive (master), DBDMA channel 12, PIC source 14 */
+wire [31:0] ata1_rdata;
+wire        ata1_ack;
+
+atapi_cd u_ata1 (
+    .clk          (clk),
+    .rst_n        (rst_n),
+    .en           (cd_atapi),
+    .addr         (h_off[11:0]),
+    .wdata        (i_wdata),
+    .rdata        (ata1_rdata),
+    .we           (i_we && cs_ata1),
+    .re           (i_re && cs_ata1),
+    .ack          (ata1_ack),
+    .irq          (ata1_irq),
+    .dma_ready    (ata1_dma_ready),
+    .dma_stb      (dma_dev_stb[12]),
+    .dma_wdata    (dma_dev_wdata),
+    .dma_nbytes   (dma_dev_nbytes),
+    .dma_rdata    (ata1_dma_rdata),
+    .disk_present (cd_present && cd_atapi),
+    .disk_size    (cd_size),
+    .blk_req      (a_cd_req),
+    .blk_write    (a_cd_write),
+    .blk_lba      (a_cd_lba),
+    .blk_cnt      (a_cd_cnt),
+    .blk_ack      (cd_ack && cd_atapi),
+    .blk_buf_addr (cd_buf_addr),
+    .blk_buf_wdata(cd_buf_wdata),
+    .blk_buf_we   (cd_buf_we && cd_atapi),
+    .blk_buf_rdata(a_cd_buf_rdata)
 );
 
 /* ATA 0: one disk (master), DBDMA channel 11, PIC source 13 */
@@ -641,6 +693,7 @@ always @(posedge clk or negedge rst_n) begin
             else if (mesh_ack)  begin ib_ack <= 1'b1; ib_rdata <= mesh_rdata;  end
             else if (nvram_ack) begin ib_ack <= 1'b1; ib_rdata <= nvram_rdata; end
             else if (ata0_ack)  begin ib_ack <= 1'b1; ib_rdata <= ata0_rdata;  end
+            else if (ata1_ack)  begin ib_ack <= 1'b1; ib_rdata <= ata1_rdata;  end
             else if (bmac_ack)  begin ib_ack <= 1'b1; ib_rdata <= bmac_rdata;  end
         end
     end

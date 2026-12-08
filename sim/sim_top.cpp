@@ -471,6 +471,7 @@ void sim_top_drive_close(int u)
 }
 
 void sim_top_set_ram_size(uint32_t bytes) { if (top) top->ram_size = bytes; }
+void sim_top_set_cd_atapi(int on) { if (top) top->cd_atapi = on ? 1 : 0; }
 
 void sim_top_drive_stats(int u, uint64_t *rq, uint64_t *rs, uint64_t *wq, uint64_t *ws)
 {

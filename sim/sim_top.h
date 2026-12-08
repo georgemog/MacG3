@@ -96,6 +96,8 @@ void sim_top_drive_close(int unit);
 void sim_top_drive_stats(int unit, uint64_t *rd_req, uint64_t *rd_sect, uint64_t *wr_req, uint64_t *wr_sect);
 /* guest RAM bytes for the DIMM SPD the ROM reads over Cuda I2C (rtl/cuda_via.v); 0 = 128 MB */
 void sim_top_set_ram_size(uint32_t bytes);
+/* CD-ROM block unit (drive 2) on IDE1 as an ATAPI drive (1) or on MESH ID 3 (0, default) */
+void sim_top_set_cd_atapi(int on);
 
 /* ADB input script (see sim_top.cpp "ADB input"): a file of events, or
    "-" for stdin read without blocking (events can be piped in live).

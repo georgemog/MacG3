@@ -13,6 +13,7 @@ set_global_assignment -name VERILOG_FILE ../rtl/nvram.v
 set_global_assignment -name VERILOG_FILE ../rtl/mesh.v
 set_global_assignment -name VERILOG_FILE ../rtl/scsi_disk.v
 set_global_assignment -name VERILOG_FILE ../rtl/ata.v
+set_global_assignment -name VERILOG_FILE ../rtl/atapi_cd.v
 set_global_assignment -name VERILOG_FILE ../rtl/ragepro_sys.v
 set_global_assignment -name VERILOG_FILE ../rtl/ragepro.v
 set_global_assignment -name VERILOG_FILE ../rtl/ragepro_2d.v
