@@ -3190,3 +3190,10 @@ OS=osx with the stub NVRAM and 0 bootr.
 2026-12-08 cdboot-followups ATAPI: p14 (OS=osx, stub NVRAM, 0 bootr): BootX loads from the ATAPI CD (1180 CD reqs,
 ~9 MB), happy Mac then the searching icon until 540 s, unclean. `" -v" " boot-args" $setenv` makes OF drop the line
 (p13, p15: 0 CD reads): no boot-args in OF 2.0f1. p16 running: same with Cmd-V held over ADB for verbose.
+2026-12-08 cdboot-followups ATAPI OS X: p16 (stub NVRAM + Cmd-V held via ADB = verbose) shows xnu 10.1 booted from the
+ATAPI CD, "Waiting on IODeviceTree:/pci/mac-io/ide@21000/@0:9", "Still waiting for root device". Kernel-phase trace
+(atfw8, logging latched on the first access from pc < 0x300000; plain logging during OF/BootX crashed the guest, p17):
+INQUIRY, MODE SENSE(10) 2A/31, TUR, 1E, READ CAPACITY, READ TOC fmt 0, READ DISC INFO (ILLEGAL), TOC fmt 4, READ TRACK
+INFO (ILLEGAL), SET CD SPEED, READ TOC **format 2** (full TOC) -> then nothing. Fix e2a6101: full TOC + mode page 2A
+(tb_blocks 471/471); core building. 233887a: run_main OS=osx BOOT=cd CDBUS=ide1 CD=<iso> sets boot-device
+ide1/@0:<first Apple_HFS in the 2048 map, from 0> and types 0 bootr.
