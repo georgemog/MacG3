@@ -3104,3 +3104,12 @@ I2C (fixed DIMM1_MB=128), not by probing; 64 MB crashed because Mac OS used RAM 
 ram_size input from seam RAM_SIZE, SPD for 32/64/128/256 MB; tb_blocks 434/434. Core building on box (MacG3-cdfu,
 seed 2). MiSTer2 came back, then dropped again right after a load_core from the Menu core + cat /dev/ttyS1 I/O
 error (told coordinator); tests stay on MiSTer1. ppc sim (scratchpad bx86) too slow to reach OF memory sizing.
+2026-12-08 cdboot-followups: both MiSTer2 drop-outs were mine, not the board. (1) 08:07:52 chain D: samp.sh started
+in parallel with run1.sh and its "until grep sent progress.txt" matched the PREVIOUS run's stale progress.txt, so it
+began devmem/g3core-status LW reads while run_main was restarting Main_MiSTer + load_core (M.samp: 1 line at
+08:07:52 with the old run's counters; Ms.log 0 bytes). (2) 10:32 ofprobe.sh: load_core from the Menu core with a fixed
+10 s sleep (run_main waits for CORENAME + 5 s), skipped the cpu1 offline step (fresh boot; g3core refused "cpu1 is
+online"), then devmem on the LW bridge (chipset reset pulse) and /dev/ttyS1 gave I/O error -> hang. Rule: never touch
+the LW/H2F bridge (devmem, g3core, ttyS1) until the core load has finished; start samplers only after the new run's
+own marker (rm progress first, then wait). MiSTer1 runs were safe (sampler started 3 s after run1's rm; ofprobe only
+with MacG3 already loaded).
