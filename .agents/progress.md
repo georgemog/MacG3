@@ -3161,3 +3161,7 @@ reach ttya (p1-p3). p4 `boot ide1/@0:9,\\:tbxi`: OF reads the ATAPI CD ("bad par
 requests / 1512 sectors (BootX-sized), then OS X ran from the IDE0 disk (19k ATA reads), clean Shut Down; guess:
 BootX took kernel/root from boot-device (ide0). p5 `boot cd:...`: no CD access, unclean. p6 running: $setenv
 boot-device ide1/@0:0,\\:tbxi then boot, with MiSTer screenshots.
+2026-12-08 cdboot-followups ATAPI stop point: p6/p7 ($setenv boot-device ide1/@0:0,\\:tbxi then boot / 0 bootr):
+143 CD requests, no ATA, OF searching icon, unclean. Docs eb0a43c. MiSTer2 back on the kit core (MacG3_f121336,
+seam 0x0003000A), no CFG. Board files: cdboot/MacG3_atapi{,2,3}.rbf (a5dec0cb, 868d3fe5, 6361cefc), x1/ traces
+and chains; debug fw atfw3-5 on box MacG3-atapifw (not committed). Next: trace OF's IDE1 reads during boot.
