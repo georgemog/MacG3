@@ -235,25 +235,69 @@ follow-ups):
   On MiSTer2 as `/media/fat/macg3/cdboot/MacG3_atapi.rbf` (`macg3_atapi_86.mgl`). Not installed.
 
 Board (MiSTer2, kit fw m3): with the CD on SCSI the new core boots as before (t0: 8.6, 41 s). With the drive on
-IDE1 the Mac ROM **stalls** after `bye`, with or without a disc and with or without the startup-device patch
-(t1, t2, u1, u2): no disk access, IDE0 probe count stuck at 9, the guest spinning in native ROM code at
-0xFFEE0000–0xFFEE1FFF (2 kHz sampler, translation-block offsets spread over the 8 KB). A debug firmware that logs
-IDE1, DBDMA channel 12 and Heathrow ID/FCR accesses (box `~/Development/MacG3-atapifw`, not committed) shows the
-ROM's sequence: SRST, signature read (EB14), IDENTIFY DEVICE skipped, IDENTIFY PACKET DEVICE (256 words read
-correctly), timing register 0x25000000 at pc 0xFFEE3EDC. Then **no further access** to IDE1, DBDMA channel 12 or
-the FCR. So the ROM's ATA manager is waiting on something that is not a device register: an interrupt or a
-software event. Fixed since then, sim only: no INTRQ after the last IDENTIFY word (as `ata.v`).
+IDE1, core `a5dec0cb` made the Mac ROM **stall** after `bye`, with or without a disc (t1, t2, u1, u2).
 
-Next steps: find the exact loop (an interpreter firmware build with periodic PC/LR prints, or the sampler with
-guest PCs instead of translation-block offsets). Then check what the ROM expects after IDENTIFY PACKET:
-IDENTIFY word values (49/53/63/71–72/80), INTRQ/DMA interrupt behaviour on PIC 14 / DMA 3, and whether IDE1 must
-be a media bay. After that: OF `boot` from `ide1/@0:9` with the stub's NVRAM, then BootX and xnu (HeathrowATA
-ATAPI).
+What the ROM waited on: `g3core stop` (debug fw run w1) put the guest at pc 0xFFEE0FF4, lr 0xFFEE0FE0, the ATA
+Manager's synchronous wait: `while (pb->ioResult == 1)`, which polls the bus (0xFFEDD71C) only when the 68k
+interrupt level is above 0 and otherwise waits for the completion interrupt (here level 0). A debug firmware that
+logs IDE1, DBDMA channel 12, Heathrow FCR/ID and then all MMIO (box `~/Development/MacG3-atapifw`, not committed)
+showed SRST, signature EB14, IDENTIFY PACKET DEVICE (256 words read fine), then a status read straight after an
+interrupt return, the timing register write 0x25000000, and no command after it. Cause: the core raised INTRQ after
+the last PIO-in word of IDENTIFY PACKET (a real drive, and `ata.v`, does not). The ROM took that stray interrupt
+as an event of its next request (TEST UNIT READY), which then never started. Fix e6f64df: no INTRQ at the end of
+PIO-in data (core `868d3fe5`, 30,374 ALMs, setup +0.300 ns).
+
+With that, the ROM drives the ATAPI CD like a real Beige G3 (x1 trace): IDENTIFY PACKET, TEST UNIT READY, READ CD
+(0xBE, LBA 0, one block, byte 9 = 0x10: user data), REQUEST SENSE; the System's CD driver later uses TEST UNIT READY
+and READ(12). Board runs on core `868d3fe5`, 8.6 disk + CD on IDE1 (MiSTer2):
+
+| Run | CD on IDE1 | Boot | Result |
+|---|---|---|---|
+| x1 (debug fw), x2 (kit fw) | 9.2.2 | hard disk | 8.6 Finder 42 s, "Mac OS 9.2.2" mounted (dref -59, the ATA CD driver), clean Shut Down |
+| x3 (C held), x4 (C + startup device -59) | 9.2.2 | CD | **8.6 from the disk**; CD mounted |
+| x5 (C + startup device -59) | Puma 10.0.1 | CD | 8.6 from the disk; "Mac OS X Install CD" mounted |
+
+Why the CD did not boot: scsi_disk did not know READ CD, answered ILLEGAL REQUEST (status 0x51, error 0x50), and
+the ROM dropped the drive as a boot device. Fix 13c2fb6: READ CD with user data only (byte 9 = 0x10; other byte 9
+values ILLEGAL REQUEST 5/24), 2048-byte sectors whatever the MODE SELECT block size, also not ready without a disc;
+tb_blocks 468/468.
+
+Core `6361cefc` (READ CD; 29,673 ALMs, setup +0.214 ns), MiSTer2, 8.6 disk + CD on IDE1, C held:
+
+| Run | CD | Result |
+|---|---|---|
+| z1, z3, z4 (traced) | 9.2.2 | **8.6 from the disk**; CD mounted (dref -59), 83 CD requests; clean Shut Down |
+| z2 | Puma 10.0.1 | 8.6 from the disk; "Mac OS X Install CD" mounted (dref **-52**) |
+
+What the ROM does now (z4, debug fw atfw5: IDE1 log without data-register reads): READ CD of LBA 0 to 8, one block
+each, so it reads the DDR and the partition map in 2048-byte device blocks (the map's 512-byte entries are not
+where it looks), then DDR entry 3 (block 0x2F, 5 blocks, type **0x0701**, the "Apple_Driver_ATA" partition), not
+DDR entry 4 (block 0x34, type 0xF8FF, Apple_Driver_ATAPI). That driver (and the System later) mounts the CD with
+READ(12), TEST UNIT READY, MODE SENSE(10) pages 0x2A/0x0E, SET CD SPEED, READ TOC; READ DISC INFORMATION (0x51),
+REPORT KEY (0xA4) and 0x4E get ILLEGAL REQUEST and are tolerated. Every read succeeds, PIO and DBDMA channel 12.
+Only the SCSI CD driver (Apple_Driver43_CD) and Apple_Driver_ATAPI contain the `cdrm`/`boot`/KeyMap code, so
+holding C does nothing with the 0x0701 driver, and the ATA CD's driver refnum is not fixed (-59, -52), so a startup
+device written to xPRAM 0x78 does not select it either (`run_main.sh BOOT=cd CDBUS=ide1` writes -59; it is kept but
+does not help). Open: why the ROM picks DDR type 0x0701, and whether MODE SENSE page 0x2A (scsi_disk returns only
+header + block descriptor for every page) matters to Apple_Driver_ATAPI.
+
+Open Firmware and the Puma CD on IDE1 (OS=osx, core `6361cefc`, `run_main.sh OFCMD=`, a test-only override of
+the OF command line):
+- `devalias` / `ls` print nothing on ttya (p1-p3; probably the screen).
+- p4 `boot ide1/@0:9,\\:tbxi`: OF reads the ATAPI CD ("bad partition number, using 0"), 95 requests / 1512
+  sectors, then OS X ran **from the IDE0 disk** (19,023 ATA reads), clean Shut Down. BootX from the CD taking the
+  kernel and root from `boot-device` (ide0) would explain it; not confirmed.
+- p5 `boot cd:9,...`: no CD access (no `cd` alias), unclean stop.
+- p6 `$setenv boot-device ide1/@0:0,\\:tbxi` then `boot`: 143 CD requests, no ATA, OF's "looking for a boot
+  device" icon from 60 s to 170 s, unclean stop.
+- p7 the same with Apple's `0 bootr` instead of `boot`: identical (143 CD requests, searching icon, unclean stop).
+  Next: see what OF reads (an IDE1 trace like z4 during `boot`) and whether it finds the HFS partition and BootX.
 
 ## 4. Not done
 
-- OS X install/boot CDs (`OS=osx`): need the ATAPI CD-ROM on IDE1 (started, §3: the Mac ROM stalls after IDENTIFY
-  PACKET DEVICE); OF 2.0f1 cannot read a CD on MESH.
+- OS X install/boot CDs (`OS=osx`): the ATAPI CD-ROM on IDE1 works under Mac OS 8.6 (mounts 9.2.2 and Puma CDs) and
+  OF reads it, but no boot from it yet (§3: the ROM loads the DDR type 0x0701 driver, C is ignored; OF/BootX do not
+  get a kernel from it). OF 2.0f1 cannot read a CD on MESH.
 - No OSD-only boot: the firmware still starts only through `run_main.sh` (§3).
 - Swapping discs under a mounted volume is not noticed until the guest ejects it (real drive behaviour); an empty
   drive appears on the bus only after its first disc since reset, so a CD inserted into a drive that was empty at

@@ -12,7 +12,7 @@
 # (nvram_ab_false.bin; nvram_osx.bin for OS=osx); saved to nvram_$OS.bin on Shut Down / Restart (NVSAVE=0: off; off by
 # default for osx so the nvramrc patch always comes from the template).
 # progress.txt: one line per 30 s, one per power event, "FINDER at Ns" once low memory shows the Finder (OS 8/9).
-# env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
+# env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), OFCMD (tests: OF command line instead of bye / 0 bootr), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
 #      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
 #      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
@@ -139,6 +139,7 @@ case $OS in
   *)   echo "OS must be 922, 86 or osx"; exit 1 ;;
 esac
 [ -n "$IMGOVR" ] && IMG=$IMGOVR   # another image for this OS (tests; the MGL must mount it)
+[ -n "$OFCMD" ] && CMD=$OFCMD     # another OF command line instead of bye / 0 bootr (tests)
 NVF=${NVF:-nvram_$OS.bin}
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
 [ -e $IMG ] || { echo "image $IMG missing"; exit 1; }

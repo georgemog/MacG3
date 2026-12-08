@@ -3134,3 +3134,30 @@ DBDMA ch12 + FCR access log, not committed): ROM does SRST, sig EB14, IDENTIFY P
 event. Sim-only fix: no INTRQ after the last IDENTIFY word. Stopped here to report; docs/cdrom_boot.md has next steps.
 MiSTer2 kit MGL now names MacG3_f121336 (changed by someone else); left loaded. Note: reloading MacG3 over MacG3
 keeps CORENAME = MacG3, so a CORENAME wait loop does not wait -- I read the bridge too early once (board survived).
+2026-12-08 cdboot-followups ATAPI stall located: debug fw atfw3 run w1 (MiSTer2, core a5dec0cb, CD on IDE1): g3core stop
+shows guest pc 0xFFEE0FF4 lr 0xFFEE0FE0 = ATA Manager synchronous wait (`while pb->ioResult == 1`; polls via 0xFFEDD71C
+only when the interrupt level is > 0, here cr2 EQ = level 0), so the ROM waits for a completion interrupt for a request
+it queued but never started (no IDE1 command write after the 0x25000000 timing write). v1 trace shows the core's
+spurious INTRQ after the last IDENTIFY PACKET word (status 0x50 read right after an rfi): prime suspect. Core with the
+sim-tested fix building (box MacG3-cdfu, seed 2). Debug fw atfw4 (all MMIO except MESH for 1500 accesses after the
+0x25000000 timing write) on MiSTer2 x1/jitrom_ide1trc4.bin for the next run. Sampler page offsets are junk since
+jit/0216; the logged pc is block-level (0xFFF12C50 = nanokernel rfi).
+2026-12-08 cdboot-followups ATAPI: stall fixed by the no-INTRQ-after-PIO-in change (core 868d3fe5, +0.300 ns): the
+stray IDENTIFY interrupt was taken as an event of the ROM's next request (TUR), which never started. MiSTer2 x1/x2:
+8.6 disk Finder 42 s with the 9.2.2 CD on IDE1 mounted (dref -59), clean Shut Down. But BOOT=cd (x3/x4, also with
+startup device -59) and the Puma CD (x5) still boot 8.6: ROM sends READ CD (0xBE, LBA 0, byte 9 = 0x10), scsi_disk
+answered ILLEGAL REQUEST, ROM dropped the drive. Fix 13c2fb6: READ CD user data in scsi_disk + run_main refnum -59
+for CDBUS=ide1; tb_blocks 468/468; core building (box MacG3-cdfu). Docs §3 ATAPI section rewritten (not committed yet).
+2026-12-08 cdboot-followups ATAPI READ CD: core 6361cefc (13c2fb6, +0.214 ns) on MiSTer2. ROM now reads the CD (READ CD
+LBA 0-8 = DDR + partition map read in 2048-byte blocks, then DDR entry 0x2F x5 = type 0x0701 "Apple_Driver_ATA",
+not 0x34 type 0xF8FF Apple_Driver_ATAPI); that driver mounts the volume during startup, but C held (z1/z3/z4) still
+boots 8.6. Only the SCSI CD driver and Apple_Driver_ATAPI hold the 'cdrm'/'boot'/KeyMap code, so OS 9 C-key boot
+from ATAPI is a separate (open) problem. ATA CD driver refnum is not fixed (-59 9.2.2, -52 Puma): the run_main
+startup-device -59 write does not select it. Moved to the OS X goal: run_main OFCMD= (test-only OF command line
+override, uncommitted) to probe the OF tree and `boot` from ide1 directly (p1: OF output goes to the screen; p2 with
+" ttya" output).
+2026-12-08 cdboot-followups ATAPI OF: OS=osx + Puma CD on IDE1 (core 6361cefc). OF output of devalias/ls does not
+reach ttya (p1-p3). p4 `boot ide1/@0:9,\\:tbxi`: OF reads the ATAPI CD ("bad partition number, using 0"), 95 CD
+requests / 1512 sectors (BootX-sized), then OS X ran from the IDE0 disk (19k ATA reads), clean Shut Down; guess:
+BootX took kernel/root from boot-device (ide0). p5 `boot cd:...`: no CD access, unclean. p6 running: $setenv
+boot-device ide1/@0:0,\\:tbxi then boot, with MiSTer screenshots.
