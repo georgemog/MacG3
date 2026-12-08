@@ -31,6 +31,16 @@
 # BOOT=cd (or OSD "Boot from: CD-ROM"), OS 8/9: boot from the CD the way a user does on a real Mac, holding C at the
 # start: ADB key C (0x08) down before `bye` and again every CDREP s (default 2), up CDHOLD s later. Every boot (a guest Restart too) while it is set; no
 # disc in the drive: hard disk, logged. OS=osx: not supported yet (OF boot path), hard disk, logged.
+# Startup device (2026-12-08, MiSTer2 tests t2-t4, e1-e2): with no valid default startup device the ROM boots any
+# bootable CD in the drive, C or not. The template NVRAM's xPRAM (0x1300-0x13FF) is blank (no 'NuMc' signature at
+# xPRAM 0x0C), so the ROM re-initialises all of it at boot and a startup device written there is lost; a saved xPRAM
+# with 0x6666 at 0x7A (MiSTer1 nvram_922.bin, never set) also lets the CD win. So while a disc is in the drive (seam
+# BLK DRIVES bit 2), each OS 8/9 boot uses a copy of its NVRAM, nvram_boot.bin: a blank xPRAM is replaced by XPRAM
+# (default xpram_beige.bin, sw/g3cpu/tools: MiSTer1's saved 9.2.2 xPRAM with 0xB1 = 0, the 8.6 slow-boot byte, and the
+# map location 0xE4-0xEF zeroed), then the default startup device (xPRAM 0x78-0x7B = 0, 0, driver refnum; NVRAM
+# 0x1378) is set to the SCSI disk at ID 0 (refnum -33: BOOT=hd) or the CD-ROM at ID 3 (-36: BOOT=cd). No disc: the
+# NVRAM is used as it is, as before. A Startup Disk choice made in the guest is overridden while a disc is in the
+# drive. STARTDEV=off: leave the NVRAM alone (tests).
 # FLOPPY=<image>: the core is loaded from a copy of the MGL with the image added on hps_io slot 3 (the OSD's
 # "Floppy (1.44 MB)" entry; needs a core with SWIM3, seam >= v3.7; docs/swim3.md). The image is in the drive at every
 # boot; Eject in the guest takes it out (`devmem 0xFF200084 32 2` or re-selecting it in the OSD puts it back), and
@@ -112,7 +122,7 @@
 # if it dies during the run that is logged too (the guest keeps running with no frames).
 KIT=${KIT:-/media/fat/macg3/main}; cd $KIT || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
-RAMENV=$RAM; BOOTENV=$BOOT; CDHOLD=${CDHOLD:-20}; CDREP=${CDREP:-2}; HK=; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
+RAMENV=$RAM; BOOTENV=$BOOT; XPRAM=${XPRAM:-xpram_beige.bin}; CDHOLD=${CDHOLD:-20}; CDREP=${CDREP:-2}; HK=; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
 DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
 G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=; DISK=${DISK:-ddr}
 MACG3_NET=${MACG3_NET:-./macg3_net}; NET=${NET:-1}; ND=
@@ -139,7 +149,7 @@ if [ -n "$FLOPPY" ]; then
 fi
 if [ -n "$CD" ]; then
   [ -e "$CD" ] || { echo "CD image $CD missing"; exit 1; }
-  [ $(( $(stat -c %s "$CD") % 2048 )) = 0 ] || { echo "CD: need a raw 2048-byte-sector image (ISO)"; exit 1; }
+  [ $(( $(stat -c %s "$CD") % 512 )) = 0 ] || { echo "CD: need a raw image (ISO, 2048-byte blocks; size a multiple of 512)"; exit 1; }
   [ -n "$NOLOAD" ] && { echo "CD: NOLOAD ignored, the core is loaded with the CD MGL"; NOLOAD=; }
   CMGL=$(dirname $MGL)/cd_$(basename $MGL)
   sed "s#</mistergamedescription>#\t<file delay=\"1\" type=\"s\" index=\"2\" path=\"$CD\"/>\n</mistergamedescription>#" \
@@ -340,6 +350,15 @@ boot() {
   if [ -n "$PRAM" ]; then     # after the pulse: Cuda PRAM + RTC as left by the last save
     [ -e "$PRAM" ] && $G3CORE pram load "$PRAM"
     $G3CORE rtc set
+  fi
+  if [ "$CMD" = bye ] && [ "$STARTDEV" != off ] && [ $(( $(devmem 0xFF218068 32) & 4 )) != 0 ]; then   # disc in the drive: startup device (header)
+    cp $NV nvram_boot.bin && NV=nvram_boot.bin
+    if [ "$(dd if=$NV bs=1 skip=$((0x130C)) count=4 2> /dev/null)" != NuMc ]; then   # blank xPRAM (template): see header
+      if [ -e "$XPRAM" ]; then dd if=$XPRAM of=$NV bs=256 seek=$((0x13)) count=1 conv=notrunc 2> /dev/null
+      else log "boot $boots: no $XPRAM: blank xPRAM, the ROM may boot the CD whatever BOOT says"; fi
+    fi
+    if [ "$BOOTDEV" = cd ]; then printf '\000\000\377\334'; else printf '\000\000\377\337'; fi | \
+      dd of=nvram_boot.bin bs=1 seek=$((0x1378)) conv=notrunc 2> /dev/null
   fi
   cat /dev/ttyS1 > tty.$boots.log & CAT=$!
   $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM ${G3X} \
