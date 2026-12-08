@@ -90,6 +90,11 @@
 #define G3BLK_DDR_SLOT		0x2000	/* unit u's 8 KB slot at DDRBASE + u * 0x2000 */
 #define G3BLK_ACK_DDR		0x2	/* ACK value: read data is in the slot, copy then ack */
 #define G3BLK_MAP_SIZE		0x20000
+/* VERSION >= 0x0003000A: Main_MiSTer OSD status[31:0], read only (run_main.sh: boot device, RAM size) */
+#define G3SEAM_VERSION_OSD	0x0003000Au
+#define G3SEAM_OSD		0x94
+#define  G3OSD_BOOT_CD		(1u << 5)	/* "Boot from" CD-ROM */
+#define  G3OSD_RAM(s)		(((s) >> 6) & 3)	/* 0 128 MB, 1 256 MB, 2 64 MB */
 
 /* BMac host window (rtl/bmac.v): LW offsets from G3SEAM_BASE (VERSION >= 0x00030008) */
 #define G3NET_RX_SLOT(s)	(0x20000 + (s) * 0x800)	/* 4 x 2 KB, rw, byte 4k in lane 0 */

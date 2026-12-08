@@ -55,6 +55,10 @@ localparam CONF_STR = {
 	"O[2:1],Video,Rage Pro,Debug strip,Test bars;",
 	"O[4:3],Monitor,13in RGB 640x480,MultiScan 17in,MultiScan 21in,VGA-SVGA;",
 	"-,Monitor: applies at restart;",
+	"O[5],Boot from,Hard disk,CD-ROM;",
+	"O[7:6],RAM,128 MB,256 MB,64 MB;",
+	"-,Boot/RAM: read at each boot;",
+	"-,Keep: System > Save settings;",
 	"T[0],Reset chipset;",
 	"R[0],Reset chipset and close OSD;",
 	"V,v",`BUILD_DATE
@@ -149,6 +153,7 @@ macg3_fpga macg3
 	.clk(clk_sys),
 	.reset(reset),
 	.mon_sel(status[4:3]),
+	.osd_status(status[31:0]),
 	.ddr_addr(DDRAM_ADDR),
 	.ddr_burstcnt(DDRAM_BURSTCNT),
 	.ddr_rd(DDRAM_RD),

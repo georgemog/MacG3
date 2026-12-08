@@ -42,6 +42,9 @@
  *                  chipset reset
  *   0x8C FLOPPY_TRC read: next SWIM3 trace entry (rtl/swim3.v "Trace"), write bit0: clear and start it
  *   0x90 FLOPPY_TRN read: trace entries stored (0x2000 = full; stopped until started)
+ *   0x94 OSD       read-only: Main_MiSTer OSD status[31:0] (hps_io; bit0 reset, [2:1] video,
+ *                  [4:3] monitor, [5] boot from CD-ROM, [7:6] RAM 0 128 / 1 256 / 2 64 MB);
+ *                  Main_MiSTer loads it from config/MacG3.CFG at the core load  (v3.10)
  *   0x10000-0x1FFFF block-device server (macg3_blk.v, bk_* port)  (v3.3)
  *   0x20000-0x2FFFF BMac host window (rtl/bmac.v h_*, the same bk_* port
  *                  with bk_sel = 1; daemon macg3_net)                (v3.8)
@@ -53,7 +56,7 @@
  * The seam registers alias in LW 0x00000-0x0FFFF (address bits 7:2).
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h00030009
+    parameter [31:0] VERSION = 32'h0003000A
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -153,10 +156,16 @@ module macg3_seam #(
     output reg         fd_trc_arm,
     output reg         fd_trc_pop,
     input  wire [31:0] fd_trc_q,
-    input  wire [13:0] fd_trc_n
+    input  wire [13:0] fd_trc_n,
+
+    /* OSD status (v3.10), same clock (clk_sys) */
+    input  wire [31:0] osd_status
 );
 
 assign bresp = 2'b00;
+
+reg [31:0] osd_r;   /* registered: the status word is quasi-static */
+always @(posedge clk) osd_r <= osd_status;
 assign rresp = 2'b00;
 
 /* ---- console tap FIFO, 1 KB, drops when full ---- */
@@ -226,6 +235,7 @@ function [31:0] rd(input [5:0] a);
         6'h22: rd = fd_dbg_cnt;
         6'h23: rd = fd_trc_q;
         6'h24: rd = {18'h0, fd_trc_n};
+        6'h25: rd = osd_r;
         default: rd = 32'h0;
     endcase
 endfunction

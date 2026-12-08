@@ -18,7 +18,19 @@
 #      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
 #      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py),
 #      FLOPPY (opt-in, off by default: a raw 1.44 MB or 720 KB floppy image for the SWIM3 drive, below),
-#      FINDEREND=n (OS 8/9, opt-in: end the run n s after the FINDER line instead of at SECS; polls every 5 s).
+#      FINDEREND=n (OS 8/9, opt-in: end the run n s after the FINDER line instead of at SECS; polls every 5 s),
+#      CD (a CD-ROM image for SCSI ID 3, below), BOOT (hd|cd, default: the OSD "Boot from"), CDHOLD (default 20), CDREP (default 2).
+# OSD settings (seam >= v3.10, 2026-12-08): the core's OSD has "Boot from" (Hard disk / CD-ROM) and "RAM" (128 / 256 /
+# 64 MB) next to "Monitor"; the script reads them from the seam OSD register (0xFF200094) at every boot, so a change
+# in the OSD applies at the next boot or guest Restart. Main_MiSTer keeps them across core loads (and so across runs,
+# which always load the core) once saved with the OSD's System page > "Save settings" (config/MacG3.CFG, loaded by
+# Main_MiSTer at every core load). RAM= and BOOT= in the environment override the OSD. Older cores: 128 MB, hard disk.
+# CD=<image>: an ISO / raw 2048-byte CD image on the CD-ROM (SCSI ID 3): added to a copy of the MGL on hps_io slot 2
+# (the OSD's "CD-ROM (ID 3)", so it stays in the drive after the run) and, when g3disk runs (DISK=ddr, RESTORE=cow),
+# also served by g3disk -c (faster). Without CD= the drive holds what the OSD / Main_MiSTer last mounted there.
+# BOOT=cd (or OSD "Boot from: CD-ROM"), OS 8/9: boot from the CD the way a user does on a real Mac, holding C at the
+# start: ADB key C (0x08) down before `bye` and again every CDREP s (default 2), up CDHOLD s later. Every boot (a guest Restart too) while it is set; no
+# disc in the drive: hard disk, logged. OS=osx: not supported yet (OF boot path), hard disk, logged.
 # FLOPPY=<image>: the core is loaded from a copy of the MGL with the image added on hps_io slot 3 (the OSD's
 # "Floppy (1.44 MB)" entry; needs a core with SWIM3, seam >= v3.7; docs/swim3.md). The image is in the drive at every
 # boot; Eject in the guest takes it out (`devmem 0xFF200084 32 2` or re-selecting it in the OSD puts it back), and
@@ -100,7 +112,7 @@
 # if it dies during the run that is logged too (the guest keeps running with no frames).
 KIT=${KIT:-/media/fat/macg3/main}; cd $KIT || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
-RAM=${RAM:-0x8000000}; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
+RAMENV=$RAM; BOOTENV=$BOOT; CDHOLD=${CDHOLD:-20}; CDREP=${CDREP:-2}; HK=; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
 DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
 G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=; DISK=${DISK:-ddr}
 MACG3_NET=${MACG3_NET:-./macg3_net}; NET=${NET:-1}; ND=
@@ -124,6 +136,15 @@ if [ -n "$FLOPPY" ]; then
   sed "s#</mistergamedescription>#\t<file delay=\"1\" type=\"s\" index=\"3\" path=\"$FLOPPY\"/>\n</mistergamedescription>#" \
     $MGL > $FMGL || exit 1
   MGL=$FMGL
+fi
+if [ -n "$CD" ]; then
+  [ -e "$CD" ] || { echo "CD image $CD missing"; exit 1; }
+  [ $(( $(stat -c %s "$CD") % 2048 )) = 0 ] || { echo "CD: need a raw 2048-byte-sector image (ISO)"; exit 1; }
+  [ -n "$NOLOAD" ] && { echo "CD: NOLOAD ignored, the core is loaded with the CD MGL"; NOLOAD=; }
+  CMGL=$(dirname $MGL)/cd_$(basename $MGL)
+  sed "s#</mistergamedescription>#\t<file delay=\"1\" type=\"s\" index=\"2\" path=\"$CD\"/>\n</mistergamedescription>#" \
+    $MGL > $CMGL || exit 1
+  MGL=$CMGL
 fi
 PW=; [ -n "$PRAM" ] && PW="--pram $PRAM"
 T0=$(date +%s); UP=
@@ -234,7 +255,7 @@ if ls tty.*.log run.*.log progress.txt >/dev/null 2>&1; then   # keep the previo
 fi
 T0=$(date +%s); CAT=; LW=; DW=; boots=0; NVS=-; [ "$NVSAVE" = 1 ] && NVS=$NVF
 # background children inherit the flock fd: never leave them; then the clean Shut Down of a guest still up
-trap 'kill $CAT $LW $DW 2>/dev/null; [ -n "$UP" ] && guest_off; cow_off; net_off' EXIT
+trap 'kill $CAT $LW $DW $HK 2>/dev/null; [ -n "$HK" ] && $G3CORE adb up 0x08 > /dev/null 2>&1; [ -n "$UP" ] && guest_off; cow_off; net_off' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM
 : > progress.txt
 [ -n "$DDRWHY" ] && log "disk: DISK=ddr not possible ($DDRWHY), using hps_io"
@@ -250,7 +271,8 @@ if [ "$RESTORE" = cow ] || [ "$DISK" = ddr ]; then   # before the first boot: th
   GDI="$IMG.pristine"; GDW=; [ "$RESTORE" = cow ] || { GDI=$IMG; GDW=-w; }
   GDD=; [ "$DISK" = ddr ] && GDD=--ddr
   GDL=; [ "${G3DLOG:-0}" = 1 ] && GDL="--log disk.req"   # one line per request with g3disk's service time
-  nice -n $G3DNICE $G3DISK $GDU $GDI $GDW $GDD $GDL $G3DX --stats 30 > disk.log 2>&1 & GD=$!   # G3DX: extra args (tests)
+  GDC=; [ -n "$CD" ] && GDC="-c $CD"   # the CD too (read only: the drive is write protected)
+  nice -n $G3DNICE $G3DISK $GDU $GDI $GDC $GDW $GDD $GDL $G3DX --stats 30 > disk.log 2>&1 & GD=$!   # G3DX: extra args (tests)
   i=0; while ! $G3DISK --status | grep -q 'present \[LW/g3disk\]' && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
   gdok=1; $G3DISK --status | grep -q 'present \[LW/g3disk\]' || gdok=; [ "$DISK" = ddr ] && ! grep -q 'DDR buffer' disk.log && gdok=
   if [ -z "$gdok" ]; then
@@ -260,7 +282,7 @@ if [ "$RESTORE" = cow ] || [ "$DISK" = ddr ]; then   # before the first boot: th
   fi
 fi
 if [ -n "$GD" ]; then
-  log "g3disk: $GDI on $([ $GDU = -a ] && echo IDE0 || echo SCSI 0)$([ -n "$GDW" ] && echo ', write-through' || echo ', read only, writes to RAM')$([ -n "$GDD" ] && echo ', data through DDR')"
+  log "g3disk: $GDI on $([ $GDU = -a ] && echo IDE0 || echo SCSI 0)$([ -n "$GDC" ] && echo ", $CD on CD-ROM ID 3")$([ -n "$GDW" ] && echo ', write-through' || echo ', read only, writes to RAM')$([ -n "$GDD" ] && echo ', data through DDR')"
 fi
 
 net_off() {   # NET=1: after the guest is off (the daemon sets the link down as it exits)
@@ -296,8 +318,21 @@ dfawatch() {   # OS 8/9: press Return on the finished Disk First Aid alert (dfa_
     if python3 $DFAPY; then $G3CORE adb tap 0x24; log "DFA alert dismissed (Return) at $(( $(date +%s) - TB ))s after boot $boots start"; break; fi
   done; }
 
+osd() {   # OSD settings for this boot (header): sets RAM and BOOTDEV; the environment wins
+  O=0; [ $(($(devmem 0xFF200004 32))) -ge $((0x0003000A)) ] && O=$(($(devmem 0xFF200094 32)))
+  if [ -n "$RAMENV" ]; then RAM=$RAMENV
+  else case $(( (O >> 6) & 3 )) in 1) RAM=0x10000000 ;; 2) RAM=0x4000000 ;; *) RAM=0x8000000 ;; esac; fi
+  BOOTDEV=hd; [ $(( O & 0x20 )) != 0 ] && BOOTDEV=cd; [ -n "$BOOTENV" ] && BOOTDEV=$BOOTENV
+  if [ "$BOOTDEV" = cd ]; then
+    if [ "$OS" = osx ]; then log "boot $boots: CD-ROM boot not supported for OS=osx yet, booting the hard disk"; BOOTDEV=hd
+    elif [ $(( $(devmem 0xFF218068 32) & 4 )) = 0 ]; then log "boot $boots: CD-ROM boot asked but no disc in the drive, booting the hard disk"; BOOTDEV=hd
+    fi
+  fi
+}
+
 boot() {
   boots=$((boots + 1)); TB=$(date +%s)
+  osd
   NV=$NVT; [ "$NVSAVE" = 1 ] && [ -e $NVF ] && NV=$NVF
   [ -n "$CAT" ] && kill $CAT 2>/dev/null; [ -n "$LW" ] && kill $LW 2>/dev/null; [ -n "$DW" ] && kill $DW 2>/dev/null
   C=$(devmem 0xFF200008 32)   # chipset reset pulse (core #1 is stopped): IDE/SCSI/DBDMA/VIA as after a core load
@@ -310,7 +345,13 @@ boot() {
   $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM ${G3X} \
       --nvram $NV --timebase host > run.$boots.log 2>&1
   i=0; while ! grep -q " ok" tty.$boots.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
-  log "boot $boots: OF ok after ${i}s (NVRAM $NV)"; sleep 1
+  log "boot $boots: OF ok after ${i}s (NVRAM $NV, RAM $(( RAM >> 20 )) MB, boot $([ $BOOTDEV = cd ] && echo CD-ROM || echo 'hard disk'))"; sleep 1
+  if [ "$BOOTDEV" = cd ] && [ "$CMD" = bye ]; then   # hold C from before `bye` until CDHOLD s after it
+    [ -n "$HK" ] && kill $HK 2>/dev/null
+    ( t=0; while [ $t -lt $CDHOLD ]; do $G3CORE adb down 0x08 > /dev/null; sleep $CDREP; t=$((t + CDREP)); done
+      $G3CORE adb up 0x08 > /dev/null ) & HK=$!   # down again every CDREP s: the ROM resets ADB after `bye`
+    log "boot $boots: holding C for ${CDHOLD}s (CD-ROM boot)"
+  fi
   s=$CMD; while [ -n "$s" ]; do printf "%s" "${s%"${s#?}"}" > /dev/ttyS1; s=${s#?}; sleep 0.2; done
   printf "\r" > /dev/ttyS1
   if [ "$CMD" = bye ]; then
@@ -348,7 +389,7 @@ while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
     *)  UP=; rm -f $GSTATE; log "powerwatch exit $rc"; break ;;
   esac
 done
-kill $CAT $LW $DW 2>/dev/null; CAT=; LW=; DW=
+kill $CAT $LW $DW $HK 2>/dev/null; CAT=; LW=; DW=; HK=
 [ -n "$UP" ] && guest_off   # SHUTDOWN=0: no-op, the guest keeps running (RESTORE=cow: stopped by cow_off)
 cow_off
 net_off

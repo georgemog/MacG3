@@ -23,6 +23,7 @@ module macg3_fpga (
     input  wire        clk,
     input  wire        reset,         /* MiSTer reset (active high) */
     input  wire [1:0]  mon_sel,       /* OSD monitor: 0 13" RGB, 1 MultiScan 17, 2 MultiScan 21, 3 VGA */
+    input  wire [31:0] osd_status,    /* OSD status[31:0] for the HPS (seam OSD 0x94; run_main.sh boot device, RAM) */
 
     /* Rage Pro: VRAM (MiSTer DDRAM_*, clocked by clk) and pixel stream */
     output wire [28:0] ddr_addr,
@@ -395,7 +396,8 @@ macg3_seam u_seam (
     .bk_ack(sb_ack), .bk_rdata(sb_rdata),
     .fd_eject(fd_eject), .fd_insert(fd_insert), .fd_speed(fd_speed),
     .fd_dbg(fd_dbg), .fd_dbg_cnt(fd_dbg_cnt),
-    .fd_trc_arm(fd_trc_arm), .fd_trc_pop(fd_trc_pop), .fd_trc_q(fd_trc_q), .fd_trc_n(fd_trc_n)
+    .fd_trc_arm(fd_trc_arm), .fd_trc_pop(fd_trc_pop), .fd_trc_q(fd_trc_q), .fd_trc_n(fd_trc_n),
+    .osd_status(osd_status)
 );
 
 /* ------------------------------------------------------------------ */
