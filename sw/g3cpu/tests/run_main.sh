@@ -30,7 +30,7 @@
 # also served by g3disk -c (faster). Without CD= the drive holds what the OSD / Main_MiSTer last mounted there.
 # BOOT=cd (or OSD "Boot from: CD-ROM"), OS 8/9: boot from the CD the way a user does on a real Mac, holding C at the
 # start: ADB key C (0x08) down before `bye` and again every CDREP s (default 2), up CDHOLD s later. Every boot (a guest Restart too) while it is set; no
-# disc in the drive: hard disk, logged. OS=osx: not supported yet (OF boot path), hard disk, logged.
+# disc in the drive: hard disk, logged. OS=osx: not supported (needs an ATAPI CD on IDE: docs/cdrom_boot.md), hard disk, logged.
 # Startup device (2026-12-08, MiSTer2 tests t2-t4, e1-e2): with no valid default startup device the ROM boots any
 # bootable CD in the drive, C or not. The template NVRAM's xPRAM (0x1300-0x13FF) is blank (no 'NuMc' signature at
 # xPRAM 0x0C), so the ROM re-initialises all of it at boot and a startup device written there is lost; a saved xPRAM
