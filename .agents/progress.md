@@ -3089,3 +3089,12 @@ right; run_main's "g3disk done" grepped only the last unit line (cd); now prints
 cd R 47 = 3643 engine copies). Item 5: scsi_disk.v CD eject (START STOP LoEj) / NOT READY 3A / UNIT ATTENTION 28,
 drive stays on the bus after its first disc (on_bus to mesh.v), hpsdisk drops unit-2 present for the mount clock;
 tb_blocks 430/430 (9 new checks fail on old RTL), tb_blk 17526/17526; core build on box ~/Development/MacG3-cdfu.
+2026-12-08 cdboot-followups: MiSTer1 (coordinator OK, job dir /media/fat/macg3/cdboot as KIT=, cow overlay of
+games/MacG3/cdb/ copies). Item 1 DONE: sampler (jitromprof_e3) put the 18 s at ROM 0xFFC020B4 = _InternalWait
+default-drive loop; xPRAM 0x01 = timeout/flags (0x40: 25 s, no skip). xpram_beige 0x01 = 0xC0 + run_main ORs 0x80
+into NVRAM 0x1301: h1/h3/h4 8.6 41-42 s, c1/c2 CD 52/47 s, startup device honoured. Item 2 CHECKED, BROKEN: RAM=256 MB
+-> About This Computer "Built-in Memory 128 MB"; RAM=64 MB hangs in ROM (pc 0xFFFFFFFC) on 8.6 and 9.2.2. Item 3 done
+(summary bug, board-verified). Item 4 BLOCKED: Puma CD stub writes OF patch + boot-device scsi/@3,0:0; 0 bootr reads
+nothing from the CD (also via scsi-int/sd@3:9): needs ATAPI CD on IDE. Item 5 DONE: core 43fef1a9 (seed 2, +0.264 ns,
+28,748 ALMs): guest eject, OSD remount and swap all mount/unmount as expected; empty-at-boot insert not seen
+(documented). Item 6: design note only. MiSTer1 back on kit core, no CFG.

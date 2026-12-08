@@ -23,6 +23,9 @@ Plus two hint lines: "Boot/RAM: read at each boot" and "Keep: System > Save sett
   Main_MiSTer (`menu.cpp` "Save settings", `user_io.cpp` CORE_TYPE_8BIT config load); nothing had used it for MacG3
   before, which is why `docs/boards.md` found no `MacG3.CFG` on either board.
 - The last image mounted in each slot is remembered by Main_MiSTer anyway (`config/MacG3.s0`–`.s3`).
+- Changing discs with the guest running (core with the follow-up RTL, `43fef1a9`; not yet the kit core): eject the
+  disc in Mac OS first (Special > Eject / drag to the Trash), then pick the next image in the OSD's CD-ROM entry; the
+  guest mounts it within a couple of seconds. The drive must have had a disc at boot.
 
 ## 2. How it works
 
@@ -48,9 +51,24 @@ re-initialises all of xPRAM at boot, and anything written there (the startup dev
 So while a disc is present (seam block server `DRIVES` bit 2, LW `0x18068`), each OS 8/9 boot runs from a copy,
 `nvram_boot.bin`:
 1. a blank xPRAM is replaced by `xpram_beige.bin` (`sw/g3cpu/tools/`, 256 bytes: MiSTer1's saved 9.2.2 xPRAM with
-   `0xB1` = 0, the 8.6 slow-boot byte of `docs/boards.md`, and the map location `0xE4–0xEF` zeroed);
+   `0xB1` = 0, the 8.6 slow-boot byte of `docs/boards.md`, the map location `0xE4–0xEF` zeroed, and byte `0x01` =
+   `0xC0`, below);
 2. the default startup device, xPRAM `0x78–0x7B` = `00 00` + driver refnum (NVRAM `0x1378`), is set to SCSI ID 0
-   (refnum −33, `BOOT=hd`) or SCSI ID 3 (−36, `BOOT=cd`).
+   (refnum −33, `BOOT=hd`) or SCSI ID 3 (−36, `BOOT=cd`);
+3. bit 7 of xPRAM `0x01` (NVRAM `0x1301`) is set, also in a saved xPRAM.
+
+**Why step 3** (follow-ups, 2026-12-08): xPRAM `0x01` is the ROM's `_InternalWait` byte. Beige ROM `0xFFC02782`
+(the `_InternalWait` selector table): low 5 bits = timeout in seconds (0 = 25 s), bits 5–7 = wait flags
+(`GetWaitFlags`/`SetWaitFlags`). With a default startup device set, the Start Manager waits for that drive
+(`0xFFC02012`: flags bit 7 set → no wait; else load the drivers for the internal SCSI ID, look for driver refnum
+−33 − ID in the drive queue, poll every 15 ticks until `Ticks` passes 60 × timeout). On this core the drive is
+never found inside that loop, so the boot sat there for the whole 25 s and then went on to boot the default
+device anyway: 8.6 disk 62 s instead of 42 s, 9.2.2 CD 73 s instead of 52 s. Found with the 2 kHz sampler
+(`jitromprof_e3`): for 18 s after `bye` the 68k PC is `0xFFC020B4–B8` (the 15-tick delay), disk DMA flat, ATA
+access count frozen at 9. Both the ROM's own default xPRAM and MiSTer1's saved one have `0x01` = `0x40` (timeout
+0 = 25 s, flags without bit 7). With bit 7 set the startup device is still honoured (tests h1–h4, c1, c2 below).
+The xPRAM bytes were not the cause: the ROM-default xPRAM + startup device was as slow (M), and with `0x6666` in
+the startup-device field it was fast (V1).
 
 With no disc the NVRAM is used unchanged, so ordinary kit boots are exactly as before. A Startup Disk choice made in
 the guest is overridden while a disc is in the drive.
@@ -78,17 +96,114 @@ g1 shows the whole settings path: the CFG written as "Save settings" would write
 core load, the seam OSD register, and run_main.sh acting on it with no environment. `MacG3.CFG` was removed after
 the test (neither board has one now). Guest-side RAM size (Gestalt) not checked; the firmware got 256 MB.
 
-Boots from the inserted xPRAM are slower than from the blank template: 8.6 disk 62 vs 42–47 s, 9.2.2 CD 73 vs
-47–52 s (only while a disc is in the drive). Not chased: likely another xPRAM setting (cf. the 0xB1 story); a
-smaller xPRAM (signature + startup device only) is the obvious next try. The g3disk counters in e2/f1 (`R 47 req`)
-look wrong next to 3,643 engine copies; not chased.
+The slower boots from the inserted xPRAM (e2, f1, f2, g1) were the `_InternalWait` timeout (§2, step 3), fixed in
+the follow-ups below. The g3disk counters in e2/f1 (`R 47 req`) were right: `run_main.sh`'s "g3disk done" line
+grepped only the last unit's stats line, the CD's. g3disk prints one line per unit; f1's `disk.log` has `scsi R
+3438 req, W 158 req` + `cd R 47 req` = 3,643 = the engine copy count (all units). The line now lists every unit
+(`g3disk done: scsi R … ; cd R … ; ddr engine copies …`).
 
 Core `9d80b94a` (box `~/Development/MacG3-cdboot`): 28,691 ALMs (68 %), worst setup slack +0.113 ns, timing met.
 
+### Follow-ups (MiSTer1, 2026-12-08, branch `claude/cdboot-followups-355c3f`)
+
+MiSTer2 went off the network during the first sampler run (needs a power cycle), so these ran on MiSTer1, job
+folder `/media/fat/macg3/cdboot` used as `KIT=` (run_main.sh from there, kit folder untouched), kit core
+`MacG3_add5ee0` + kit fw m3, disk `cdb/macos86_scsi.img.pristine` (md5 `ebb4d368…`, `RESTORE=cow`, never written)
+and `cdb/Mac-OS-9.2.2.iso` (`4089869e…`) on `/media/usb0/games/MacG3/`. Every run `OS=86`, clean Shut Down.
+
+| Run | NVRAM / xPRAM | CD | Boot volume | Finder |
+|---|---|---|---|---|
+| c0 | template | — | 8.6 disk | 42 s |
+| M | template + ROM-default xPRAM (read live at `bye`+6 s from c0, `0xB1` 0, map 0) + −33 | — | 8.6 disk | 62 s (MiSTer2: 63) |
+| V1 | as M, startup device `0x6666` | — | 8.6 disk | 41 s (MiSTer2: 41) |
+| A (MiSTer2) | template + old `xpram_beige.bin` + −33 | — | 8.6 disk | 62 s |
+| h0 | script, old `xpram_beige.bin` (`0x01` = `0x40`), `BOOT=hd` | 9.2.2 | 8.6 disk (−33) | 62 s |
+| h1 | script, `0x01` = `0xC0`, `BOOT=hd` | 9.2.2 | 8.6 disk (−33) | **41 s** |
+| h2 | script, `0x01` = `0x41` (timeout 1 s), `BOOT=hd` | 9.2.2 | 8.6 disk (−33) | 41 s |
+| c1 | script, `0x01` = `0xC0`, `BOOT=cd` (C held) | 9.2.2 | 9.2.2 CD (−36) | **52 s** |
+| h3 | final script, saved-style NVRAM (M, `0x01` = `0x40`) patched by the script, `BOOT=hd` | 9.2.2 | 8.6 disk (−33) | 42 s |
+| h4 | final script, new `xpram_beige.bin`, `BOOT=hd` | 9.2.2 | 8.6 disk (−33) | 41 s |
+| c2 | final script, new `xpram_beige.bin`, `BOOT=cd` | 9.2.2 | 9.2.2 CD (−36) | 47 s |
+
+Disc-present boots are back at the no-disc times, and the startup device is still honoured (vcb.py: the boot volume
+is vRefNum −1 with the asked-for driver refnum, the other volume mounted second).
+
+**Guest RAM size** (OSD "RAM" / `RAM=`): checked with About This Computer (screenshot via ADB mouse:
+Apple menu click, then click the first item) and low memory. **Does not work:**
+- `RAM=0x10000000` (256 MB), 8.6: About This Computer says **Built-in Memory: 128 MB**; `BufPtr` `0x7ADAEE8`, same
+  as at 128 MB (9.2.2 from the CD at 256 MB: same `BufPtr` range, `0x7AD16F6`). The firmware maps 256 MB
+  (`g3core seam` RAM_SIZE `0x10000000`, g1), but the guest's own RAM sizing (OF / ROM probe of the Grackle memory
+  banks) still finds 128 MB.
+- `RAM=0x4000000` (64 MB): neither 8.6 (disk) nor 9.2.2 (CD) boots: no disk access at all after `bye` (DMA count
+  flat, ATA count 2), MMIO count climbing, after 300 s guest pc `0xFFFFFFFC`, MSR `0x1040`, lr `0xFFF6D6CC`: the
+  ROM/OF takes an exception during the memory probe and loops (most likely a machine check on an access above
+  64 MB, which the firmware does not back with RAM).
+- Low-memory `MemTop` (0x108) is no use on PPC Mac OS (10 MB in 8.6, 19 MB in 9.2.2).
+So the OSD "RAM" item only changes what the firmware maps, not what Mac OS uses, and 64 MB is broken. Fixing it
+needs the guest-visible memory configuration to follow RAM_SIZE (Grackle bank registers / what OF's probe sees
+above the end of RAM); not attempted here (separate firmware/RTL task).
+
+**Disc eject and swap** (core `43fef1a9`, below; MiSTer1, 8.6 disk + `Mac-OS-9.2.2.iso` on hps_io slot 2 from the
+MGL, OSD driven by injected keys, `sw/g3cpu/tests/fd/osdkey.py`; volumes from vcb.py, drive size from `G3BLK_DSIZE`
+unit 2, screenshots):
+
+| Step | Guest / OSD action | Result |
+|---|---|---|
+| e1 | Finder, CD icon selected | 8.6 (−33) + Mac OS 9.2.2 (−36) |
+| e2 | Special > Eject (Cmd-E) | CD volume gone; still gone 25 s later (no remount: TEST UNIT READY now NOT READY) |
+| e3 | OSD CD-ROM > browser > first `m…` entry (it was `macos922.img`, 4 GB) | guest mounted it within 2 s (UNIT ATTENTION), read only, as "untitled" |
+| e4 | eject "untitled", OSD `cdb/Mac-OS-9.2.2.iso` | "Mac OS 9.2.2" mounted again, DSIZE 1,415,538 |
+| e5 | OSD swap to `puma101.iso` **without** a guest eject | guest keeps showing "Mac OS 9.2.2" (a mounted disc is locked and not polled, as on a real drive) |
+| e6 | guest eject now | volume gone; the Puma disc is not mounted (the eject latch holds until the next mount) |
+| e7 | OSD mount `puma101.iso` again | "Mac OS X Install CD" mounted, its window opens |
+
+So: eject in the guest first, then mount the next disc from the OSD. Swapping under a mounted volume is not noticed
+until that volume is ejected and the next disc mounted. Regression on the same core: n1–n3 below.
+
+**OS X CD boot** (MiSTer1, kit core, `OS=86` disk + `Mac OS X 10.1 Puma.iso` from the Mac's `~/Development/qemu`,
+md5 `fd4b2f67…`, as `cdb/puma101.iso`): the image is an Old World boot CD (APM with `Apple_Driver43_CD` and a
+partition-9 HFS+ volume carrying BootX as Old World boot code, as on the installed disks). With `BOOT=cd` the ROM
+boots the CD's Mac OS stub (124 CD reads). The stub installs Apple's OF 2.0f1 `nvramrc` patch (the same script 2 of
+`hdbootdata` that `nvram_osx.bin` uses), sets `boot-device scsi/@3,0:0` (`scsi` is the external 53C94 bus, which
+this core does not have) and asks for a restart about 1 s after `bye` (NVRAM saved by run_main: `x1/puma_nv.bin`).
+At OF `ok` with that NVRAM, `0 bootr` hangs with no console output and **no CD request at all** (pb1). The same with
+`boot-device scsi-int/sd@3:9`, the MESH bus (pb2): no request. That is the OF 2.0f1 MESH driver limit in
+`docs/boards.md` (it cannot run a data-in command such as READ CAPACITY), and Apple's patch fixes only the 53C94
+`scsi` driver and adds ATAPI glue for `ide0`/`ide1`. On a real Beige G3 the CD drive is ATAPI on the IDE bus, so OS X
+CD boot needs an **ATAPI CD-ROM on IDE** in the core (`rtl/ata.v` has no PACKET command set: A0/A1 abort):
+packet protocol + signature `14 EB`, the same SCSI command set as `scsi_disk.v` (INQUIRY, TUR, READ(10), READ
+CAPACITY, READ TOC, MODE SENSE, REQUEST SENSE, START STOP), as IDE0 slave or a second channel, then OF's
+`ata-disk`/`atapi` packages, BootX and HeathrowATA in xnu would read it. Several hundred lines of RTL plus OF/xnu
+testing; not started. `run_main.sh` still logs "not supported" for `OS=osx BOOT=cd`.
+
+**OSD-only boot** (start the guest from the OSD with no `run_main.sh`): not done, design only. The firmware runs on
+HPS core #1 and is loaded and started by `g3core` from Linux (`g3mem.ko`, firmware image, ROM, NVRAM/PRAM, core #1
+release, then g3disk/net/watchers). Main_MiSTer can load the core (MGL) but runs nothing on Linux. Smallest route: a
+board daemon started from `linux/user-startup.sh` that waits for `/tmp/CORENAME` = MacG3 with core #1 idle and the
+seam OSD register's (new) "Start" bit, then runs `run_main.sh` with `NOLOAD=1`. Questions for the user first:
+autostart on every core load or only on an OSD "Start" item, and how it coexists with scripted runs and board.lock.
+
+| Run | Core | CD | Boot volume | Finder |
+|---|---|---|---|---|
+| n1 | `43fef1a9` | — | 8.6 disk (only volume) | 42 s |
+| n2 | `43fef1a9` | 9.2.2, `BOOT=cd` | 9.2.2 CD (−36) | 47 s |
+| n3 | `43fef1a9` | 9.2.2, `BOOT=hd` | 8.6 disk (−33) | 42 s |
+| em1 | `43fef1a9` | none at boot; OSD insert at the Finder | 8.6 disk; the inserted disc is **not** mounted (30 s): the drive was off the bus at boot | 42 s |
+
+All clean Shut Down (21 s). MiSTer1 left with the kit core loaded, no `MacG3.CFG`; `config/MacG3.s0–s2` (Main_MiSTer's
+remembered OSD browser paths, not auto-mounted) now name the test images under `games/MacG3/cdb/`.
+
+Core `43fef1a9` (box `~/Development/MacG3-cdfu`, this branch's RTL; fitter seed 2, the seed-1 fit missed by
+−0.071 ns on an unrelated dbdma→swim3 path): 28,748 ALMs (69 %), worst setup slack +0.264 ns, hold +0.247 ns. On
+MiSTer1 as `/media/fat/macg3/cdboot/MacG3_cdfu43f.rbf`, not installed.
+
 ## 4. Not done
 
-- OS X install/boot CDs (`OS=osx`): Old World OS X boots through OF (`0 bootr`, nvramrc patch), not the ROM's C key;
-  booting the Puma CD needs an OF boot path for the CD (`boot-device` → `scsi/sd@3`) and was not tried.
-- No eject from the guest (START STOP UNIT is answered GOOD and ignored) and no media-change UNIT ATTENTION
-  (`rtl/scsi_disk.v`): swap discs between runs or with the guest off.
-- No OSD-only boot: the firmware still starts only through `run_main.sh`.
+- OS X install/boot CDs (`OS=osx`): need an ATAPI CD-ROM on IDE (§3, OS X CD boot); OF 2.0f1 cannot read a CD on
+  MESH.
+- OSD "RAM": 256 MB still gives the guest 128 MB, 64 MB does not boot (§3, guest RAM size).
+- No OSD-only boot: the firmware still starts only through `run_main.sh` (§3).
+- Swapping discs under a mounted volume is not noticed until the guest ejects it (real drive behaviour); an empty
+  drive appears on the bus only after its first disc since reset, so a CD inserted into a drive that was empty at
+  boot is not seen until the next boot (em1). Making the empty drive answer from reset (NOT READY) would fix that
+  but changes what the ROM sees on every kit boot; not done.
