@@ -32,7 +32,9 @@
 # also served by g3disk -c (faster). Without CD= the drive holds what the OSD / Main_MiSTer last mounted there.
 # BOOT=cd (or OSD "Boot from: CD-ROM"), OS 8/9: boot from the CD the way a user does on a real Mac, holding C at the
 # start: ADB key C (0x08) down before `bye` and again every CDREP s (default 2), up CDHOLD s later. Every boot (a guest Restart too) while it is set; no
-# disc in the drive: hard disk, logged. OS=osx: not supported (needs an ATAPI CD on IDE: docs/cdrom_boot.md), hard disk, logged.
+# disc in the drive: hard disk, logged. OS=osx: Open Firmware boots BootX from the CD, which must be the ATAPI drive (CDBUS=ide1)
+# and given with CD= (its first Apple_HFS entry in the 2048-byte partition map, counted from 0 as OF does, is the partition):
+# boot-device ide1/@0:<n>,\\:tbxi is set and `0 bootr` typed; otherwise hard disk, logged (docs/cdrom_boot.md).
 # Startup device (2026-12-08, MiSTer2 tests t2-t4, e1-e2): with no valid default startup device the ROM boots any
 # bootable CD in the drive, C or not. The template NVRAM's xPRAM (0x1300-0x13FF) is blank (no 'NuMc' signature at
 # xPRAM 0x0C), so the ROM re-initialises all of it at boot and a startup device written there is lost; a saved xPRAM
@@ -339,6 +341,13 @@ dfawatch() {   # OS 8/9: press Return on the finished Disk First Aid alert (dfa_
     if python3 $DFAPY; then $G3CORE adb tap 0x24; log "DFA alert dismissed (Return) at $(( $(date +%s) - TB ))s after boot $boots start"; break; fi
   done; }
 
+cdhfs() {   # OF partition number of the first Apple_HFS entry in a CD image's 2048-byte partition map (OF counts from 0)
+  n=1; while [ $n -le 16 ]; do
+    if [ "$(dd if="$1" bs=2048 skip=$n count=1 2> /dev/null | head -c 2)" = PM ] && \
+       [ "$(dd if="$1" bs=1 skip=$((n * 2048 + 48)) count=32 2> /dev/null | tr -d '\000')" = Apple_HFS ]; then echo $((n - 1)); return; fi
+    n=$((n + 1)); done
+}
+
 osd() {   # OSD settings for this boot (header): sets RAM and BOOTDEV; the environment wins
   O=0; [ $(($(devmem 0xFF200004 32))) -ge $((0x0003000A)) ] && O=$(($(devmem 0xFF200094 32)))
   if [ -n "$RAMENV" ]; then RAM=$RAMENV
@@ -349,8 +358,11 @@ osd() {   # OSD settings for this boot (header): sets RAM and BOOTDEV; the envir
     devmem 0xFF200098 32 $([ "$CDBUS" = ide1 ] && echo 1 || echo 0)   # seam CFG bit 0: CD-ROM on IDE1 (ATAPI)
   elif [ "$CDBUS" = ide1 ]; then log "boot $boots: CDBUS=ide1 needs seam v3.11 (ATAPI core), CD-ROM stays on SCSI ID 3"; CDBUS=scsi; fi
   if [ "$BOOTDEV" = cd ]; then
-    if [ "$OS" = osx ]; then log "boot $boots: CD-ROM boot not supported for OS=osx yet, booting the hard disk"; BOOTDEV=hd
-    elif [ $(( $(devmem 0xFF218068 32) & 4 )) = 0 ]; then log "boot $boots: CD-ROM boot asked but no disc in the drive, booting the hard disk"; BOOTDEV=hd
+    if [ $(( $(devmem 0xFF218068 32) & 4 )) = 0 ]; then log "boot $boots: CD-ROM boot asked but no disc in the drive, booting the hard disk"; BOOTDEV=hd
+    elif [ "$OS" = osx ]; then   # OF boots the CD itself: ATAPI on IDE1 only, partition from the image (header)
+      OSXCD=; [ "$CDBUS" = ide1 ] && [ -n "$CD" ] && OSXCD=$(cdhfs "$CD")
+      if [ -z "$OSXCD" ]; then log "boot $boots: OS=osx CD-ROM boot needs CDBUS=ide1 and CD= with an Apple_HFS partition in its 2048-byte map, booting the hard disk"; BOOTDEV=hd
+      else OSXCD=ide1/@0:$OSXCD; fi
     fi
   fi
 }
@@ -391,7 +403,9 @@ boot() {
       $G3CORE adb up 0x08 > /dev/null ) & HK=$!   # down again every CDREP s: the ROM resets ADB after `bye`
     log "boot $boots: holding C for ${CDHOLD}s (CD-ROM boot)"
   fi
-  s=$CMD; while [ -n "$s" ]; do printf "%s" "${s%"${s#?}"}" > /dev/ttyS1; s=${s#?}; sleep 0.2; done
+  s=$CMD; [ "$OS" = osx ] && [ "$BOOTDEV" = cd ] && [ -z "$OFCMD" ] && \
+    s="\" $OSXCD,\\\\:tbxi\" \" boot-device\" \$setenv 0 bootr $BARGS"   # OS X from the ATAPI CD (header)
+  while [ -n "$s" ]; do printf "%s" "${s%"${s#?}"}" > /dev/ttyS1; s=${s#?}; sleep 0.2; done
   printf "\r" > /dev/ttyS1
   if [ "$CMD" = bye ]; then
     sleep 8; D=$(devmem 0xFF20002C 32); [ $((D)) -gt $((0x30000)) ] || { log "retry-cr"; printf "\r" > /dev/ttyS1; }
