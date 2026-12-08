@@ -264,8 +264,10 @@ always @(posedge clk or negedge rst_n) begin
                 8'h00: if ((w == W_DRQIN || w == W_PIOIN) && sel_master) begin
                            rdata <= {16'h0, c_q};
                            pw    <= pw + 11'd1;
-                           if (w == W_PIOIN && pw == 11'd255)
-                               done(S_DRDY | S_DSC, 8'h00);
+                           if (w == W_PIOIN && pw == 11'd255) begin
+                               r_stat <= S_DRDY | S_DSC;            /* PIO data in: no interrupt at the end (ata.v) */
+                               w      <= W_IDLE;
+                           end
                            else if (w == W_DRQIN && {pw + 11'd1, 1'b0} >= {1'b0, cnt}) begin
                                r_stat <= S_BSY | S_DRDY | S_DSC;
                                cnt    <= 12'h0;

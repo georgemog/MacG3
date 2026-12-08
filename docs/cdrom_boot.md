@@ -218,10 +218,42 @@ Core `43fef1a9` (box `~/Development/MacG3-cdfu`, this branch's RTL; fitter seed 
 −0.071 ns on an unrelated dbdma→swim3 path): 28,748 ALMs (69 %), worst setup slack +0.264 ns, hold +0.247 ns. On
 MiSTer1 as `/media/fat/macg3/cdboot/MacG3_cdfu43f.rbf`, not installed.
 
+### ATAPI CD-ROM on IDE1 (started 2026-12-08, not finished)
+
+Why: OS X CD boot on Old World needs an ATAPI CD-ROM (§3, OS X CD boot). What is in place (commit `ca39717` +
+follow-ups):
+- `rtl/atapi_cd.v` on Heathrow ATA bus 1 (+0x21000, DBDMA channel 12, PIC source 14 / DMA 3). It is an ATA task
+  file and PACKET protocol front end that drives a `scsi_disk` (IS_CD, new `ALWAYS_ON`) through its byte interface,
+  so the CD command set, eject, NOT READY and UNIT ATTENTION are shared with the SCSI CD-ROM. It provides the
+  signature EB14, IDENTIFY PACKET DEVICE (word 0 `0x85C0`), PACKET with PIO data in (chunks of at most
+  min(byte count limit, 2048)), DBDMA data in, PIO data out (MODE SELECT), and status with the sense key in the
+  error register. `scsi_disk` also gained READ(12) and a `sense_key` output.
+- CD image routing: OSD item "CD-ROM bus" (SCSI ID 3 / IDE1 (ATAPI), status[8]) or seam CFG bit 0 (LW 0x98, seam
+  v3.11); `run_main.sh CDBUS=scsi|ide1` writes CFG at every boot. `g3core seam` shows both.
+- Sim: tb_blocks 465/465 (31 ATAPI checks), tb_blk 17528/17528.
+- Core `a5dec0cb` (box `~/Development/MacG3-cdfu`, seed 2): 30,072 ALMs (72 %), setup +0.288 ns, hold +0.247 ns.
+  On MiSTer2 as `/media/fat/macg3/cdboot/MacG3_atapi.rbf` (`macg3_atapi_86.mgl`). Not installed.
+
+Board (MiSTer2, kit fw m3): with the CD on SCSI the new core boots as before (t0: 8.6, 41 s). With the drive on
+IDE1 the Mac ROM **stalls** after `bye`, with or without a disc and with or without the startup-device patch
+(t1, t2, u1, u2): no disk access, IDE0 probe count stuck at 9, the guest spinning in native ROM code at
+0xFFEE0000–0xFFEE1FFF (2 kHz sampler, translation-block offsets spread over the 8 KB). A debug firmware that logs
+IDE1, DBDMA channel 12 and Heathrow ID/FCR accesses (box `~/Development/MacG3-atapifw`, not committed) shows the
+ROM's sequence: SRST, signature read (EB14), IDENTIFY DEVICE skipped, IDENTIFY PACKET DEVICE (256 words read
+correctly), timing register 0x25000000 at pc 0xFFEE3EDC. Then **no further access** to IDE1, DBDMA channel 12 or
+the FCR. So the ROM's ATA manager is waiting on something that is not a device register: an interrupt or a
+software event. Fixed since then, sim only: no INTRQ after the last IDENTIFY word (as `ata.v`).
+
+Next steps: find the exact loop (an interpreter firmware build with periodic PC/LR prints, or the sampler with
+guest PCs instead of translation-block offsets). Then check what the ROM expects after IDENTIFY PACKET:
+IDENTIFY word values (49/53/63/71–72/80), INTRQ/DMA interrupt behaviour on PIC 14 / DMA 3, and whether IDE1 must
+be a media bay. After that: OF `boot` from `ide1/@0:9` with the stub's NVRAM, then BootX and xnu (HeathrowATA
+ATAPI).
+
 ## 4. Not done
 
-- OS X install/boot CDs (`OS=osx`): need an ATAPI CD-ROM on IDE (§3, OS X CD boot); OF 2.0f1 cannot read a CD on
-  MESH.
+- OS X install/boot CDs (`OS=osx`): need the ATAPI CD-ROM on IDE1 (started, §3: the Mac ROM stalls after IDENTIFY
+  PACKET DEVICE); OF 2.0f1 cannot read a CD on MESH.
 - No OSD-only boot: the firmware still starts only through `run_main.sh` (§3).
 - Swapping discs under a mounted volume is not noticed until the guest ejects it (real drive behaviour); an empty
   drive appears on the bus only after its first disc since reset, so a CD inserted into a drive that was empty at

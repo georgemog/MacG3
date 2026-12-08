@@ -3127,3 +3127,10 @@ tracks). MiSTer2 back on the kit core (seam v3.9), no CFG. No firmware change, s
 INQUIRY odd length, READ(10)/(12) PIO chunks incl. BCL 512, DMA ch 12, MODE SELECT data out, sense, eject/UA, no disc),
 tb_blk 17528/17528. Commit ca39717; core building (box MacG3-cdfu, seed 2). Puma ISO now also on MiSTer2.
 2026-12-08 cdboot-followups ATAPI: core a5dec0cb built (30,072 ALMs 72 %, setup +0.288 ns, hold +0.247 ns), on MiSTer2 as cdboot/MacG3_atapi.rbf (seam v3.11 confirmed); board chain T running (t0 no CD, t1 8.6 + 9.2.2 CD on IDE1, t2 ATAPI CD boot with C, t3 Puma stub on IDE1).
+2026-12-08 cdboot-followups ATAPI board: core a5dec0cb on MiSTer2. CD on SCSI: unchanged (t0 41 s). CD on IDE1: Mac
+ROM stalls after bye (with/without disc, with/without startup-device patch). Debug fw (box MacG3-atapifw, IDE1 +
+DBDMA ch12 + FCR access log, not committed): ROM does SRST, sig EB14, IDENTIFY PACKET (read fine), timing write
+0x25000000 @0xFFEE3EDC, then nothing more on IDE1/ch12/FCR; spins in ROM 0xFFEE0000-1FFF. Waiting on a non-register
+event. Sim-only fix: no INTRQ after the last IDENTIFY word. Stopped here to report; docs/cdrom_boot.md has next steps.
+MiSTer2 kit MGL now names MacG3_f121336 (changed by someone else); left loaded. Note: reloading MacG3 over MacG3
+keeps CORENAME = MacG3, so a CORENAME wait loop does not wait -- I read the bridge too early once (board survived).
