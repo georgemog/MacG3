@@ -3120,3 +3120,9 @@ the Menu core: load_core + wait CORENAME + 5 s first. About This Computer screen
 2026-12-08 cdboot-followups RAM done: 8.6 About This Computer 64 MB / 256 MB (MiSTer2, core 3245a5f7), 9.2.2 boots at
 64/128/256 with BufPtr 61/123/245 MB (About box not reachable: injected mouse moves dropped while the 9.2.2 Apple menu
 tracks). MiSTer2 back on the kit core (seam v3.9), no CFG. No firmware change, so no diffi/SMC run needed.
+2026-12-08 cdboot-followups ATAPI (user: "Start the atapi work on this branch"): design = rtl/atapi_cd.v on IDE1
+(+0x21000, DBDMA ch 12, PIC 14), an ATA/PACKET front end driving a scsi_disk IS_CD engine over its byte interface
+(reuses the CD command set, eject/UA, block port); CD image routed to IDE1 or MESH ID 3 by OSD status[8] or seam CFG
+(LW 0x98, v3.11); run_main CDBUS=scsi|ide1. tb_blocks 465/465 (31 ATAPI checks: signature, IDENTIFY PACKET, TUR,
+INQUIRY odd length, READ(10)/(12) PIO chunks incl. BCL 512, DMA ch 12, MODE SELECT data out, sense, eject/UA, no disc),
+tb_blk 17528/17528. Commit ca39717; core building (box MacG3-cdfu, seed 2). Puma ISO now also on MiSTer2.

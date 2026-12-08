@@ -19,7 +19,9 @@
 #      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py),
 #      FLOPPY (opt-in, off by default: a raw 1.44 MB or 720 KB floppy image for the SWIM3 drive, below),
 #      FINDEREND=n (OS 8/9, opt-in: end the run n s after the FINDER line instead of at SECS; polls every 5 s),
-#      CD (a CD-ROM image for SCSI ID 3, below), BOOT (hd|cd, default: the OSD "Boot from"), CDHOLD (default 20), CDREP (default 2).
+#      CD (a CD-ROM image for SCSI ID 3, below), BOOT (hd|cd, default: the OSD "Boot from"), CDHOLD (default 20), CDREP (default 2),
+#      CDBUS (scsi|ide1, default: the OSD "CD-ROM bus"; ide1 = the CD image as an ATAPI drive on IDE1, seam >= v3.11,
+#      rtl/atapi_cd.v; written to seam CFG bit 0 at every boot).
 # OSD settings (seam >= v3.10, 2026-12-08): the core's OSD has "Boot from" (Hard disk / CD-ROM) and "RAM" (128 / 256 /
 # 64 MB) next to "Monitor"; the script reads them from the seam OSD register (0xFF200094) at every boot, so a change
 # in the OSD applies at the next boot or guest Restart. Main_MiSTer keeps them across core loads (and so across runs,
@@ -126,7 +128,7 @@
 # if it dies during the run that is logged too (the guest keeps running with no frames).
 KIT=${KIT:-/media/fat/macg3/main}; cd $KIT || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
-RAMENV=$RAM; BOOTENV=$BOOT; XPRAM=${XPRAM:-xpram_beige.bin}; CDHOLD=${CDHOLD:-20}; CDREP=${CDREP:-2}; HK=; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
+RAMENV=$RAM; BOOTENV=$BOOT; CDBUSENV=$CDBUS; XPRAM=${XPRAM:-xpram_beige.bin}; CDHOLD=${CDHOLD:-20}; CDREP=${CDREP:-2}; HK=; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
 DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
 G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=; DISK=${DISK:-ddr}
 MACG3_NET=${MACG3_NET:-./macg3_net}; NET=${NET:-1}; ND=
@@ -340,6 +342,10 @@ osd() {   # OSD settings for this boot (header): sets RAM and BOOTDEV; the envir
   if [ -n "$RAMENV" ]; then RAM=$RAMENV
   else case $(( (O >> 6) & 3 )) in 1) RAM=0x10000000 ;; 2) RAM=0x4000000 ;; *) RAM=0x8000000 ;; esac; fi
   BOOTDEV=hd; [ $(( O & 0x20 )) != 0 ] && BOOTDEV=cd; [ -n "$BOOTENV" ] && BOOTDEV=$BOOTENV
+  CDBUS=scsi; [ $(( O & 0x100 )) != 0 ] && CDBUS=ide1; [ -n "$CDBUSENV" ] && CDBUS=$CDBUSENV   # CD-ROM bus (header)
+  if [ $(($(devmem 0xFF200004 32))) -ge $((0x0003000B)) ]; then
+    devmem 0xFF200098 32 $([ "$CDBUS" = ide1 ] && echo 1 || echo 0)   # seam CFG bit 0: CD-ROM on IDE1 (ATAPI)
+  elif [ "$CDBUS" = ide1 ]; then log "boot $boots: CDBUS=ide1 needs seam v3.11 (ATAPI core), CD-ROM stays on SCSI ID 3"; CDBUS=scsi; fi
   if [ "$BOOTDEV" = cd ]; then
     if [ "$OS" = osx ]; then log "boot $boots: CD-ROM boot not supported for OS=osx yet, booting the hard disk"; BOOTDEV=hd
     elif [ $(( $(devmem 0xFF218068 32) & 4 )) = 0 ]; then log "boot $boots: CD-ROM boot asked but no disc in the drive, booting the hard disk"; BOOTDEV=hd
@@ -373,7 +379,7 @@ boot() {
   $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM ${G3X} \
       --nvram $NV --timebase host > run.$boots.log 2>&1
   i=0; while ! grep -q " ok" tty.$boots.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
-  log "boot $boots: OF ok after ${i}s (NVRAM $NV, RAM $(( RAM >> 20 )) MB, boot $([ $BOOTDEV = cd ] && echo CD-ROM || echo 'hard disk'))"; sleep 1
+  log "boot $boots: OF ok after ${i}s (NVRAM $NV, RAM $(( RAM >> 20 )) MB, boot $([ $BOOTDEV = cd ] && echo CD-ROM || echo 'hard disk'), CD-ROM on $CDBUS)"; sleep 1
   if [ "$BOOTDEV" = cd ] && [ "$CMD" = bye ]; then   # hold C from before `bye` until CDHOLD s after it
     [ -n "$HK" ] && kill $HK 2>/dev/null
     ( t=0; while [ $t -lt $CDHOLD ]; do $G3CORE adb down 0x08 > /dev/null; sleep $CDREP; t=$((t + CDREP)); done
