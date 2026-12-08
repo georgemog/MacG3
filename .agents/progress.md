@@ -3126,3 +3126,4 @@ tracks). MiSTer2 back on the kit core (seam v3.9), no CFG. No firmware change, s
 (LW 0x98, v3.11); run_main CDBUS=scsi|ide1. tb_blocks 465/465 (31 ATAPI checks: signature, IDENTIFY PACKET, TUR,
 INQUIRY odd length, READ(10)/(12) PIO chunks incl. BCL 512, DMA ch 12, MODE SELECT data out, sense, eject/UA, no disc),
 tb_blk 17528/17528. Commit ca39717; core building (box MacG3-cdfu, seed 2). Puma ISO now also on MiSTer2.
+2026-12-08 cdboot-followups ATAPI: core a5dec0cb built (30,072 ALMs 72 %, setup +0.288 ns, hold +0.247 ns), on MiSTer2 as cdboot/MacG3_atapi.rbf (seam v3.11 confirmed); board chain T running (t0 no CD, t1 8.6 + 9.2.2 CD on IDE1, t2 ATAPI CD boot with C, t3 Puma stub on IDE1).
