@@ -3098,3 +3098,9 @@ into NVRAM 0x1301: h1/h3/h4 8.6 41-42 s, c1/c2 CD 52/47 s, startup device honour
 nothing from the CD (also via scsi-int/sd@3:9): needs ATAPI CD on IDE. Item 5 DONE: core 43fef1a9 (seed 2, +0.264 ns,
 28,748 ALMs): guest eject, OSD remount and swap all mount/unmount as expected; empty-at-boot insert not seen
 (documented). Item 6: design note only. MiSTer1 back on kit core, no CFG.
+2026-12-08 cdboot-followups RAM fix (coordinator relayed user "Fix RAM sizes"): OF /memory reg = 0..0x08000000 at
+RAM 64/128/256 alike (MiSTer1 ofprobe at the ok prompt) -> OF sizes RAM from the DIMM SPD cuda_via.v serves over Cuda
+I2C (fixed DIMM1_MB=128), not by probing; 64 MB crashed because Mac OS used RAM above 64 MB. Fix f121336: cuda_via
+ram_size input from seam RAM_SIZE, SPD for 32/64/128/256 MB; tb_blocks 434/434. Core building on box (MacG3-cdfu,
+seed 2). MiSTer2 came back, then dropped again right after a load_core from the Menu core + cat /dev/ttyS1 I/O
+error (told coordinator); tests stay on MiSTer1. ppc sim (scratchpad bx86) too slow to reach OF memory sizing.
