@@ -3113,3 +3113,7 @@ online"), then devmem on the LW bridge (chipset reset pulse) and /dev/ttyS1 gave
 the LW/H2F bridge (devmem, g3core, ttyS1) until the core load has finished; start samplers only after the new run's
 own marker (rm progress first, then wait). MiSTer1 runs were safe (sampler started 3 s after run1's rm; ofprobe only
 with MacG3 already loaded).
+2026-12-08 cdboot-followups RAM: user moved the RAM tests to MiSTer2 (name did not resolve; used 192.168.1.98). Core
+3245a5f7 (SPD = RAM size, seed 2, +0.226 ns, 67 % ALMs). OF /memory reg 0x04000000/0x08000000/0x10000000 at 64/128/256;
+8.6 disk Finder 41/42/42 s, 9.2.2 CD 53/47/47 s, BufPtr 61/123/245 MB, all clean Shut Down. run_main refuses from
+the Menu core: load_core + wait CORENAME + 5 s first. About This Computer screenshots re-running with slower clicks.

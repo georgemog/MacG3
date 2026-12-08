@@ -128,20 +128,27 @@ and `cdb/Mac-OS-9.2.2.iso` (`4089869e…`) on `/media/usb0/games/MacG3/`. Every 
 Disc-present boots are back at the no-disc times, and the startup device is still honoured (vcb.py: the boot volume
 is vRefNum −1 with the asked-for driver refnum, the other volume mounted second).
 
-**Guest RAM size** (OSD "RAM" / `RAM=`): checked with About This Computer (screenshot via ADB mouse:
-Apple menu click, then click the first item) and low memory. **Does not work:**
-- `RAM=0x10000000` (256 MB), 8.6: About This Computer says **Built-in Memory: 128 MB**; `BufPtr` `0x7ADAEE8`, same
-  as at 128 MB (9.2.2 from the CD at 256 MB: same `BufPtr` range, `0x7AD16F6`). The firmware maps 256 MB
-  (`g3core seam` RAM_SIZE `0x10000000`, g1), but the guest's own RAM sizing (OF / ROM probe of the Grackle memory
-  banks) still finds 128 MB.
-- `RAM=0x4000000` (64 MB): neither 8.6 (disk) nor 9.2.2 (CD) boots: no disk access at all after `bye` (DMA count
-  flat, ATA count 2), MMIO count climbing, after 300 s guest pc `0xFFFFFFFC`, MSR `0x1040`, lr `0xFFF6D6CC`: the
-  ROM/OF takes an exception during the memory probe and loops (most likely a machine check on an access above
-  64 MB, which the firmware does not back with RAM).
-- Low-memory `MemTop` (0x108) is no use on PPC Mac OS (10 MB in 8.6, 19 MB in 9.2.2).
-So the OSD "RAM" item only changes what the firmware maps, not what Mac OS uses, and 64 MB is broken. Fixing it
-needs the guest-visible memory configuration to follow RAM_SIZE (Grackle bank registers / what OF's probe sees
-above the end of RAM); not attempted here (separate firmware/RTL task).
+**Guest RAM size** (OSD "RAM" / `RAM=`). Before the fix (kit core, MiSTer1): with `RAM=0x10000000` About This
+Computer said **Built-in Memory: 128 MB**, and with `RAM=0x4000000` neither 8.6 nor 9.2.2 booted. There was no disk
+access after `bye`; after 300 s the guest pc was `0xFFFFFFFC`, MSR `0x1040`, lr `0xFFF6D6CC`.
+
+Cause: Open Firmware 2.0f1 does not probe RAM. It sizes memory from the SPD EEPROM of DIMM 1, which `rtl/cuda_via.v`
+serves over Cuda I2C (address 0x57), and that SPD was fixed at 128 MB (parameter `DIMM1_MB`). At the OF prompt
+(`dev /memory .properties`, kit core) `reg` was `00000000 08000000` at 64, 128 and 256 MB alike. So Mac OS saw
+128 MB at 256 MB, and at 64 MB it used RAM above 64 MB that the firmware does not back. Reads there return
+all-ones and writes are dropped (`bus_bm.cc`), hence the crash. The Grackle bank registers are the same at every
+size (MiSTer1 OF probe; ppc sim trace up to POST).
+
+Fix (`f121336`): `cuda_via` takes `ram_size` (the seam RAM_SIZE register the firmware writes, wired through
+`heathrow_top`/`macg3_top`/`macg3_fpga`) and describes a single-row PC100 DIMM of 32/64/128/256 MB (column bits
+8/9/10/11, row density byte 0x08/0x10/0x20/0x40). `ram_size` 0, as in the sim, keeps `DIMM1_MB` (128). tb_blocks
+434/434, with 4 new SPD-per-size checks. No firmware change. Core `3245a5f7` (box `~/Development/MacG3-cdfu`,
+seed 2): 28,209 ALMs (67 %), setup +0.226 ns, hold +0.250 ns.
+
+Results on MiSTer2 with core `3245a5f7` + kit fw m3, OF `/memory` from `dev /memory .properties` at the `ok` prompt,
+About This Computer via ADB mouse (screenshots `x1/<run>_about.png` in the MiSTer2 job folder):
+
+RAMTABLE
 
 **Disc eject and swap** (core `43fef1a9`, below; MiSTer1, 8.6 disk + `Mac-OS-9.2.2.iso` on hps_io slot 2 from the
 MGL, OSD driven by injected keys, `sw/g3cpu/tests/fd/osdkey.py`; volumes from vcb.py, drive size from `G3BLK_DSIZE`
@@ -201,7 +208,6 @@ MiSTer1 as `/media/fat/macg3/cdboot/MacG3_cdfu43f.rbf`, not installed.
 
 - OS X install/boot CDs (`OS=osx`): need an ATAPI CD-ROM on IDE (§3, OS X CD boot); OF 2.0f1 cannot read a CD on
   MESH.
-- OSD "RAM": 256 MB still gives the guest 128 MB, 64 MB does not boot (§3, guest RAM size).
 - No OSD-only boot: the firmware still starts only through `run_main.sh` (§3).
 - Swapping discs under a mounted volume is not noticed until the guest ejects it (real drive behaviour); an empty
   drive appears on the bus only after its first disc since reset, so a CD inserted into a drive that was empty at
