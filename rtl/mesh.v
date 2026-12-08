@@ -143,6 +143,7 @@ wire [7:0]  t_out_data  = tsel ? t1_out_data  : t0_out_data;
 reg         t_sel, t_sel_atn, t_reset, t_release, t_in_wr, t_in_last, t_out_rd;
 reg  [7:0]  t_in_data;
 
+wire        cd_on_bus;                 /* CD drive answers selection (disc in, or had one: scsi_disk.v) */
 scsi_disk #(.IS_CD(1)) u_cd (
     .clk          (clk),
     .rst_n        (rst_n),
@@ -155,6 +156,7 @@ scsi_disk #(.IS_CD(1)) u_cd (
     .release_bus  (t_release && tsel),
     .connected    (t1_conn),
     .phase        (t1_phase),
+    .on_bus       (cd_on_bus),
     .in_ready     (t1_in_ready),
     .in_wr        (t_in_wr && tsel),
     .in_data      (t_in_data),
@@ -185,6 +187,7 @@ scsi_disk u_disk (
     .release_bus  (t_release && !tsel),
     .connected    (t0_conn),
     .phase        (t0_phase),
+    .on_bus       (),
     .in_ready     (t0_in_ready),
     .in_wr        (t_in_wr && !tsel),
     .in_data      (t_in_data),
@@ -408,7 +411,7 @@ always @(posedge clk or negedge rst_n) begin
                                 if (!t0_conn && !t1_conn && dst_id[2:0] == TGT_ID && disk_present) begin
                                     tsel        <= 1'b0;
                                     selok_timer <= SEL_OK;
-                                end else if (!t0_conn && !t1_conn && dst_id[2:0] == CD_ID && cd_present) begin
+                                end else if (!t0_conn && !t1_conn && dst_id[2:0] == CD_ID && cd_on_bus) begin
                                     tsel        <= 1'b1;
                                     selok_timer <= SEL_OK;
                                 end else

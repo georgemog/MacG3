@@ -38,8 +38,12 @@
 # BLK DRIVES bit 2), each OS 8/9 boot uses a copy of its NVRAM, nvram_boot.bin: a blank xPRAM is replaced by XPRAM
 # (default xpram_beige.bin, sw/g3cpu/tools: MiSTer1's saved 9.2.2 xPRAM with 0xB1 = 0, the 8.6 slow-boot byte, and the
 # map location 0xE4-0xEF zeroed), then the default startup device (xPRAM 0x78-0x7B = 0, 0, driver refnum; NVRAM
-# 0x1378) is set to the SCSI disk at ID 0 (refnum -33: BOOT=hd) or the CD-ROM at ID 3 (-36: BOOT=cd). No disc: the
-# NVRAM is used as it is, as before. A Startup Disk choice made in the guest is overridden while a disc is in the
+# 0x1378) is set to the SCSI disk at ID 0 (refnum -33: BOOT=hd) or the CD-ROM at ID 3 (-36: BOOT=cd), and bit 7 of
+# xPRAM 0x01 (NVRAM 0x1301) is set. xPRAM 0x01 is the ROM's _InternalWait byte (Beige ROM 0xFFC02782: low 5 bits
+# timeout in s, 0 = 25 s; bits 5-7 wait flags): with a default startup device set the ROM waits up to the timeout for
+# that drive (ROM 0xFFC02012, 15-tick polls) and on this core never sees it in time, so every such boot lost ~20 s
+# (8.6 disk 62 vs 42 s, 9.2.2 CD 73 vs 52 s); flag bit 7 skips that wait, and the startup device is still honoured
+# (2026-12-08, MiSTer1 x1/h1, c1; docs/cdrom_boot.md). No disc: the NVRAM is used as it is, as before. A Startup Disk choice made in the guest is overridden while a disc is in the
 # drive. STARTDEV=off: leave the NVRAM alone (tests).
 # FLOPPY=<image>: the core is loaded from a copy of the MGL with the image added on hps_io slot 3 (the OSD's
 # "Floppy (1.44 MB)" entry; needs a core with SWIM3, seam >= v3.7; docs/swim3.md). The image is in the drive at every
@@ -275,7 +279,10 @@ cow_off() {   # RESTORE=cow: no guest without its g3disk, then g3disk exits (ove
   [ -n "$GD" ] || return 0
   $G3CORE status | head -1 | grep -q RUNNING && { log "cow: guest still running, g3core stop"; $G3CORE stop > /dev/null 2>&1; }
   kill $GD 2>/dev/null; wait $GD 2>/dev/null; GD=
-  log "g3disk done: $(grep -o 'R [0-9]* req / [0-9]* sect, W [0-9]* req / [0-9]* sect, overlay [0-9]*' disk.log | tail -1)$(grep -o 'ddr engine copies.*' disk.log | tail -1 | sed 's/^/, /')"
+  # one stats line per unit (ata, scsi, cd); the engine copy count is all units together
+  log "g3disk done: $(for u in ata scsi cd; do grep "\] $u " disk.log | tail -1 | \
+    sed -n "s#.*\] \($u\) *\(R [0-9]* req / [0-9]* sect, W [0-9]* req / [0-9]* sect, overlay [0-9]*\).*#\1 \2; #p"; \
+    done | tr -d "\n")$(grep -o 'ddr engine copies.*' disk.log | tail -1)"
 }
 if [ "$RESTORE" = cow ] || [ "$DISK" = ddr ]; then   # before the first boot: the ROM probes the drives at reset
   GDI="$IMG.pristine"; GDW=; [ "$RESTORE" = cow ] || { GDI=$IMG; GDW=-w; }
@@ -353,12 +360,14 @@ boot() {
   fi
   if [ "$CMD" = bye ] && [ "$STARTDEV" != off ] && [ $(( $(devmem 0xFF218068 32) & 4 )) != 0 ]; then   # disc in the drive: startup device (header)
     cp $NV nvram_boot.bin && NV=nvram_boot.bin
-    if [ "$(dd if=$NV bs=1 skip=$((0x130C)) count=4 2> /dev/null)" != NuMc ]; then   # blank xPRAM (template): see header
+    if [ "$(dd if=$NV bs=1 skip=$((0x130C)) count=4 2> /dev/null | tr -d '\000')" != NuMc ]; then   # blank xPRAM (template): see header
       if [ -e "$XPRAM" ]; then dd if=$XPRAM of=$NV bs=256 seek=$((0x13)) count=1 conv=notrunc 2> /dev/null
       else log "boot $boots: no $XPRAM: blank xPRAM, the ROM may boot the CD whatever BOOT says"; fi
     fi
     if [ "$BOOTDEV" = cd ]; then printf '\000\000\377\334'; else printf '\000\000\377\337'; fi | \
       dd of=nvram_boot.bin bs=1 seek=$((0x1378)) conv=notrunc 2> /dev/null
+    w=$(( $(od -An -tu1 -j $((0x1301)) -N 1 nvram_boot.bin) | 0x80 ))   # no wait for the default drive (header)
+    printf "\\$(printf %o $w)" | dd of=nvram_boot.bin bs=1 seek=$((0x1301)) conv=notrunc 2> /dev/null
   fi
   cat /dev/ttyS1 > tty.$boots.log & CAT=$!
   $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM ${G3X} \

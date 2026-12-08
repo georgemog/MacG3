@@ -66,10 +66,11 @@ reg         h_wp;
 reg  [95:0] h_size;
 reg  [2:0]  h_ack;
 reg  [2:0]  ack_q;                 /* sd_ack of the previous clock */
+reg         cd_blip;               /* CD-ROM (unit 2) remounted: present low for one clock = media change (scsi_disk.v) */
 
 wire [2:0] lw_own = lw_present;
 assign lw_req      = dev_req & lw_own;
-assign dev_present = lw_present | (h_present & ~lw_own);
+assign dev_present = lw_present | (h_present & ~lw_own & {~cd_blip, 2'b11});
 assign dev_wp      = lw_own[1] ? lw_wp : h_wp;
 assign dev_ack     = (lw_ack & lw_own) | (h_ack & ~lw_own);
 
@@ -91,11 +92,12 @@ integer i;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         h_present <= 3'b000; h_wp <= 1'b0; h_size <= 96'h0;
-        h_ack <= 3'b000; ack_q <= 3'b000; st <= 6'h0;
+        h_ack <= 3'b000; ack_q <= 3'b000; st <= 6'h0; cd_blip <= 1'b0;
         sd_lba <= 96'h0; sd_blk_cnt <= 18'h0; sd_rd <= 3'b000; sd_wr <= 3'b000;
     end else begin
         ack_q <= sd_ack;
         h_ack <= 3'b000;
+        cd_blip <= img_mounted[2];
         for (i = 0; i < 3; i = i + 1) begin
             if (img_mounted[i]) begin
                 h_present[i] <= img_size != 64'h0;

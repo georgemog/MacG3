@@ -1081,6 +1081,7 @@ int main()
                 for (uint32_t j = 0; j < 512; ++j) fputc(pat(l, j), f);
             fclose(f);
         }
+        CHECK(select(false, 3) == 3, "no disc ever in the CD drive: ID 3 selection timeout");
         CHECK(sim_top_drive_open(2, dpath.c_str(), 0) == 0, "CD image opened");
         clocks(2000);
         CHECK(select(false, 0) == 3, "no disk at ID 0 now: selection timeout");
@@ -1140,6 +1141,44 @@ int main()
         CHECK(pio_in(18, b) == 1 && b[2] == 7 && b[12] == 0x27 && finish(st) && st == 0, "sense: DATA PROTECT / 27");
         sim_top_drive_stats(2, &rq, &rs, &wq, &ws);
         CHECK(rq == 2 && rs == 5 && wq == 0, "CD block requests %llu/%llu", (unsigned long long)rq, (unsigned long long)rs);
+        /* media handling: eject, empty drive on the bus, new disc -> UNIT ATTENTION 28 */
+        auto tur = [&]() { select(false, 3); cmd({0x00, 0, 0, 0, 0, 0}); finish(st); return st; };
+        auto sense = [&](uint8_t &key, uint8_t &asc) {
+            select(false, 3); cmd({0x03, 0, 0, 0, 18, 0});
+            bool ok = pio_in(18, b) == 1 && finish(st) && st == 0;
+            key = b[2] & 0x0F; asc = b[12]; return ok;
+        };
+        uint8_t key = 0xFF, asc = 0xFF;
+        CHECK(tur() == 0, "CD TEST UNIT READY with a disc: GOOD");
+        select(false, 3);
+        CHECK(cmd({0x1B, 0, 0, 0, 0x02, 0}) == 1 && finish(st) && st == 0, "START STOP UNIT LoEj (eject): GOOD");
+        CHECK(tur() == 2 && sense(key, asc) && key == 2 && asc == 0x3A, "ejected: TUR -> NOT READY / 3A (%x/%02x)", key, asc);
+        select(false, 3);
+        CHECK(cmd({0x28, 0, 0, 0, 0, 2, 0, 0, 1, 0}) == 1 && rd(mr(4), 1) == 0x23 && finish(st) && st == 2,
+              "ejected: READ(10) -> CHECK CONDITION, no data phase");
+        select(false, 3);
+        cmd({0x12, 0, 0, 0, 36, 0});
+        CHECK(pio_in(36, b) == 1 && b[0] == 0x05 && finish(st) && st == 0, "ejected: INQUIRY still answers");
+        select(false, 3);
+        CHECK(cmd({0x1B, 0, 0, 0, 0x03, 0}) == 1 && finish(st) && st == 0, "START STOP UNIT LoEj+Start (load): GOOD");
+        CHECK(tur() == 2 && sense(key, asc) && key == 6 && asc == 0x28, "reloaded: UNIT ATTENTION / 28 once (%x/%02x)", key, asc);
+        CHECK(tur() == 0, "then TUR GOOD");
+        sim_top_drive_close(2);
+        clocks(100);
+        CHECK(select(false, 3) == 1 && cmd({0x00, 0, 0, 0, 0, 0}) == 1 && finish(st) && st == 2,
+              "image unmounted: drive still on the bus, TUR -> CHECK CONDITION");
+        CHECK(sense(key, asc) && key == 2 && asc == 0x3A, "empty drive: NOT READY / 3A (%x/%02x)", key, asc);
+        CHECK(sim_top_drive_open(2, dpath.c_str(), 0) == 0, "CD image mounted again");
+        clocks(2000);
+        CHECK(tur() == 2 && sense(key, asc) && key == 6 && asc == 0x28, "new disc: UNIT ATTENTION / 28 (%x/%02x)", key, asc);
+        select(false, 3);
+        cmd({0x28, 0, 0, 0, 0, 3, 0, 0, 1, 0});
+        same = pio_in(2048, b) == 1 && b.size() == 2048;
+        for (uint32_t j = 0; same && j < 2048; ++j) same = b[j] == pat(12 + j / 512, j % 512);
+        CHECK(same && finish(st) && st == 0, "new disc: READ(10) block 3 = sectors 12..15");
+        select(false, 3);
+        cmd({0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        CHECK(pio_in(8, b) == 1 && b[3] == 15 && b[6] == 0x08 && finish(st) && st == 0, "new disc: READ CAPACITY 16 x 2048");
         sim_top_drive_close(2);
         remove(dpath.c_str());
     }
