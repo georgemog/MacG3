@@ -3165,3 +3165,28 @@ boot-device ide1/@0:0,\\:tbxi then boot, with MiSTer screenshots.
 143 CD requests, no ATA, OF searching icon, unclean. Docs eb0a43c. MiSTer2 back on the kit core (MacG3_f121336,
 seam 0x0003000A), no CFG. Board files: cdboot/MacG3_atapi{,2,3}.rbf (a5dec0cb, 868d3fe5, 6361cefc), x1/ traces
 and chains; debug fw atfw3-5 on box MacG3-atapifw (not committed). Next: trace OF's IDE1 reads during boot.
+2026-12-08 cdboot-followups ATAPI boot (user: "Continue until it boots properly 5 times"): Puma CD has a 512-byte
+map AND a 2048-byte map (2048 view: 9 entries, partition 9 = Mac_OS_X HFS at 0xE8); 9.2.2's 2048 map has only
+Driver43_CD + HFS. Traced OF boots (atfw5): p9 `boot ide1/@0:9,\\:tbxi` -> OF loads BootX from the CD, xnu starts
+(IDENTIFY from kernel PCs), kernel/root came from boot-device ide0; p8 boot-device ide1/@0:0 -> BootX reads garbage
+(LBA 0x4000/8/4) and OF loops. OF rejects :9 ("bad partition number, using 0", disk-label uses the node's
+block-size). Apple_Driver_ATAPI's Driver Gestalt 'boot' = [dev+7, partition, 0x20, dev+6] (ATA Device Software
+Guide: 'boot' = PRAM value for the device), not a refnum; z5 (no skip-wait bit) still 8.6 at 42 s. run_main: skip-
+wait bit kept clear for BOOT=cd CDBUS=ide1, SDREC= test override (uncommitted). Running z6-z8 (SDREC 01002000,
+01022000, 01082000) and p10 (OF open-dev probe of ide1/@0:N + block-size).
+2026-12-08 cdboot-followups ATAPI boot: Mac OS ROM boots the Puma CD from IDE1 with xPRAM startup record
+01 xx 20 00 (Apple_Driver_ATAPI 'boot' gestalt: bus 1, partition (any), 0x20, device 0) and no skip-wait bit: q1/q2
+ran the CD's stub (445 CD reqs, 55 SCSI), which restarts at once (NVRAM not kept with NVSAVE=0); q3 (bus 0) = disk.
+For Puma the ROM reads the 2048-byte map and loads Apple_Driver_ATAPI (LBA 0x3C); the 9.2.2 Toast image's 2048 map
+holds 512-unit starts, so it is likely not ATAPI-bootable as is. OF: open-dev ide1/@0:9 works; p11 (boot-device
+ide1/@0:9,\\:tbxi + boot, trace fw) BootX loads a big file from the CD (LBA 0x17Dxx, spinner) but the trace fw is
+too slow. run_main BOOT=cd CDBUS=ide1 now writes 01 00 20 00 (uncommitted, not yet on the board). Running p12
+(same, kit fw, 11 min, screenshots), then q4 (stub run with NVSAVE to capture its NVRAM).
+2026-12-08 cdboot-followups ATAPI: q4 (Puma C-boot, startup record 01002000, NVSAVE) -> the CD's stub wrote OF NVRAM
+boot-device ide1/@0:8 (+ ttya io, Apple OF patch) and restarted (saved x1/pumaQ_nv.bin). OF numbers partitions from 0
+over the 2048-byte map, so :8 = Mac_OS_X HFS and :9 is "bad partition number". p12 (boot-device :9, kit fw): happy
+Mac + BootX spinner at 60 s, then searching icon until 600 s. p13 (long OF line with -v): OF ignored it. p14 running:
+OS=osx with the stub NVRAM and 0 bootr.
+2026-12-08 cdboot-followups ATAPI: p14 (OS=osx, stub NVRAM, 0 bootr): BootX loads from the ATAPI CD (1180 CD reqs,
+~9 MB), happy Mac then the searching icon until 540 s, unclean. `" -v" " boot-args" $setenv` makes OF drop the line
+(p13, p15: 0 CD reads): no boot-args in OF 2.0f1. p16 running: same with Cmd-V held over ADB for verbose.

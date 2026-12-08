@@ -1292,6 +1292,13 @@ int main()
               "MODE SELECT(6), 12 bytes data out (PIO)");
         CHECK(packet({0x43, 0, 0, 0, 0, 0, 0, 0, 20}, 0xFFFE, b) == 0x50 && b.size() == 20 && b[2] == 1 && b[19] == 16,
               "READ TOC: lead-out 16");
+        CHECK(packet({0x43, 2, 0, 0, 0, 0, 0, 0, 0x30, 0x80}, 0xFFFE, b) == 0x50 && b.size() == 48 && b[1] == 0x2E &&
+              b[7] == 0xA0 && b[12] == 1 && b[18] == 0xA1 && b[29] == 0xA2 && b[34] == 0 && b[35] == 2 && b[36] == 16 &&
+              b[40] == 1 && b[46] == 2, "READ TOC format 2 (full TOC): A0/A1/A2 lead-out 00:02:16, track 1 00:02:00");
+        CHECK(packet({0x5A, 0, 0x2A, 0, 0, 0, 0, 0, 28}, 0xFFFE, b) == 0x50 && b.size() == 28 && b[1] == 26 && b[7] == 0 &&
+              b[8] == 0x2A && b[9] == 0x12 && b[14] == 0x29, "MODE SENSE(10) page 2A: CD capabilities, no block descriptor");
+        CHECK(packet({0x5A, 0, 0x2A, 0, 0, 0, 0, 0, 8}, 0xFFFE, b) == 0x50 && b.size() == 8 && b[1] == 26,
+              "MODE SENSE(10) page 2A header only: length 26");
         /* READ(10) blocks 4-5 by DMA: INPUT_LAST 4096 to 0x6000 on channel 12 */
         memset(tb_ram + 0x6000, 0, 0x1100);
         desc(0x1600, 0x3030, 0x1000, 0x6000, 0);
