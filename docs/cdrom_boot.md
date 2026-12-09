@@ -294,7 +294,7 @@ format 2** (full TOC), which scsi_disk answered as format 0, and nothing more. F
 track 1 descriptors) and MODE SENSE page 0x2A (CD capabilities, no block descriptor); tb_blocks 471/471.
 
 `run_main.sh OS=osx BOOT=cd CDBUS=ide1 CD=<iso>` (233887a) finds the first Apple_HFS entry in the CD's 2048-byte map,
-sets boot-device `ide1/@0:<n>,\\\\:tbxi` and types `0 bootr`. Final core `0704cd22` (e2a6101; box `MacG3-cdfu`, refit
+sets boot-device `ide1/@0:<n>,\\:tbxi` and types `0 bootr`. Final core `0704cd22` (e2a6101; box `MacG3-cdfu`, refit
 **seed 6**: 29,662 ALMs (71 %), setup +0.379 ns, hold +0.251 ns, recovery +2.945 ns, removal +0.446 ns; on MiSTer2 as
 `/media/fat/macg3/cdboot/MacG3_atapi5.rbf`, `macg3_atapi5_{osx,86}.mgl`), Puma 10.1 CD, MacOSPuma2.img on IDE0
 (untouched):
