@@ -3197,3 +3197,14 @@ INQUIRY, MODE SENSE(10) 2A/31, TUR, 1E, READ CAPACITY, READ TOC fmt 0, READ DISC
 INFO (ILLEGAL), SET CD SPEED, READ TOC **format 2** (full TOC) -> then nothing. Fix e2a6101: full TOC + mode page 2A
 (tb_blocks 471/471); core building. 233887a: run_main OS=osx BOOT=cd CDBUS=ide1 CD=<iso> sets boot-device
 ide1/@0:<first Apple_HFS in the 2048 map, from 0> and types 0 bootr.
+2026-12-09 cdboot-followups ATAPI: core 5051faf7 (full TOC + page 2A) failed timing (-0.163 ns, seed 2); refit seed 3 running. Functional check r1 on it (MiSTer2 cdboot/MacG3_atapi4.rbf): run_main OS=osx BOOT=cd CDBUS=ide1 CD=puma101.iso, Cmd-V held.
+2026-12-09 cdboot-followups ATAPI: **OS X 10.1 installer boots from the ATAPI CD** (r1, core 5051faf7 seed 2, run_main
+OS=osx BOOT=cd CDBUS=ide1 CD=puma101.iso): installer window ~80 s after 0 bootr, Select Language by 100 s, 6092 CD
+reqs. Core timing: seed 2 -0.163 ns, seed 3 -0.262 ns, failing paths = old mesh/swim3 dma_ready -> dbdma m_addr cone
+(not the CD logic); seed 4 refit running. Chain S4 (5 OS X CD boots + 8.6/IDE1 CD mount + SCSI CD boot + Puma stub
+C-boot) running on the seed-2 core as a preliminary; final evidence needs a timing-clean core.
+2026-12-09 cdboot-followups ATAPI: chain S4 on core 5051faf7 (seed 2, -0.163 ns): s1-s5 OS X 10.1 installer "Select
+Language" 5/5 (on screen at 90 s and 150 s, ~6050 CD reqs each); s6 8.6 + 9.2.2 CD on IDE1 Finder 42 s clean; s7 9.2.2
+SCSI CD boot 48 s clean; s8 Puma stub C-boot on IDE1. Seeds 3/4 worse; failing cone = mesh/swim3 dma_ready -> dbdma pick
+-> m_addr (E_XWR uses data captured at pick time, so dev_ready can't just be registered). Seed sweep 5-8 running on box
+(seeds.sh). Docs §3/§4 rewritten.

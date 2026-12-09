@@ -269,35 +269,52 @@ Core `6361cefc` (READ CD; 29,673 ALMs, setup +0.214 ns), MiSTer2, 8.6 disk + CD 
 | z1, z3, z4 (traced) | 9.2.2 | **8.6 from the disk**; CD mounted (dref -59), 83 CD requests; clean Shut Down |
 | z2 | Puma 10.0.1 | 8.6 from the disk; "Mac OS X Install CD" mounted (dref **-52**) |
 
-What the ROM does now (z4, debug fw atfw5: IDE1 log without data-register reads): READ CD of LBA 0 to 8, one block
-each, so it reads the DDR and the partition map in 2048-byte device blocks (the map's 512-byte entries are not
-where it looks), then DDR entry 3 (block 0x2F, 5 blocks, type **0x0701**, the "Apple_Driver_ATA" partition), not
-DDR entry 4 (block 0x34, type 0xF8FF, Apple_Driver_ATAPI). That driver (and the System later) mounts the CD with
-READ(12), TEST UNIT READY, MODE SENSE(10) pages 0x2A/0x0E, SET CD SPEED, READ TOC; READ DISC INFORMATION (0x51),
-REPORT KEY (0xA4) and 0x4E get ILLEGAL REQUEST and are tolerated. Every read succeeds, PIO and DBDMA channel 12.
-Only the SCSI CD driver (Apple_Driver43_CD) and Apple_Driver_ATAPI contain the `cdrm`/`boot`/KeyMap code, so
-holding C does nothing with the 0x0701 driver, and the ATA CD's driver refnum is not fixed (-59, -52), so a startup
-device written to xPRAM 0x78 does not select it either (`run_main.sh BOOT=cd CDBUS=ide1` writes -59; it is kept but
-does not help). Open: why the ROM picks DDR type 0x0701, and whether MODE SENSE page 0x2A (scsi_disk returns only
-header + block descriptor for every page) matters to Apple_Driver_ATAPI.
+Why C did not work there: the 9.2.2 image is a Toast hybrid. Read as 2048-byte blocks (READ CD of LBA 0 to 8, z4) its
+second partition map has only Apple_Driver43_CD and an Apple_HFS entry whose start is in 512-byte units (0x14E), and
+no ATAPI driver, so the ROM falls back to DDR entry 3 (type 0x0701) and finds no bootable HFS. Apple's Puma CD has a
+proper 2048-byte map (entries 3 to 9, Apple_Driver_ATAPI at 0x3C, Mac_OS_X HFS at 0xE8): the ROM loads
+Apple_Driver_ATAPI from it (z9), and that driver mounts the CD during startup. The ATAPI startup device is not a
+driver refnum (it changes: -59, -52) but the driver's Driver Gestalt `boot` record (ATA Device Software Guide;
+Apple_Driver_ATAPI code at 0xD76E): bus, partition, 0x20, device. xPRAM 0x78 = `01 00 20 00` (bus 1, device 0;
+`01 09 20 00` works too, bus 0 does not) and no skip of the ROM's startup wait (the ATA driver loads after the
+SCSI ones) boots the Puma CD (q1, q2: 445 CD requests, 55 SCSI). Its Mac OS stub then writes OF's NVRAM (boot-device
+`ide1/@0:8`, ttya, Apple's OF 2.0f1 patch) and restarts (q4, saved as `x1/pumaQ_nv.bin` on MiSTer2).
+`run_main.sh BOOT=cd CDBUS=ide1` now writes `01 00 20 00` and keeps the wait. The 9.2.2 Toast image still does not
+boot over ATAPI (z6 to z8 with the same record): a property of the image.
 
-Open Firmware and the Puma CD on IDE1 (OS=osx, core `6361cefc`, `run_main.sh OFCMD=`, a test-only override of
-the OF command line):
-- `devalias` / `ls` print nothing on ttya (p1-p3; probably the screen).
-- p4 `boot ide1/@0:9,\\:tbxi`: OF reads the ATAPI CD ("bad partition number, using 0"), 95 requests / 1512
-  sectors, then OS X ran **from the IDE0 disk** (19,023 ATA reads), clean Shut Down. BootX from the CD taking the
-  kernel and root from `boot-device` (ide0) would explain it; not confirmed.
-- p5 `boot cd:9,...`: no CD access (no `cd` alias), unclean stop.
-- p6 `$setenv boot-device ide1/@0:0,\\:tbxi` then `boot`: 143 CD requests, no ATA, OF's "looking for a boot
-  device" icon from 60 s to 170 s, unclean stop.
-- p7 the same with Apple's `0 bootr` instead of `boot`: identical (143 CD requests, searching icon, unclean stop).
-  Next: see what OF reads (an IDE1 trace like z4 during `boot`) and whether it finds the HFS partition and BootX.
+OS X from the ATAPI CD. OF numbers partitions from 0 over the 2048-byte map, so the Puma HFS is `:8` (`:9` gives
+"bad partition number, using 0", and BootX then reads garbage, p8). With boot-device `ide1/@0:8` (or the stub's
+NVRAM) and `0 bootr`, OF loads BootX, BootX loads mach_kernel and the mkext from the CD (p14: 1180 requests), and
+xnu stops at "Still waiting for root device" on `IODeviceTree:/pci/mac-io/ide@21000/@0:9` (p16, verbose via Cmd-V
+held over ADB; `boot-args` does not exist in OF 2.0f1 and `$setenv` of it makes OF drop the line). Kernel-phase
+trace (debug fw logging only from the first access by kernel code, pc < 0x300000; logging during OF/BootX crashed
+the guest): INQUIRY, MODE SENSE(10) pages 0x2A and 0x31, TEST UNIT READY, PREVENT, READ CAPACITY, READ TOC format 0,
+READ DISC INFORMATION and READ TRACK INFORMATION (ILLEGAL REQUEST, tolerated), SET CD SPEED, then **READ TOC
+format 2** (full TOC), which scsi_disk answered as format 0, and nothing more. Fix e2a6101: full TOC (A0, A1, A2,
+track 1 descriptors) and MODE SENSE page 0x2A (CD capabilities, no block descriptor); tb_blocks 471/471.
+
+`run_main.sh OS=osx BOOT=cd CDBUS=ide1 CD=<iso>` (233887a) finds the first Apple_HFS entry in the CD's 2048-byte map,
+sets boot-device `ide1/@0:<n>,\\:tbxi` and types `0 bootr`. Core `5051faf7` (e2a6101, seed 2: 29,626 ALMs,
+**setup -0.163 ns**, hold +0.188 ns), MiSTer2, Puma 10.1 CD (MacOSPuma2.img still on IDE0, untouched):
+
+| Run | Result |
+|---|---|
+| r1, s1 to s5 | **Mac OS X installer "Select Language" every time**, installer window ~80 s after `0 bootr`, on screen at 90 s and 150 s; ~6050 CD requests / ~91,500 sectors each, 7 ATA reads |
+| s6 | 8.6 from the disk, 9.2.2 CD on IDE1 mounted (dref -59), Finder 42 s, clean Shut Down |
+| s7 | 9.2.2 from the SCSI CD (C), Finder 48 s, clean Shut Down |
+| s8 | Puma stub from the IDE1 CD (startup record), NVRAM saved, Restart |
+
+The installer runs are stopped with `g3core stop` (the installer ignores the power key); nothing is written (read
+only CD, overlay disk). Timing: seeds 3 and 4 were worse (-0.262, -0.251 ns). The failing paths are the existing
+MESH/SWIM3 `dma_ready` -> DBDMA channel pick -> `m_addr` cone, not the CD logic; `dev_ready` cannot simply be
+registered because the input path (E_XWR) writes the data captured at pick time without checking ready again.
 
 ## 4. Not done
 
-- OS X install/boot CDs (`OS=osx`): the ATAPI CD-ROM on IDE1 works under Mac OS 8.6 (mounts 9.2.2 and Puma CDs) and
-  OF reads it, but no boot from it yet (§3: the ROM loads the DDR type 0x0701 driver, C is ignored; OF/BootX do not
-  get a kernel from it). OF 2.0f1 cannot read a CD on MESH.
+- OS X install CD: boots to the installer from the ATAPI CD (§3), but on a core that misses timing (-0.163 ns); a
+  timing-clean build is still needed before installing. Installing OS X from it was not tried. OF 2.0f1 cannot read
+  a CD on MESH, so OS X CDs need CDBUS=ide1.
+- Mac OS 9 from the 9.2.2 Toast image over ATAPI: not bootable (its 2048-byte map); SCSI ID 3 boots it.
 - No OSD-only boot: the firmware still starts only through `run_main.sh` (§3).
 - Swapping discs under a mounted volume is not noticed until the guest ejects it (real drive behaviour); an empty
   drive appears on the bus only after its first disc since reset, so a CD inserted into a drive that was empty at
