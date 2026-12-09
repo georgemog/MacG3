@@ -12,8 +12,11 @@ Short version: the desktop is usable about **200 s after bootr**. It breaks down
 - **30 s** until Finder, Dock and SystemUIServer are running;
 - **20 s** more until the guest goes quiet.
 
-The guest's processes use only about 93 s of CPU in the first 238 s. A large part of the boot is therefore spent
-waiting on network timeouts and the disk rather than computing (see "Where the time goes").
+The guest's processes use only about 93 s of CPU in the first 238 s. That first read suggested waits (network
+timeouts, disk). A board-side profile later showed the opposite: the guest is almost never idle from the kernel to
+the desktop, the CPU (and the JIT's own C code) is the limit, and the network and disk add almost nothing. Running
+the CPU as a 750 instead of g3core's default 7400 G4 saves ~6 s to login and Dock and ~14 s to settled; run_main
+now does that for OS=osx (see "Speed-up work (2026-12-09)").
 
 ## Method
 
@@ -179,7 +182,77 @@ items, kextload, the `ps` polls) and interrupt time, so real busy time is higher
 | user session | 151 → 180 | 30 | pbs, Finder (seen 159), Dock (178), SystemUIServer (180); IntlDataCache.501 rebuilt at ~185 |
 | settle | 180 → 200 | 20 | Finder and Dock finish drawing; the guest goes idle |
 
-## What to speed up next
+## Speed-up work (2026-12-09)
+
+Branch `claude/osx-boot-speed`. MiSTer2, kit core d0867093, kit firmware `jitrom.bin` 103f71ab, test disk
+`MacOSPuma2_prof.img`, no HDMI screenshots (`SHOT0=0`: each shot costs the guest ~7 s by Dock), dsamp running.
+
+### Before / after
+
+Seconds after `0 bootr`, mean [range]. "G4" = g3core default PVR 0x000c0201 (7400), "G3" = `--pvr 0x00080202`
+(the Beige G3's 750). Columns 1-2: 10 interleaved boots (odd G4, even G3, `G3X`). Column 3: 5 boots of the new
+run_main default (no `G3X`, `PVR` unset).
+
+| phase | G4 (kit) | G3 (`G3X`) | G3 (run_main default) |
+|---|---:|---:|---:|
+| kernel start | 21.2 [21–22] | 21.5 [21–23] | 21.1 [20–22] |
+| syslogd | 102.2 [100–105] | 100.3 [99–101] | 99.9 [99–100] |
+| sshd | 133.6 [131–136] | 128.3 [127–129] | 129.1 [127–133] |
+| auto-login | 146.0 [144–148] | 140.9 [140–142] | 141.3 [140–146] |
+| Finder seen | 155.5 [153–159] | 148.6 [148–151] | 148.9 [146–153] |
+| Dock seen | 172.7 [170–176] | 166.5 [164–170] | 166.9 [165–171] |
+| guest settled | 196.0 [191–207] | 181.9 [181–183] | 182.3 [181–185] |
+
+All 15 boots ended with a clean guest Shut Down; all 5 run_main-default boots reported `hw.vectorunit = 0`: on the G3 PVR OS X sees no vector unit, so it never runs
+AltiVec code (the libSystem/QuickDraw/CoreGraphics vector paths), which this core's JIT interprets one
+instruction at a time (3.47 M interpreted AltiVec ops in one profiled boot). The G3 boots are also much steadier
+(settled spread 2 s against 16 s). 9.2.2 and 8.6 keep the G4 default (not measured here).
+
+### Causes found
+
+- **The boot is CPU-bound throughout.** Profiling firmware at 1 kHz (25–255 s, 5 s buckets): the guest idle loop
+  (`machine_idle_ppc`, kernel page 0x91000) is under 3 % of samples in every bucket except 95–100 s (24 %). Every
+  wait (DHCP, disk) is filled by other runnable work. Split: guest kernel 37 %, guest user 29 %, the JIT's own C code
+  34 % (`jprof_ib_miss`, `ppc_new_pc_common`, `jitcMmuContext`, `jitcTlbInvalidatePage`, `ppc_effective_to_physical`,
+  `jitcIbFill`). Hot kernel pages: 0x88000 (locks, atomics), 0x2000 (exception vectors), 0x8e000/0x8f000 (bzero,
+  bcopy, copyin, page zero/copy, sync_cache), 0x33000 (scheduler), 0x93000 (clock).
+- **Process creation is expensive** (idle desktop, product firmware): fork ~40 ms, exec of `/usr/bin/true` ~47 ms,
+  `sh -c true` ~190 ms. rc and SystemStarter fork and exec hundreds of processes (rc.common runs `uname`, `sed`,
+  `ConsoleMessage` per item), so the 85 s from kernel to syslogd and the 35 s of daemons are mostly this. In an exec
+  loop each exec does ~66 page `tlbie`s and ~5200 JIT TLB-class walks; `jitcTlbInvalidatePage` is 6–7 % and
+  `jitcAsIbDropPage` 3.4 % of samples (counters handed to the JIT round; see docs/jit_j5.md §32).
+- **AltiVec interpreted** under the default G4 PVR: fixed by the G3 PVR above.
+- **Core #0 DDR traffic slows core #1:** a Linux `dd` on core #0 made fork 70 ms (+75 %) and `sh -c` 320 ms (+64 %).
+  Keep the board quiet during timing runs.
+
+### Fixed
+
+- `sw/g3cpu/tests/run_main.sh`: `PVR` env, default `0x00080202` for OS=osx (`PVR=` gives the old 7400 default).
+- osxprof tooling: `tb1.sh` takes `MGL`, `FW`, `PROF` (profiling rate), `DSAMP`, `BIN`, `RMS` (another run_main),
+  `SHOT0=0` (no screenshots); `osxprof.sh` takes `H` (board job dir) and `TBENV`; `guest_collect.sh` records
+  `kern.boottime`, `uptime`, `hw.vectorunit`.
+
+### Ruled out
+
+- **Network:** macg3_net log over a whole boot: one DHCP request/ACK pair (9 ms) at ~73 s, four ARP probes, nothing
+  during the netinfod, automount or sshd gaps. The "timeouts" in the gap table are fork/exec-heavy rc work.
+- **Disk:** dsamp: 4.7 s of total ATA service time to Dock.
+- **L2 lockdown** of the HPS L2 for either master (0x900/0x904 or 0x908/0x90C = 0xFC): fork got slower (~46 ms),
+  so contention isn't L2 capacity. Restored to 0.
+- **SDRAM port priority** (`mppriority` 0xFFC250AC = 0x3FFC0000): no change. Restored.
+- **Clocks and caches:** MPU 800 MHz, DDR 400 MHz, MMU WBWA, ACTLR prefetch already on.
+- **Framebuffer over DDR:** 1–2.5 % of samples (bus_write, mister_*, jitcLsFast) in a non-verbose boot.
+- **Firmware/kext caches:** mkext is current (no rebuild at boot).
+
+### Still open (biggest first)
+
+1. **fork/exec cost in the JIT** (`jitcTlbInvalidatePage`, `jitcAsIbDropPage`, `jitcMmuContext`): the next JIT item
+   (docs/jit_j5.md §32 Next). A 2x cut on exec would be worth tens of seconds to syslogd.
+2. **Guest-side** (test disk only, not tried): `AUTOMOUNT=-NO-` and `NFSLOCKS=-NO-` in `/etc/hostconfig` remove two
+   SystemStarter items, which saves their fork/exec work, not a timeout.
+3. G3 PVR for 9.2.2 and 8.6: measure before changing their default.
+
+## What to speed up next (first read, before the profile)
 
 1. **Find where the 85 s from kernel to syslogd go.** It's the biggest block and has the most spread. A board-side
    trace would split I/O wait from CPU and timeouts: ATA request timestamps from the g3disk counters, the
