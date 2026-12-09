@@ -351,7 +351,9 @@ loaded uncompressed with `insmod`.
   `281046e8`, firmware m3 `103f71ab` unchanged. Backups `backup/sdkit_20261209/` (rbf `0704cd22` + kit MGLs).
   Smoke (`sdkit_smoke.sh`, scripted Shut Down, AXI errors 0): MiSTer1 9.2.2 Finder 97 s, Shut Down 21 s; MiSTer2 8.6
   Finder 42 s, Shut Down 20 s; OS X (`MacOSPuma2.img`) Shut Down 31 s, guest stopped in AppleCuda `cuda_poll` (pc
-  `001f12f0`, no panic).
+  `001f12f0`, no panic). CD boot (MiSTer2, `sdkit_cd.sh`): 9.2.2 CD on SCSI `BOOT=cd` Finder 53 s (cd R 4587 req),
+  Shut Down 21 s; OS X `BOOT=cd CDBUS=ide1 CD=puma101.iso` installer "Select Language" on HDMI at ~150 s, 6096 CD reqs,
+  ended by `g3core stop` after the 600 s Shut Down timeout (the installer ignores the power key, as on `0704cd22`).
 - **2026-12-09: OS X Shut Down panic found and fixed (branch `claude/osx-shutdown-panic`, merged 9eb4119).** Every
   OS X 10.1 Shut Down on the kit core `0704cd22` panics right after "CPU halted" (`CUDA - TODO CHECK FOR TRANSACTION
   TYPE AND ERROR`, AppleCuda): the kit's "clean Cuda POWER_DOWN" lines only hid it, because powerwatch stops core #1

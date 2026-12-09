@@ -57,8 +57,8 @@ class Board:
         png = self.sh(
             "d=%s; o=%s/shots; mkdir -p $o; b=$(ls $d 2>/dev/null | wc -l); echo screenshot > /dev/MiSTer_cmd; "
             "i=0; while [ $i -lt 30 ]; do f=$(ls -t $d/*.png 2>/dev/null | head -1); "
-            "if [ -n \"$f\" ] && [ \"$f\" -nt $o/.mark ]; then a=; while :; do sleep 0.2; z=$(wc -c < \"$f\"); "
-            "[ \"$z\" = \"$a\" ] && [ \"$z\" -gt 0 ] && break; a=$z; done; mv \"$f\" $o/%s.png; cat $o/%s.png; exit 0; fi; "
+            "if [ -n \"$f\" ] && [ \"$f\" -nt $o/.mark ]; then a=; k=0; while [ $k -lt 3 ]; do sleep 0.3; z=$(wc -c < \"$f\"); "
+            "if [ \"$z\" = \"$a\" ] && [ \"$z\" -gt 0 ]; then k=$((k+1)); else k=0; fi; a=$z; done; mv \"$f\" $o/%s.png; cat $o/%s.png; exit 0; fi; "
             "sleep 0.1; i=$((i+1)); done; exit 1" % (SHOTS, self.job, name, name), binary=True)
         return png
 
