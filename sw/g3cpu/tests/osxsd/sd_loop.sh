@@ -1,13 +1,13 @@
 #!/bin/sh
 # Mac side: N OS X boots on MiSTer1 (sd_boot.sh), each ended by Apple menu > Shut Down (osx_menu.py), screen
 # watched every ~3 s until the video stops. Results: ./TAG_N/ (watch.txt, frames) and board /media/fat/macg3/sd/TAG_N.*
-# usage: sd_loop.sh TAG N [WAIT_S (uptime before Shut Down, default 330)] [PRE (none|sleep)]
+# usage: [EXTRA="MGL=macg3_sdfix_osx.mgl"] sd_loop.sh TAG N [WAIT_S (uptime before Shut Down, default 330)] [PRE (none|sleep)]
 TAG=$1; N=$2; WAIT=${3:-330}; PRE=${4:-none}
 H=root@mister; T=$(dirname $0)/osx_menu.py; J=/media/fat/macg3/sd
 i=1
 while [ $i -le $N ]; do
   R=${TAG}_$i; mkdir -p $R; cd $R
-  ssh $H "cd $J; nohup sh sd_boot.sh $R > /dev/null 2>&1 &"
+  ssh $H "cd $J; nohup sh sd_boot.sh $R $EXTRA > /dev/null 2>&1 &"
   sleep 20
   until ssh $H "grep -q 'boot 1: 0 bootr' $J/$R.out 2>/dev/null"; do sleep 5; done
   t0=$(date +%s)
@@ -27,8 +27,8 @@ while [ $i -le $N ]; do
     ssh $H "grep -q 'guest Shut Down\|guest Restart\|shutdown failed\|MAXBOOTS' $J/$R.out" && break; sleep 10
   done
   # still running after the watch: stop it (unclean) so the next boot can start
-  ssh $H "tail -3 $J/$R.out" > tail.txt
-  echo "$(date +%T) $R: $(grep -o 'guest Shut Down.*\|guest Restart.*' tail.txt | head -1) $(tail -1 watch.txt)"
+  ssh $H "tail -3 $J/$R.out; grep 'guest pc' $J/$R.out | tail -1" > tail.txt
+  echo "$(date +%T) $R: $(grep -o 'guest Shut Down.*\|guest Restart.*' tail.txt | head -1) | $(grep -o 'guest pc [0-9a-f]* msr [0-9a-f]* lr [0-9a-f]*' tail.txt) | $(tail -1 watch.txt)"
   if ! grep -q 'guest Shut Down' tail.txt; then
     echo "$(date +%T) $R: NO POWER_DOWN, guest left running for inspection"; cd ..; exit 1
   fi

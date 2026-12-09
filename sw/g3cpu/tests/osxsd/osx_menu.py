@@ -9,9 +9,11 @@ acceleration) to known screen positions. Screenshots go through Main_MiSTer (ech
   osx_menu.py [--host root@mister] [--job /media/fat/macg3/sd] CMD
     shot NAME              screenshot -> JOB/shots/NAME.png and ./NAME.png
     home                   pin the pointer to (0, 0)
-    goto X Y               home, then step to about X Y (screen pixels, OS X at 1152x870)
-    apple ITEM             Apple menu > ITEM (shutdown|restart|sleep|logout), press-drag-release
-    watch SECS NAME        screenshot every ~3 s for SECS (or until no video), JOB/shots/NAME_NNN.png
+    goto X Y               home, then step to about X Y (screen pixels; kit OS X disk runs at 640x480)
+    --item-y Y apple NAME  Apple menu, press-drag to the item at screen y Y (640x480: Sleep 216, Restart 235,
+                           Shut Down 254, Log Out 285), corrected on the highlight bar; released only when
+                           that item is highlighted (exit 0), else released off the menu (exit 1)
+    watch SECS NAME        screenshot every ~3 s for SECS or until there is no video, JOB/shots/NAME_NNN.png
 """
 import argparse
 import io
@@ -25,10 +27,9 @@ from PIL import Image
 
 KIT = "/media/fat/macg3/main"
 SHOTS = "/media/fat/screenshots/MacG3"
-# Apple menu at 1152x870 (OS X 10.1): title at x 26, items measured from an open-menu screenshot
+# Apple menu (OS X 10.1, 640x480): title at x 26, menu bar y 11
 APPLE_X, BAR_Y = 26, 11
 PX2C = 1.52                                     # ADB counts per screen pixel (slow moves)
-ITEMS = {"sleep": None, "restart": None, "shutdown": None, "logout": None}   # filled by --item-y
 
 
 class Board:
@@ -152,8 +153,8 @@ def main():
             except RuntimeError:
                 none += 1
                 print("%5.0f s no screenshot (no video)" % (time.time() - t0), flush=True)
-                if none >= 3:
-                    return 0
+                if none >= 1:   # no video = chipset held in reset after POWER_DOWN; stop at once: the lock
+                    return 0    # is free now and another job's guest (and screenshots) may follow
             n += 1
             time.sleep(2)
         return 0

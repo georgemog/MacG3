@@ -489,8 +489,9 @@ boot after an unclean stop (crash, power cut, failed shutdown).
 
 OS X Shut Down takes 66–172 s because loginwindow drops some power keys; the 120 s cycle is slow, not wrong. (Later
 found: the "dropped" keys are display sleep, next subsection.) One
-earlier probe (osxkey, kit fw) panicked ("double panic", 0x700) with the dialog up and no input: a guest/JIT bug,
-not the script; not seen in vosxg/vosxh.
+earlier probe (osxkey, kit fw) panicked ("double panic", 0x700) with the dialog up and no input: taken then for a
+guest/JIT bug. (2026-12-09: it is the Cuda panic every OS X Shut Down hit after POWER_DOWN, `docs/osx_shutdown.md`;
+in vosxg/vosxh powerwatch stopped core #1 before it showed.)
 
 `DMA_ERR` 0 in every run. So with jit/0164 the clean boot is **~246 s**: −47 s against `DFA=1` (the Disk First Aid
 verify, ~1,700 fewer requests), −241 s (−49 %) against the 487 s kit boot of §8. The Shut Down itself is 31–32 s after
