@@ -5,7 +5,9 @@
 # The guest's DHCP address changes between boots, so before the read it ping-sweeps 192.168.1.2-254 and tries every
 # address ARP gives for the guest MAC, taking the one whose kern.boottime is this boot's (MiSTer1 may run a MacG3 guest
 # with the same MAC); ssh gets it as -o HostName (the config needs a HostKeyAlias so the host key check holds).
-O=$1; N=${2:-10}; I=${3:-1}; GWAIT=${GWAIT:-235}; BD=root@192.168.1.98; H=/media/fat/macg3/osxprof
+# env TBENV: board-side env for tb1.sh (e.g. "PROF=1000 FW=/media/fat/macg3/osxprof/bin/jitromprof.bin");
+# H (board dir, default /media/fat/macg3/osxprof).
+O=$1; N=${2:-10}; I=${3:-1}; GWAIT=${GWAIT:-235}; BD=root@192.168.1.98; H=${H:-/media/fat/macg3/osxprof}
 SC=${SC:?ssh config with Host guest}; HERE=$(cd "$(dirname "$0")" && pwd); GMAC=${GMAC:-2:47:33:2b:47:6c}
 mkdir -p "$O"; scp -q "$HERE/tb1.sh" $BD:$H/tb1.sh
 off() { local a b m; a=$(python3 -c 'import time;print(time.time())'); b=$(ssh -o BatchMode=yes $BD date +%s.%N)
@@ -20,7 +22,7 @@ findguest() {  # $1 = Mac epoch of bootr; prints the guest address whose kern.bo
 }
 while [ $I -le $N ]; do
   D=$O/b$I; mkdir -p $D; echo "$(date +%T) boot $I start" | tee -a $O/osxprof.log
-  ssh -o BatchMode=yes $BD "rm -rf $H/b$I; setsid nohup sh $H/tb1.sh $H/b$I > $H/b$I.log 2>&1 < /dev/null &"
+  ssh -o BatchMode=yes $BD "rm -rf $H/b$I; $TBENV setsid nohup sh $H/tb1.sh $H/b$I > $H/b$I.log 2>&1 < /dev/null &"
   until ssh -o BatchMode=yes $BD "grep -q bootr $H/b$I/t0.txt 2>/dev/null"; do sleep 3; done
   B=$(ssh -o BatchMode=yes $BD "grep bootr $H/b$I/t0.txt" | awk '{print $2}')
   off > $D/offset_pre.txt; MO=$(awk '{print $2}' $D/offset_pre.txt)
