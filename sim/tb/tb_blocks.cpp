@@ -174,6 +174,28 @@ static bool cuda_send_only(const std::vector<uint8_t> &pkt)
     return true;
 }
 
+/* POWER_DOWN / RESTART_SYSTEM as Mac OS X AppleCuda sends them: the last byte, then TIP
+   and BYTEACK negated with the shift register left as output (CUDA_STATE_ATTN_EXPECTED).
+   A powered-off Cuda never interrupts again; returns true when no SR interrupt came
+   within `wait` clocks (an idle SR interrupt here = port B 0x38, the AppleCuda panic). */
+static bool cuda_send_power(const std::vector<uint8_t> &pkt, int wait)
+{
+    wr(VREG(vACR), rd(VREG(vACR), 1) | 0x10, 1);
+    wr(VREG(vSR), pkt[0], 1);
+    wr(VREG(vB), rd(VREG(vB), 1) & ~TIP, 1);
+    if (!wait_sr()) return false;
+    rd(VREG(vSR), 1);
+    for (size_t i = 1; i < pkt.size(); ++i) {
+        wr(VREG(vSR), pkt[i], 1);
+        wr(VREG(vB), rd(VREG(vB), 1) ^ BACK, 1);
+        if (!wait_sr()) return false;
+        rd(VREG(vSR), 1);
+    }
+    wr(VREG(vB), rd(VREG(vB), 1) | TIP | BACK, 1);     /* direction stays output */
+    clocks(wait);
+    return !(rd(VREG(vIFR), 1) & 0x04);
+}
+
 /* read an unsolicited Cuda packet (TREQ asserted by Cuda) */
 static bool cuda_read_async(std::vector<uint8_t> &resp)
 {
@@ -1521,12 +1543,17 @@ int main()
        is latched for the host (seam POWER) until the chipset reset. */
     {
         CHECK(sim_top_power_state() == 0, "power state 0 before");
-        CHECK(cuda_send_only({0x01, 0x0A}), "POWER_DOWN sent");
-        clocks(85 * 200);
+        CHECK(cuda_send_power({0x01, 0x0A}, 85 * 200), "POWER_DOWN: no SR interrupt after the packet");
         CHECK(rd(VREG(vB), 1) & TREQ, "POWER_DOWN: no reply (TREQ negated)");
         CHECK(sim_top_power_state() == 1, "POWER_DOWN latched: state %d", sim_top_power_state());
         clocks(100000);
         CHECK(sim_top_power_state() == 1, "POWER_DOWN sticky");
+        CHECK(!(rd(VREG(vIFR), 1) & 0x04) && (rd(VREG(vB), 1) & TREQ),
+              "POWER_DOWN: Cuda silent (no SR interrupt, TREQ negated, no autopoll / one-second packets)");
+        wr(VREG(vB), rd(VREG(vB), 1) & ~TIP, 1);       /* host pokes the handshake: still silent */
+        clocks(85 * 200);
+        CHECK(!(rd(VREG(vIFR), 1) & 0x04) && (rd(VREG(vB), 1) & TREQ), "POWER_DOWN: handshake ignored");
+        wr(VREG(vB), rd(VREG(vB), 1) | TIP, 1);
         sim_top_chip_reset();
         CHECK(sim_top_power_state() == 0, "chip reset clears POWER_DOWN");
         /* VIA back to reset state: drive TIP/BYTEACK again, resync like the ROM */
@@ -1536,8 +1563,7 @@ int main()
         wr(VREG(vB), rd(VREG(vB), 1) | BACK, 1);
         clocks(85 * 10);
         wait_sr(); rd(VREG(vSR), 1);
-        CHECK(cuda_send_only({0x01, 0x11}), "RESTART_SYSTEM sent");
-        clocks(85 * 200);
+        CHECK(cuda_send_power({0x01, 0x11}, 85 * 200), "RESTART_SYSTEM: no SR interrupt after the packet");
         CHECK(rd(VREG(vB), 1) & TREQ, "RESTART_SYSTEM: no reply (TREQ negated)");
         CHECK(sim_top_power_state() == 2, "RESTART_SYSTEM latched: state %d", sim_top_power_state());
         sim_top_chip_reset();
