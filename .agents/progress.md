@@ -3208,3 +3208,7 @@ Language" 5/5 (on screen at 90 s and 150 s, ~6050 CD reqs each); s6 8.6 + 9.2.2 
 SCSI CD boot 48 s clean; s8 Puma stub C-boot on IDE1. Seeds 3/4 worse; failing cone = mesh/swim3 dma_ready -> dbdma pick
 -> m_addr (E_XWR uses data captured at pick time, so dev_ready can't just be registered). Seed sweep 5-8 running on box
 (seeds.sh). Docs §3/§4 rewritten.
+2026-12-09 cdboot-followups ATAPI: seed sweep: 5 -0.180, **6 +0.379 ns** (hold +0.251, recovery +2.945, removal +0.446) = core 0704cd22 (box MacG3-cdfu/fpga/MacG3_seed6.rbf, repo qsf left at SEED 1). On MiSTer2 as cdboot/MacG3_atapi5.rbf; final chain S (5 OS X CD boots + s6-s8 regressions) running.
+2026-12-09 cdboot-followups ATAPI DONE (user: "until it boots properly 5 times"): core 0704cd22 (seed 6, +0.379 ns):
+s1-s5 OS X 10.1 installer Select Language 5/5 (90 s and 150 s, 6044-6056 CD reqs), s6 8.6 + 9.2.2 CD on IDE1 Finder
+41 s clean, s7 9.2.2 SCSI CD boot 47 s clean, s8 Puma stub C-boot from IDE1. Docs §3/§4 final. Not merged/pushed/installed.

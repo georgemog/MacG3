@@ -294,26 +294,30 @@ format 2** (full TOC), which scsi_disk answered as format 0, and nothing more. F
 track 1 descriptors) and MODE SENSE page 0x2A (CD capabilities, no block descriptor); tb_blocks 471/471.
 
 `run_main.sh OS=osx BOOT=cd CDBUS=ide1 CD=<iso>` (233887a) finds the first Apple_HFS entry in the CD's 2048-byte map,
-sets boot-device `ide1/@0:<n>,\\:tbxi` and types `0 bootr`. Core `5051faf7` (e2a6101, seed 2: 29,626 ALMs,
-**setup -0.163 ns**, hold +0.188 ns), MiSTer2, Puma 10.1 CD (MacOSPuma2.img still on IDE0, untouched):
+sets boot-device `ide1/@0:<n>,\\\\:tbxi` and types `0 bootr`. Final core `0704cd22` (e2a6101; box `MacG3-cdfu`, refit
+**seed 6**: 29,662 ALMs (71 %), setup +0.379 ns, hold +0.251 ns, recovery +2.945 ns, removal +0.446 ns; on MiSTer2 as
+`/media/fat/macg3/cdboot/MacG3_atapi5.rbf`, `macg3_atapi5_{osx,86}.mgl`), Puma 10.1 CD, MacOSPuma2.img on IDE0
+(untouched):
 
 | Run | Result |
 |---|---|
-| r1, s1 to s5 | **Mac OS X installer "Select Language" every time**, installer window ~80 s after `0 bootr`, on screen at 90 s and 150 s; ~6050 CD requests / ~91,500 sectors each, 7 ATA reads |
-| s6 | 8.6 from the disk, 9.2.2 CD on IDE1 mounted (dref -59), Finder 42 s, clean Shut Down |
-| s7 | 9.2.2 from the SCSI CD (C), Finder 48 s, clean Shut Down |
-| s8 | Puma stub from the IDE1 CD (startup record), NVRAM saved, Restart |
+| s1 to s5 | **Mac OS X installer "Select Language" 5 of 5**: on screen at 90 s and 150 s after `0 bootr` (installer window from ~80 s); 6044 to 6056 CD requests / ~91,500 sectors each, 7 ATA reads |
+| s6 | 8.6 from the disk, 9.2.2 CD on IDE1 mounted (dref -59), Finder 41 s, clean Shut Down |
+| s7 | 9.2.2 from the SCSI CD (C), Finder 47 s, clean Shut Down |
+| s8 | Puma stub from the IDE1 CD (startup record `01 00 20 00`), NVRAM saved, Restart |
 
-The installer runs are stopped with `g3core stop` (the installer ignores the power key); nothing is written (read
-only CD, overlay disk). Timing: seeds 3 and 4 were worse (-0.262, -0.251 ns). The failing paths are the existing
-MESH/SWIM3 `dma_ready` -> DBDMA channel pick -> `m_addr` cone, not the CD logic; `dev_ready` cannot simply be
-registered because the input path (E_XWR) writes the data captured at pick time without checking ready again.
+The same series on the seed 2 build (`5051faf7`, setup -0.163 ns) gave the same results. The installer runs end with
+`g3core stop` (the installer ignores the power key); nothing is written (read-only CD, overlay disk). Seeds 2, 3,
+4, 5 missed setup (-0.163 to -0.262 ns) on the existing MESH/SWIM3 `dma_ready` -> DBDMA channel pick -> `m_addr`
+cone (not the CD logic); `dev_ready` cannot simply be registered because the input path (E_XWR) writes the data
+captured at pick time without checking ready again. Seed sweep script: box `~/Development/MacG3-cdfu/seeds.sh`.
 
 ## 4. Not done
 
-- OS X install CD: boots to the installer from the ATAPI CD (§3), but on a core that misses timing (-0.163 ns); a
-  timing-clean build is still needed before installing. Installing OS X from it was not tried. OF 2.0f1 cannot read
-  a CD on MESH, so OS X CDs need CDBUS=ide1.
+- OS X install CD: boots to the installer from the ATAPI CD (§3, core `0704cd22`, 5 of 5); installing OS X from it
+  was not tried. OF 2.0f1 cannot read a CD on MESH, so OS X CDs need CDBUS=ide1. Not installed as kit.
+- The DBDMA pick path is marginal (4 of 6 seeds missed setup by 0.16 to 0.26 ns); a real fix needs the E_XWR
+  data path reworked.
 - Mac OS 9 from the 9.2.2 Toast image over ATAPI: not bootable (its 2048-byte map); SCSI ID 3 boots it.
 - No OSD-only boot: the firmware still starts only through `run_main.sh` (§3).
 - Swapping discs under a mounted volume is not noticed until the guest ejects it (real drive behaviour); an empty
