@@ -344,13 +344,21 @@ loaded uncompressed with `insmod`.
   Shut Down 21 s; 8.6 + 9.2.2 CD on SCSI `BOOT=cd` Finder 47 s (cd R 4581 req), Shut Down 20 s; OS X Shut Down 31 s;
   OS X `BOOT=cd CDBUS=ide1 CD=puma101.iso`: installer "Select Language" on HDMI at 150 s, 6082 CD reqs, ended by
   `g3core stop` (the installer ignores the power key; read-only CD, nothing written).
-- **2026-12-09: OS X Shut Down panic found and fixed (branch `claude/osx-shutdown-panic`, NOT installed).** Every
+- **2026-12-09: OS X Shut Down fix kit (both boards, user OK "Merge and install").** `sdkit/sdkit_install.sh` (repo
+  `sw/g3cpu/tests/sdkit/`) under board.lock: `_Computer/MacG3.rbf` and `main/MacG3_be35ffd.rbf` = **`d0867093`** (main
+  9eb4119, RTL be35ffd, seed 6, setup +0.229 ns, hold +0.149 ns, 29,900 ALMs), kit MGLs `main/macg3_main_*.mgl` ->
+  `macg3/main/MacG3_be35ffd` (`main/MacG3_e2a6101.rbf` kept: test MGLs still name it). run_main `6b16019b`, g3core
+  `281046e8`, firmware m3 `103f71ab` unchanged. Backups `backup/sdkit_20261209/` (rbf `0704cd22` + kit MGLs).
+  Smoke (`sdkit_smoke.sh`, scripted Shut Down, AXI errors 0): MiSTer1 9.2.2 Finder 97 s, Shut Down 21 s; MiSTer2 8.6
+  Finder 42 s, Shut Down 20 s; OS X (`MacOSPuma2.img`) Shut Down 31 s, guest stopped in AppleCuda `cuda_poll` (pc
+  `001f12f0`, no panic).
+- **2026-12-09: OS X Shut Down panic found and fixed (branch `claude/osx-shutdown-panic`, merged 9eb4119).** Every
   OS X 10.1 Shut Down on the kit core `0704cd22` panics right after "CPU halted" (`CUDA - TODO CHECK FOR TRANSACTION
   TYPE AND ERROR`, AppleCuda): the kit's "clean Cuda POWER_DOWN" lines only hid it, because powerwatch stops core #1
   ~100 ms later, mid panic print. Cause and fix in `rtl/cuda_via.v` (Cuda silent after POWER_DOWN / RESTART_SYSTEM):
   `docs/osx_shutdown.md`. Test core `d0867093` (setup +0.229 ns) on MiSTer1 only, in `macg3/sd/` with MGLs
   `main/macg3_sdfix_{osx,922}.mgl`: OS X Apple-menu Shut Down 6/6 clean, kit-script Shut Down clean, Restart clean;
-  9.2.2 Finder 97 s ×2, Shut Down 20–21 s. Needs the user's OK to merge and install.
+  9.2.2 Finder 97 s ×2, Shut Down 20–21 s. Installed as the kit core (entry above).
 - **2026-12-08: CD-ROM boot kit (both boards, user OK "Merge + install").** `cdkit/ck.sh` (repo `sw/g3cpu/tests/cdkit/`:
   waits until no JIT chain runs, `cdkit_install.sh` under board.lock, then the kit smoke): MiSTer1 12:41, MiSTer2 12:43.
   `_Computer/MacG3.rbf` and `main/MacG3_f121336.rbf` = **`3245a5f7`** (main 64f2de5, RTL f121336: seam v3.10 OSD register,

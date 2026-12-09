@@ -1,6 +1,6 @@
 # Mac OS X 10.1 Shut Down panic (Cuda after POWER_DOWN)
 
-Branch `claude/osx-shutdown-panic`, 2026-12-09. Fix in `rtl/cuda_via.v`; no firmware or `run_main.sh` change.
+Branch `claude/osx-shutdown-panic`, merged to main 9eb4119 and installed on both boards 2026-12-09. Fix in `rtl/cuda_via.v`; no firmware or `run_main.sh` change.
 
 ## What was seen
 
@@ -96,8 +96,7 @@ guest run on for `SLOW` seconds after the latch before the real powerwatch stops
 panic, 0x700 Program" that the 2026-11-29 clean-shutdown work saw with the power-key dialog up (docs/jit_j5.md §9,
 taken then for a JIT/guest bug) is this panic.
 
-Not done: no board install (kit still `0704cd22` on both boards), MiSTer2 not re-run (it was busy with the
-boot-timing runs), OS X 8.6 not re-run (its disk is on MiSTer2 only).
+Installed 2026-12-09 on both boards as the kit core (main 9eb4119, `docs/boards.md` "OS X Shut Down fix kit").
 
 Files left on MiSTer1: `/media/fat/macg3/sd/` (job dir: test core, logs, shots), `/media/usb0/games/MacG3/sd/
 MacOSPuma2_sd.img` (4 GB test copy), and in `main/`: `macg3_sd_osx.mgl`, `macg3_sdfix_osx.mgl`,
