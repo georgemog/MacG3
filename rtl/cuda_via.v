@@ -50,6 +50,8 @@
  *     no response (a real Cuda cuts the power / resets the board right
  *     away); sticky pwr_restart / pwr_off outputs (cleared by rst_n) tell
  *     the host, which stops or restarts the guest (seam POWER register).
+ *     From then on Cuda is silent (no SR interrupt, TREQ, autopoll or
+ *     one-second packets) until rst_n, as a powered-off Cuda would be.
  *   - ADB: keyboard (address 2, handler 2 = extended keyboard) and
  *     one-button mouse (address 3, handler 1, 100 cpi standard
  *     protocol). Response [0, 0x80, cmd, data...], no answer to a Talk
@@ -674,6 +676,17 @@ wire [7:0] pb_out    = orb_next & ddrb;
 wire       new_tip   = pb_out[5];      /* 1 = TIP negated */
 wire       new_ack   = pb_out[4];
 wire       cuda_live = (ddrb[5:3] == 3'b110);
+/* After POWER_DOWN / RESTART_SYSTEM a real Cuda has cut the power / reset the
+ * board, so the host never sees another Cuda event. Here the CPU keeps running
+ * until the host (g3core powerwatch, 100 ms poll) stops it, so Cuda goes
+ * silent: no SR interrupt, no TREQ, no unsolicited packets, handshake
+ * ignored. Without this, the idle SR interrupt that ends the host -> Cuda
+ * transaction came with TREQ negated and no reply queued; Mac OS X 10.1
+ * AppleCuda (xnu iokit/Drivers/platform/drvAppleCuda, cuda_poll in
+ * CUDA_STATE_ATTN_EXPECTED) reads port B state 0x38 (kCudaIllegalState) and
+ * panics "CUDA - TODO CHECK FOR TRANSACTION TYPE AND ERROR" right after
+ * "CPU halted" on every Shut Down (docs/osx_shutdown.md). */
+wire       cuda_dead = pwr_off_r | pwr_restart_r;
 
 /* ------------------------------------------------------------------ */
 /* Main clocked block                                                   */
@@ -752,11 +765,11 @@ always @(posedge clk or negedge rst_n) begin
 
             /* Cuda timers */
             if (sr_timer != 8'd0) begin
-                if (sr_timer == 8'd1) ifr[2] <= 1'b1;
+                if (sr_timer == 8'd1 && !cuda_dead) ifr[2] <= 1'b1;
                 sr_timer <= sr_timer - 8'd1;
             end
             if (treq_timer != 8'd0) begin
-                if (treq_timer == 8'd1) treq_n <= 1'b0;
+                if (treq_timer == 8'd1 && !cuda_dead) treq_n <= 1'b0;
                 treq_timer <= treq_timer - 8'd1;
             end
         end
@@ -815,7 +828,7 @@ always @(posedge clk or negedge rst_n) begin
          * When idle like the one-second packets, and before them: mouse,
          * then keyboard; a device with data answers Talk R0 in a
          * [0, 0xC0, cmd, data] packet. */
-        if (poll_due && cuda_live && old_tip && treq_n && treq_timer == 8'd0 &&
+        if (poll_due && cuda_live && !cuda_dead && old_tip && treq_n && treq_timer == 8'd0 &&
             sr_timer == 8'd0 && !ifr[2] && out_count == 5'd0 && in_count == 6'd0 && !process_pending) begin
             poll_due = 1'b0;
             if (autopoll) begin
@@ -849,7 +862,7 @@ always @(posedge clk or negedge rst_n) begin
          * packet after ONE_SECOND_MODE, a missed tick or every 4th second:
          * [1, 0, 3, rtc]; mode 2: [1, 0, 3]; mode 3: [3] (tick). TREQ is
          * asserted and an SR interrupt draws the host's attention. */
-        if (sec_tick && cuda_live && old_tip && treq_n && treq_timer == 8'd0 &&
+        if (sec_tick && cuda_live && !cuda_dead && old_tip && treq_n && treq_timer == 8'd0 &&
             sr_timer == 8'd0 && !ifr[2] && out_count == 5'd0 && in_count == 6'd0 && !process_pending) begin
             sec_tick   = 1'b0;
             out_pos    = 5'd0;
@@ -942,7 +955,7 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         /* ---------------- Cuda handshake ---------------- */
-        if (cuda_live && (new_tip != old_tip || new_ack != old_ack)) begin
+        if (cuda_live && !cuda_dead && (new_tip != old_tip || new_ack != old_ack)) begin
             old_tip <= new_tip;
             old_ack <= new_ack;
             if (new_tip) begin
