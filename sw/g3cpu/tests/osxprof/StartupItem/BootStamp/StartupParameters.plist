@@ -1,0 +1,7 @@
+{
+  Description     = "MacG3 boot timing logger";
+  Provides        = ("BootStamp");
+  Requires        = ();
+  OrderPreference = "First";
+  Messages = { start = "Starting BootStamp"; stop = "Stopping BootStamp"; };
+}
