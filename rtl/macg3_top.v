@@ -80,6 +80,7 @@ module macg3_top #(
     input  wire [8:0]  bd_addr,
     input  wire        bd_we,
     input  wire [31:0] ram_size,     /* guest RAM bytes (seam RAM_SIZE; 0 = 128 MB): DIMM SPD */
+    input  wire        cd_atapi,     /* CD-ROM image on IDE1 (ATAPI, atapi_cd.v) instead of SCSI ID 3 */
     input  wire [7:0]  bd_wdata,
     output wire [7:0]  bd_rdata,
 
@@ -315,6 +316,7 @@ heathrow_top u_heathrow (
     .bd_wdata     (bd_wdata),
     .bd_rdata     (bd_rdata),
     .ram_size     (ram_size),
+    .cd_atapi     (cd_atapi),
     .adb_kbd_code (adb_kbd_code),
     .adb_kbd_stb  (adb_kbd_stb),
     .adb_mouse_dx (adb_mouse_dx),

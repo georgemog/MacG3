@@ -142,8 +142,12 @@ int main(int argc, char **argv)
 
     /* seam still there, version bumped, block ID */
     check(rd(0x00) == 0x4D473353, "seam ID", rd(0x00), 0x4D473353);
-    check(rd(0x04) == 0x0003000A, "seam VERSION", rd(0x04), 0x0003000A);
+    check(rd(0x04) == 0x0003000B, "seam VERSION", rd(0x04), 0x0003000B);
     check(rd(0x94) == 0x000000A5, "seam OSD", rd(0x94), 0x000000A5);
+    check(rd(0x98) == 0, "seam CFG reset 0", rd(0x98), 0);
+    wr(0x98, 1);
+    check(rd(0x98) == 1, "seam CFG write (CD-ROM on IDE1)", rd(0x98), 1);
+    wr(0x98, 0);
 
     /* POWER (0x78, v3.5): Cuda power request, mirrored in STATUS bits 3/4;
        read-only and not cleared by seam writes (the chipset reset clears it

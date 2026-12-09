@@ -12,7 +12,7 @@
  * taken and ignored; the controller marks the last byte), then COMMAND.
  *
  * Commands: 00 TEST UNIT READY, 03 REQUEST SENSE, 08/28 READ(6/10),
- * 0A/2A WRITE(6/10), 12 INQUIRY, 15/55 MODE SELECT (data ignored),
+ * 0A/2A WRITE(6/10), A8 READ(12) (16-bit count), 12 INQUIRY, 15/55 MODE SELECT (data ignored),
  * 1A/5A MODE SENSE (header + one block descriptor), 25 READ CAPACITY,
  * 01/04/0B/16/17/1B/1E/2B/2F/35 accepted with GOOD status. Anything else:
  * CHECK CONDITION, sense ILLEGAL REQUEST / 20 (invalid opcode); past the end:
@@ -41,7 +41,8 @@
 
 module scsi_disk #(
     parameter BUF_SECTORS = 16,
-    parameter IS_CD       = 0       /* 1: CD-ROM (type 5, removable, 2048-byte blocks, read only) */
+    parameter IS_CD       = 0,      /* 1: CD-ROM (type 5, removable, 2048-byte blocks, read only) */
+    parameter ALWAYS_ON   = 0       /* CD: on the bus from reset, disc or not (ATAPI drive, atapi_cd.v) */
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -57,6 +58,7 @@ module scsi_disk #(
     output reg         connected,
     output wire [2:0]  phase,
     output wire        on_bus,       /* answers selection: disk_present, or a CD drive that has had a disc */
+    output wire [3:0]  sense_key,    /* current sense key (ATAPI error register) */
 
     /* initiator -> target */
     output wire        in_ready,
@@ -135,6 +137,7 @@ reg        bs2k;                   /* CD-ROM: logical block = 2048 bytes (MODE S
 reg [15:0] dpos;                   /* MODE SELECT parameter byte index */
 reg        pg30;                   /* MODE SENSE(6) asked for Apple vendor page 0x30 */
 reg        toc_msf;
+reg        pg2a;                                   /* MODE SENSE: CD capabilities page, no block descriptor */
 reg [1:0]  toc_fmt;
 /* CD-ROM size in 2048-byte blocks and the lead-out MSF (computed when a disc appears) */
 reg [29:0] cd_n;
@@ -153,7 +156,8 @@ reg        seen;                   /* CD: a disc has been in the drive since res
 reg        ejected;                /* CD: ejected by START STOP UNIT until the next mount / load */
 reg        ua;                     /* CD: UNIT ATTENTION 28 (medium may have changed) pending */
 wire       has_disc = disk_present && !ejected;
-assign on_bus = disk_present || (IS_CD && seen);
+assign on_bus = disk_present || (IS_CD && (seen || ALWAYS_ON));
+assign sense_key = s_key;
 
 assign a_addr = bi[12:1];
 
@@ -180,7 +184,25 @@ function [7:0] toc_byte(input [7:0] i);
     begin
         lo = {2'b00, cd_n};
         toc_byte = 8'h00;
-        if (toc_fmt == 2'd1) begin
+        if (toc_fmt == 2'd2) begin
+            /* full TOC (format 2, always MSF): header + A0, A1, A2, track 1 descriptors of 11 bytes */
+            case (i)
+                8'd1: toc_byte = 8'h2E;
+                8'd2, 8'd3: toc_byte = 8'h01;
+                8'd4, 8'd15, 8'd26, 8'd37: toc_byte = 8'h01;          /* session */
+                8'd5, 8'd16, 8'd27, 8'd38: toc_byte = 8'h14;          /* ADR 1, data track */
+                8'd7:  toc_byte = 8'hA0;
+                8'd18: toc_byte = 8'hA1;
+                8'd29: toc_byte = 8'hA2;
+                8'd40: toc_byte = 8'h01;
+                8'd12, 8'd23: toc_byte = 8'h01;                        /* first / last track */
+                8'd34: toc_byte = msf_m;                               /* lead-out */
+                8'd35: toc_byte = msf_s;
+                8'd36: toc_byte = msf_rem[7:0];
+                8'd46: toc_byte = 8'h02;                               /* track 1 at 00:02:00 */
+                default: ;
+            endcase
+        end else if (toc_fmt == 2'd1) begin
             case (i)
                 8'd1: toc_byte = 8'h0A;
                 8'd2, 8'd3, 8'd6: toc_byte = 8'h01;
@@ -205,6 +227,26 @@ function [7:0] toc_byte(input [7:0] i);
     end
 endfunction
 
+/* MMC CD capabilities and mechanical status page (0x2A, 20 bytes): CD-ROM reader, audio play, multi-session,
+   lockable tray with eject, 16x read */
+function [7:0] cap_byte(input [7:0] i);
+    case (i)
+        8'd0:  cap_byte = 8'h2A;
+        8'd1:  cap_byte = 8'h12;
+        8'd4:  cap_byte = 8'h71;
+        8'd5:  cap_byte = 8'h03;
+        8'd6:  cap_byte = 8'h29;
+        8'd7:  cap_byte = 8'h03;
+        8'd8:  cap_byte = 8'h0B;
+        8'd9:  cap_byte = 8'h06;
+        8'd10: cap_byte = 8'h01;
+        8'd13: cap_byte = 8'h80;
+        8'd14: cap_byte = 8'h0B;
+        8'd15: cap_byte = 8'h06;
+        default: cap_byte = 8'h00;
+    endcase
+endfunction
+
 function [7:0] gen_byte(input [2:0] k, input [7:0] i, input lunb, input [3:0] key, input [7:0] asc,
                         input [31:0] last);
     begin
@@ -225,8 +267,9 @@ function [7:0] gen_byte(input [2:0] k, input [7:0] i, input lunb, input [3:0] ke
             else if (i == 7)  gen_byte = 8'd10;
             else if (i == 12) gen_byte = asc;
         end
-        G_MS6: begin                    /* header 4 + block descriptor 8 [+ page 0x30] */
-            if (i == 0)       gen_byte = pg30 ? 8'd35 : 8'd11;
+        G_MS6: begin                    /* header 4 + block descriptor 8 [+ page 0x30] | header 4 + page 0x2A */
+            if (pg2a) gen_byte = (i == 0) ? 8'd23 : (i >= 4) ? cap_byte(i - 8'd4) : 8'h00;
+            else if (i == 0)  gen_byte = pg30 ? 8'd35 : 8'd11;
             else if (i == 2)  gen_byte = wprot ? 8'h80 : 8'h00;     /* device-specific: WP */
             else if (pg30 && i == 12) gen_byte = 8'h30;
             else if (pg30 && i == 13) gen_byte = 8'h16;
@@ -235,8 +278,9 @@ function [7:0] gen_byte(input [2:0] k, input [7:0] i, input lunb, input [3:0] ke
             else if (i >= 5 && i <= 7) gen_byte = last[31 - 8 * (i - 4) -: 8];
             else if (i == 10) gen_byte = bs2k ? 8'h08 : 8'h02;
         end
-        G_MS10: begin                   /* header 8 + block descriptor 8 */
-            if (i == 1)       gen_byte = 8'd14;
+        G_MS10: begin                   /* header 8 + block descriptor 8 | header 8 + page 0x2A */
+            if (pg2a) gen_byte = (i == 1) ? 8'd26 : (i >= 8) ? cap_byte(i - 8'd8) : 8'h00;
+            else if (i == 1)  gen_byte = 8'd14;
             else if (i == 3)  gen_byte = wprot ? 8'h80 : 8'h00;
             else if (i == 7)  gen_byte = 8'd8;
             else if (i >= 9 && i <= 11) gen_byte = last[31 - 8 * (i - 8) -: 8];
@@ -275,12 +319,14 @@ wire [7:0]  op    = cdb[0];
 wire [31:0] lba6  = {11'h0, cdb[1][4:0], cdb[2], cdb[3]};
 wire [31:0] lba10 = {cdb[2], cdb[3], cdb[4], cdb[5]};
 wire [16:0] cnt6  = (cdb[4] == 8'h0) ? 17'd256 : {9'h0, cdb[4]};
-wire [16:0] cnt10 = {1'b0, cdb[7], cdb[8]};
+wire [16:0] cnt10 = (op == 8'hA8) ? {1'b0, cdb[8], cdb[9]} : {1'b0, cdb[7], cdb[8]};   /* READ(12): low 16 bits */
 wire        g0    = op[7:5] == 3'd0;
 wire [31:0] x_lba = g0 ? lba6 : lba10;
 wire [16:0] x_cnt = g0 ? cnt6 : cnt10;
-wire [33:0] xs_lba = bs2k ? {x_lba, 2'b00} : {2'b00, x_lba};      /* in image sectors */
-wire [18:0] xs_cnt = bs2k ? {x_cnt, 2'b00} : {2'b00, x_cnt};
+wire        rdcd  = IS_CD && op == 8'hBE;                         /* READ CD: always 2048-byte user data */
+wire        x_wr  = op[1] && !rdcd;                               /* WRITE(6/10) (READ CD has bit 1 set too) */
+wire [33:0] xs_lba = (bs2k || rdcd) ? {x_lba, 2'b00} : {2'b00, x_lba};      /* in image sectors */
+wire [18:0] xs_cnt = (bs2k || rdcd) ? {x_cnt, 2'b00} : {2'b00, x_cnt};
 wire        x_bad  = xs_lba + {15'h0, xs_cnt} > {2'b00, disk_size};
 
 task check(input [3:0] key, input [7:0] asc);
@@ -302,7 +348,7 @@ always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         st <= T_FREE; connected <= 1'b0; ci <= 4'h0;
         stat_byte <= 8'h0; s_key <= 4'h0; s_asc <= 8'h0; rs_key <= 4'h0; rs_asc <= 8'h0;
-        bs2k <= IS_CD; dpos <= 16'h0; pg30 <= 1'b0; toc_msf <= 1'b0; toc_fmt <= 2'd0;
+        bs2k <= IS_CD; dpos <= 16'h0; pg30 <= 1'b0; pg2a <= 1'b0; toc_msf <= 1'b0; toc_fmt <= 2'd0;
         cd_n <= 30'h0; msf_rem <= 32'h0; msf_m <= 8'h0; msf_s <= 8'h0; msf_done <= 1'b0; present_q <= 1'b0;
         cur_lba <= 32'h0; left <= 19'h0; nblk <= 5'h0; bi <= 13'h0; hi_byte <= 8'h0;
         is_write <= 1'b0; gk <= 3'h0; gi <= 8'h0; glen <= 8'h0; lun_bad <= 1'b0; disc <= 16'h0;
@@ -353,8 +399,8 @@ always @(posedge clk or negedge rst_n) begin
             else if (IS_CD && ua && op != 8'h12 && op != 8'h03) begin
                 ua <= 1'b0;
                 check(4'h6, 8'h28);                 /* UNIT ATTENTION: medium may have changed */
-            end else if (IS_CD && !has_disc && (op == 8'h00 || op == 8'h08 || op == 8'h28 ||
-                                               op == 8'h25 || op == 8'h43))
+            end else if (IS_CD && !has_disc && (op == 8'h00 || op == 8'h08 || op == 8'h28 || op == 8'hA8 ||
+                                               op == 8'h25 || op == 8'h43 || op == 8'hBE))
                 check(4'h2, 8'h3A);                 /* NOT READY: medium not present */
             else case (op)
             8'h00, 8'h01, 8'h04, 8'h0B, 8'h16, 8'h17, 8'h1E, 8'h2B, 8'h2F, 8'h35:
@@ -378,15 +424,23 @@ always @(posedge clk or negedge rst_n) begin
             8'h12: gen(G_INQ, 8'd36, cdb[4]);
             8'h1A: begin
                 pg30 <= cdb[2][5:0] == 6'h30;
-                gen(G_MS6, (cdb[2][5:0] == 6'h30) ? 8'd36 : 8'd12, cdb[4]);
+                pg2a <= IS_CD && cdb[2][5:0] == 6'h2A;
+                gen(G_MS6, (cdb[2][5:0] == 6'h30) ? 8'd36 :
+                           (IS_CD && cdb[2][5:0] == 6'h2A) ? 8'd24 : 8'd12, cdb[4]);
             end
-            8'h5A: gen(G_MS10, 8'd16, (cdb[7] != 8'h0) ? 8'hFF : cdb[8]);
+            8'h5A: begin
+                pg2a <= IS_CD && cdb[2][5:0] == 6'h2A;
+                gen(G_MS10, (IS_CD && cdb[2][5:0] == 6'h2A) ? 8'd28 : 8'd16,
+                    (cdb[7] != 8'h0) ? 8'hFF : cdb[8]);
+            end
             8'h25: gen(G_CAP, 8'd8, 8'd8);
             8'h43: if (!IS_CD) check(4'h5, 8'h20);
                    else begin
                        toc_msf <= cdb[1][1];
-                       toc_fmt <= (cdb[9][7:6] == 2'd1 || cdb[2][3:0] == 4'd1) ? 2'd1 : 2'd0;
-                       gen(G_TOC, (cdb[9][7:6] == 2'd1 || cdb[2][3:0] == 4'd1) ? 8'd12 : 8'd20,
+                       toc_fmt <= (cdb[9][7:6] == 2'd2 || cdb[2][3:0] == 4'd2) ? 2'd2 :
+                                  (cdb[9][7:6] == 2'd1 || cdb[2][3:0] == 4'd1) ? 2'd1 : 2'd0;
+                       gen(G_TOC, (cdb[9][7:6] == 2'd2 || cdb[2][3:0] == 4'd2) ? 8'd48 :
+                                  (cdb[9][7:6] == 2'd1 || cdb[2][3:0] == 4'd1) ? 8'd12 : 8'd20,
                            (cdb[7] != 8'h0) ? 8'hFF : cdb[8]);
                    end
             8'hBB: if (IS_CD) st <= T_STAT; else check(4'h5, 8'h20);
@@ -395,16 +449,19 @@ always @(posedge clk or negedge rst_n) begin
                 dpos <= (op == 8'h15) ? 16'd0 : 16'hFFFC;        /* (10): 4 more header bytes */
                 st   <= ((op == 8'h15) ? (cdb[4] == 8'h0) : ({cdb[7], cdb[8]} == 16'h0)) ? T_STAT : T_DISCARD;
             end
-            8'h08, 8'h28, 8'h0A, 8'h2A: begin
-                if (x_cnt == 17'h0) st <= T_STAT;
-                else if (wprot && op[1]) check(4'h7, 8'h27);          /* write protected */
+            8'h08, 8'h28, 8'h0A, 8'h2A, 8'hA8, 8'hBE: begin
+                /* READ CD (MMC, the Mac ROM's ATAPI boot read): only user data without sync/header/subchannel
+                   (byte 9 = 0x10), any or Mode 1 expected sector type */
+                if (op == 8'hBE && (!IS_CD || cdb[9][7:3] != 5'h02 || cdb[10][2:0] != 3'h0)) check(4'h5, 8'h24);
+                else if (x_cnt == 17'h0) st <= T_STAT;
+                else if (wprot && x_wr) check(4'h7, 8'h27);          /* write protected */
                 else if (x_bad) check(4'h5, 8'h21);
                 else begin
                     cur_lba  <= xs_lba[31:0];
                     left     <= xs_cnt;
-                    is_write <= op[1];
+                    is_write <= x_wr;
                     bi       <= 13'h0;
-                    if (op[1]) begin
+                    if (x_wr) begin
                         nblk <= min5(xs_cnt, BUF_SECTORS);
                         st   <= T_DOUT;
                     end else

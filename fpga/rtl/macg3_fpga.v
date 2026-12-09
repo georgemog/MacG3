@@ -277,6 +277,8 @@ wire [31:0] pci_addr, pci_wdata, pci_rdata;
 wire [1:0]  pci_size;
 
 wire [31:0] ram_base, ram_size, rom_base, rom_size, irq_addr;
+wire [31:0] seam_cfg;                  /* seam CFG (v3.11): bit0 CD-ROM on IDE1 (ATAPI) */
+wire        cd_atapi = seam_cfg[0] | osd_status[8];
 
 macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
     .clk(clk), .rst_n(chip_rst_n),
@@ -287,6 +289,7 @@ macg3_top #(.RAGEPRO_PRESENT(1)) u_top (
     .escc_rx_char(esc_rx_char), .escc_rx_valid(esc_rx_valid), .escc_rx_ready(esc_rx_ready),
     .bd_addr(pr_addr), .bd_we(pr_we), .bd_wdata(pr_wdata), .bd_rdata(pr_rdata),
     .ram_size(ram_size),
+    .cd_atapi(cd_atapi),
     .adb_kbd_code(adb_kbd_code), .adb_kbd_stb(adb_kbd_stb),
     .adb_mouse_dx(adb_mouse_dx), .adb_mouse_dy(adb_mouse_dy), .adb_mouse_btn(adb_mouse_btn),
     .adb_mouse_stb(adb_mouse_stb),
@@ -399,7 +402,8 @@ macg3_seam u_seam (
     .fd_eject(fd_eject), .fd_insert(fd_insert), .fd_speed(fd_speed),
     .fd_dbg(fd_dbg), .fd_dbg_cnt(fd_dbg_cnt),
     .fd_trc_arm(fd_trc_arm), .fd_trc_pop(fd_trc_pop), .fd_trc_q(fd_trc_q), .fd_trc_n(fd_trc_n),
-    .osd_status(osd_status)
+    .osd_status(osd_status),
+    .cfg(seam_cfg)
 );
 
 /* ------------------------------------------------------------------ */

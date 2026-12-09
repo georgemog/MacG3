@@ -57,6 +57,7 @@ localparam CONF_STR = {
 	"-,Monitor: applies at restart;",
 	"O[5],Boot from,Hard disk,CD-ROM;",
 	"O[7:6],RAM,128 MB,256 MB,64 MB;",
+	"O[8],CD-ROM bus,SCSI ID 3,IDE1 (ATAPI);",
 	"-,Boot/RAM: read at each boot;",
 	"-,Keep: System > Save settings;",
 	"T[0],Reset chipset;",

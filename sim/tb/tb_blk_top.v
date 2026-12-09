@@ -149,7 +149,8 @@ macg3_seam u_seam (
     .bk_ack(bk_ack), .bk_rdata(bk_rdata),
     .fd_eject(), .fd_insert(), .fd_speed(), .fd_dbg(32'h0), .fd_dbg_cnt(32'h0),
     .fd_trc_arm(), .fd_trc_pop(), .fd_trc_q(32'h0), .fd_trc_n(14'h0),
-    .osd_status(32'h000000A5)
+    .osd_status(32'h000000A5),
+    .cfg()
 );
 
 wire [2:0]  ack, bwe, lw_present, lw_req, lw_ack, lw_bwe;

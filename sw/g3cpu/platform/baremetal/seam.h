@@ -95,6 +95,11 @@
 #define G3SEAM_OSD		0x94
 #define  G3OSD_BOOT_CD		(1u << 5)	/* "Boot from" CD-ROM */
 #define  G3OSD_RAM(s)		(((s) >> 6) & 3)	/* 0 128 MB, 1 256 MB, 2 64 MB */
+#define  G3OSD_CD_ATAPI		(1u << 8)	/* "CD-ROM bus" IDE1 (ATAPI) */
+/* VERSION >= 0x0003000B: CFG, read/write, not touched by the chipset reset */
+#define G3SEAM_VERSION_CFG	0x0003000Bu
+#define G3SEAM_CFG		0x98
+#define  G3CFG_CD_ATAPI		(1u << 0)	/* CD-ROM image on IDE1 as an ATAPI drive (rtl/atapi_cd.v), else SCSI ID 3 */
 
 /* BMac host window (rtl/bmac.v): LW offsets from G3SEAM_BASE (VERSION >= 0x00030008) */
 #define G3NET_RX_SLOT(s)	(0x20000 + (s) * 0x800)	/* 4 x 2 KB, rw, byte 4k in lane 0 */

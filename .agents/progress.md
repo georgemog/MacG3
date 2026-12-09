@@ -3120,3 +3120,95 @@ the Menu core: load_core + wait CORENAME + 5 s first. About This Computer screen
 2026-12-08 cdboot-followups RAM done: 8.6 About This Computer 64 MB / 256 MB (MiSTer2, core 3245a5f7), 9.2.2 boots at
 64/128/256 with BufPtr 61/123/245 MB (About box not reachable: injected mouse moves dropped while the 9.2.2 Apple menu
 tracks). MiSTer2 back on the kit core (seam v3.9), no CFG. No firmware change, so no diffi/SMC run needed.
+2026-12-08 cdboot-followups ATAPI (user: "Start the atapi work on this branch"): design = rtl/atapi_cd.v on IDE1
+(+0x21000, DBDMA ch 12, PIC 14), an ATA/PACKET front end driving a scsi_disk IS_CD engine over its byte interface
+(reuses the CD command set, eject/UA, block port); CD image routed to IDE1 or MESH ID 3 by OSD status[8] or seam CFG
+(LW 0x98, v3.11); run_main CDBUS=scsi|ide1. tb_blocks 465/465 (31 ATAPI checks: signature, IDENTIFY PACKET, TUR,
+INQUIRY odd length, READ(10)/(12) PIO chunks incl. BCL 512, DMA ch 12, MODE SELECT data out, sense, eject/UA, no disc),
+tb_blk 17528/17528. Commit ca39717; core building (box MacG3-cdfu, seed 2). Puma ISO now also on MiSTer2.
+2026-12-08 cdboot-followups ATAPI: core a5dec0cb built (30,072 ALMs 72 %, setup +0.288 ns, hold +0.247 ns), on MiSTer2 as cdboot/MacG3_atapi.rbf (seam v3.11 confirmed); board chain T running (t0 no CD, t1 8.6 + 9.2.2 CD on IDE1, t2 ATAPI CD boot with C, t3 Puma stub on IDE1).
+2026-12-08 cdboot-followups ATAPI board: core a5dec0cb on MiSTer2. CD on SCSI: unchanged (t0 41 s). CD on IDE1: Mac
+ROM stalls after bye (with/without disc, with/without startup-device patch). Debug fw (box MacG3-atapifw, IDE1 +
+DBDMA ch12 + FCR access log, not committed): ROM does SRST, sig EB14, IDENTIFY PACKET (read fine), timing write
+0x25000000 @0xFFEE3EDC, then nothing more on IDE1/ch12/FCR; spins in ROM 0xFFEE0000-1FFF. Waiting on a non-register
+event. Sim-only fix: no INTRQ after the last IDENTIFY word. Stopped here to report; docs/cdrom_boot.md has next steps.
+MiSTer2 kit MGL now names MacG3_f121336 (changed by someone else); left loaded. Note: reloading MacG3 over MacG3
+keeps CORENAME = MacG3, so a CORENAME wait loop does not wait -- I read the bridge too early once (board survived).
+2026-12-08 cdboot-followups ATAPI stall located: debug fw atfw3 run w1 (MiSTer2, core a5dec0cb, CD on IDE1): g3core stop
+shows guest pc 0xFFEE0FF4 lr 0xFFEE0FE0 = ATA Manager synchronous wait (`while pb->ioResult == 1`; polls via 0xFFEDD71C
+only when the interrupt level is > 0, here cr2 EQ = level 0), so the ROM waits for a completion interrupt for a request
+it queued but never started (no IDE1 command write after the 0x25000000 timing write). v1 trace shows the core's
+spurious INTRQ after the last IDENTIFY PACKET word (status 0x50 read right after an rfi): prime suspect. Core with the
+sim-tested fix building (box MacG3-cdfu, seed 2). Debug fw atfw4 (all MMIO except MESH for 1500 accesses after the
+0x25000000 timing write) on MiSTer2 x1/jitrom_ide1trc4.bin for the next run. Sampler page offsets are junk since
+jit/0216; the logged pc is block-level (0xFFF12C50 = nanokernel rfi).
+2026-12-08 cdboot-followups ATAPI: stall fixed by the no-INTRQ-after-PIO-in change (core 868d3fe5, +0.300 ns): the
+stray IDENTIFY interrupt was taken as an event of the ROM's next request (TUR), which never started. MiSTer2 x1/x2:
+8.6 disk Finder 42 s with the 9.2.2 CD on IDE1 mounted (dref -59), clean Shut Down. But BOOT=cd (x3/x4, also with
+startup device -59) and the Puma CD (x5) still boot 8.6: ROM sends READ CD (0xBE, LBA 0, byte 9 = 0x10), scsi_disk
+answered ILLEGAL REQUEST, ROM dropped the drive. Fix 13c2fb6: READ CD user data in scsi_disk + run_main refnum -59
+for CDBUS=ide1; tb_blocks 468/468; core building (box MacG3-cdfu). Docs §3 ATAPI section rewritten (not committed yet).
+2026-12-08 cdboot-followups ATAPI READ CD: core 6361cefc (13c2fb6, +0.214 ns) on MiSTer2. ROM now reads the CD (READ CD
+LBA 0-8 = DDR + partition map read in 2048-byte blocks, then DDR entry 0x2F x5 = type 0x0701 "Apple_Driver_ATA",
+not 0x34 type 0xF8FF Apple_Driver_ATAPI); that driver mounts the volume during startup, but C held (z1/z3/z4) still
+boots 8.6. Only the SCSI CD driver and Apple_Driver_ATAPI hold the 'cdrm'/'boot'/KeyMap code, so OS 9 C-key boot
+from ATAPI is a separate (open) problem. ATA CD driver refnum is not fixed (-59 9.2.2, -52 Puma): the run_main
+startup-device -59 write does not select it. Moved to the OS X goal: run_main OFCMD= (test-only OF command line
+override, uncommitted) to probe the OF tree and `boot` from ide1 directly (p1: OF output goes to the screen; p2 with
+" ttya" output).
+2026-12-08 cdboot-followups ATAPI OF: OS=osx + Puma CD on IDE1 (core 6361cefc). OF output of devalias/ls does not
+reach ttya (p1-p3). p4 `boot ide1/@0:9,\\:tbxi`: OF reads the ATAPI CD ("bad partition number, using 0"), 95 CD
+requests / 1512 sectors (BootX-sized), then OS X ran from the IDE0 disk (19k ATA reads), clean Shut Down; guess:
+BootX took kernel/root from boot-device (ide0). p5 `boot cd:...`: no CD access, unclean. p6 running: $setenv
+boot-device ide1/@0:0,\\:tbxi then boot, with MiSTer screenshots.
+2026-12-08 cdboot-followups ATAPI stop point: p6/p7 ($setenv boot-device ide1/@0:0,\\:tbxi then boot / 0 bootr):
+143 CD requests, no ATA, OF searching icon, unclean. Docs eb0a43c. MiSTer2 back on the kit core (MacG3_f121336,
+seam 0x0003000A), no CFG. Board files: cdboot/MacG3_atapi{,2,3}.rbf (a5dec0cb, 868d3fe5, 6361cefc), x1/ traces
+and chains; debug fw atfw3-5 on box MacG3-atapifw (not committed). Next: trace OF's IDE1 reads during boot.
+2026-12-08 cdboot-followups ATAPI boot (user: "Continue until it boots properly 5 times"): Puma CD has a 512-byte
+map AND a 2048-byte map (2048 view: 9 entries, partition 9 = Mac_OS_X HFS at 0xE8); 9.2.2's 2048 map has only
+Driver43_CD + HFS. Traced OF boots (atfw5): p9 `boot ide1/@0:9,\\:tbxi` -> OF loads BootX from the CD, xnu starts
+(IDENTIFY from kernel PCs), kernel/root came from boot-device ide0; p8 boot-device ide1/@0:0 -> BootX reads garbage
+(LBA 0x4000/8/4) and OF loops. OF rejects :9 ("bad partition number, using 0", disk-label uses the node's
+block-size). Apple_Driver_ATAPI's Driver Gestalt 'boot' = [dev+7, partition, 0x20, dev+6] (ATA Device Software
+Guide: 'boot' = PRAM value for the device), not a refnum; z5 (no skip-wait bit) still 8.6 at 42 s. run_main: skip-
+wait bit kept clear for BOOT=cd CDBUS=ide1, SDREC= test override (uncommitted). Running z6-z8 (SDREC 01002000,
+01022000, 01082000) and p10 (OF open-dev probe of ide1/@0:N + block-size).
+2026-12-08 cdboot-followups ATAPI boot: Mac OS ROM boots the Puma CD from IDE1 with xPRAM startup record
+01 xx 20 00 (Apple_Driver_ATAPI 'boot' gestalt: bus 1, partition (any), 0x20, device 0) and no skip-wait bit: q1/q2
+ran the CD's stub (445 CD reqs, 55 SCSI), which restarts at once (NVRAM not kept with NVSAVE=0); q3 (bus 0) = disk.
+For Puma the ROM reads the 2048-byte map and loads Apple_Driver_ATAPI (LBA 0x3C); the 9.2.2 Toast image's 2048 map
+holds 512-unit starts, so it is likely not ATAPI-bootable as is. OF: open-dev ide1/@0:9 works; p11 (boot-device
+ide1/@0:9,\\:tbxi + boot, trace fw) BootX loads a big file from the CD (LBA 0x17Dxx, spinner) but the trace fw is
+too slow. run_main BOOT=cd CDBUS=ide1 now writes 01 00 20 00 (uncommitted, not yet on the board). Running p12
+(same, kit fw, 11 min, screenshots), then q4 (stub run with NVSAVE to capture its NVRAM).
+2026-12-08 cdboot-followups ATAPI: q4 (Puma C-boot, startup record 01002000, NVSAVE) -> the CD's stub wrote OF NVRAM
+boot-device ide1/@0:8 (+ ttya io, Apple OF patch) and restarted (saved x1/pumaQ_nv.bin). OF numbers partitions from 0
+over the 2048-byte map, so :8 = Mac_OS_X HFS and :9 is "bad partition number". p12 (boot-device :9, kit fw): happy
+Mac + BootX spinner at 60 s, then searching icon until 600 s. p13 (long OF line with -v): OF ignored it. p14 running:
+OS=osx with the stub NVRAM and 0 bootr.
+2026-12-08 cdboot-followups ATAPI: p14 (OS=osx, stub NVRAM, 0 bootr): BootX loads from the ATAPI CD (1180 CD reqs,
+~9 MB), happy Mac then the searching icon until 540 s, unclean. `" -v" " boot-args" $setenv` makes OF drop the line
+(p13, p15: 0 CD reads): no boot-args in OF 2.0f1. p16 running: same with Cmd-V held over ADB for verbose.
+2026-12-08 cdboot-followups ATAPI OS X: p16 (stub NVRAM + Cmd-V held via ADB = verbose) shows xnu 10.1 booted from the
+ATAPI CD, "Waiting on IODeviceTree:/pci/mac-io/ide@21000/@0:9", "Still waiting for root device". Kernel-phase trace
+(atfw8, logging latched on the first access from pc < 0x300000; plain logging during OF/BootX crashed the guest, p17):
+INQUIRY, MODE SENSE(10) 2A/31, TUR, 1E, READ CAPACITY, READ TOC fmt 0, READ DISC INFO (ILLEGAL), TOC fmt 4, READ TRACK
+INFO (ILLEGAL), SET CD SPEED, READ TOC **format 2** (full TOC) -> then nothing. Fix e2a6101: full TOC + mode page 2A
+(tb_blocks 471/471); core building. 233887a: run_main OS=osx BOOT=cd CDBUS=ide1 CD=<iso> sets boot-device
+ide1/@0:<first Apple_HFS in the 2048 map, from 0> and types 0 bootr.
+2026-12-09 cdboot-followups ATAPI: core 5051faf7 (full TOC + page 2A) failed timing (-0.163 ns, seed 2); refit seed 3 running. Functional check r1 on it (MiSTer2 cdboot/MacG3_atapi4.rbf): run_main OS=osx BOOT=cd CDBUS=ide1 CD=puma101.iso, Cmd-V held.
+2026-12-09 cdboot-followups ATAPI: **OS X 10.1 installer boots from the ATAPI CD** (r1, core 5051faf7 seed 2, run_main
+OS=osx BOOT=cd CDBUS=ide1 CD=puma101.iso): installer window ~80 s after 0 bootr, Select Language by 100 s, 6092 CD
+reqs. Core timing: seed 2 -0.163 ns, seed 3 -0.262 ns, failing paths = old mesh/swim3 dma_ready -> dbdma m_addr cone
+(not the CD logic); seed 4 refit running. Chain S4 (5 OS X CD boots + 8.6/IDE1 CD mount + SCSI CD boot + Puma stub
+C-boot) running on the seed-2 core as a preliminary; final evidence needs a timing-clean core.
+2026-12-09 cdboot-followups ATAPI: chain S4 on core 5051faf7 (seed 2, -0.163 ns): s1-s5 OS X 10.1 installer "Select
+Language" 5/5 (on screen at 90 s and 150 s, ~6050 CD reqs each); s6 8.6 + 9.2.2 CD on IDE1 Finder 42 s clean; s7 9.2.2
+SCSI CD boot 48 s clean; s8 Puma stub C-boot on IDE1. Seeds 3/4 worse; failing cone = mesh/swim3 dma_ready -> dbdma pick
+-> m_addr (E_XWR uses data captured at pick time, so dev_ready can't just be registered). Seed sweep 5-8 running on box
+(seeds.sh). Docs §3/§4 rewritten.
+2026-12-09 cdboot-followups ATAPI: seed sweep: 5 -0.180, **6 +0.379 ns** (hold +0.251, recovery +2.945, removal +0.446) = core 0704cd22 (box MacG3-cdfu/fpga/MacG3_seed6.rbf, repo qsf left at SEED 1). On MiSTer2 as cdboot/MacG3_atapi5.rbf; final chain S (5 OS X CD boots + s6-s8 regressions) running.
+2026-12-09 cdboot-followups ATAPI DONE (user: "until it boots properly 5 times"): core 0704cd22 (seed 6, +0.379 ns):
+s1-s5 OS X 10.1 installer Select Language 5/5 (90 s and 150 s, 6044-6056 CD reqs), s6 8.6 + 9.2.2 CD on IDE1 Finder
+41 s clean, s7 9.2.2 SCSI CD boot 47 s clean, s8 Puma stub C-boot from IDE1. Docs §3/§4 final. Not merged/pushed/installed.

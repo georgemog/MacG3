@@ -12,14 +12,16 @@
 # (nvram_ab_false.bin; nvram_osx.bin for OS=osx); saved to nvram_$OS.bin on Shut Down / Restart (NVSAVE=0: off; off by
 # default for osx so the nvramrc patch always comes from the template).
 # progress.txt: one line per 30 s, one per power event, "FINDER at Ns" once low memory shows the Finder (OS 8/9).
-# env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
+# env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), OFCMD (tests: OF command line instead of bye / 0 bootr), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
 #      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
 #      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
 #      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py),
 #      FLOPPY (opt-in, off by default: a raw 1.44 MB or 720 KB floppy image for the SWIM3 drive, below),
 #      FINDEREND=n (OS 8/9, opt-in: end the run n s after the FINDER line instead of at SECS; polls every 5 s),
-#      CD (a CD-ROM image for SCSI ID 3, below), BOOT (hd|cd, default: the OSD "Boot from"), CDHOLD (default 20), CDREP (default 2).
+#      CD (a CD-ROM image for SCSI ID 3, below), BOOT (hd|cd, default: the OSD "Boot from"), CDHOLD (default 20), CDREP (default 2),
+#      CDBUS (scsi|ide1, default: the OSD "CD-ROM bus"; ide1 = the CD image as an ATAPI drive on IDE1, seam >= v3.11,
+#      rtl/atapi_cd.v; written to seam CFG bit 0 at every boot).
 # OSD settings (seam >= v3.10, 2026-12-08): the core's OSD has "Boot from" (Hard disk / CD-ROM) and "RAM" (128 / 256 /
 # 64 MB) next to "Monitor"; the script reads them from the seam OSD register (0xFF200094) at every boot, so a change
 # in the OSD applies at the next boot or guest Restart. Main_MiSTer keeps them across core loads (and so across runs,
@@ -30,7 +32,9 @@
 # also served by g3disk -c (faster). Without CD= the drive holds what the OSD / Main_MiSTer last mounted there.
 # BOOT=cd (or OSD "Boot from: CD-ROM"), OS 8/9: boot from the CD the way a user does on a real Mac, holding C at the
 # start: ADB key C (0x08) down before `bye` and again every CDREP s (default 2), up CDHOLD s later. Every boot (a guest Restart too) while it is set; no
-# disc in the drive: hard disk, logged. OS=osx: not supported (needs an ATAPI CD on IDE: docs/cdrom_boot.md), hard disk, logged.
+# disc in the drive: hard disk, logged. OS=osx: Open Firmware boots BootX from the CD, which must be the ATAPI drive (CDBUS=ide1)
+# and given with CD= (its first Apple_HFS entry in the 2048-byte partition map, counted from 0 as OF does, is the partition):
+# boot-device ide1/@0:<n>,\\:tbxi is set and `0 bootr` typed; otherwise hard disk, logged (docs/cdrom_boot.md).
 # Startup device (2026-12-08, MiSTer2 tests t2-t4, e1-e2): with no valid default startup device the ROM boots any
 # bootable CD in the drive, C or not. The template NVRAM's xPRAM (0x1300-0x13FF) is blank (no 'NuMc' signature at
 # xPRAM 0x0C), so the ROM re-initialises all of it at boot and a startup device written there is lost; a saved xPRAM
@@ -38,7 +42,8 @@
 # BLK DRIVES bit 2), each OS 8/9 boot uses a copy of its NVRAM, nvram_boot.bin: a blank xPRAM is replaced by XPRAM
 # (default xpram_beige.bin, sw/g3cpu/tools: MiSTer1's saved 9.2.2 xPRAM with 0xB1 = 0, the 8.6 slow-boot byte, and the
 # map location 0xE4-0xEF zeroed), then the default startup device (xPRAM 0x78-0x7B = 0, 0, driver refnum; NVRAM
-# 0x1378) is set to the SCSI disk at ID 0 (refnum -33: BOOT=hd) or the CD-ROM at ID 3 (-36: BOOT=cd), and bit 7 of
+# 0x1378) is set to the SCSI disk at ID 0 (refnum -33: BOOT=hd) or the CD-ROM at ID 3 (-36: BOOT=cd; for the ATAPI CD-ROM, CDBUS=ide1, the ATA driver's Driver Gestalt 'boot' record bus 1, partition 0, 0x20,
+# device 0: 01 00 20 00, and no skip of the wait since its driver loads late), and bit 7 of
 # xPRAM 0x01 (NVRAM 0x1301) is set. xPRAM 0x01 is the ROM's _InternalWait byte (Beige ROM 0xFFC02782: low 5 bits
 # timeout in s, 0 = 25 s; bits 5-7 wait flags): with a default startup device set the ROM waits up to the timeout for
 # that drive (ROM 0xFFC02012, 15-tick polls) and on this core never sees it in time, so every such boot lost ~20 s
@@ -126,7 +131,7 @@
 # if it dies during the run that is logged too (the guest keeps running with no frames).
 KIT=${KIT:-/media/fat/macg3/main}; cd $KIT || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
-RAMENV=$RAM; BOOTENV=$BOOT; XPRAM=${XPRAM:-xpram_beige.bin}; CDHOLD=${CDHOLD:-20}; CDREP=${CDREP:-2}; HK=; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
+RAMENV=$RAM; BOOTENV=$BOOT; CDBUSENV=$CDBUS; XPRAM=${XPRAM:-xpram_beige.bin}; CDHOLD=${CDHOLD:-20}; CDREP=${CDREP:-2}; HK=; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
 DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
 G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=; DISK=${DISK:-ddr}
 MACG3_NET=${MACG3_NET:-./macg3_net}; NET=${NET:-1}; ND=
@@ -137,6 +142,7 @@ case $OS in
   *)   echo "OS must be 922, 86 or osx"; exit 1 ;;
 esac
 [ -n "$IMGOVR" ] && IMG=$IMGOVR   # another image for this OS (tests; the MGL must mount it)
+[ -n "$OFCMD" ] && CMD=$OFCMD     # another OF command line instead of bye / 0 bootr (tests)
 NVF=${NVF:-nvram_$OS.bin}
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
 [ -e $IMG ] || { echo "image $IMG missing"; exit 1; }
@@ -335,14 +341,28 @@ dfawatch() {   # OS 8/9: press Return on the finished Disk First Aid alert (dfa_
     if python3 $DFAPY; then $G3CORE adb tap 0x24; log "DFA alert dismissed (Return) at $(( $(date +%s) - TB ))s after boot $boots start"; break; fi
   done; }
 
+cdhfs() {   # OF partition number of the first Apple_HFS entry in a CD image's 2048-byte partition map (OF counts from 0)
+  n=1; while [ $n -le 16 ]; do
+    if [ "$(dd if="$1" bs=2048 skip=$n count=1 2> /dev/null | head -c 2)" = PM ] && \
+       [ "$(dd if="$1" bs=1 skip=$((n * 2048 + 48)) count=32 2> /dev/null | tr -d '\000')" = Apple_HFS ]; then echo $((n - 1)); return; fi
+    n=$((n + 1)); done
+}
+
 osd() {   # OSD settings for this boot (header): sets RAM and BOOTDEV; the environment wins
   O=0; [ $(($(devmem 0xFF200004 32))) -ge $((0x0003000A)) ] && O=$(($(devmem 0xFF200094 32)))
   if [ -n "$RAMENV" ]; then RAM=$RAMENV
   else case $(( (O >> 6) & 3 )) in 1) RAM=0x10000000 ;; 2) RAM=0x4000000 ;; *) RAM=0x8000000 ;; esac; fi
   BOOTDEV=hd; [ $(( O & 0x20 )) != 0 ] && BOOTDEV=cd; [ -n "$BOOTENV" ] && BOOTDEV=$BOOTENV
+  CDBUS=scsi; [ $(( O & 0x100 )) != 0 ] && CDBUS=ide1; [ -n "$CDBUSENV" ] && CDBUS=$CDBUSENV   # CD-ROM bus (header)
+  if [ $(($(devmem 0xFF200004 32))) -ge $((0x0003000B)) ]; then
+    devmem 0xFF200098 32 $([ "$CDBUS" = ide1 ] && echo 1 || echo 0)   # seam CFG bit 0: CD-ROM on IDE1 (ATAPI)
+  elif [ "$CDBUS" = ide1 ]; then log "boot $boots: CDBUS=ide1 needs seam v3.11 (ATAPI core), CD-ROM stays on SCSI ID 3"; CDBUS=scsi; fi
   if [ "$BOOTDEV" = cd ]; then
-    if [ "$OS" = osx ]; then log "boot $boots: CD-ROM boot not supported for OS=osx yet, booting the hard disk"; BOOTDEV=hd
-    elif [ $(( $(devmem 0xFF218068 32) & 4 )) = 0 ]; then log "boot $boots: CD-ROM boot asked but no disc in the drive, booting the hard disk"; BOOTDEV=hd
+    if [ $(( $(devmem 0xFF218068 32) & 4 )) = 0 ]; then log "boot $boots: CD-ROM boot asked but no disc in the drive, booting the hard disk"; BOOTDEV=hd
+    elif [ "$OS" = osx ]; then   # OF boots the CD itself: ATAPI on IDE1 only, partition from the image (header)
+      OSXCD=; [ "$CDBUS" = ide1 ] && [ -n "$CD" ] && OSXCD=$(cdhfs "$CD")
+      if [ -z "$OSXCD" ]; then log "boot $boots: OS=osx CD-ROM boot needs CDBUS=ide1 and CD= with an Apple_HFS partition in its 2048-byte map, booting the hard disk"; BOOTDEV=hd
+      else OSXCD=ide1/@0:$OSXCD; fi
     fi
   fi
 }
@@ -364,23 +384,28 @@ boot() {
       if [ -e "$XPRAM" ]; then dd if=$XPRAM of=$NV bs=256 seek=$((0x13)) count=1 conv=notrunc 2> /dev/null
       else log "boot $boots: no $XPRAM: blank xPRAM, the ROM may boot the CD whatever BOOT says"; fi
     fi
-    if [ "$BOOTDEV" = cd ]; then printf '\000\000\377\334'; else printf '\000\000\377\337'; fi | \
+    if [ "$BOOTDEV" != cd ]; then printf '\000\000\377\337'; elif [ "$CDBUS" = ide1 ]; then printf '\001\000\040\000'
+    else printf '\000\000\377\334'; fi | \
       dd of=nvram_boot.bin bs=1 seek=$((0x1378)) conv=notrunc 2> /dev/null
+    [ -n "$SDREC" ] && printf "$(echo $SDREC | sed 's/../\\x&/g')" | dd of=nvram_boot.bin bs=1 seek=$((0x1378)) conv=notrunc 2> /dev/null   # tests: raw 4-byte record (hex)
     w=$(( $(od -An -tu1 -j $((0x1301)) -N 1 nvram_boot.bin) | 0x80 ))   # no wait for the default drive (header)
+    [ "$BOOTDEV" = cd ] && [ "$CDBUS" = ide1 ] && w=$(( w & 0x7F ))       # ATAPI: its driver loads late, wait for it
     printf "\\$(printf %o $w)" | dd of=nvram_boot.bin bs=1 seek=$((0x1301)) conv=notrunc 2> /dev/null
   fi
   cat /dev/ttyS1 > tty.$boots.log & CAT=$!
   $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM ${G3X} \
       --nvram $NV --timebase host > run.$boots.log 2>&1
   i=0; while ! grep -q " ok" tty.$boots.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
-  log "boot $boots: OF ok after ${i}s (NVRAM $NV, RAM $(( RAM >> 20 )) MB, boot $([ $BOOTDEV = cd ] && echo CD-ROM || echo 'hard disk'))"; sleep 1
+  log "boot $boots: OF ok after ${i}s (NVRAM $NV, RAM $(( RAM >> 20 )) MB, boot $([ $BOOTDEV = cd ] && echo CD-ROM || echo 'hard disk'), CD-ROM on $CDBUS)"; sleep 1
   if [ "$BOOTDEV" = cd ] && [ "$CMD" = bye ]; then   # hold C from before `bye` until CDHOLD s after it
     [ -n "$HK" ] && kill $HK 2>/dev/null
     ( t=0; while [ $t -lt $CDHOLD ]; do $G3CORE adb down 0x08 > /dev/null; sleep $CDREP; t=$((t + CDREP)); done
       $G3CORE adb up 0x08 > /dev/null ) & HK=$!   # down again every CDREP s: the ROM resets ADB after `bye`
     log "boot $boots: holding C for ${CDHOLD}s (CD-ROM boot)"
   fi
-  s=$CMD; while [ -n "$s" ]; do printf "%s" "${s%"${s#?}"}" > /dev/ttyS1; s=${s#?}; sleep 0.2; done
+  s=$CMD; [ "$OS" = osx ] && [ "$BOOTDEV" = cd ] && [ -z "$OFCMD" ] && \
+    s="\" $OSXCD,\\\\:tbxi\" \" boot-device\" \$setenv 0 bootr $BARGS"   # OS X from the ATAPI CD (header)
+  while [ -n "$s" ]; do printf "%s" "${s%"${s#?}"}" > /dev/ttyS1; s=${s#?}; sleep 0.2; done
   printf "\r" > /dev/ttyS1
   if [ "$CMD" = bye ]; then
     sleep 8; D=$(devmem 0xFF20002C 32); [ $((D)) -gt $((0x30000)) ] || { log "retry-cr"; printf "\r" > /dev/ttyS1; }
