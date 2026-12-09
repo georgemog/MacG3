@@ -1,0 +1,122 @@
+From d2f1bcd78aadc64a60cceac98e2644d78d1f62aa Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:41:35 +0000
+Subject: [PATCH] MacG3: jitc_armv7: AltiVec loads and stores in C before the
+ interpreter
+
+jit/0249: jitcVls does lvebx/lvehx/lvewx/stvebx/stvehx/stvewx (0.4 M interpreted in the OS X 10.1 boot to the Dock, each a block end) and the soft-TLB misses of lvx/stvx (jit/0244) from the current soft-TLB page (tag_w for stores), translating and filling a miss without an exception as jitcLsw does; I/O, DSI, code pages and MSR[VEC] clear go to the interpreter op as before. The element lane is the interpreter one (VECT_B/H/W), so host-endian neutral. The block goes on after them.
+---
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  7 +---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 67 ++++++++++++++++++++++++++++++-
+ 2 files changed, 67 insertions(+), 7 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index f7ec0f5..387be63 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -231,13 +231,8 @@ JITCFlow ppc_opc_gen_icbi(JITC &jitc)
+ 
+ /* AltiVec load/store */
+ /* lvx, lvxl, stvx, stvxl: native in ppc_mmu.cc (jit/0244) */
+-GEN_INTERPRET_LOADSTORE(lvebx)
+-GEN_INTERPRET_LOADSTORE(lvehx)
+-GEN_INTERPRET_LOADSTORE(lvewx)
+ /* lvsl, lvsr: ppc_opc_gen_group_v's section (jit/0247) */
+-GEN_INTERPRET_LOADSTORE(stvebx)
+-GEN_INTERPRET_LOADSTORE(stvehx)
+-GEN_INTERPRET_LOADSTORE(stvewx)
++/* lvebx, lvehx, lvewx, stvebx, stvehx, stvewx: ppc_mmu.cc (jit/0249) */
+ GEN_INTERPRET(dst)
+ GEN_INTERPRET(dcbi)
+ /* dcba, dcbf, dcbst, dcbt, dcbtst — cache hints, no-op in emulator, native gen_ in ppc_alu.cc */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index f85f74a..6bbf6a5 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -3085,6 +3085,66 @@ JITCFlow ppc_opc_gen_stfsux(JITC &jitc) { return gen_fls(jitc, ppc_opc_stfsux, f
+ #endif
+ static_assert(offsetof(PPC_CPU_State, vr) + 16 * 32 < 4096, "ldr offsets off r11");
+ 
++/*
++ * jit/0249: AltiVec loads and stores in C before the interpreter: the
++ * element forms (lvebx, lvehx, lvewx, stvebx, stvehx, stvewx; 0.4 M in the
++ * OS X 10.1 boot to the Dock, each a block end) and the lvx/stvx misses of
++ * jit/0244. Same rules as jitcLsw (jit/0248): the page is taken from the
++ * current soft-TLB (tag_w for stores: RAM without translated code), a miss
++ * is translated without an exception and filled; I/O, DSI, a code page or
++ * MSR[VEC] clear return 1 and the interpreter op runs as before. The
++ * element goes to / comes from the lane the interpreter uses (VECT_B/H/W of
++ * (EA & 15) >> log2 size, EA aligned down), so it is host-endian neutral.
++ * info = vD/vS | kind << 5: 0 lvebx 1 lvehx 2 lvewx 3 stvebx 4 stvehx 5 stvewx 6 lvx 7 stvx
++ */
++static byte *jitcLswPage(uint32 ea, bool w);
++
++extern "C" uint32 jitcVls(uint32 ea, uint32 info)
++{
++    PPC_CPU_State &c = *gCPU;
++    if (!(c.msr & MSR_VEC)) return 1;
++    uint32 v = info & 31, kind = (info >> 5) & 7;
++    bool store = kind == 3 || kind == 4 || kind == 5 || kind == 7;
++    static const uint32 amask[8] = {0, 1, 3, 0, 1, 3, 15, 15};
++    ea &= ~amask[kind];
++    byte *p = jitcLswPage(ea, store);
++    if (!p) return 1;
++    byte *h = p + (ea & 0xfff);
++    Vector_t &r = c.vr[v];
++    switch (kind) {
++    case 0: VECT_B(r, ea & 0xf) = h[0]; break;
++    case 1: VECT_H(r, (ea & 0xf) >> 1) = (uint16)((h[0] << 8) | h[1]); break;
++    case 2: VECT_W(r, (ea & 0xf) >> 2) = ppc_word_from_BE(*(const uint32 *)h); break;
++    case 3: h[0] = VECT_B(r, ea & 0xf); break;
++    case 4: { uint16 x = VECT_H(r, (ea & 0xf) >> 1); h[0] = (byte)(x >> 8); h[1] = (byte)x; break; }
++    case 5: *(uint32 *)h = ppc_word_to_BE(VECT_W(r, (ea & 0xf) >> 2)); break;
++    case 6: for (int i = 0; i < 4; i++) VECT_W(r, i) = ppc_word_from_BE(((const uint32 *)h)[i]); break;
++    case 7: for (int i = 0; i < 4; i++) ((uint32 *)h)[i] = ppc_word_to_BE(VECT_W(r, i)); break;
++    }
++    return 0;
++}
++
++static JITCFlow gen_vle(JITC &jitc, ppc_opc_function slow, uint32 kind)
++{
++    int v, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, v, rA, rB);
++    jitc.clobberAll();
++    gen_fls_ea(jitc, rA, rB, 0, true);
++    jitc.asmMOV(REG_r1, (uint32)v | kind << 5);
++    jitc.asmCALL((NativeAddress)jitcVls);
++    NativeAddress toDone = jitc.asmCBZwFixup(REG_r0);
++    ppc_opc_gen_interpret(jitc, slow);
++    jitc.asmResolveFixup(toDone);
++    return flowContinue;
++}
++
++JITCFlow ppc_opc_gen_lvebx(JITC &jitc)  { return gen_vle(jitc, ppc_opc_lvebx, 0); }
++JITCFlow ppc_opc_gen_lvehx(JITC &jitc)  { return gen_vle(jitc, ppc_opc_lvehx, 1); }
++JITCFlow ppc_opc_gen_lvewx(JITC &jitc)  { return gen_vle(jitc, ppc_opc_lvewx, 2); }
++JITCFlow ppc_opc_gen_stvebx(JITC &jitc) { return gen_vle(jitc, ppc_opc_stvebx, 3); }
++JITCFlow ppc_opc_gen_stvehx(JITC &jitc) { return gen_vle(jitc, ppc_opc_stvehx, 4); }
++JITCFlow ppc_opc_gen_stvewx(JITC &jitc) { return gen_vle(jitc, ppc_opc_stvewx, 5); }
++
+ static JITCFlow gen_vls(JITC &jitc, ppc_opc_function slow, bool store)
+ {
+     int vr, rA, rB;
+@@ -3114,10 +3174,15 @@ static JITCFlow gen_vls(JITC &jitc, ppc_opc_function slow, bool store)
+         }
+     }
+     NativeAddress toDone = jitc.asmBFixup();
+-    jitc.asmResolveFixup(toSlowV);
+     jitc.asmResolveFixup(toSlow);
++    /* jit/0249: a miss goes to jitcVls first (r0 = EA & ~15) */
++    jitc.asmMOV(REG_r1, (uint32)vr | (store ? 7u : 6u) << 5);
++    jitc.asmCALL((NativeAddress)jitcVls);
++    NativeAddress toDone2 = jitc.asmCBZwFixup(REG_r0);
++    jitc.asmResolveFixup(toSlowV);
+     ppc_opc_gen_interpret(jitc, slow);
+     jitc.asmResolveFixup(toDone);
++    jitc.asmResolveFixup(toDone2);
+     return flowContinue;
+ }
+ 
+-- 
+2.17.1
+

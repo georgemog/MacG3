@@ -1,0 +1,324 @@
+From 6d3699d30c8623ac6d641b45e378d77787b9b49f Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 21:42:29 +0000
+Subject: [PATCH] MacG3: jitc_armv7: second AltiVec batch in NEON: compares,
+ saturating, sums, multiplies
+
+jit/0252: jv_gen (big-endian hosts) also translates the vector compares vcmpequ{b,h,w}, vcmpgtu{b,h,w}, vcmpgts{b,h,w} (VCEQ/VCGT; Rc forms set CR6 from an AND/OR reduction of the lanes, with the interpreter's values 0x90 / 0x60 / 0x50: it also sets the bits 6 and 4 the architecture leaves 0), vaddu{b,h,w}s, vadds{b,h,w}s, vsubu{b,h,w}s, vsubs{b,h}s (VQADD/VQSUB, QC to VSCR[SAT]), vmaxu{h,w}, vminu{h,w}, vmaxs/vmins{b,h,w}, vavgu/vavgs{b,h,w} (VRHADD), vupkhs/vupkls{b,h} (VMOVL), vpkuhus, vpkuwus, vpkshss, vpkswss, vpkswus (VQMOVN/VQMOVUN), vmule/vmulo{ub,uh,sb,sh} (VSHRN or VMOVN to the even or odd elements, VMULL), vsum4ubs, vsum4sbs, vsum4shs (VPADDL + VQADD), vsum2sws (64-bit sums, VQMOVN.S64), vmladduhm (VMLA), vmsumubm, vmsumuhm, vmsumshm (VMULL, VPADDL, VPADD), mfvscr and mtvscr. vsubsws and vsumsws stay interpreted: the interpreter computes vsubsws as vA + (-vB), which differs from a saturating subtract for vB = INT_MIN, and adds vsumsws's vB word 3 zero-extended (VECT_W is unsigned), so the NEON forms would differ from it (correctly). Float ops stay interpreted (NEON flushes denormals and returns the default NaN). 38 new NEON encoders in armv7asm.h, checked word for word against GNU as.
+---
+ src/cpu/cpu_jitc_armv7/armv7asm.h |  46 +++++++
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 192 +++++++++++++++++++++++++++++-
+ 2 files changed, 232 insertions(+), 6 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/armv7asm.h b/src/cpu/cpu_jitc_armv7/armv7asm.h
+index 22ae9ef..1254478 100644
+--- a/src/cpu/cpu_jitc_armv7/armv7asm.h
++++ b/src/cpu/cpu_jitc_armv7/armv7asm.h
+@@ -707,6 +707,52 @@ static inline uint32 arm_vld1_q(int esz, int d, int Rn)
+ static inline uint32 arm_vst1_q(int esz, int d, int Rn)
+ { return INSN_TO_LE(0xF4000A0Fu | ((uint32)esz << 6) | ((uint32)Rn << 16) | ARM_VD(d)); }
+ 
++/* jit/0252: more AltiVec templates. u = unsigned (U bit), D forms
++ * (no Q) where named _d. */
++static inline uint32 arm_vqadd(bool u, int esz, int d, int n, int m) { return arm_n3q(0xF2000010u | (u ? 1u << 24 : 0) | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vqsub(bool u, int esz, int d, int n, int m) { return arm_n3q(0xF2000210u | (u ? 1u << 24 : 0) | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vmax_s(int esz, int d, int n, int m) { return arm_n3q(0xF2000600u | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vmin_s(int esz, int d, int n, int m) { return arm_n3q(0xF2000610u | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vrhadd(bool u, int esz, int d, int n, int m) { return arm_n3q(0xF2000100u | (u ? 1u << 24 : 0) | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vceq_i(int esz, int d, int n, int m) { return arm_n3q(0xF3000810u | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vcgt(bool u, int esz, int d, int n, int m) { return arm_n3q(0xF2000300u | (u ? 1u << 24 : 0) | ((uint32)esz << 20), d, n, m); }   /* n > m */
++static inline uint32 arm_vmla_i(int esz, int d, int n, int m) { return arm_n3q(0xF2000900u | ((uint32)esz << 20), d, n, m); }
++/* VMOVL.{S,U}<esz> Qd, Dm (esz = source lanes) */
++static inline uint32 arm_vmovl(bool u, int esz, int d, int m)
++{ return INSN_TO_LE(0xF2800A10u | (u ? 1u << 24 : 0) | (1u << (19 + esz)) | ARM_VD(d) | ARM_VM(m)); }
++/* VQMOVN.U Dd, Qm (esz = result lanes) */
++static inline uint32 arm_vqmovn_u(int esz, int d, int m)
++{ return INSN_TO_LE(0xF3B202C0u | ((uint32)esz << 18) | ARM_VD(d) | ARM_VM(m)); }
++static inline uint32 arm_vmull_u(int esz, int d, int n, int m)
++{ return INSN_TO_LE(0xF3800C00u | ((uint32)esz << 20) | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++/* VSHRN.I<16 << esz> Dd, Qm, #sh (esz = result lanes, 1 <= sh <= 8 << esz) */
++static inline uint32 arm_vshrn(int esz, int d, int m, int sh)
++{ return INSN_TO_LE(0xF2800810u | ((uint32)((16 << esz) - sh) << 16) | ARM_VD(d) | ARM_VM(m)); }
++/* VPADDL.{S,U}<esz> Qd, Qm */
++static inline uint32 arm_vpaddl(bool u, int esz, int d, int m)
++{ return INSN_TO_LE(0xF3B00200u | ARM_NQ | ((uint32)esz << 18) | (u ? 1u << 7 : 0) | ARM_VD(d) | ARM_VM(m)); }
++/* VPADD.I<esz> Dd, Dn, Dm */
++static inline uint32 arm_vpadd_d(int esz, int d, int n, int m)
++{ return INSN_TO_LE(0xF2000B10u | ((uint32)esz << 20) | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++/* VADD.I64 Dd, Dn, Dm / Qd, Qn, Qm */
++static inline uint32 arm_vadd_i64_d(int d, int n, int m)
++{ return INSN_TO_LE(0xF2300800u | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++/* VSHR.S64 Dd, Dm, #sh / Q form (1..64) */
++static inline uint32 arm_vshr_s64(bool q, int d, int m, int sh)
++{ return INSN_TO_LE(0xF2800090u | (q ? ARM_NQ : 0) | ((uint32)(64 - sh) << 16) | ARM_VD(d) | ARM_VM(m)); }
++/* VSHLL.I<8 << esz> Qd, Dm, #(8 << esz) */
++static inline uint32 arm_vshll_max(int esz, int d, int m)
++{ return INSN_TO_LE(0xF3B20300u | ((uint32)esz << 18) | ARM_VD(d) | ARM_VM(m)); }
++static inline uint32 arm_veor_d(int d, int n, int m) { return INSN_TO_LE(0xF3000110u | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++static inline uint32 arm_vand_d(int d, int n, int m) { return INSN_TO_LE(0xF2000110u | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++static inline uint32 arm_vorr_d(int d, int n, int m) { return INSN_TO_LE(0xF2200110u | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++/* VMOV Rt, Rt2, Dm */
++static inline uint32 arm_vmov_rrd(int Rt, int Rt2, int m)
++{ return INSN_TO_LE(0xEC500B10u | ((uint32)Rt2 << 16) | ((uint32)Rt << 12) | (((uint32)m & 16u) << 1) | ((uint32)m & 15u)); }
++/* VMOV.32 Dd[x], Rt */
++static inline uint32 arm_vmov_dx_r(int d, int x, int Rt)
++{ return INSN_TO_LE(0xEE000B10u | ((uint32)x << 21) | (((uint32)d & 15u) << 16) | ((uint32)Rt << 12) | (((uint32)d & 16u) << 3)); }
++
+ /* -----------------------------------------------------------------------
+  * Emit helper: write one instruction to a code stream
+  * ----------------------------------------------------------------------- */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 387be63..385dc65 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -1080,6 +1080,28 @@ static void jv_shift(JITC &j, int kind, int esz)
+     }
+ }
+ 
++/* jit/0252: vector compare with Rc: CR6 from the lanes of q3 the way the
++ * interpreter sets it (ppc_vec.cc tf: all true 0x90, none 0x60, mixed
++ * 0x50; it sets the "some" bits 6 and 4 that the architecture leaves 0) */
++static void jv_cr6(JITC &j)
++{
++    j.emit32(arm_vand_d(16, JV_Q3, JV_Q3 + 1));
++    j.emit32(arm_vorr_d(17, JV_Q3, JV_Q3 + 1));
++    j.emit32(arm_vmov_rrd(REG_r0, REG_r1, 16));
++    j.emit32(arm_vmov_rrd(REG_r2, REG_r3, 17));
++    j.emit32(arm_and_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r1));
++    j.emit32(arm_orr_reg(ARM_CC_AL, 0, REG_r2, REG_r2, REG_r3, ARM_SHIFT_LSL, 0));
++    j.emit32(arm_mov_imm(ARM_CC_AL, 0, REG_r3, 0x50));
++    j.emit32(arm_cmn_imm(ARM_CC_AL, REG_r0, 1));
++    j.emit32(arm_mov_imm(ARM_CC_EQ, 0, REG_r3, 0x90));
++    j.emit32(arm_cmp_imm(ARM_CC_AL, REG_r2, 0));
++    j.emit32(arm_mov_imm(ARM_CC_EQ, 0, REG_r3, 0x60));
++    j.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, cr));
++    j.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r1, REG_r1, 0xf0));
++    j.emit32(arm_orr_reg(ARM_CC_AL, 0, REG_r1, REG_r1, REG_r3, ARM_SHIFT_LSL, 0));
++    j.asmSTRw_cpu(REG_r1, offsetof(PPC_CPU_State, cr));
++}
++
+ /* the translated subset; false = interpret */
+ static bool jv_gen(JITC &j)
+ {
+@@ -1087,10 +1109,15 @@ static bool jv_gen(JITC &j)
+     int vD = (op >> 21) & 31, vA = (op >> 16) & 31, vB = (op >> 11) & 31, vC = (op >> 6) & 31;
+     uint32 va = op & 0x3f, vx = op & 0x7ff;
+     int eload = -1, estore = 0;   /* element size of the vA/vB loads, of the vD store */
+-    bool c = false, sat = false;
++    int eloadB = -1, eloadC = -1;   /* jit/0252: when vB / vC differ from vA */
++    bool c = false, sat = false, u = false, rc = false, noA = false;
+     /* classify first (nothing emitted for ops left to the interpreter) */
+     enum { NONE, VPERM, VSEL, VSLDOI, VMHADDSHS, ADD, SUB, ROT, SL, SR, SRA, AND, ANDC, OR, NOR, XOR,
+-           MAXU, MINU, MRGH, MRGL, SPLT, SPLTIS, PKUM, PKSHUS } k = NONE;
++           MAXU, MINU, MRGH, MRGL, SPLT, SPLTIS, PKUM, PKSHUS,
++           /* jit/0252 */
++           QADD, QSUB, MAXS, MINS, AVG, CMPEQ, CMPGT, UPKH, UPKL, PKQ, MULE, MULO, SUM4, SUM2S,
++           MLADD, MSUM, MFVSCR, MTVSCR } k = NONE;
++    int pk = 0;   /* PKQ: 0 VQMOVN.U, 1 VQMOVN.S, 2 VQMOVUN.S */
+     int esz = 0;
+     if (va >= 32 && va < 48) {
+         switch (va) {
+@@ -1098,9 +1125,25 @@ static bool jv_gen(JITC &j)
+         case 43: k = VPERM; eload = 0; c = true; break;
+         case 44: k = VSLDOI; eload = 0; break;
+         case 32: k = VMHADDSHS; eload = 1; estore = 1; c = true; sat = true; break;
++        case 34: k = MLADD; eload = 1; estore = 1; c = true; break;                          /* vmladduhm */
++        case 36: k = MSUM; esz = 0; u = true; eload = 0; eloadC = 2; estore = 2; c = true; break;   /* vmsumubm */
++        case 38: k = MSUM; esz = 1; u = true; eload = 1; eloadC = 2; estore = 2; c = true; break;   /* vmsumuhm */
++        case 40: k = MSUM; esz = 1; eload = 1; eloadC = 2; estore = 2; c = true; break;             /* vmsumshm */
+         }
+     } else {
+-        switch (vx) {
++        switch (vx & 0x3ff) {   /* jit/0252: vector compares, Rc = bit 10 */
++        case 6:   k = CMPEQ; esz = 0; break;           /* vcmpequb */
++        case 70:  k = CMPEQ; esz = 1; break;           /* vcmpequh */
++        case 134: k = CMPEQ; esz = 2; break;           /* vcmpequw */
++        case 518: k = CMPGT; esz = 0; u = true; break; /* vcmpgtub */
++        case 582: k = CMPGT; esz = 1; u = true; break; /* vcmpgtuh */
++        case 646: k = CMPGT; esz = 2; u = true; break; /* vcmpgtuw */
++        case 774: k = CMPGT; esz = 0; break;           /* vcmpgtsb */
++        case 838: k = CMPGT; esz = 1; break;           /* vcmpgtsh */
++        case 902: k = CMPGT; esz = 2; break;           /* vcmpgtsw */
++        }
++        if (k != NONE) rc = (vx & 0x400) != 0;
++        else switch (vx) {
+         case 0:    k = ADD; esz = 0; break;      /* vaddubm */
+         case 64:   k = ADD; esz = 1; break;      /* vadduhm */
+         case 128:  k = ADD; esz = 2; break;      /* vadduwm */
+@@ -1141,6 +1184,69 @@ static bool jv_gen(JITC &j)
+         case 14:   k = PKUM; esz = 0; break;     /* vpkuhum */
+         case 78:   k = PKUM; esz = 1; break;     /* vpkuwum */
+         case 270:  k = PKSHUS; esz = 0; sat = true; break;   /* vpkshus */
++        /* jit/0252. vsubsws and vsumsws stay interpreted: the interpreter
++         * computes vsubsws as vA + (-vB), wrong for vB = INT_MIN, and adds
++         * vsumsws's vB word 3 zero-extended (VECT_W is unsigned); the NEON
++         * forms would be right where the interpreter is not */
++        case 512:  k = QADD; esz = 0; u = true; break;   /* vaddubs */
++        case 576:  k = QADD; esz = 1; u = true; break;   /* vadduhs */
++        case 640:  k = QADD; esz = 2; u = true; break;   /* vadduws */
++        case 768:  k = QADD; esz = 0; break;             /* vaddsbs */
++        case 832:  k = QADD; esz = 1; break;             /* vaddshs */
++        case 896:  k = QADD; esz = 2; break;             /* vaddsws */
++        case 1536: k = QSUB; esz = 0; u = true; break;   /* vsububs */
++        case 1600: k = QSUB; esz = 1; u = true; break;   /* vsubuhs */
++        case 1664: k = QSUB; esz = 2; u = true; break;   /* vsubuws */
++        case 1792: k = QSUB; esz = 0; break;             /* vsubsbs */
++        case 1856: k = QSUB; esz = 1; break;             /* vsubshs */
++        case 66:   k = MAXU; esz = 1; break;             /* vmaxuh */
++        case 130:  k = MAXU; esz = 2; break;             /* vmaxuw */
++        case 578:  k = MINU; esz = 1; break;             /* vminuh */
++        case 642:  k = MINU; esz = 2; break;             /* vminuw */
++        case 258:  k = MAXS; esz = 0; break;             /* vmaxsb */
++        case 322:  k = MAXS; esz = 1; break;             /* vmaxsh */
++        case 386:  k = MAXS; esz = 2; break;             /* vmaxsw */
++        case 770:  k = MINS; esz = 0; break;             /* vminsb */
++        case 834:  k = MINS; esz = 1; break;             /* vminsh */
++        case 898:  k = MINS; esz = 2; break;             /* vminsw */
++        case 1026: k = AVG; esz = 0; u = true; break;    /* vavgub */
++        case 1090: k = AVG; esz = 1; u = true; break;    /* vavguh */
++        case 1154: k = AVG; esz = 2; u = true; break;    /* vavguw */
++        case 1282: k = AVG; esz = 0; break;              /* vavgsb */
++        case 1346: k = AVG; esz = 1; break;              /* vavgsh */
++        case 1410: k = AVG; esz = 2; break;              /* vavgsw */
++        case 526:  k = UPKH; esz = 0; break;             /* vupkhsb */
++        case 590:  k = UPKH; esz = 1; break;             /* vupkhsh */
++        case 654:  k = UPKL; esz = 0; break;             /* vupklsb */
++        case 718:  k = UPKL; esz = 1; break;             /* vupklsh */
++        case 142:  k = PKQ; esz = 0; pk = 0; break;      /* vpkuhus */
++        case 206:  k = PKQ; esz = 1; pk = 0; break;      /* vpkuwus */
++        case 398:  k = PKQ; esz = 0; pk = 1; break;      /* vpkshss */
++        case 462:  k = PKQ; esz = 1; pk = 1; break;      /* vpkswss */
++        case 334:  k = PKQ; esz = 1; pk = 2; break;      /* vpkswus */
++        case 520:  k = MULE; esz = 0; u = true; break;   /* vmuleub */
++        case 584:  k = MULE; esz = 1; u = true; break;   /* vmuleuh */
++        case 776:  k = MULE; esz = 0; break;             /* vmulesb */
++        case 840:  k = MULE; esz = 1; break;             /* vmulesh */
++        case 8:    k = MULO; esz = 0; u = true; break;   /* vmuloub */
++        case 72:   k = MULO; esz = 1; u = true; break;   /* vmulouh */
++        case 264:  k = MULO; esz = 0; break;             /* vmulosb */
++        case 328:  k = MULO; esz = 1; break;             /* vmulosh */
++        case 1544: k = SUM4; esz = 0; u = true; break;   /* vsum4ubs */
++        case 1800: k = SUM4; esz = 0; break;             /* vsum4sbs */
++        case 1608: k = SUM4; esz = 1; break;             /* vsum4shs */
++        case 1672: k = SUM2S; esz = 2; break;            /* vsum2sws */
++        case 1540: k = MFVSCR; break;                    /* mfvscr */
++        case 1604: k = MTVSCR; break;                    /* mtvscr */
++        }
++        switch (k) {   /* jit/0252: operand / result lane sizes */
++        case QADD: case QSUB: sat = true; break;
++        case UPKH: case UPKL: noA = true; eload = esz; estore = esz + 1; break;
++        case PKQ:  sat = true; eload = esz + 1; estore = esz; break;
++        case MULE: case MULO: eload = esz + 1; estore = esz + 1; break;
++        case SUM4: sat = true; eload = esz; eloadB = 2; estore = 2; break;
++        case SUM2S: sat = true; eload = 2; estore = 2; break;
++        default: break;
+         }
+         if (k != NONE && eload < 0) {
+             eload = esz; estore = esz;
+@@ -1151,6 +1257,19 @@ static bool jv_gen(JITC &j)
+     if (k == NONE) return false;
+     jv_check(j, ppc_opc_group_v);
+     j.clobberAll();
++    if (k == MFVSCR) {   /* jit/0252: vD = {0, 0, 0, VSCR} */
++        j.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, vscr));
++        j.emit32(arm_veor_q(JV_Q3, JV_Q3, JV_Q3));
++        j.emit32(arm_vmov_dx_r(JV_Q3 + 1, 1, REG_r1));
++        jv_store(j, JV_Q3, vD, 2);
++        return true;
++    }
++    if (k == MTVSCR) {   /* VSCR = word 3 of vB */
++        jv_load(j, JV_Q1, vB, 2);
++        j.emit32(arm_vmov_rrd(REG_r0, REG_r1, JV_Q1 + 1));
++        j.asmSTRw_cpu(REG_r1, offsetof(PPC_CPU_State, vscr));
++        return true;
++    }
+     if (k == SPLTIS) {
+         int s = vA & 0x10 ? vA - 32 : vA;
+         jv_dup(j, JV_Q3, esz, (uint32)s);
+@@ -1165,9 +1284,9 @@ static bool jv_gen(JITC &j)
+         jv_store(j, JV_Q3, vD, esz);
+         return true;
+     }
+-    jv_load(j, JV_Q0, vA, eload);
+-    jv_load(j, JV_Q1, vB, eload);
+-    if (c) jv_load(j, JV_Q2, vC, eload);
++    if (!noA) jv_load(j, JV_Q0, vA, eload);
++    jv_load(j, JV_Q1, vB, eloadB >= 0 ? eloadB : eload);
++    if (c) jv_load(j, JV_Q2, vC, eloadC >= 0 ? eloadC : eload);
+     if (sat) jv_qc_clear(j);
+     int out = JV_Q3;
+     switch (k) {
+@@ -1217,9 +1336,70 @@ static bool jv_gen(JITC &j)
+         j.emit32(arm_vqmovun_s(0, JV_Q3, JV_Q0));
+         j.emit32(arm_vqmovun_s(0, JV_Q3 + 1, JV_Q1));
+         break;
++    /* jit/0252 */
++    case QADD: j.emit32(arm_vqadd(u, esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case QSUB: j.emit32(arm_vqsub(u, esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case MAXS: j.emit32(arm_vmax_s(esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case MINS: j.emit32(arm_vmin_s(esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case AVG:  j.emit32(arm_vrhadd(u, esz, JV_Q3, JV_Q0, JV_Q1)); break;   /* (a + b + 1) >> 1 */
++    case CMPEQ: j.emit32(arm_vceq_i(esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case CMPGT: j.emit32(arm_vcgt(u, esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case UPKH: j.emit32(arm_vmovl(false, esz, JV_Q3, JV_Q1)); break;       /* elements 0.. = the first D */
++    case UPKL: j.emit32(arm_vmovl(false, esz, JV_Q3, JV_Q1 + 1)); break;
++    case PKQ:
++        for (int h = 0; h < 2; h++) {
++            int dd = JV_Q3 + h, src = h ? JV_Q1 : JV_Q0;
++            j.emit32(pk == 0 ? arm_vqmovn_u(esz, dd, src) : pk == 1 ? arm_vqmovn_s(esz, dd, src) : arm_vqmovun_s(esz, dd, src));
++        }
++        break;
++    case MULE:   /* lanes of twice the size: the even element is the high half */
++    case MULO:
++        if (k == MULE) {
++            j.emit32(arm_vshrn(esz, 16, JV_Q0, 8 << esz));
++            j.emit32(arm_vshrn(esz, 17, JV_Q1, 8 << esz));
++        } else {
++            j.emit32(arm_vmovn(esz, 16, JV_Q0));
++            j.emit32(arm_vmovn(esz, 17, JV_Q1));
++        }
++        j.emit32(u ? arm_vmull_u(esz, JV_Q3, 16, 17) : arm_vmull_s(esz, JV_Q3, 16, 17));
++        break;
++    case SUM4:   /* pairwise widening adds to words, then the saturating add */
++        j.emit32(arm_vpaddl(u, esz, JV_Q8, JV_Q0));
++        if (esz == 0) j.emit32(arm_vpaddl(u, 1, JV_Q8, JV_Q8));
++        j.emit32(arm_vqadd(u, 2, JV_Q3, JV_Q8, JV_Q1));
++        break;
++    case SUM2S:   /* words 1, 3 = sat(a0 + a1 + b1), sat(a2 + a3 + b3); 0, 2 = 0 */
++        j.emit32(arm_vpaddl(false, 2, JV_Q8, JV_Q0));
++        j.emit32(arm_vshr_s64(true, JV_Q9, JV_Q1, 32));
++        j.emit32(arm_vadd_i64_d(16, 16, 18));
++        j.emit32(arm_vadd_i64_d(17, 17, 19));
++        j.emit32(arm_vqmovn_s(2, 20, JV_Q8));
++        j.emit32(arm_vshll_max(2, JV_Q3, 20));
++        break;
++    case MLADD:   /* vA * vB + vC mod 2^16 */
++        j.emit32(arm_vorr_q(JV_Q3, JV_Q2, JV_Q2));
++        j.emit32(arm_vmla_i(1, JV_Q3, JV_Q0, JV_Q1));
++        break;
++    case MSUM:   /* word i = vC_i + the products of its elements */
++        if (u) {
++            j.emit32(arm_vmull_u(esz, JV_Q8, JV_Q0, JV_Q1));
++            j.emit32(arm_vmull_u(esz, JV_Q9, JV_Q0 + 1, JV_Q1 + 1));
++        } else {
++            j.emit32(arm_vmull_s(esz, JV_Q8, JV_Q0, JV_Q1));
++            j.emit32(arm_vmull_s(esz, JV_Q9, JV_Q0 + 1, JV_Q1 + 1));
++        }
++        if (esz == 0) {
++            j.emit32(arm_vpaddl(true, 1, JV_Q8, JV_Q8));
++            j.emit32(arm_vpaddl(true, 1, JV_Q9, JV_Q9));
++        }
++        j.emit32(arm_vpadd_d(2, JV_Q3, 16, 17));
++        j.emit32(arm_vpadd_d(2, JV_Q3 + 1, 18, 19));
++        j.emit32(arm_vadd_i(2, JV_Q3, JV_Q3, JV_Q2));
++        break;
+     default:
+         break;
+     }
++    if (rc) jv_cr6(j);
+     if (sat) jv_qc_to_sat(j);
+     jv_store(j, out, vD, estore);
+     return true;
+-- 
+2.17.1
+

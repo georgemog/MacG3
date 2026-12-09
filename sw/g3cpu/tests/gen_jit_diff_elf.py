@@ -127,6 +127,10 @@ MEM2_X = {'lwzux': (55, 4), 'lbzux': (119, 1), 'lhzux': (311, 2), 'lhaux': (375,
           'dcbz': (1014, 32)}
 MEM2 = list(MEM2_D) + list(MEM2_X) + ['lmw', 'stmw']
 FP_MEM = ('lfs', 'lfd', 'stfs', 'stfd')
+# jit/0248: lswi/lswx/stswi/stswx on DATA+0x300..0x4ff (byte-aligned, NB 0..32, registers wrapping
+# within r2..r27 for the loads), only by name (--only, with --mem2 for the checksum): not in ALL, so
+# the default mix (and every existing seed) is unchanged
+STR = ['lswi', 'lswx', 'stswi', 'stswx']
 # always OE=1, divide by zero defined: only by name (--only), not in ALL, so
 # the default mix (and every existing seed) is unchanged
 OE_ONLY = {'divwo': 491, 'divwuo': 459}
@@ -163,6 +167,20 @@ def gen_op(r, name):
         if name.endswith('u'):                                # r30 = base, updated
             return [d_form(14, 30, 28, 0x300), d_form(MEM_D[name][0], reg, 30, off)]
         return [d_form(MEM_D[name][0], reg, 28, 0x300 + off)]
+    if name in STR:
+        nb = r.choice([0, 1, 2, 3, 4, 5, 7, 8, 13, 16, 31, 32]) if name.endswith('x') else r.randrange(1, 33)
+        if name.endswith('x') and r.randrange(8) == 0:
+            nb = 0
+        n = max(1, (nb + 3) // 4)
+        reg = r.randrange(2, 28 - n + 1) if name.startswith('l') else r.randrange(32)
+        off = r.randrange(0, 0x200 - 32)
+        c = [d_form(14, 30, 28, 0x300 + off)]                     # r30 = EA base
+        if name.endswith('x'):
+            c += [d_form(14, 29, 0, nb), mtspr(1, 29), d_form(14, 29, 0, 0)]   # XER[n] = nb, rB = r29 = 0
+            x = 533 if name == 'lswx' else 661
+            return c + [xf(reg, 30, 29, x)]
+        x = 597 if name == 'lswi' else 725
+        return c + [xf(reg, 30, nb & 31, x)]
     if name in ('lmw', 'stmw'):
         rs = r.choice(REGS)
         n = 32 - rs
@@ -377,7 +395,7 @@ def main():
     OE = not a.no_oe
     only = [x for x in a.only.split(',') if x]
     for x in only:
-        if x not in ALL and x not in OE_ONLY and x not in MEM and x not in MEM2:
+        if x not in ALL and x not in OE_ONLY and x not in MEM and x not in MEM2 and x not in STR:
             sys.exit('unknown op %s (known: %s)' % (x, ' '.join(ALL + list(OE_ONLY) + MEM + MEM2)))
     text, data = build(a.seed, a.ops, a.iters, only)
     with open(a.out, 'wb') as f:

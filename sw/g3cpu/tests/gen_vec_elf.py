@@ -23,6 +23,7 @@ import sys
 
 TEXT = 0x00100000
 DATA = 0x00200000   # hex table +0, line buffer +0x100, output +0x200 (33 x 16 B), random table +0x800
+DATA2 = 0x00600000  # --mem (jit/0249): a second table, 4 MB up: the same soft-TLB slot as DATA
 
 VA = {'vmhaddshs': 32, 'vsel': 42, 'vperm': 43, 'vsldoi': 44}
 VX = {'vaddubm': 0, 'vadduhm': 64, 'vadduwm': 128, 'vsububm': 1024, 'vsubuhm': 1088, 'vsubuwm': 1152,
@@ -37,6 +38,26 @@ SPLTIS = {'vspltisb': 780, 'vspltish': 844, 'vspltisw': 908}
 INTERP = {'vaddsbs': 768, 'vaddubs': 512, 'vavgub': 1026, 'vmaxsh': 322, 'vsum2sws': 1672}
 LVS = {'lvsl': 6, 'lvsr': 38}
 ALL = list(VA) + list(VX) + list(SPLT) + list(SPLTIS) + list(INTERP) + list(LVS)
+# --mem (jit/0249): element and quadword loads/stores on the DATA table (r28) and the DATA2 table (r27);
+# not in ALL, so every existing seed keeps its ELF
+# --v2 (jit/0252): the second translated batch; vector compares also as Rc forms (then CR is printed
+# after VSCR as REGS 132); vsubsws and vsumsws (interpreter quirks) and the float ops stay interpreted. Not in ALL either.
+V2VX = {'vaddubs': 512, 'vadduhs': 576, 'vadduws': 640, 'vaddshs': 832, 'vaddsws': 896,
+        'vsububs': 1536, 'vsubuhs': 1600, 'vsubuws': 1664, 'vsubsbs': 1792, 'vsubshs': 1856, 'vsubsws': 1920,
+        'vmaxuh': 66, 'vmaxuw': 130, 'vminuh': 578, 'vminuw': 642, 'vmaxsb': 258, 'vmaxsw': 386,
+        'vminsb': 770, 'vminsh': 834, 'vminsw': 898,
+        'vavguh': 1090, 'vavguw': 1154, 'vavgsb': 1282, 'vavgsh': 1346, 'vavgsw': 1410,
+        'vpkuhus': 142, 'vpkuwus': 206, 'vpkshss': 398, 'vpkswss': 462, 'vpkswus': 334,
+        'vmuleub': 520, 'vmuleuh': 584, 'vmulesb': 776, 'vmulesh': 840,
+        'vmuloub': 8, 'vmulouh': 72, 'vmulosb': 264, 'vmulosh': 328,
+        'vsum4ubs': 1544, 'vsum4sbs': 1800, 'vsum4shs': 1608, 'vsumsws': 1928}
+V2UPK = {'vupkhsb': 526, 'vupkhsh': 590, 'vupklsb': 654, 'vupklsh': 718}
+V2CMP = {'vcmpequb': 6, 'vcmpequh': 70, 'vcmpequw': 134, 'vcmpgtub': 518, 'vcmpgtuh': 582, 'vcmpgtuw': 646,
+         'vcmpgtsb': 774, 'vcmpgtsh': 838, 'vcmpgtsw': 902}
+V2VA = {'vmladduhm': 34, 'vmsumubm': 36, 'vmsumuhm': 38, 'vmsumshm': 40}
+V2VSCR = {'mfvscr': 1540, 'mtvscr': 1604}
+V2 = list(V2VX) + list(V2UPK) + list(V2CMP) * 2 + list(V2VA) + list(V2VSCR)
+VMEM = {'lvebx': 7, 'lvehx': 39, 'lvewx': 71, 'stvebx': 135, 'stvehx': 167, 'stvewx': 199, 'lvx': 103, 'stvx': 231}
 
 
 def d_form(op, rd, ra, imm):
@@ -85,6 +106,21 @@ def gen_op(r, name):
         return [vx(SPLT[name], d, r.randrange(32), b)]      # UIMM beyond the lane count: masked
     if name in SPLTIS:
         return [vx(SPLTIS[name], d, r.randrange(32), 0)]
+    if name in V2VX:
+        return [vx(V2VX[name], d, a, b)]
+    if name in V2UPK:
+        return [vx(V2UPK[name], d, 0, b)]
+    if name in V2CMP:
+        return [vx(V2CMP[name] | (r.randrange(2) << 10), d, a, b)]
+    if name in V2VA:
+        return [va(V2VA[name], d, a, b, c)]
+    if name == 'mfvscr':
+        return [vx(1540, d, 0, 0)]
+    if name == 'mtvscr':   # only SAT and NJ: other VSCR bits are reserved
+        return [vx(1604, 0, 0, b)]
+    if name in VMEM:
+        base = r.choice([28, 27])
+        return [d_form(14, 29, 0, 0x800 + r.randrange(0x200)), x31(d, base, 29, VMEM[name])]
     if name in LVS:
         ra = r.choice([0, 2, 3])
         return [x31(d, ra, r.choice([2, 3, 4]), LVS[name])]
@@ -110,10 +146,14 @@ def hexdump_code(nwords):
     return c
 
 
-def build(seed, nops, iters, only):
+def build(seed, nops, iters, only, mem=False, v2=False):
     r = random.Random(seed)
-    names = only or ALL
+    names = only or (ALL + list(VMEM) * 2 if mem else ALL)
+    if v2 and not only:
+        names = ALL + V2 * 2
     code = li32(28, DATA)
+    if mem or any(n in VMEM for n in names):
+        code += li32(27, DATA2)
     # MSR[VEC] = 1: mfmsr r29 ; oris r29, r29, 0x0200 ; mtmsr r29 ; isync
     code += [(31 << 26) | (29 << 21) | (83 << 1), d_form(25, 29, 29, 0x0200),
              (31 << 26) | (29 << 21) | (146 << 1), (19 << 26) | (150 << 1)]
@@ -141,7 +181,10 @@ def build(seed, nops, iters, only):
         code += [d_form(14, 29, 0, 0x200 + 16 * v), stvx(v, 28, 29)]
     code.append(vx(1540, 0, 0, 0))                                # mfvscr v0
     code += [d_form(14, 29, 0, 0x200 + 16 * 32), stvx(0, 28, 29)]
-    code += hexdump_code(33 * 4)
+    cr = v2 or any(n in V2 and n not in ALL for n in names)
+    if cr:   # mfcr r29 ; stw r29 after VSCR
+        code += [(31 << 26) | (29 << 21) | (19 << 1), d_form(36, 29, 28, 0x200 + 16 * 33)]
+    code += hexdump_code(33 * 4 + (1 if cr else 0))
     code += [d_form(14, 3, 0, 0), 0x00333304]                     # li r3, 0 ; exit
     text = b''.join(struct.pack('>I', w) for w in code)
     data = bytearray(0xa00)
@@ -153,17 +196,23 @@ def build(seed, nops, iters, only):
     return text, bytes(data)
 
 
-def elf(text, data):
+def elf(text, data, data2=None):
     ehsize, phsize = 52, 32
     off_text = 0x1000
     off_data = off_text + ((len(text) + 0xfff) & ~0xfff)
+    off_data2 = off_data + ((len(data) + 0xfff) & ~0xfff)
+    nph = 3 if data2 else 2
     hdr = b'\x7fELF' + bytes([1, 2, 1, 0]) + bytes(8)
-    hdr += struct.pack('>HHIIIIIHHHHHH', 2, 20, 1, TEXT, ehsize, 0, 0, ehsize, phsize, 2, 40, 0, 0)
+    hdr += struct.pack('>HHIIIIIHHHHHH', 2, 20, 1, TEXT, ehsize, 0, 0, ehsize, phsize, nph, 40, 0, 0)
     ph = struct.pack('>IIIIIIII', 1, off_text, TEXT, TEXT, len(text), len(text), 5, 0x1000)
     ph += struct.pack('>IIIIIIII', 1, off_data, DATA, DATA, len(data), len(data), 6, 0x1000)
+    if data2:
+        ph += struct.pack('>IIIIIIII', 1, off_data2, DATA2, DATA2, len(data2), len(data2), 6, 0x1000)
     out = bytearray(hdr + ph)
     out += bytes(off_text - len(out)) + text
     out += bytes(off_data - len(out)) + data
+    if data2:
+        out += bytes(off_data2 - len(out)) + data2
     return bytes(out)
 
 
@@ -174,14 +223,20 @@ def main():
     ap.add_argument('--ops', type=int, default=300)
     ap.add_argument('--iters', type=int, default=500)
     ap.add_argument('--only', default='')
+    ap.add_argument('--mem', action='store_true', help='add the jit/0249 vector loads/stores (DATA and DATA2)')
+    ap.add_argument('--v2', action='store_true', help='add the jit/0252 ops (compares with Rc: CR printed)')
     a = ap.parse_args()
     only = [x for x in a.only.split(',') if x]
     for x in only:
-        if x not in ALL:
+        if x not in ALL and x not in VMEM and x not in V2:
             sys.exit('unknown op %s (known: %s)' % (x, ' '.join(ALL)))
-    text, data = build(a.seed, a.ops, a.iters, only)
+    text, data = build(a.seed, a.ops, a.iters, only, a.mem, a.v2)
+    mem = a.mem or any(n in VMEM for n in only)
+    data2 = None
+    if mem:   # DATA2 = DATA's table bytes reversed, so the two differ
+        data2 = bytes(0x800) + bytes(reversed(data[0x800:0xa00]))
     with open(a.out, 'wb') as f:
-        f.write(elf(text, data))
+        f.write(elf(text, data, data2))
 
 
 if __name__ == '__main__':
