@@ -274,9 +274,9 @@ void prof_report()
 		fw_printf("[PROF] batv %c%u%c %08x: %u\n", (gJpBatV[i][0] & 16) ? 'D' : 'I', (gJpBatV[i][0] >> 1) & 7,
 			  (gJpBatV[i][0] & 1) ? 'L' : 'U', gJpBatV[i][1], gJpBatV[i][2]);
 #endif
-	/* top 32 fallback opcodes (selection, the table is 64K) */
-	static uint32 used[32];
-	for (int k = 0; k < 32; k++) {
+	/* top 64 fallback opcodes (selection, the table is 64K; jit-speed12: 64, AltiVec keys) */
+	static uint32 used[64];
+	for (int k = 0; k < 64; k++) {
 		uint32 best = 0, bi = 0;
 		for (uint32 i = 0; i < JP_OPS_KEYS; i++) {
 			bool taken = false;
