@@ -3333,3 +3333,23 @@ the rc root hook and /Users/Shared/macg3_pslog.on (5 s ps logger every boot of t
 2026-12-10 osd-menu-boot: BigMig route (user): MiSTer_MacG3 per-core Main ([MacG3] main=, Release 20261203 + support/macg3) runs macg3_launch.sh start/stop/power/restart. MiSTer2 window 1 with kit core d0867093: autostart 8.6 from OSD slot s0 (Finder 42 s), clean Shut Down, power-key boot, guest Restart, hard restart, MacG3->MacG3 reload and Menu<->MacG3 with core #1 stopped by the hook first: all OK. Found: Main inherits run_main env (SECS/OS...) -> launcher now clean env. MiSTer.ini restored, stock Main back. New core (OSD v3.12) fitting on box.
 2026-12-10 coordinator: to-do list (HANDOFF 6.01) updated: 1 OSD+menu boot (osd-menu-boot, BigMig route, MiSTer_MacG3, first MiSTer2 window OK, core fitting), 2 release refresh after, 3 OS X boot speed parked, 4 kept branches. Commit dcdd3e4, not pushed.
 2026-12-10 coordinator (session 88cb4c03, back after weekly limit): review verified kit d0867093/38a0e53f/b020ecd6 on both boards; 9.2.2 Finder 97 s, 8.6 42 s, OS X Dock ~166 s. Another coordinator ran 12-07..12-10 (hires, m3, ATAPI, v7, OS X fixes, osd-menu-boot). My 4 old linked sessions (jit-speed10, hires, release-repo, ragepro-3d) finished; proposed archiving (keep ragepro-3d branch) + push dcdd3e4.
+2026-12-10 speedometer: Speedo402.sit from macintoshrepository (form POST button, no login/captcha; sha1 1b078d98 = site's,
+md5 01df62e0, 258868 B) = raw 792576-byte HFS image (app + Machine Records). 8.6 disk (plain HFS) patched on the Mac with
+hfsutils into :Applications:Speedometer 4.02 (13 sector runs written back under the lock after an md5 check; board
+image ebdb58ac -> b18d61e5, backup .pre_speedometer). fsck_hfs on this macOS traps silently on plain HFS (original too).
+9.2.2 disk is HFS+ (wrapped): plan = HFS 1.44 MB floppy (speedo402.img, FLOPPY=) + Finder drag in the guest. First 9.2.2
+backup copy had ONE bit flip vs the image (byte 246739222, 0x9E vs 0x96; image mtime unchanged): redone with md5 check.
+MiSTer2's MacG3.CFG = Monitor Multiple Scan (1152x870): 640x480 runs use job.sh MON13=1 (byte cleared, put back after).
+A guest Shut Down saves nvram_86.bin into the kit (moved to speedo/, job.sh now NVSAVE=0). 8.6 @1152x870 x3: CPU
+6.27-6.29, Disk 4.01-4.10, Math 487.6-488.8 (Quadra 605 = 1; graphics test skipped as on all Power Macs, so PR 0).
+2026-12-10 speedometer: 9.2.2 backup redone, image = .pre_speedometer = 80f0927c. 9.2.2 install done in the guest:
+floppy (FLOPPY=, ROM ejects it, seam FLOPPY bit 1 re-inserts) dragged to the HD, folder moved into "Applications (Mac
+OS 9)", floppy ejected. 8.6 @640x480 (MiSTer2 CFG Monitor cleared for the run, restored) x3: CPU 6.20-6.23, Disk
+3.84-3.88, Math 480.1-480.9. 9.2.2 has VM on (logical 525960K). Reference: LEM Beige G3/266 (Knight 2002-01-22) 8.1
+21.05/3.54/745.5, 9.2.2 21.03/3.47/745.2 (256K cache) -> CPU ~30 %, Math ~65 %, Disk ~110 % of a real G3/266.
+.pristine copies NOT updated (boards.md: no pristine refresh without the user's OK): RESTORE=1 removes Speedometer.
+2026-12-10 speedometer: 9.2.2 x5 (run 3 dropped: another session's 4 GB cp of my .pre_speedometer outside the lock,
+50 % iowait, disk test 0 iterations): CPU 6.08-6.10, Disk 2.86-2.93, Math 470.8-474.3. Main_MiSTer rewrote
+config/MacG3.s3 (my floppy) after job.sh had put it back (next core load by the other session): restored by hand.
+macos922.img pulled under the lock (40e39237): fsck_hfs -n "appears to be OK". Docs: docs/speedometer.md, boards.md row,
+HANDOFF 6.01 step 5 done. .pristine copies not touched (RESTORE=1 removes Speedometer).

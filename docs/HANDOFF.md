@@ -253,7 +253,11 @@ Open, in order:
 5. **Speedometer 4.02 benchmarks** (added 2026-12-10, user): download Speedometer 4.02
    (https://www.macintoshrepository.org/33334-speedometer-4-02), install it on the Mac OS 8.6 and 9.2.2 disks, run it
    on the boards and record the scores (CPU, FPU, graphics, disk, the "Performance Rating") against a real Beige G3 /
-   reference machines. Session speedometer.
+   reference machines. Session speedometer. **Done 2026-12-10 (docs/speedometer.md):** installed in
+   `Mac OS 8.6:Applications:Speedometer 4.02` and `untitled:Applications (Mac OS 9):Speedometer 4.02` (backups
+   `<img>.pre_speedometer`; `.pristine` not changed, so `RESTORE=1` removes it). Quadra 605 = 1.0; graphics n/a and
+   no PR on any Power Mac. 8.6 640×480: CPU 6.21, Disk 3.86, Math 480.6; 9.2.2 640×480 (VM on): CPU 6.09, Disk
+   2.89, Math 472.8; real Beige G3/266 (Low End Mac 2002): 21.05 / 3.54 / 745.5 → CPU ~0.30, Math ~0.64 of it.
 
 Done since the 2026-12-10 morning list: OS X boot-speed-2 merged (849fc73, docs + osxprof rc-hook tools); merged
 worktrees/branches removed, old note branches tagged `archive/*`; 7 finished sessions archived; release repo pushed
