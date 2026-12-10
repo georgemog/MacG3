@@ -250,6 +250,10 @@ Open, in order:
    JIT-speed work is left.
 4. Kept on purpose: `claude/ragepro-3d-a11bcf` (3D survey, unmerged), worktree `jit-retrans-gap-ae3d3c`
    (uncommitted jit 0172-0174), `../MacG3-boot` (untracked HPS clock-speed note), origin `922-rtl-card*`.
+5. **Speedometer 4.02 benchmarks** (added 2026-12-10, user): download Speedometer 4.02
+   (https://www.macintoshrepository.org/33334-speedometer-4-02), install it on the Mac OS 8.6 and 9.2.2 disks, run it
+   on the boards and record the scores (CPU, FPU, graphics, disk, the "Performance Rating") against a real Beige G3 /
+   reference machines. Session speedometer.
 
 Done since the 2026-12-10 morning list: OS X boot-speed-2 merged (849fc73, docs + osxprof rc-hook tools); merged
 worktrees/branches removed, old note branches tagged `archive/*`; 7 finished sessions archived; release repo pushed
