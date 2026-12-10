@@ -5,6 +5,17 @@ Goal: shorten the Mac OS boot on the real MacG3 core (bare-metal JIT on Cortex-A
 at 69 MIPS. Patches `jit/0145–0156`, firmware changes in `sw/g3cpu/platform/baremetal`, tools `profdrain.c`,
 `profreport.py`, `lowmem.c`.
 
+> **Note (2026-12-09): the OS X menu bar / Dock times below may be stale screenshots.** They come from Main_MiSTer
+> HDMI shots (`osx_mbdock.py`) taken by board scripts that picked `ls -t | head -1` a fixed 1–3 s after
+> `echo screenshot`. A 1152×870 OS X desktop PNG takes more than 4 s to write, so such a script can pick the previous
+> file, an older frame. The OS X boot-timing work (session "Take over OS X boot timing", `sw/g3cpu/tests/osxprof`) found
+> exactly that in its own first 8 boots. Its real frames on the kit (core `0704cd22`, fw m3, MiSTer2) put the Finder
+> menu bar at ~184 s and the Dock at ~196 s (190–202) after `0 bootr`, not ~152–157 s. The board scripts behind
+> §15–§30's OS X rows are not in the repo, so which rows are affected is not known. Treat their absolute OS X times as
+> unverified. The relative K-vs-candidate comparisons are only as good as the frames each one picked. The 8.6 / 9.2.2
+> FINDER/FINDER2 times are unaffected: they come from guest low memory, not screenshots. `boot_timeline.sh`,
+> `disk_measure.sh` and `wake_shot.sh` now wait for a new, complete PNG (`shot()`).
+
 ## Results
 
 All on MiSTer1, core `a3ab2e9a` (`p922/MacG3_cudafix.rbf`, = `_Computer/MacG3.rbf`), BE8 firmware, 128 MB guest RAM,
@@ -489,8 +500,9 @@ boot after an unclean stop (crash, power cut, failed shutdown).
 
 OS X Shut Down takes 66–172 s because loginwindow drops some power keys; the 120 s cycle is slow, not wrong. (Later
 found: the "dropped" keys are display sleep, next subsection.) One
-earlier probe (osxkey, kit fw) panicked ("double panic", 0x700) with the dialog up and no input: a guest/JIT bug,
-not the script; not seen in vosxg/vosxh.
+earlier probe (osxkey, kit fw) panicked ("double panic", 0x700) with the dialog up and no input: taken then for a
+guest/JIT bug. (2026-12-09: it is the Cuda panic every OS X Shut Down hit after POWER_DOWN, `docs/osx_shutdown.md`;
+in vosxg/vosxh powerwatch stopped core #1 before it showed.)
 
 `DMA_ERR` 0 in every run. So with jit/0164 the clean boot is **~246 s**: −47 s against `DFA=1` (the Disk First Aid
 verify, ~1,700 fewer requests), −241 s (−49 %) against the 487 s kit boot of §8. The Shut Down itself is 31–32 s after

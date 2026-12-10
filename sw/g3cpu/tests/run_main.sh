@@ -15,7 +15,9 @@
 # env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), OFCMD (tests: OF command line instead of bye / 0 bootr), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
 #      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
-#      -v), G3X (more g3core run args), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
+#      -v), G3X (more g3core run args), PVR (CPU PVR for g3core --pvr; OS=osx default 0x00080202, the Beige G3's
+#      750: OS X then runs no AltiVec code, which the JIT interprets, and boots ~6 s faster to login and Dock, ~14 s to
+#      settled (2026-12-09, MiSTer2 10-boot A/B, docs/osx_boot_timing.md); 922/86 and PVR=: g3core's default, a 7400 G4), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
 #      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py),
 #      FLOPPY (opt-in, off by default: a raw 1.44 MB or 720 KB floppy image for the SWIM3 drive, below),
 #      FINDEREND=n (OS 8/9, opt-in: end the run n s after the FINDER line instead of at SECS; polls every 5 s),
@@ -135,14 +137,16 @@ RAMENV=$RAM; BOOTENV=$BOOT; CDBUSENV=$CDBUS; XPRAM=${XPRAM:-xpram_beige.bin}; CD
 DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
 G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=; DISK=${DISK:-ddr}
 MACG3_NET=${MACG3_NET:-./macg3_net}; NET=${NET:-1}; ND=
+PVRD=
 case $OS in
   922) IMG=/media/usb0/games/MacG3/macos922.img;      NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
   86)  IMG=/media/usb0/games/MacG3/macos86_scsi.img;  NVT=nvram_ab_false.bin; CMD=bye;               NVSAVE=${NVSAVE:-1} ;;
-  osx) IMG=/media/usb0/games/MacG3/MacOSPuma2.img;    NVT=nvram_osx.bin;      CMD="0 bootr $BARGS";  NVSAVE=${NVSAVE:-0} ;;
+  osx) IMG=/media/usb0/games/MacG3/MacOSPuma2.img;    NVT=nvram_osx.bin;      CMD="0 bootr $BARGS";  NVSAVE=${NVSAVE:-0}; PVRD=0x00080202 ;;
   *)   echo "OS must be 922, 86 or osx"; exit 1 ;;
 esac
 [ -n "$IMGOVR" ] && IMG=$IMGOVR   # another image for this OS (tests; the MGL must mount it)
 [ -n "$OFCMD" ] && CMD=$OFCMD     # another OF command line instead of bye / 0 bootr (tests)
+PVR=${PVR-$PVRD}; PX=; [ -n "$PVR" ] && PX="--pvr $PVR"   # CPU PVR (osx: 750; PVR= keeps g3core's 7400 default)
 NVF=${NVF:-nvram_$OS.bin}
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
 [ -e $IMG ] || { echo "image $IMG missing"; exit 1; }
@@ -393,7 +397,7 @@ boot() {
     printf "\\$(printf %o $w)" | dd of=nvram_boot.bin bs=1 seek=$((0x1301)) conv=notrunc 2> /dev/null
   fi
   cat /dev/ttyS1 > tty.$boots.log & CAT=$!
-  $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM ${G3X} \
+  $G3CORE run $FW --flavour rom --rom ../p1/beige.rom --bus mister --ram-size $RAM $PX ${G3X} \
       --nvram $NV --timebase host > run.$boots.log 2>&1
   i=0; while ! grep -q " ok" tty.$boots.log && [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done
   log "boot $boots: OF ok after ${i}s (NVRAM $NV, RAM $(( RAM >> 20 )) MB, boot $([ $BOOTDEV = cd ] && echo CD-ROM || echo 'hard disk'), CD-ROM on $CDBUS)"; sleep 1

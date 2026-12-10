@@ -1,0 +1,29 @@
+#!/bin/sh
+# MacG3 OS X boot timing (sw/g3cpu/tests/osxprof), SystemStarter item: forks a perl logger and returns at once.
+# /Users/Shared/bootstamp.log:
+#  start <epoch.us> boottime <s> poll <p>   when SystemStarter ran this item; p = ps poll interval in s, from
+#                                     /Users/Shared/bootstamp.poll (default 1; each poll forks ps, which slows the boot)
+#  seen <proc> <epoch.us>             first ps poll listing Window Manager (WindowServer) / loginwindow / Dock / Finder / SystemUIServer
+#                                     (poll stops when all are seen, max 400 s)
+#  lat <epoch> <n> <max_ms> <sum_ms>  then each second for 200 s: 4 sleeps of 250 ms, how late they woke (busy = late)
+[ "$1" = start ] || exit 0
+/usr/bin/perl -e '
+open L, ">>/Users/Shared/bootstamp.log" or exit 1; select L; $| = 1; chmod 0644, "/Users/Shared/bootstamp.log";
+sub now { my $tv = pack("LL", 0, 0); syscall(116, $tv, 0); my ($s, $u) = unpack("LL", $tv); return $s + $u / 1e6; }
+my $bt = `/usr/sbin/sysctl -n kern.boottime`; chomp $bt; my $poll = 1;
+if (open P, "/Users/Shared/bootstamp.poll") { my $v = <P>; $poll = $1 if defined $v && $v =~ /^\s*(\d+(?:\.\d+)?)/; close P; }
+printf "start %.6f boottime %s poll %s\n", now(), $bt, $poll;
+my %want = map { $_ => 1 } ("Window Manager", qw(loginwindow Dock Finder SystemUIServer)); my $t0 = now();
+while (%want && now() - $t0 < 400) {
+  my $t = now(); for (`ps -axco command`) { s/\s+$//; if ($want{$_}) { printf "seen %s %.6f\n", $_, $t; delete $want{$_}; } }
+  select(undef, undef, undef, $poll);
+}
+my $end = now() + 200; my ($sec, $n, $max, $sum) = (int(now()), 0, 0, 0);
+while (now() < $end) {
+  my $a = now(); select(undef, undef, undef, 0.25); my $late = (now() - $a - 0.25) * 1000;
+  $n++; $sum += $late; $max = $late if $late > $max;
+  if (int(now()) != $sec) { printf "lat %d %d %.1f %.1f\n", $sec, $n, $max, $sum; ($sec, $n, $max, $sum) = (int(now()), 0, 0, 0); }
+}
+print "end\n";
+' > /dev/null 2>&1 < /dev/null &
+exit 0
