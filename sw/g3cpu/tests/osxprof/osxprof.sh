@@ -2,19 +2,20 @@
 # OS X boot timing driver (runs on the Mac). usage: osxprof.sh <outdir> N [first]
 # Per boot: starts tb1.sh on MiSTer2, waits for "0 bootr", reads the guest once at bootr+GWAIT s over ssh
 # (guest_collect.sh; ssh config $SC: host "guest"), measures the Mac-board clock offset, copies the board's files back.
-# The guest's DHCP address changes between boots, so before the read it ping-sweeps 192.168.1.2-254 and tries every
+# The guest's DHCP address changes between boots, so before the read it ping-sweeps $SUBNET.2-254 and tries every
 # address ARP gives for the guest MAC, taking the one whose kern.boottime is this boot's (MiSTer1 may run a MacG3 guest
 # with the same MAC); ssh gets it as -o HostName (the config needs a HostKeyAlias so the host key check holds).
 # env TBENV: board-side env for tb1.sh (e.g. "PROF=1000 FW=/media/fat/macg3/osxprof/bin/jitromprof.bin");
-# H (board dir, default /media/fat/macg3/osxprof).
-O=$1; N=${2:-10}; I=${3:-1}; GWAIT=${GWAIT:-235}; BD=root@192.168.1.98; H=${H:-/media/fat/macg3/osxprof}
+# H (board dir, default /media/fat/macg3/osxprof); BD (board ssh target, default MiSTer2); SUBNET (guest /24,
+# default: the board address without its last octet).
+O=$1; N=${2:-10}; I=${3:-1}; GWAIT=${GWAIT:-235}; BD=${BD:-root@192.168.1.98}; SUBNET=${SUBNET:-$(echo ${BD#*@} | cut -d. -f1-3)}; H=${H:-/media/fat/macg3/osxprof}
 SC=${SC:?ssh config with Host guest}; HERE=$(cd "$(dirname "$0")" && pwd); GMAC=${GMAC:-2:47:33:2b:47:6c}
 mkdir -p "$O"; scp -q "$HERE/tb1.sh" $BD:$H/tb1.sh
 off() { local a b m; a=$(python3 -c 'import time;print(time.time())'); b=$(ssh -o BatchMode=yes $BD date +%s.%N)
   m=$(python3 -c 'import time;print(time.time())'); python3 -c "print('mac_minus_board', ($a+$m)/2-$b, 'rtt', $m-$a)"; }
 findguest() {  # $1 = Mac epoch of bootr; prints the guest address whose kern.boottime is in [bootr, bootr+90]
   local ip bt
-  for i in $(seq 2 254); do ping -c 1 -t 1 192.168.1.$i > /dev/null 2>&1 & done; wait
+  for i in $(seq 2 254); do ping -c 1 -t 1 $SUBNET.$i > /dev/null 2>&1 & done; wait
   for ip in $(arp -an | awk -v m="$GMAC" '$4 == m {gsub(/[()]/, "", $2); print $2}' | sort -u); do
     bt=$(ssh -F "$SC" -o HostName=$ip -o ConnectTimeout=8 guest sysctl -n kern.boottime 2>/dev/null) || continue
     python3 -c "import calendar,time,sys; a=' '.join(sys.argv[2:]); t=int(a) if a.isdigit() else calendar.timegm(time.strptime(a, '%a %b %d %H:%M:%S %Y')); sys.exit(0 if $1 - 5 <= t <= $1 + 90 else 1)" x $bt && { echo $ip; return; }
