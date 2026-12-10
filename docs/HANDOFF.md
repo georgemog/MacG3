@@ -225,26 +225,35 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.01 Next steps (2026-12-10, `main` at `364200f`)
+### 6.01 Next steps (updated 2026-12-10 evening, `main` at `849fc73`)
 
 Kit on both boards: core `d0867093` (OS X Shut Down fix), `run_main.sh` `38a0e53f` (OS X as a 750), JIT firmware v7
-`b020ecd6`; release repo `d088dff` matches (firmware rebuilt from the release tree as `59678b49`). Open, in order:
+`b020ecd6`; release repo `d088dff` matches (firmware rebuilt from the release tree as `59678b49`).
 
-1. **OS X boot speed** (session osx-boot-speed-2, branch `claude/osx-boot-speed2-b351ae`): the ~85 s kernel ->
-   syslogd phase, the daemon phase (automount ~13 s, getfsent -> sshd ~11 s), per-fork/exec `tlbie` + refill cost.
-   Desktop settles ~182 s after `0 bootr` now.
-2. **Tidy up the OSD** (user, 2026-12-10): review the MacG3 OSD menu (`CONF_STR` in `fpga/MacG3.sv`) for leftover
-   debug/test entries, naming, order and grouping (disks, CD-ROM bus/boot device, RAM, monitor type, floppy, system
-   items), and make the options match what `run_main.sh` and g3core actually honour.
-3. **Runnable core from the MiSTer menu** (user, 2026-12-10): picking Computer -> MacG3 in the OSD should boot Mac OS
-   with no ssh. Today the user must ssh in and run `OS=... sh run_main.sh` after loading the core (core #1 start,
-   g3disk/macg3_net daemons, OF `bye` / `0 bootr`). Needs a board-side launcher started when the MacG3 core loads
-   (e.g. a Main_MiSTer hook or a watcher on `/tmp/CORENAME`, honouring the no-bridge-access-during-load rule), OS and
-   disk choice from the OSD/MGL instead of env vars, clean stop when another core is picked, and an install recipe
-   for the release `README`.
-4. Release repo refresh after each kit change (scrub script, firmware rebuilt from the release tree on the box).
-5. Kept on purpose: `claude/ragepro-3d-a11bcf` (3D survey, unmerged), worktree `jit-retrans-gap-ae3d3c`
+Open, in order:
+
+1. **OSD tidy-up + core runnable from the MiSTer menu** (one task, session osd-menu-boot, branch
+   `claude/osd-menu-boot-c3ef9a`, user chose the BigMig route). A per-core Main, `MiSTer_MacG3` (Main_MiSTer release
+   20261203 + `support/macg3`), selected by MiSTer.ini `[MacG3] main=MiSTer_MacG3`, runs `macg3_launch.sh`
+   start/stop/power/restart; every other core keeps stock Main. New Minimig-style menu (`CONF_STR`, OSD v3.12),
+   disk paths from Main's saved mounts (`config/MacG3.s0`-`s3`), Ethernet eth0/eth1/tun/Off, guest MAC from the
+   Apple OUI + host bytes, Power key closes the OSD. First MiSTer2 test window (kit core): 8.6 autostart from the OSD,
+   Shut Down, power-key boot, guest Restart, hard restart, MacG3->MacG3 and Menu<->MacG3 reloads all OK. Left: new
+   core fit + timing, 9.2.2 / OS X / CD from the OSD, repeated core switches, docs (`docs/osd_menu.md`, boards.md,
+   release README install steps). Then the user's OK to merge and install on both boards (MiSTer.ini change,
+   `MiSTer_MacG3`, launcher, core), and decide whether `mmidle.so` is still needed.
+2. **Release repo refresh** after that kit change (scrub script, firmware rebuilt from the release tree on the box;
+   the release must ship `MiSTer_MacG3` built from source in the tree and the MiSTer.ini step).
+3. **OS X boot speed: parked.** Desktop settles ~182 s after `0 bootr`. Kernel -> syslogd (~85 s) is guest CPU work
+   (kextd, kext linking/IOKit start, startup panel), no device timeout; fork/exec JIT changes jit/0253-0255 gave
+   nothing on OS X and cost 8.6 0.2-0.5 %, dropped (docs/osx_boot_timing.md, jit_j5.md). Only guest-side or broad
+   JIT-speed work is left.
+4. Kept on purpose: `claude/ragepro-3d-a11bcf` (3D survey, unmerged), worktree `jit-retrans-gap-ae3d3c`
    (uncommitted jit 0172-0174), `../MacG3-boot` (untracked HPS clock-speed note), origin `922-rtl-card*`.
+
+Done since the 2026-12-10 morning list: OS X boot-speed-2 merged (849fc73, docs + osxprof rc-hook tools); merged
+worktrees/branches removed, old note branches tagged `archive/*`; 7 finished sessions archived; release repo pushed
+with JIT v7.
 
 ### 6.00 Current state (2026-11-29, `main` at `106ba49`)
 
