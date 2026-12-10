@@ -1,7 +1,7 @@
 From 8808ef2e11d312ba92518fb955e9a45d249c69ad Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 13:41:27 +0000
-Subject: [PATCH 2/2] MacG3: run the launcher with a clean environment
+Subject: [PATCH 2/3] MacG3: run the launcher with a clean environment
 
 Main_MiSTer can carry a shell's variables (run_main.sh restarts it); run_main.sh honours OS=, SECS=, RESTORE=...
 

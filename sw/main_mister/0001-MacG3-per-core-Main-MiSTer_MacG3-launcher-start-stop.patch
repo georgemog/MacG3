@@ -1,7 +1,7 @@
 From 90ced0f843d78240cbe4cbba120c066bc85da033 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 13:26:43 +0000
-Subject: [PATCH 1/2] MacG3: per-core Main (MiSTer_MacG3): launcher start/stop,
+Subject: [PATCH 1/3] MacG3: per-core Main (MiSTer_MacG3): launcher start/stop,
  idle poll, OSD power/restart, disk labels
 
 Selected only for the MacG3 core by MiSTer.ini [MacG3] main=<dir>/MiSTer_MacG3. Runs <dir>/macg3_launch.sh:

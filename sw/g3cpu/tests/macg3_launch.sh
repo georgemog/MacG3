@@ -12,7 +12,8 @@
 # The session is run_main.sh (NOLOAD=1 MGL=- MMIDLE=0) with the settings from the OSD (seam OSD register 0x94) and the
 # disks Main_MiSTer mounted (config/MacG3.s0-s3): SCSI 0 = s0, IDE 0 = s1, CD-ROM = s2 (the floppy, s3, is served by
 # Main_MiSTer itself). OSD "Mac OS": Auto = SCSI 0 mounted -> Mac OS 8/9 (OF `bye`, the ROM boots the SCSI disk),
-# else IDE 0 mounted -> Mac OS X (OF `0 bootr`, nvram_osx.bin); "8 / 9" and "X" force it. OSD "CPU": Auto = run_main's
+# IDE 0 mounted -> Mac OS X (OF `0 bootr`, nvram_osx.bin), both -> the one mounted last (OSD or MGL: an MGL that
+# mounts one disk picks its OS); "8 / 9" and "X" force it. OSD "CPU": Auto = run_main's
 # default (OS X: G3 750, 8/9: G4 7400). The session holds board.lock (it stands down when the lock is held: scripted
 # runs over ssh). Mac OS Shut Down ends the session (chipset held in reset, HDMI blank); Power key boots it again.
 # Logs: logs/launch.log (this script), logs/session_<date>.log (run_main.sh), run_main's own logs in the folder.
@@ -57,7 +58,9 @@ boot() {   # $1: why. Settings from the OSD, disks from Main_MiSTer's slot files
   S0=$(slot 0); S1=$(slot 1); S2=$(slot 2)
   case $(( (O >> 9) & 3 )) in
     1) OSK=89 ;; 2) OSK=osx ;;
-    *) OSK=; [ -n "$S0" ] && OSK=89; [ -z "$OSK" ] && [ -n "$S1" ] && OSK=osx ;;
+    *) OSK=; [ -n "$S0" ] && OSK=89; [ -z "$OSK" ] && [ -n "$S1" ] && OSK=osx
+       # both mounted: the one mounted last (Main_MiSTer rewrites config/MacG3.sN at each OSD or MGL mount)
+       [ -n "$S0" ] && [ -n "$S1" ] && [ $(stat -c %Y $CFG/MacG3.s1) -gt $(stat -c %Y $CFG/MacG3.s0) ] && OSK=osx ;;
   esac
   case $OSK in
     89)  IMG=$S0; ROS=922; U="SCSI 0" ;;
@@ -68,7 +71,11 @@ boot() {   # $1: why. Settings from the OSD, disks from Main_MiSTer's slot files
   q() { printf "export %s='%s'\n" "$1" "$(echo "$2" | sed "s/'/'\\\\''/g")"; }   # one quoted export line
   { q OS $ROS; q IMGOVR "$IMG"; q NVF "nvram_$(basename "$IMG" | sed 's/\.[^.]*$//' | tr -c 'A-Za-z0-9_.\n-' _).bin"
     case $(( (O >> 11) & 3 )) in 1) q PVR 0x00080202 ;; 2) q PVR "" ;; esac
-    [ $(( (O >> 13) & 1 )) = 1 ] && q NET 0
+    case $(( (O >> 18) & 3 )) in   # OSD Ethernet: eth0 / eth1 / tun / Off; not possible here -> Off (as Minimig)
+      1) if [ -e /sys/class/net/eth1 ]; then q NETIF eth1; else q NET 0; fi ;;
+      2) if [ -c /dev/net/tun ]; then q NETIF tap0; else q NET 0; fi ;;
+      3) q NET 0 ;;
+    esac
     [ -n "$S2" ] && q CD "$S2"
     q KIT $L; q NOLOAD 1; q MGL -; q MMIDLE 0; q SECS ${SECS:-31536000}; q MAXBOOTS ${MAXBOOTS:-1000}
   } > $S/session.env

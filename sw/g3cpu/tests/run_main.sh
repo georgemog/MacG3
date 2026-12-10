@@ -128,8 +128,11 @@
 # and presses Return; progress.txt logs "DFA alert dismissed". DFA=0: leave it.
 # NET=1 (default since 2026-12-02; NET=0 turns it off: the guest then sees its Ethernet port with no cable): the guest's
 # Ethernet on the LAN (seam >= v3.8, BMac core). macg3_net (MACG3_NET, default ./macg3_net) writes
-# the guest MAC (NETMAC, default 02:47:33 + the last 3 bytes of eth0's MAC, so each board differs) before the first
-# boot, then bridges the BMac frame slots to eth0 with a raw packet socket (net.log: counters every 60 s; NETLOG=1 also
+# the guest MAC (NETMAC, default Apple's OUI 00:05:02 + the last 3 bytes of the host interface's MAC, as Minimig's A2065
+# does with Commodore's OUI, so each board differs; 02:47:33 + those bytes before 2026-12-10) before the first boot,
+# then bridges the BMac frame slots to the host interface (NETIF, default eth0; eth1 = a second, USB NIC; tap0 = a tap
+# device, a link to the MiSTer itself whose IP setup / NAT is up to the host: OSD Ethernet eth0/eth1/tun) with a raw
+# packet socket (net.log: counters every 60 s; NETLOG=1 also
 # one line per frame in netframes.log, NETLOG=N > 1 also N payload bytes in hex). No change to eth0 (no tap, no bridge): ssh is untouched. The guest cannot reach
 # the MiSTer itself, only the rest of the LAN. Stopped with the script (after the guest is off). If it cannot start
 # (no macg3_net, a core without the BMac window, the daemon exits) the run logs "net: ... no cable" and boots anyway;
@@ -330,11 +333,12 @@ net_on() {   # before the first boot: OF reads the station address from the SROM
   [ -x $MACG3_NET ] || { log "net: no $MACG3_NET, booting with no cable"; return 1; }
   [ $(($(devmem 0xFF200004 32))) -ge $((0x00030008)) ] || { log "net: seam $(devmem 0xFF200004 32) has no BMac window, booting with no cable"; return 1; }
   NM=; [ -n "$NETMAC" ] && NM="-m $NETMAC"; NL=; [ -n "$NETLOG" ] && [ "$NETLOG" != 0 ] && NL="--log netframes.log"; [ "${NETLOG:-0}" -gt 1 ] 2>/dev/null && NL="$NL --log-bytes $NETLOG"
+  NM="$NM -i ${NETIF:-eth0}"
   m=$($MACG3_NET $NM --set-mac 2>&1) || { log "net: macg3_net --set-mac failed ($m), booting with no cable"; return 1; }
   log "net: $(echo "$m" | sed 's/^macg3_net: //')"
   $MACG3_NET $NM --stats 60 $NL $NETX > net.log 2>&1 & ND=$!   # NETX: extra daemon args (tests)
   sleep 1; kill -0 $ND 2>/dev/null || { ND=; log "net: macg3_net exited ($(tail -1 net.log)), booting with no cable"; return 1; }
-  log "net: macg3_net bridging the BMac to eth0 ($(head -1 net.log | sed 's/^macg3_net: //'))"
+  log "net: macg3_net bridging the BMac to ${NETIF:-eth0} ($(head -1 net.log | sed 's/^macg3_net: //'))"
 }
 if [ "$NET" = 1 ]; then net_on
 else   # link down even if an earlier daemon died with it up (BMac window CTRL, LW 0x23004)

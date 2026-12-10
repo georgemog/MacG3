@@ -45,7 +45,8 @@
  *   0x94 OSD       read-only: Main_MiSTer OSD status[31:0] (hps_io; [4:3] monitor, [5] boot from
  *                  CD-ROM, [7:6] RAM 0 128 / 1 256 / 2 64 MB, [8] CD-ROM on IDE1; v3.12 OSD
  *                  layout, docs/osd_menu.md: [10:9] Mac OS auto/8-9/X, [12:11] CPU auto/750/7400,
- *                  [13] Ethernet off, [14] no autostart; [2:1] and [0] no longer used);
+ *                  [14] no autostart, [19:18] Ethernet eth0/eth1/tun/Off; [13], [2:1] and [0]
+ *                  unused);
  *                  Main_MiSTer loads it from config/MacG3.CFG at the core load  (v3.10)
  *   0x98 CFG       read/write: bit0 CD-ROM on IDE1 as an ATAPI drive instead of SCSI ID 3
  *                  (or OSD status[8]); not touched by the chipset reset   (v3.11)

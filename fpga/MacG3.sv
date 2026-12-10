@@ -44,8 +44,9 @@ assign BUTTONS = 0;
 // OSD (docs/osd_menu.md). Every option is read by the board launcher (macg3_launch.sh -> run_main.sh) through the
 // seam OSD register (0x94 = status[31:0]); disk paths come from Main_MiSTer's config/MacG3.s0-s3. Status bits:
 //   [4:3] monitor (RTL, at restart)  [5] boot from CD-ROM  [7:6] RAM 128/256/64 MB  [8] CD-ROM on IDE1 (RTL + launcher)
-//   [10:9] Mac OS auto/8-9/X  [12:11] CPU auto/G3 750/G4 7400  [13] Ethernet off  [14] no autostart at load
-//   T[16] Power key, R[17] Restart: handled by the MacG3 Main_MiSTer (MiSTer_MacG3), which runs the launcher.
+//   [10:9] Mac OS auto/8-9/X  [12:11] CPU auto/G3 750/G4 7400  [14] no autostart at load
+//   [19:18] Ethernet eth0/eth1/tun/Off (MiSTer_MacG3 skips eth1 without a second NIC, tun without /dev/net/tun)
+//   R[16] Power key, R[17] Restart: handled by the MacG3 Main_MiSTer (MiSTer_MacG3), which runs the launcher.
 //   [2:1] (old Video debug modes) and [0] are unused; neither resets the chipset any more (core #1 may be running).
 localparam CONF_STR = {
 	"MacG3;;",
@@ -63,13 +64,13 @@ localparam CONF_STR = {
 	"P2O[5],Boot from,Hard disk,CD-ROM;",
 	"P2O[12:11],CPU,Auto,G3 (750),G4 (7400);",
 	"P2O[7:6],RAM,128 MB,256 MB,64 MB;",
-	"P2O[13],Ethernet,On,Off;",
+	"P2O[19:18],Ethernet,eth0,eth1,tun,Off;",
 	"P2-;",
 	"P2-,Applies at the next boot;",
 	"O[4:3],Monitor,13in RGB 640x480,MultiScan 17in,MultiScan 21in,VGA-SVGA;",
 	"-;",
 	"O[14],Start Mac OS at load,Yes,No;",
-	"T[16],Power key;",
+	"R[16],Power key;",
 	"R[17],Restart Mac;",
 	"V,v",`BUILD_DATE
 };
