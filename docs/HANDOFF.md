@@ -225,6 +225,27 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
+### 6.01 Next steps (2026-12-10, `main` at `364200f`)
+
+Kit on both boards: core `d0867093` (OS X Shut Down fix), `run_main.sh` `38a0e53f` (OS X as a 750), JIT firmware v7
+`b020ecd6`; release repo `d088dff` matches (firmware rebuilt from the release tree as `59678b49`). Open, in order:
+
+1. **OS X boot speed** (session osx-boot-speed-2, branch `claude/osx-boot-speed2-b351ae`): the ~85 s kernel ->
+   syslogd phase, the daemon phase (automount ~13 s, getfsent -> sshd ~11 s), per-fork/exec `tlbie` + refill cost.
+   Desktop settles ~182 s after `0 bootr` now.
+2. **Tidy up the OSD** (user, 2026-12-10): review the MacG3 OSD menu (`CONF_STR` in `fpga/MacG3.sv`) for leftover
+   debug/test entries, naming, order and grouping (disks, CD-ROM bus/boot device, RAM, monitor type, floppy, system
+   items), and make the options match what `run_main.sh` and g3core actually honour.
+3. **Runnable core from the MiSTer menu** (user, 2026-12-10): picking Computer -> MacG3 in the OSD should boot Mac OS
+   with no ssh. Today the user must ssh in and run `OS=... sh run_main.sh` after loading the core (core #1 start,
+   g3disk/macg3_net daemons, OF `bye` / `0 bootr`). Needs a board-side launcher started when the MacG3 core loads
+   (e.g. a Main_MiSTer hook or a watcher on `/tmp/CORENAME`, honouring the no-bridge-access-during-load rule), OS and
+   disk choice from the OSD/MGL instead of env vars, clean stop when another core is picked, and an install recipe
+   for the release `README`.
+4. Release repo refresh after each kit change (scrub script, firmware rebuilt from the release tree on the box).
+5. Kept on purpose: `claude/ragepro-3d-a11bcf` (3D survey, unmerged), worktree `jit-retrans-gap-ae3d3c`
+   (uncommitted jit 0172-0174), `../MacG3-boot` (untracked HPS clock-speed note), origin `922-rtl-card*`.
+
 ### 6.00 Current state (2026-11-29, `main` at `106ba49`)
 
 Sections 6.1–6.4 below are older dated notes; this block is the current picture. **Boards:** MiSTer1 and MiSTer2
