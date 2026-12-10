@@ -12,6 +12,9 @@
 # (nvram_ab_false.bin; nvram_osx.bin for OS=osx); saved to nvram_$OS.bin on Shut Down / Restart (NVSAVE=0: off; off by
 # default for osx so the nvramrc patch always comes from the template).
 # progress.txt: one line per 30 s, one per power event, "FINDER at Ns" once low memory shows the Finder (OS 8/9).
+# Launcher mode (2026-12-10, docs/osd_menu.md): macg3_launch.sh, run by the MacG3 Main_MiSTer (MiSTer_MacG3) when the
+# core loads or from the OSD, calls this script with NOLOAD=1 MGL=- MMIDLE=0 and the OS / image / options taken from
+# the OSD (KIT = the launcher's folder).
 # env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), OFCMD (tests: OF command line instead of bye / 0 bootr), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
 #      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
@@ -151,7 +154,12 @@ NVF=${NVF:-nvram_$OS.bin}
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
 [ -e $IMG ] || { echo "image $IMG missing"; exit 1; }
 [ -e $NVT ] || { echo "NVRAM template $NVT missing"; exit 1; }
-grep -q "path=\"$IMG\"" $MGL || { echo "$MGL does not mount $IMG"; exit 1; }
+# MGL=- (macg3_launch.sh, docs/osd_menu.md): the core is loaded and the images mounted by Main_MiSTer from the OSD;
+# no MGL to check or build (FLOPPY= is ignored: the OSD's floppy is in the drive; CD= is only used for g3disk -c and
+# the OS X CD partition)
+if [ "$MGL" = - ]; then
+  [ -n "$NOLOAD" ] || { echo "MGL=- needs NOLOAD=1"; exit 1; }; FLOPPY=
+else grep -q "path=\"$IMG\"" $MGL || { echo "$MGL does not mount $IMG"; exit 1; }; fi
 if [ -n "$FLOPPY" ]; then
   [ -e "$FLOPPY" ] || { echo "floppy image $FLOPPY missing"; exit 1; }
   case $(stat -c %s "$FLOPPY") in 1474560|737280) ;; *) echo "FLOPPY: need a raw 1474560 or 737280 byte image"; exit 1 ;; esac
@@ -164,11 +172,13 @@ fi
 if [ -n "$CD" ]; then
   [ -e "$CD" ] || { echo "CD image $CD missing"; exit 1; }
   [ $(( $(stat -c %s "$CD") % 512 )) = 0 ] || { echo "CD: need a raw image (ISO, 2048-byte blocks; size a multiple of 512)"; exit 1; }
-  [ -n "$NOLOAD" ] && { echo "CD: NOLOAD ignored, the core is loaded with the CD MGL"; NOLOAD=; }
-  CMGL=$(dirname $MGL)/cd_$(basename $MGL)
-  sed "s#</mistergamedescription>#\t<file delay=\"1\" type=\"s\" index=\"2\" path=\"$CD\"/>\n</mistergamedescription>#" \
-    $MGL > $CMGL || exit 1
-  MGL=$CMGL
+  if [ "$MGL" != - ]; then
+    [ -n "$NOLOAD" ] && { echo "CD: NOLOAD ignored, the core is loaded with the CD MGL"; NOLOAD=; }
+    CMGL=$(dirname $MGL)/cd_$(basename $MGL)
+    sed "s#</mistergamedescription>#\t<file delay=\"1\" type=\"s\" index=\"2\" path=\"$CD\"/>\n</mistergamedescription>#" \
+      $MGL > $CMGL || exit 1
+    MGL=$CMGL
+  fi
 fi
 PW=; [ -n "$PRAM" ] && PW="--pram $PRAM"
 T0=$(date +%s); UP=
