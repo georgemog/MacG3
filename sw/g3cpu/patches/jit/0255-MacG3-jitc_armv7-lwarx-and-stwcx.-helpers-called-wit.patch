@@ -1,0 +1,115 @@
+From 0ce0394a02f0679182b7bcb6c880d86d6d009009 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 07:50:07 +0000
+Subject: [PATCH 255/255] MacG3: jitc_armv7: lwarx and stwcx. helpers called
+ without the register map
+
+jit/0255: jit/0222's jitcLwarx / jitcStwcx went through asmCALL, which with the jit/0238 register map is jitcCallMap: store the five mapped words, call, load them again. The new helpers touch only the reservation and the guest word: jitcLwarxP leaves the loaded word in the reservation and the translated code copies it to rD (a register move when rD is mapped); jitcStwcxP gets rS's value in r1 and returns 1 (not handled: the interpreter op, as before), else bit 1 = stored and bit 2 = a reservation was held, and the translated code merges CR0 into the mapped CR (r9) as jitcStwcx did: EQ when stored, SO = XER[SO] (r4) only when a reservation was held. Called with asmCALLpure. Builds without the map keep the old path. In the Mac OS X 10.1 kernel the lock and atomic routines (hw_lock_*, mutex_*, hw_atomic_*, enable/disable_preemption: kernel page 0x88000) take 3-8 % of core #1 throughout the boot and 6.6 % in fork loops, jitcLwarx + jitcStwcx + jitcCallMap ~3.6 % (v7 prof).
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 77 +++++++++++++++++++++++++++++++
+ 1 file changed, 77 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 6bbf6a5..bab1452 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2598,6 +2598,52 @@ extern "C" uint32 jitcStwcx(uint32 ea, uint32 rS)
+     return 0;
+ }
+ 
++/*
++ * jit/0255: the same helpers without the register map's store / call /
++ * load (jitcCallMap): they touch only the reservation, never a mapped
++ * word. lwarx leaves the word in the reservation (r0 = 0) and the
++ * translated code copies it to rD; stwcx. gets rS's value in r1 and returns the CR0 outcome, which
++ * the translated code merges into CR (r9, jitc_map.h) as jitcStwcx does:
++ * CR0 = EQ if stored, SO = XER[SO] (r4) only when a reservation was held.
++ * In the Mac OS X 10.1 kernel the lock and atomic routines (hw_lock_*,
++ * mutex_*, hw_atomic_*, kernel page 0x88000) are 3-8 % of core #1.
++ */
++#ifdef JITC_MAP
++extern "C" uint32 jitcLwarxP(uint32 ea)
++{
++    if ((ea & 3) || !gJitcTlb) return 1;
++    const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++    if (e.tag_r != JITC_TLB_TAG(ea)) return 1;
++    PPC_CPU_State &c = *gCPU;
++    uint32 v = ppc_word_from_BE(*(const uint32 *)(uintptr_t)(ea + e.addend));
++    c.reserve = v;
++    c.have_reservation = 1;
++    return 0;
++}
++
++/* 1 = not handled; else bit 1 = stored (EQ), bit 2 = a reservation was held */
++extern "C" uint32 jitcStwcxP(uint32 ea, uint32 v)
++{
++    if ((ea & 3) || !gJitcTlb) return 1;
++    const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++    if (e.tag_w != JITC_TLB_TAG(ea)) return 1;
++    PPC_CPU_State &c = *gCPU;
++    if (!c.have_reservation) return 0;
++    c.have_reservation = false;
++    uint32 *h = (uint32 *)(uintptr_t)(ea + e.addend);
++    if (ppc_word_from_BE(*h) != c.reserve) return 4;
++    *h = ppc_word_to_BE(v);
++    return 6;
++}
++
++static uint32 jitcImm(uint32 v)
++{
++    uint32 enc = 0;
++    arm_try_encode_imm12(v, &enc);   /* the constants below all encode */
++    return enc;
++}
++#endif
++
+ static JITCFlow gen_resv(JITC &jitc, bool store)
+ {
+     int rD, rA, rB;
+@@ -2609,12 +2655,43 @@ static JITCFlow gen_resv(JITC &jitc, bool store)
+         jitc.asmLDRw_cpu(REG_r1, GPR_OFS(rA));
+         jitc.asmADDw(REG_r0, REG_r0, REG_r1);
+     }
++#ifdef JITC_MAP
++    if (store) {
++        jitc.asmLDRw_cpu(REG_r1, GPR_OFS(rD));   /* rS (a mapped one: a register move) */
++        jitc.asmCALLpure((NativeAddress)jitcStwcxP);
++        jitc.emit32(arm_tst_imm(ARM_CC_AL, REG_r0, jitcImm(1)));
++        NativeAddress toSlow = jitc.asmBccFixup(CC_NE);
++        jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r9, REG_r9, jitcImm(0xf0000000)));
++        jitc.emit32(arm_tst_imm(ARM_CC_AL, REG_r0, jitcImm(2)));
++        jitc.emit32(arm_orr_imm(ARM_CC_NE, 0, REG_r9, REG_r9, jitcImm(CR_CR0_EQ)));
++        jitc.emit32(arm_tst_imm(ARM_CC_AL, REG_r0, jitcImm(4)));
++        jitc.emit32(arm_tst_imm(ARM_CC_NE, REG_r4, jitcImm(XER_SO)));
++        jitc.emit32(arm_orr_imm(ARM_CC_NE, 0, REG_r9, REG_r9, jitcImm(CR_CR0_SO)));
++        NativeAddress toDone = jitc.asmBFixup();
++        jitc.asmResolveFixup(toSlow);
++        ppc_opc_gen_interpret(jitc, ppc_opc_stwcx_);
++        jitc.asmResolveFixup(toDone);
++    } else {
++        jitc.asmCALLpure((NativeAddress)jitcLwarxP);
++        NativeAddress toSlow = jitc.asmCBNZwFixup(REG_r0);
++        jitc.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, reserve));
++        jitc.asmSTRw_cpu(REG_r1, GPR_OFS(rD));   /* a mapped rD: a register move */
++        NativeAddress toDone = jitc.asmBFixup();
++        jitc.asmResolveFixup(toSlow);
++        ppc_opc_gen_interpret(jitc, ppc_opc_lwarx);
++        jitc.asmResolveFixup(toDone);
++    }
++    jitc.clobberAll();
++    jitc.clobberFlags();
++    return flowContinue;
++#else
+     jitc.asmMOV(REG_r1, (uint32)rD);
+     jitc.asmCALL((NativeAddress)(store ? jitcStwcx : jitcLwarx));
+     NativeAddress toDone = jitc.asmCBZwFixup(REG_r0);
+     ppc_opc_gen_interpret(jitc, store ? ppc_opc_stwcx_ : ppc_opc_lwarx);
+     jitc.asmResolveFixup(toDone);
+     return flowContinue;
++#endif
+ }
+ 
+ /*
+-- 
+2.17.1
+

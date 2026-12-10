@@ -1,0 +1,98 @@
+From d5397b5d236e82b86d95050a0561809d639d27cc Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 07:19:32 +0000
+Subject: [PATCH 253/254] MacG3: jitc_armv7: tlbie shares the class-page checks
+ between contexts
+
+jit/0253: a tlbie re-checks, in every live context, the IB pages listed under the operand's congruence class (jit/0199, 0250): jitcPteSame reads the PTE slot the last check found, else jitcPtePa walks the page table. The kernel's segments are in every kernel context and the shared libraries' in every user one, so the same (segment register, EA page) was checked up to 16 times per tlbie, each a guest PTE read that misses the cache. The answer (PA, PTE slot) of the first check now goes into a 64-entry direct-mapped memo stamped with the tlbie, and the other contexts' entries for the same page take it from there; the page table does not change during a tlbie, so the result is the one each check would give. The memo replaces the 16-entry linear list of walks. Mac OS X 10.1 fork/exec loops (v7 prof, 2 kHz): jitcTlbInvalidatePage 5-6 % of core #1, ~45 % of it in jitcPteSame.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 59 +++++++++++++++++++++++++---------
+ 1 file changed, 44 insertions(+), 15 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 0d19d4d..cedc681 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1080,6 +1080,24 @@ static inline bool jitcPteSame(uint32 sr, uint32 pg, const JitcIbcl &l)
+ 	       (ppc_word_from_BE(w[1]) & 0xfffff000) == l.pa;
+ }
+ 
++/*
++ * jit/0253: the translation of a listed class page (segment register, EA
++ * page) as this tlbie found it, by jitcPteSame or the walk, for the other
++ * contexts that list the same page: the page table does not change during
++ * a tlbie, so their answer is the same. Direct-mapped, valid for the tlbie
++ * whose stamp it carries. In Mac OS X fork/exec loops each tlbie checked
++ * up to 16 class pages in each of 16 contexts, a guest PTE read (a cache
++ * miss) each: ~45 % of jitcTlbInvalidatePage, 6 % of core #1 (v7 prof).
++ */
++struct JitcTlbieMemo { uint32 stamp, sr, pg, pa, where; };
++#define JITC_TLBIE_MEMO 64
++static JitcTlbieMemo gJitcTlbieMemo[JITC_TLBIE_MEMO];
++static uint32 gJitcTlbieStamp;
++static inline uint32 jitcTlbieMemoIndex(uint32 sr, uint32 pg)
++{
++	return ((pg >> 12) ^ (pg >> 18) ^ ((sr * 0x9e3779b1u) >> 26)) & (JITC_TLBIE_MEMO - 1);
++}
++
+ /* jit/0146: an MMU update (tlbie, tlbia, SDR1, BATs): the translated
+  * contexts only. The DR = 0 table and the IR = 0 hash map EA = PA.
+  * jit/0159: tlbie drops the page in every live context, like the 750's
+@@ -1096,10 +1114,13 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 	if (!gJitcIbReal) return;
+ 	JPROF(JP_TLBIE_PAGE);
+ 	uint32 cl = (ea >> 12) & 63, epg = ea & 0xfffff000;
+-	/* page-table walks of this tlbie, shared by the contexts (Mac OS X:
+-	 * the kernel's segments are in every kernel context) */
+-	struct { uint32 sr, pg, pa, where; } memo[16];
+-	uint32 nmemo = 0;
++	/* jit/0253: page-table walks and jit/0250 slot checks of this tlbie,
++	 * shared by the contexts (Mac OS X: the kernel's segments are in every
++	 * kernel context, the shared libraries' in every user one) */
++	if (++gJitcTlbieStamp == 0) {
++		memset(gJitcTlbieMemo, 0, sizeof gJitcTlbieMemo);
++		gJitcTlbieStamp = 1;
++	}
+ 	if (gJitcIocCl & (1ull << cl)) {   /* jit/0251 */
+ 		gJitcIocCl &= ~(1ull << cl);
+ 		for (int i = 0; i < JITC_IOC_ENTRIES; i++) {   /* I/O entries of the class */
+@@ -1142,17 +1163,25 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 				bump = true;   /* jit/0188: link caches too */
+ 				continue;
+ 			}
+-			uint32 sr = a.sr[pg >> 28], pa = ~0u, where = ~0u, k;
+-			if (jitcPteSame(sr, pg, l[i])) {   /* jit/0250 */
+-				l[j++] = l[i];
+-				continue;
+-			}
+-			for (k = 0; k < nmemo; k++)
+-				if (memo[k].sr == sr && memo[k].pg == pg) { pa = memo[k].pa; where = memo[k].where; break; }
+-			if (k == nmemo) {
+-				JP_CTXC(JP_CTX_CL_WALK);
+-				pa = jitcPtePa(sr, pg, &where);
+-				if (nmemo < 16) { memo[nmemo].sr = sr; memo[nmemo].pg = pg; memo[nmemo].pa = pa; memo[nmemo].where = where; nmemo++; }
++			uint32 sr = a.sr[pg >> 28], pa, where;
++			JitcTlbieMemo &m = gJitcTlbieMemo[jitcTlbieMemoIndex(sr, pg)];
++			if (m.stamp == gJitcTlbieStamp && m.sr == sr && m.pg == pg) {
++				pa = m.pa;   /* jit/0253: another context's entry was checked */
++				where = m.where;
++			} else {
++				if (jitcPteSame(sr, pg, l[i])) {   /* jit/0250 */
++					pa = l[i].pa;
++					where = l[i].pte;
++				} else {
++					JP_CTXC(JP_CTX_CL_WALK);
++					where = ~0u;
++					pa = jitcPtePa(sr, pg, &where);
++				}
++				m.stamp = gJitcTlbieStamp;
++				m.sr = sr;
++				m.pg = pg;
++				m.pa = pa;
++				m.where = where;
+ 			}
+ 			if (pa == l[i].pa) {
+ 				l[i].pte = where;   /* jit/0250 */
+-- 
+2.17.1
+
