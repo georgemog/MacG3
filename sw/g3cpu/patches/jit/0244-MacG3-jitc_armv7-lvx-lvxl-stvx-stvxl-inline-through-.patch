@@ -1,0 +1,106 @@
+From 85339e294358f6b675a11b6c533454c3eb156e3a Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:22:24 +0000
+Subject: [PATCH 3/3] MacG3: jitc_armv7: lvx/lvxl/stvx/stvxl inline through the
+ soft-TLB
+
+jit/0244: the guest is a 7400 and OS X 10.1 uses AltiVec: 1.9 M lvx and 1.7 M stvx were interpreted in the boot to the Dock, each ending its block. Inline when MSR[VEC] is set and the soft-TLB maps the 16-byte aligned quadword (4 word copies between guest memory and vr[], byte-reversed on an LE host as ppc_vec.h keeps vr); otherwise the interpreter as before. The block goes on after them.
+---
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  5 +--
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 62 +++++++++++++++++++++++++++++++
+ 2 files changed, 63 insertions(+), 4 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 722fcbf..a4ef8ed 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -233,15 +233,12 @@ JITCFlow ppc_opc_gen_icbi(JITC &jitc)
+ /* dcbz — native codegen in ppc_mmu.cc (single TLB lookup + STP×2) */
+ 
+ /* AltiVec load/store */
+-GEN_INTERPRET_LOADSTORE(lvx)
+-GEN_INTERPRET_LOADSTORE(lvxl)
++/* lvx, lvxl, stvx, stvxl: native in ppc_mmu.cc (jit/0244) */
+ GEN_INTERPRET_LOADSTORE(lvebx)
+ GEN_INTERPRET_LOADSTORE(lvehx)
+ GEN_INTERPRET_LOADSTORE(lvewx)
+ GEN_INTERPRET_LOADSTORE(lvsl)
+ GEN_INTERPRET_LOADSTORE(lvsr)
+-GEN_INTERPRET_LOADSTORE(stvx)
+-GEN_INTERPRET_LOADSTORE(stvxl)
+ GEN_INTERPRET_LOADSTORE(stvebx)
+ GEN_INTERPRET_LOADSTORE(stvehx)
+ GEN_INTERPRET_LOADSTORE(stvewx)
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 83be9fc..38729ba 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2910,3 +2910,65 @@ JITCFlow ppc_opc_gen_stfs(JITC &jitc)   { return gen_fls(jitc, ppc_opc_stfs,   f
+ JITCFlow ppc_opc_gen_stfsu(JITC &jitc)  { return gen_fls(jitc, ppc_opc_stfsu,  false, true,  true,  false); }
+ JITCFlow ppc_opc_gen_stfsx(JITC &jitc)  { return gen_fls(jitc, ppc_opc_stfsx,  false, true,  false, true); }
+ JITCFlow ppc_opc_gen_stfsux(JITC &jitc) { return gen_fls(jitc, ppc_opc_stfsux, false, true,  true,  true); }
++
++/*
++ *  === lvx / stvx (jit/0244) ===
++ *  The guest runs as a 7400 (PVR 000c0201) and Mac OS X 10.1 uses AltiVec:
++ *  1.9 M lvx and 1.7 M stvx went to the interpreter in the boot to the
++ *  Dock, and each ended its block. Inline when MSR[VEC] is set and the
++ *  soft-TLB maps the (16-byte aligned, so one page) quadword; else the
++ *  interpreter (vector unavailable, miss, MMIO, DSI) as before.
++ *    EA = (rA|0) + rB, & ~15 ; ldr msr ; tst #MSR_VEC ; beq slow
++ *    TLB lookup (size 16: page only) -> r2 = addend ; add r2, r0, r2
++ *    4 x { ldr r3, [r2, #4i] ; str r3, [r11, #vr word] }   (lvx; stvx the
++ *    other way). vr[] keeps the guest bytes in host order (ppc_vec.h): on a
++ *    BE host word i of the quadword is vr word i, on an LE host it is
++ *    byte-reversed into vr word 3 - i.
++ */
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++#define VR_WORD_OFS(v, i) (offsetof(PPC_CPU_State, vr) + 16 * (v) + 4 * (3 - (i)))
++#else
++#define VR_WORD_OFS(v, i) (offsetof(PPC_CPU_State, vr) + 16 * (v) + 4 * (i))
++#endif
++static_assert(offsetof(PPC_CPU_State, vr) + 16 * 32 < 4096, "ldr offsets off r11");
++
++static JITCFlow gen_vls(JITC &jitc, ppc_opc_function slow, bool store)
++{
++    int vr, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, vr, rA, rB);
++    jitc.clobberAll();
++    gen_fls_ea(jitc, rA, rB, 0, true);
++    jitc.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r0, REG_r0, 0x0f));
++    jitc.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, msr));
++    jitc.asmTSTw_val(REG_r1, MSR_VEC);
++    NativeAddress toSlowV = jitc.asmBccFixup(CC_EQ);
++    NativeAddress toSlow = gen_tlb_lookup(jitc, 16, store);
++    jitc.asmADDw(REG_r2, REG_r0, REG_r2);            /* host address */
++    for (int i = 0; i < 4; i++) {
++        int ofs = (int)VR_WORD_OFS(vr, i);
++        if (store) {
++            jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r11, ofs));
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++            jitc.asmREVw(REG_r3, REG_r3);
++#endif
++            jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r2, 4 * i));
++        } else {
++            jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r2, 4 * i));
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++            jitc.asmREVw(REG_r3, REG_r3);
++#endif
++            jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r11, ofs));
++        }
++    }
++    NativeAddress toDone = jitc.asmBFixup();
++    jitc.asmResolveFixup(toSlowV);
++    jitc.asmResolveFixup(toSlow);
++    ppc_opc_gen_interpret(jitc, slow);
++    jitc.asmResolveFixup(toDone);
++    return flowContinue;
++}
++
++JITCFlow ppc_opc_gen_lvx(JITC &jitc)   { return gen_vls(jitc, ppc_opc_lvx,   false); }
++JITCFlow ppc_opc_gen_lvxl(JITC &jitc)  { return gen_vls(jitc, ppc_opc_lvxl,  false); }
++JITCFlow ppc_opc_gen_stvx(JITC &jitc)  { return gen_vls(jitc, ppc_opc_stvx,  true); }
++JITCFlow ppc_opc_gen_stvxl(JITC &jitc) { return gen_vls(jitc, ppc_opc_stvxl, true); }
+-- 
+2.17.1
+

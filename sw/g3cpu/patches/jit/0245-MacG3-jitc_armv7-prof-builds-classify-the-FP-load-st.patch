@@ -1,0 +1,44 @@
+From ec053a0b669773a1b859d49062d759713081f6f7 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:19:28 +0000
+Subject: [PATCH] MacG3: jitc_armv7: prof builds classify the FP load/store
+ slow path
+
+jit/0245: profiling builds only: the lfd/stfd/lfs/stfs soft-TLB misses go through jprof_ls / jprof_ls_finish as gen_ls slow paths do ([PROF] ls op 48-55). No change to product code.
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 38729ba..d0cb1c3 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2886,10 +2886,24 @@ static JITCFlow gen_fls(JITC &jitc, ppc_opc_function slow, bool dbl, bool store,
+         jitc.asmCALL(store ? (NativeAddress)jitc_stfs_helper : (NativeAddress)jitc_lfs_helper);
+     }
+     NativeAddress toDone = jitc.asmBFixup();
+-    jitc.asmResolveFixup(toSlowS);
+     jitc.asmResolveFixup(toSlow);
+     if (toSlowX) jitc.asmResolveFixup(toSlowX);
++#ifdef MACG3_JIT_PROF
++    {
++        /* jit/0245: prof builds classify the soft-TLB misses as gen_ls does
++         * (jprof_ls: r0 = EA, r1 = slot; [PROF] ls op 50/54/...) */
++        uint32 pri = jitc.current_opc >> 26;
++        uint32 key = (pri << 10) | (pri == 31 ? (jitc.current_opc >> 1) & 0x3ff : 0);
++        jitc.asmMOV(REG_r2, key << 16 | (store ? 1u << 15 : 0) | (dbl ? 3u : 2u) << 12 |
++                            ((uint32)jitc.pc & 0xffc) >> 2);
++        jitc.asmCALLpure((NativeAddress)jprof_ls);
++    }
++#endif
++    jitc.asmResolveFixup(toSlowS);
+     ppc_opc_gen_interpret(jitc, slow);
++#ifdef MACG3_JIT_PROF
++    jitc.asmCALLpure((NativeAddress)jprof_ls_finish);
++#endif
+     jitc.asmResolveFixup(toDone);
+     return flowContinue;
+ }
+-- 
+2.17.1
+

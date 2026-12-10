@@ -2981,3 +2981,228 @@ the CR test of every conditional branch, and every load/store's EA and data.
 
 Recommendation: candidate **m3 jitrom `103f71ab`** (lock-step `b0929ead`) for merge and install: 9.2.2 FINDER2
 −6.7 %, 8.6 −6.8 % vs the kit j5 in one chain each, every gate passed.
+
+## 32. jit/0242–0252: what the JIT still interprets on Mac OS X 10.1; FP I/O, SPRs, strings, tlbie, AltiVec in NEON (2026-12-09)
+
+Request (via the coordinator): review which PowerPC instructions the JIT still interprets during an OS X 10.1 boot
+and cut that number down; user goal added during the work: **≥ 99 % of guest instructions run as translated code**,
+FPGA help allowed. Branch `claude/jit-speed12-osxinterp` (from main bf434c0), box `~/w/s12` (patched tree
+`~/w/s12/pp`, branch `s12`; `build_s12.sh`), board folders `/media/fat/macg3/s12` (scripts `sw/g3cpu/tests/s12`,
+the kit's `run_main.sh` 6b16019b, core 0704cd22 on both sides). K = kit m3 `103f71ab`; k0 = m3 rebuilt here (12 path
+bytes differ, prof `1c53aec9`). "Interpreted" = interpreter fallbacks from translated code (`[PROF] interp`) +
+interpret-first instructions (`interp_first insns`); share = of `[PROF] ops`.
+
+### Step 1: measured (prof builds, k0)
+
+| Boot | Guest instructions | Fallbacks | Interpret-first | JIT share |
+|---|---|---|---|---|
+| OS X 10.1 `-v`, OF `ok` → 250 s (Dock at 212 s prof, 155 s product) | 7.60 G | 33.2 M (0.44 %) | 0.22 M (0.003 %) | **99.56 %** |
+| OS X window 60–150 s (kext loading, `-v` console) | 1.86 G | 20.2 M (1.09 %) | 0.07 M | 98.9 % |
+| Mac OS 9.2.2 to the Finder | 4.08 G | 2.13 M (0.05 %) | 32.2 M (0.79 %) | **99.16 %** |
+| Mac OS 8.6 vB1_10 to the Finder | 2.04 G | 0.90 M (0.04 %) | 23.9 M (1.17 %) | **98.78 %** |
+
+§15's figure (349 M of 8.14 G, 4.3 %) is from rg6 (2026-11-30); jit/0160–0239 had already removed most of it.
+The guest CPU is a **7400 (G4)**: `g3core run` defaults to `--pvr 0x000c0201`, so OS X uses AltiVec.
+
+OS X fallbacks to 250 s by opcode (k0): `stfd` 7.19 M, `lfd` 7.11 M, `mtmsr` slow path 3.32 M, `mtsr` 2.91 M (0.84 M
+unchanged values), AltiVec arithmetic (op 4) 2.79 M, `mfspr` 1.98 M (HID0 0.34 M, 1023 0.33 M, THRM1–3 0.28 M each,
+DEC 0.27 M), `lvx` 1.89 M, `stvx` 1.66 M, `lswx` 0.71 M, `mfsr` 0.55 M, `mtspr` 0.45 M (HID0 0.34 M, DEC 0.11 M),
+`fsub` 0.39 M (fp_finish exact-mode slow cases), `sc` 0.39 M, `lvsl`/`lvewx` 0.2 M each.
+
+Core #1 to the Dock (prof, 2 kHz): translated code 65 %, C 35 %; the interpreter side (op functions,
+`jitcInterp`, `jprof_interp`, `ppc_set_msr`) **2.3 %**, MMIO 9.2 %, MMU 6.1 %, dispatch 5.6 %, translation 3.7 %.
+All fallbacks together are a ~2 % bound on OS X; on 9.2.2 / 8.6 they are smaller still.
+
+### Changes
+
+| Patch | What |
+|---|---|
+| 0242 | lfd/stfd inline at word alignment (the soft-TLB test asked for 8-byte alignment; both words in the page). Harmless, but not the cause of the lfd/stfd fallbacks (b1 profile unchanged) |
+| 0243 | `mfspr` HID0/HID1/THRM3 (loads), 1014/1015/1023 (0), THRM1/THRM2 and DEC (helpers, `asmCALLpure`); `mtspr` HID0 (ICFI/DCFI/BHTCLR cleared), THRM1–3, DEC (`ppc_dec_write`); `mfsr` inline; `mtsr` compares with the SR first and skips the interpreter call when equal (privilege check in front) |
+| 0244 | `lvx`/`lvxl`/`stvx`/`stvxl` inline through the soft-TLB (size-16 lookup, MSR[VEC] test, 4 word copies; the block goes on) |
+| 0245 | prof builds only: the FP load/store slow path goes through `jprof_ls` (`[PROF] ls op 48–55`) |
+| 0246 | **lfd/stfd slow path in C before the interpreter** (`jitcFlsFast`: walk with `PPC_MMU_NO_EXC`, fill, `ppc_read/write_physical_dword`, as the interpreter op; else the interpreter raises the DSI). 0245 showed the 14 M were **I/O**: `empty/io` 5.6 M lfd + 6.4 M stfd, the Rage Pro framebuffer (BAR0 0x82xxxxxx): the `-v` console and the Dock drawn with FP-register copies. Integer I/O already had this path (`jitcLsFast`, jit/0167/0218) |
+| 0247 | **AltiVec subset in NEON** (big-endian hosts = the BE8 firmware; there `vr[]` holds guest byte order, so `VLD1.8` gives guest byte i in lane i and `VLD1.16/.32` guest element i in lane i): `vperm` (VTBL), `vsel` (VBSL), `vsldoi` (VEXT), `vmhaddshs` (VMULL/VSHR/VADDW/VQMOVN), `vaddu{b,h,w}m`, `vsubu{b,h,w}m`, `vrl`/`vsl`/`vsr`/`vsra` {b,h,w} (VSHL by masked lane counts; rotate = two shifts + OR), `vand/vandc/vor/vnor/vxor`, `vmaxub/vminub`, `vmrgh/vmrgl` {b,h,w} (VZIP), `vsplt` {b,h,w}, `vspltis` {b,h,w}, `vpkuhum/vpkuwum` (VMOVN), `vpkshus` (VQMOVUN), `lvsl/lvsr`. Saturating ops clear FPSCR.QC and OR it into VSCR[SAT]. MSR[VEC] once per block (clear: the interpreter op raises the exception). Other AltiVec ops and LE hosts (Linux testelf): the interpreter. NEON encoders added to `armv7asm.h`, all 45 forms checked word for word against GNU as. Prof builds key AltiVec fallbacks by decoder index (`op 4`/`op 5` = Rc set) |
+| 0248 | `lswi`/`lswx`/`stswi`/`stswx` through a C helper (`jitcLsw`): both pages of the string mapped first (soft-TLB, else walk without exception + fill), then the interpreter's register loop; I/O, DSI or a code page: the interpreter op as before (user request "do the lswx helper next") |
+| 0249 | AltiVec element loads/stores `lve{b,h,w}x`/`stve{b,h,w}x` and the `lvx`/`stvx` soft-TLB misses in C (`jitcVls`, interpreter lanes `VECT_*`, MSR[VEC] checked) before the interpreter |
+| 0250 | **tlbie class check from the remembered PTE slot**: each listed IB page (jit/0199 class lists) keeps the PTE slot its last check found; a later tlbie of its class keeps the page when that slot (inside the PTE group the current SDR1/SR hash to) still holds a valid PTE for it with the same RPN, else the page-table walk decides as before. Class walks per OS X exec 7,140 → 27 |
+| 0251 | **tlbie clears only the soft-TLB slots filled since**: per context, MSR[PR] and congruence class a 16-bit mask of the slots filled since the class last went (set by `jitcTlbNoteFill`, the only fill path); a 64-bit class mask lets tlbie skip the 256-entry I/O cache scan. Sampled host PCs in `jitcTlbInvalidatePage` (v4): one third was the class clear (16 slots × 2 tables per context, a cache line each), one eighth the I/O cache scan |
+| 0252 | **Second AltiVec batch in NEON**: vector compares `vcmpequ{b,h,w}`, `vcmpgt{u,s}{b,h,w}` (VCEQ/VCGT; Rc forms set CR6 from an AND/OR reduction with the interpreter's values 0x90/0x60/0x50), `vaddu{b,h,w}s`, `vadds{b,h,w}s`, `vsubu{b,h,w}s`, `vsubs{b,h}s` (VQADD/VQSUB), `vmax`/`vmin` {u,s}{b,h,w}, `vavg` {u,s}{b,h,w} (VRHADD), `vupkhs`/`vupkls` {b,h} (VMOVL), `vpkuhus`/`vpkuwus`/`vpkshss`/`vpkswss`/`vpkswus` (VQMOVN/VQMOVUN), `vmule`/`vmulo` {ub,uh,sb,sh} (VSHRN/VMOVN + VMULL), `vsum4ubs`/`vsum4sbs`/`vsum4shs` (VPADDL + VQADD), `vsum2sws` (64-bit sums, VQMOVN.S64), `vmladduhm` (VMLA), `vmsumubm`/`vmsumuhm`/`vmsumshm` (VMULL, VPADDL, VPADD), `mfvscr`/`mtvscr`. 38 new encoders, all equal to GNU as. Left interpreted: float ops (NEON flushes denormals and returns the default NaN), and `vsubsws`/`vsumsws`, where the interpreter itself is wrong (below) |
+
+Builds (`~/w/s12/<v>`): b1 = 0242–0244 (jitrom `f7cbf84f`), **b3 = 0242–0246 (jitrom `edc0e72a`, ls `0153a6a4`, prof
+`532e978e`)**, **v1 = 0242–0247 (jitrom `e293fa05`, ls `93f1e38f`, prof `be70ab84`, testelf-flavour JIT fw `384e4a20`)**.
+**v4 = 0242–0250 (jitrom `545a37ac`, ls `619b24a4`, prof `2fb17ead`)**, v5 = 0242–0251 (jitrom `6b28025e`, ls `82659ec9`,
+prof `3bae05e4`), **v7 = 0242–0252 (jitrom `b020ecd6`, ls `b265bfd1`, prof `8404f28b`)**; every build 0 firmware warnings.
+`platform/baremetal/prof.cc` prints the top 64 fallback keys (was 32).
+
+**Interpreter bugs found by the vector tests** (not changed here, follow-up): the interpreter's `vsumsws` adds vB
+word 3 zero-extended (`(sint64)VECT_W(...)`, `VECT_W` unsigned), so a negative word saturates to 0x7fffffff;
+`vsubsws` computes vA + (−vB), wrong for vB = INT_MIN (no saturation, or a spurious one); the vector compares with
+Rc also set CR6 bits 6 and 4 ("some true"/"some false"), which the architecture leaves 0. The JIT matches the
+interpreter where it translates (the compares) and leaves the other two to it, so lock-step and the diff tests
+stay exact; fixing them changes guest-visible results and should be its own change, in both interpreters.
+
+### AltiVec check (BE8, `sw/g3cpu/tests/gen_vec_elf.py`)
+
+The Linux diff set runs on an LE host, where jit/0247 is off, so the vector templates are checked on the board:
+`gen_vec_elf.py` writes a PPC ELF that sets MSR[VEC], loads v0–v31 from a random table, runs a random loop of the
+jit/0247 ops mixed with interpreted ones (`vaddsbs`, `vaddubs`, `vavgub`, `vmaxsh`, `vsum2sws`), lvsl/lvsr on moving
+GPRs and table reloads, then prints v0–v31 and VSCR (132 words). Reference: the generic interpreter (`nat-testelf`);
+images by `tools/mk_guest_image.sh`; board: `g3core run <fw_jit> --flavour testelf --image jv_N.g3gi`
+(`s12/vt/vt.sh`).
+
+| Seeds jv_1–jv_7 (jv_7: only vperm/vsldoi/vsel/vmhaddshs/vpkshus/vrl*) | result | MIPS (jv_1) |
+|---|---|---|
+| b3 testelf JIT (AltiVec interpreted) vs generic | 7/7 identical | 4.1 |
+| v1 testelf JIT (jit/0247) vs generic | **7/7 identical** (all vector registers and VSCR[SAT]) | **12.7** |
+
+jit/0249 added `--mem` (element and quadword loads/stores on two tables 4 MB apart, the same soft-TLB slot: images
+jm_1–6), jit/0248 the string ops in `gen_jit_diff_elf.py --mem2 --only` (js_1–6), jit/0252 `--v2` (the batch-2 ops,
+the compares half the time with Rc; CR printed after VSCR as `REGS 132`: j2_1–7, plus one image per op, jo_1–65,
+`--only <op> --ops 120 --iters 200`). Existing seeds give byte-identical ELFs. All on MiSTer2, references from the
+generic interpreter:
+
+| Set | v3 (0242–0249) | v6 (first 0252) | **v7** |
+|---|---|---|---|
+| jv (batch 1) | 7/7 | 7/7 | **7/7** |
+| jm (vector loads/stores) | 6/6 | 6/6 | **6/6** |
+| js (string ops) | 6/6 | 6/6 | **6/6** |
+| j2 (batch 2 + Rc) | 7/7 (interpreted) | 6/7 | **7/7** |
+| jo (one per op) | | 64/65 (`vsumsws`: the interpreter bug above; dropped from 0252) | **65/65** |
+
+Speed of the vector loop itself (BE8 testelf firmware, 20,000 iterations, `jb_1` = the `--v2` mix, `jb_2` = the
+batch-1 mix; MIPS of the whole program):
+
+| image | b3 (no vector JIT) | v3 (0247) | **v7 (0247 + 0252)** |
+|---|---|---|---|
+| jb_1 (batch 2 mix) | 4.2 | 5.8 | **31.0** |
+| jb_2 (batch 1 mix + vaddsbs/vaddubs/vavgub/vmaxsh/vsum2sws) | 5.8 | 27.4 | **50.7** |
+
+### Correctness
+
+| Check | b3 (0242–0246) | v1 (0242–0247) |
+|---|---|---|
+| `check_series.sh last` (box `~/w/s12/cs`, `cs2`) | 0 offset/fuzz, 11/11, bcl/div/smc PASS, J1-U 364, fpu_ieee 60000/0, **81 warnings (= kit)** | same |
+| Linux JIT diff set + SMC (`s12/diffi2.sh`, MiSTer2) | 60/60 + SMC at heat 0 and 0x80000009 (b1, b3) | 60/60 + SMC, both heats |
+| AltiVec board diff (`gen_vec_elf.py`, 7 seeds) | 7/7 (AltiVec interpreted) | **7/7** |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1) | 100 M instructions, 32.29 M blocks, clean | 100 M, 32.29 M blocks, clean |
+| `boot_lockstep.sh` 8.6 (MiSTer2) | 100 M, 32.29 M blocks, clean | 100 M, clean |
+| product gate boots | 9.2.2 88.3 s, 8.6 (b1 44.2 s), OS X: clean Shut Down | 9.2.2 88.3 s, 8.6 43.7 s, OS X: clean Shut Down |
+
+| Check | v4 (0242–0250) | v5 (0242–0251) | **v7 (0242–0252)** |
+|---|---|---|---|
+| `check_series.sh last` | pass, 81 warnings (cs5) | pass, 11/11, fpu_ieee 60000/0, 81 warnings (cs6) | **pass, 11/11, fpu_ieee 60000/0, 81 warnings (cs7)** |
+| Linux JIT diff set + SMC (`diffi2.sh`) | 60/60 + SMC, both heats | 60/60 + SMC, both heats | **60/60 + SMC, both heats** |
+| board vector / string tests | jv 7/7 (v3), js 6/6, jm 6/6 | (no vector change) | **jv 7/7, jm 6/6, js 6/6, j2 7/7, jo 65/65** |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1) | 100 M, clean | 100 M, clean | **100 M, 32.31 M blocks, clean** |
+| `boot_lockstep.sh` 8.6 (MiSTer2) | 100 M, clean | | **100 M, 32.31 M blocks, clean** |
+| product gates | 9.2.2 88.4, OS X clean | 9.2.2 88.3, 8.6 43.5, OS X clean | in the chains below |
+
+Lock-step builds have no IB hash fills (`jitcIbFill` is empty under `MACG3_JIT_LOCKSTEP`), so jit/0250's class lists
+are not exercised by lock-step; 0250/0251 are covered by the boots, the diff set (SMC test) and the boot-speed
+session's fork/exec loops.
+
+Every boot of this work ended in a clean guest Shut Down (Cuda POWER_DOWN).
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0)
+
+| chain | OS (board) | K | b3 | mean K → b3 |
+|---|---|---|---|---|
+| c1 `K b3 b3 K b3 K K b3` | 9.2.2 FINDER2 (MiSTer1) | 88.1 / 88.0 / 88.5 / 88.3 | 88.6 / 88.2 / 88.3 / 88.3 | 88.23 → 88.35 s: **flat** |
+| c1 | 8.6 FINDER2 (MiSTer2) | 43.2 / 43.0 / 43.3 / 43.1 | 43.2 / 43.2 / 43.2 / 43.1 | 43.15 → 43.18 s: **flat** |
+| c2 `K b3 b3 K` | OS X 10.1 G4 (MiSTer2), shots every ~15 s from ~155 s | menu bar 156 / 154, **Dock 171 / 170** | menu bar 156 / 156, **Dock 156 / 156** | Dock fully drawn one shot (≤ 15 s) earlier on both b3 boots (also the b3 gate boot, 154 s); at 156 s the kit's Dock strip is still empty; Shut Down 31 s all |
+
+| chain | OS (board) | K | candidate | mean K → candidate |
+|---|---|---|---|---|
+| c5 `K v4 v4 K v4 K K v4` | 9.2.2 (MiSTer1) | 88.5 / 88.0 / 87.9 / 88.2 | 88.3 / 88.2 / 88.3 / 88.4 | 88.15 → 88.30 s: flat |
+| c6 same | 8.6 (MiSTer2) | 43.1 / 43.2 / 43.1 / 43.1 | 43.1 / 43.3 / 43.2 / 43.1 | 43.13 → 43.18 s: flat |
+| c4 `K v4 v4 K` | OS X G4 | Dock 171 / 169 | Dock 168 / 154 | v4 same or one shot earlier |
+| **c9 `K v7 v7 K v7 K K v7`** | **9.2.2 (MiSTer1)** | 87.9 / 87.8 / 88.1 / 88.3 | 87.8 / 88.1 / 87.8 / 87.8 | **88.03 → 87.88 s (−0.17 %): flat, not slower** |
+| **c8 same** | **8.6 (MiSTer2)** | 43.2 / 43.2 / 43.1 / 43.2 | 43.2 / 43.1 / 43.1 / 43.8 | 43.18 → 43.30 s: flat (ranges overlap, +0.3 % < 1 %); the 43.8 boot reached the Finder at 55 s after boot start like the kit boots |
+| **c10 same** | **8.6 (MiSTer2)** | 43.2 / 43.3 / 43.2 / 43.4 | 43.2 / 43.3 / 43.2 / 42.5 | 43.28 → 43.05 s: flat; **c8 + c10 (8 boots each): 43.23 → 43.18 s, not slower** |
+| **c7 `K v7 v7 K`** | **OS X 10.1 G4 (MiSTer2)** | menu bar 157 / 156, Dock 172 / 171 | menu bar 155 / 155, **Dock 155 / 155** | **Dock fully drawn at the first shot on both v7 boots, ≥ 16 s before the kit's**; Shut Down 31 s all |
+
+As expected from step 1: the fallbacks were ≤ 2 % of core #1, and only OS X's Dock drawing (FP copies to the
+framebuffer, 0246) moves. AltiVec (0247) is not a boot item: 2.3 M instructions, ~0.25 % of core #1 to the Dock.
+G3 mode (`PVR=0x00080202`) chain c3 `K v1 v1 K`: menu bar 154–155, Dock 169–170 s on all four boots, Dock strip
+bare at 154 s on all: **no visible OS X difference under G3** (the Dock gain on G4 comes with the AltiVec / FP-I/O
+paths). The boot-speed session's 10-boot A/B on the kit firmware: OS X as a 750 reaches the Dock in 166.5 s vs
+172.7 s as a 7400 (settled 181.9 vs 196.0 s), and its branch defaults OS X to G3.
+
+### Profile after (prof, OS X to 250 s)
+
+| | k0 (kit) | b1 (0242–0244) | b3 (0242–0246) | v1 (0242–0247) |
+|---|---|---|---|---|
+| fallbacks | 33.2 M (0.44 %) | 24.7 M (0.30 %) | 10.6 M (0.12 %) | **8.1 M (0.10 %)** |
+| interpret-first instructions | 0.22 M | 0.17 M | 0.09 M | 0.09 M |
+| **JIT share** | 99.56 % | 99.70 % | 99.88 % | **99.90 %** |
+| interpreter-side C, share of core #1 to the Dock | 2.28 % | | 1.50 % | **1.25 %** |
+
+Later builds, same capture (OS X to 250 s, prof, 2 kHz):
+
+| | v1 | v4 (0248–0250) | v5 (0251) | **v7 (0252)** |
+|---|---|---|---|---|
+| fallbacks to 250 s | 8.14 M | 7.24 M | 7.16 M | **7.14 M (726 per M instructions)** |
+| `jitcTlbInvalidatePage` share of core #1 | 1.00 % | 0.93 % | **0.51 %** | 0.50 % |
+| `jitcAsIbDropPage` + `jitcIbDropGroup` | 0.88 % | 0.86 % | 0.86 % | 0.86 % |
+| AltiVec arithmetic still interpreted | 3.9 k | ~4 k (vmaxsh, mfvscr, mtvscr) | | ~0 (none in the top 64) |
+
+The boot-speed session's exec-loop check of 0250 (G3, one boot each, 30 s loops): fork 48.2 → 45.0 ms (−6.6 %), exec
+59.9 → 56.5 ms (−5.7 %), `sh -c true` 240.0 → 236.2 ms (−1.6 %, within noise); class walks per exec 7,140 → 27.
+What is left of a tlbie: the own page's IB entries in every context that lists it (92 k scans to 250 s, each the
+page's filled eighths of a 1024-slot group, already filtered per page) and the PTE re-checks (one guest cache line per
+listed class page).
+
+What is left on OS X (v1): `mtmsr` slow path 3.2 M (IR/DR/PR change or EE 0→1 with an interrupt waiting: kept,
+§7), `mtsr` with a new value 1.8 M (context switch in C anyway), `lswx` 0.69 M, `sc` 0.36 M (the system call
+exception), `fsub` 0.34 M (fp_finish exact-mode cases), `mfspr` 0.21 M, `stvx`/`lvewx`/`stvewx` slow paths
+~0.4 M, AltiVec arithmetic outside jit/0247 3.9 k.
+
+### The 99 % goal
+
+| Boot | JIT share before | after (v1) |
+|---|---|---|
+| OS X 10.1 to the Dock | 99.56 % | **99.90 %** (v7: 99.93 %) |
+| Mac OS 9.2.2 to the Finder | 99.16 % | 99.17 % (fallbacks 0.05 %, interpret-first 0.79 %) |
+| Mac OS 8.6 to the Finder | 98.78 % | 98.8 % |
+
+8.6 is the one boot under 99 %, and its interpreted share is interpret-first (jit/0172–0174: the 68k emulator's
+short-lived code on pages with SMC hits runs `HEAT` times in the interpreter before it is translated). Translating
+it sooner reaches the goal but costs time (8.6, b3, chain h1):
+
+| HEAT | FINDER2 (s) | interpret-first (prof) | JIT share |
+|---|---|---|---|
+| 8 (default) | 43.6, 43.8 | 1.17 % | 98.78 % |
+| 6 | 44.2, 45.4 | 0.57 % | **99.39 %** |
+
+So the 99 % figure on 8.6 is a trade against speed (+2.5 %); the default stays 8. A cheaper first-pass translator
+(§24/§25 Next) would be the way to move both.
+
+### G3 or G4
+
+`g3core run --pvr N` sets the guest CPU (default 7400 `0x000c0201`; a real Beige G3 is a 750, `0x00080202`;
+`run_main.sh G3X="--pvr 0x00080202"`, `s12/step.sh PVR=`). One OS X prof boot as a 750 (b1): boots normally, menu
+bar 189 / Dock 208 s (G4 191 / 209 s), no AltiVec, fallbacks 22.0 M vs 24.7 M to 250 s. jit/0243 and 0246 apply
+under both; jit/0244/0247 only on a G4 guest, where they help AltiVec-heavy applications (the vector test: 12.7 vs
+4.1 MIPS) rather than the boot.
+
+### FPGA
+
+No FPGA function would help the interpretation itself: what is left is privileged context work, exceptions and
+rare ops. The FPGA-side lever found here is the framebuffer: VRAM is DDR3 at host PA `0x3C000000`, but every guest
+VRAM access goes core #1 → H2F → card → f2sdram (to 250 s ~25 M bus accesses, ~7 % of core #1 on the `-v` boot;
+1–2.5 % on a boot without `-v`, OS X boot-speed session). Mapping the VRAM part of BAR0 straight to DDR in the
+soft-TLB needs ordering against the 2D engine, the aperture endian modes and cache coherency with scanout:
+handed to the OS X boot-speed session (`claude/osx-boot-speed`), which ranks it behind its fork/exec work.
+
+### Next
+
+- Done in this round: `lswx` (0248), the vector load/store slow paths (0249), the tlbie walks and class clears
+  (0250, 0251), the integer AltiVec ops incl. compares and `vsum2sws` (0252).
+- The interpreter's `vsumsws`, `vsubsws` and vector-compare CR6 bugs (above): fix in both interpreters, then let
+  0252 translate the two ops; a guest-visible change, so its own patch and test.
+- AltiVec floats (`vaddfp`, `vmaddfp`, `vrefp`, `vcfsx`/`vctsxs` …): only with a NEON path that matches the
+  interpreter's denormal / NaN results (or VSCR[NJ] = 1 only), for G4 applications; not a boot item.
+- tlbie: per-context IB drop of the own page (~0.6 % of core #1 on the OS X boot) — a per-page list of the filled
+  IB slots would replace the eighth scans; ≤ 0.5 %.
+- 8.6's interpret-first: a first-pass translator (redesign) if 99 % there is to come without the time cost.

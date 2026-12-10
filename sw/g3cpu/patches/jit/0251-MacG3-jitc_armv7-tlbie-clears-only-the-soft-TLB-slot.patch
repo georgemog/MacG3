@@ -1,0 +1,88 @@
+From f70c6151eccd82c2c257ba9fc25ec890c3bf1274 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 21:32:27 +0000
+Subject: [PATCH] MacG3: jitc_armv7: tlbie clears only the soft-TLB slots
+ filled since, skips the I/O cache scan
+
+jit/0251: after jit/0250 the OS X 10.1 boot profile of jitcTlbInvalidatePage (0.93 % of core #1, 238 tlbie/s) was one third the class clear of the soft-TLBs (16 slots x 2 tables in every context that filled the class, each slot its own cache line) and one eighth the 256-entry I/O cache scan. Each context now keeps, per MSR[PR] and congruence class, a 16-bit mask of the slots filled since the class last went (set by jitcTlbNoteFill, the only path that fills a slot), and tlbie clears those slots only; a global 64-bit mask of the classes with I/O entries of a translated table lets tlbie skip the I/O cache scan. Stale bits only cost a store.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 24 ++++++++++++++++++++----
+ 1 file changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 4652ef8..0d19d4d 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -355,6 +355,10 @@ struct JitcAs {
+ 	 * entries of (set by the fills, cleared by tlbie): a tlbie skips the
+ 	 * contexts that filled nothing of the class since its last one */
+ 	uint64 tlbcl;
++	/* jit/0251: per MSR[PR] and class, the soft-TLB slots (bit j = slot
++	 * class + 64 j) filled since the class's last tlbie; stale bits only
++	 * cost a store */
++	uint16 tlbslot[2][64];
+ };
+ static JitcAs gJitcAs[JITC_AS_N];
+ static JitcAs *gJitcAsCur = NULL;
+@@ -999,6 +1003,9 @@ struct JitcIocEntry {
+ };
+ #define JITC_IOC_ENTRIES 256
+ static JitcIocEntry gJitcIoc[JITC_IOC_ENTRIES];
++/* jit/0251: congruence classes with I/O entries of a translated table
++ * filled since the class's last tlbie (tlbie skips the 256-entry scan) */
++static uint64 gJitcIocCl;
+ static inline uint32 jitcIocIndex(uint32 ea)
+ {
+ 	return ((ea >> 12) ^ (ea >> 18)) & (JITC_IOC_ENTRIES - 1);
+@@ -1093,9 +1100,12 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 	 * the kernel's segments are in every kernel context) */
+ 	struct { uint32 sr, pg, pa, where; } memo[16];
+ 	uint32 nmemo = 0;
+-	for (int i = 0; i < JITC_IOC_ENTRIES; i++) {   /* I/O entries of the class */
+-		JitcIocEntry &io = gJitcIoc[i];
+-		if (io.tbl && io.tbl != gJitcTlbReal && ((io.tag >> 12) & 63) == cl) io.tbl = NULL;
++	if (gJitcIocCl & (1ull << cl)) {   /* jit/0251 */
++		gJitcIocCl &= ~(1ull << cl);
++		for (int i = 0; i < JITC_IOC_ENTRIES; i++) {   /* I/O entries of the class */
++			JitcIocEntry &io = gJitcIoc[i];
++			if (io.tbl && io.tbl != gJitcTlbReal && ((io.tag >> 12) & 63) == cl) io.tbl = NULL;
++		}
+ 	}
+ 	for (int n = 0; n < JITC_AS_N; n++) {
+ 		JitcAs &a = gJitcAs[n];
+@@ -1105,11 +1115,15 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 			JP_CTXC(JP_CTX_CL_TLB);
+ 			for (int p = 0; p < 2; p++) {
+ 				JitcTlbEntry *t = a.tlb[p];
+-				for (uint32 i = cl; i < JITC_TLB_ENTRIES; i += 64) {
++				/* jit/0251: only the slots filled since (each is its own
++				 * cache line; 16 per table cost ~1/3 of tlbie) */
++				for (uint32 m = a.tlbslot[p][cl]; m; m &= m - 1) {
++					uint32 i = cl + 64 * __builtin_ctz(m);
+ 					t[i].tag_r = JITC_TLB_INVALID;
+ 					t[i].tag_w = JITC_TLB_INVALID;
+ 					t[i].tag_x = JITC_TLBX_INVALID;
+ 				}
++				a.tlbslot[p][cl] = 0;
+ 				JitcItlbEntry *it = a.itlb + p * JITC_ITLB_ENTRIES;
+ 				for (uint32 i = cl; i < JITC_ITLB_ENTRIES; i += 64) it[i].tag = 1;
+ 			}
+@@ -1232,6 +1246,7 @@ static void jitcTlbFillIO(uint32 ea, uint32 pa, uint32 perm)
+ 		return;
+ 	}
+ 	io.tbl = gJitcTlb;
++	if (gJitcTlb != gJitcTlbReal) gJitcIocCl |= 1ull << ((ea >> 12) & 63);   /* jit/0251 */
+ 	io.tag = page | perm;
+ 	io.addend = addend;
+ #else
+@@ -1249,6 +1264,7 @@ static inline void jitcTlbNoteFill(uint32 ea)
+ 		jitcAsNoteTlb(a, p, (ea >> 12) & (JITC_TLB_ENTRIES - 1));
+ 		a->tlbsegs[p] |= 1u << (ea >> 28);   /* jit/0194 */
+ 		a->tlbcl |= 1ull << ((ea >> 12) & 63);   /* jit/0199 */
++		a->tlbslot[p][(ea >> 12) & 63] |= (uint16)(1u << ((ea >> 18) & 15));   /* jit/0251 */
+ 	}
+ }
+ 
+-- 
+2.17.1
+

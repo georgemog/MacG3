@@ -1,0 +1,156 @@
+From 2def05a9fffdd2ba40fd151b125aeac044c3d7ae Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:21:48 +0000
+Subject: [PATCH 2/3] MacG3: jitc_armv7: mfspr/mtspr HID0, THRM, PIR and DEC,
+ mfsr inline; mtsr of an unchanged SR skips the call
+
+jit/0243: as the interpreter: mfspr HID0/HID1/THRM3 (loads), 1014/1015/1023 (0), THRM1/THRM2 and DEC through their helpers (asmCALLpure); mtspr HID0 (ICFI/DCFI/BHTCLR cleared), THRM1-3 (stores), DEC (ppc_dec_write); mfsr (load); mtsr compares the new value with the SR first and skips the interpreter call when equal (the privilege check stays in front). OS X 10.1 boot to the Dock: about 3.6 M of the 33 M interpreter fallbacks.
+---
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc | 95 ++++++++++++++++++++++++++++++-
+ 1 file changed, 94 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 235dd1c..8150a14 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1500,6 +1500,11 @@ JITCFlow ppc_opc_gen_extshx(JITC &jitc)
+  *  mtspr SPR, rS — Move To Special Purpose Register
+  *  Handle LR/CTR natively, fall back to interpreter for others.
+  */
++/* jit/0243: hid[] words off r11 */
++#define HID_OFS(n) ((int)(offsetof(PPC_CPU_State, hid) + 4 * (n)))
++static_assert(offsetof(PPC_CPU_State, hid) + 64 < 4096 && offsetof(PPC_CPU_State, sr) + 64 < 4096,
++              "ldr offsets off r11");
++
+ JITCFlow ppc_opc_gen_mtspr(JITC &jitc)
+ {
+     int rS, spr1, spr2;
+@@ -1546,6 +1551,28 @@ JITCFlow ppc_opc_gen_mtspr(JITC &jitc)
+                  ofs = offsetof(PPC_CPU_State, sprg[3]); break;
+         }
+     }
++    /* jit/0243: DEC, HID0 and the thermal SPRs (OS X 10.1 boot to the Dock:
++     * mtspr HID0 0.34 M, DEC 0.11 M), as the interpreter */
++    if (spr2 == 0 && spr1 == 22) {
++        ppc_opc_gen_check_privilege(jitc);
++        jitc.clobberAll();
++        jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rS));
++        jitc.asmCALLpure((NativeAddress)ppc_dec_write);   /* gCPU->dec / pdec, the deadline */
++        return flowContinue;
++    }
++    if (spr2 == 31) {
++        switch (spr1) {
++        case 16:   /* HID0: ICFI/DCFI (flash invalidate) and BHTCLR self-clear */
++            ppc_opc_gen_check_privilege(jitc);
++            jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
++            jitc.asmANDw_val(W16, W16, ~(uint32)(HID0_ICFI | HID0_DCFI | HID0_BHTCLR));
++            jitc.asmSTRw_cpu(W16, HID_OFS(SPR750_HID0));
++            return flowContinue;
++        case 28: ppc_opc_gen_check_privilege(jitc); ofs = HID_OFS(SPR750_THRM1); break;
++        case 29: ppc_opc_gen_check_privilege(jitc); ofs = HID_OFS(SPR750_THRM2); break;
++        case 30: ppc_opc_gen_check_privilege(jitc); ofs = HID_OFS(SPR750_THRM3); break;
++        }
++    }
+     if (ofs >= 0) {
+         jitc.asmLDRw_cpu(W16, GPR_OFS(rS));
+         jitc.asmSTRw_cpu(W16, (uint32)ofs);
+@@ -1555,6 +1582,13 @@ JITCFlow ppc_opc_gen_mtspr(JITC &jitc)
+     return flowContinue;
+ }
+ 
++/* jit/0243: helpers for mfspr DEC / THRM1 / THRM2 from translated code
++ * (they read gCPU->hid / the DEC deadline only: asmCALLpure) */
++extern PPC_CPU_State *gCPU;
++static uint32 ppc_750_thrm_read(PPC_CPU_State &aCPU, int n);
++static uint32 jitc_thrm1_read() { return ppc_750_thrm_read(*gCPU, 0); }
++static uint32 jitc_thrm2_read() { return ppc_750_thrm_read(*gCPU, 1); }
++
+ /*
+  *  mfspr rD, SPR — Move From Special Purpose Register
+  *  Handle LR/CTR natively, fall back to interpreter for others.
+@@ -1611,6 +1645,40 @@ JITCFlow ppc_opc_gen_mfspr(JITC &jitc)
+         case 31: ppc_opc_gen_check_privilege(jitc);   /* jit/0222: PVR */
+                  ofs = offsetof(PPC_CPU_State, pvr); break;
+         }
++    } else if (spr2 == 31) {
++        /* jit/0243: HID0/HID1/THRM3 loads, PIR (1023) and 1014/1015 read 0,
++         * THRM1/THRM2 and DEC through their helpers, as the interpreter.
++         * OS X 10.1 boot to the Dock: mfspr HID0 0.34 M, 1023 0.33 M,
++         * THRM1-3 0.28 M each, DEC 0.27 M of the interpreter fallbacks */
++        uint32 (*h)() = NULL;
++        bool zero = false;
++        switch (spr1) {
++        case 16: ppc_opc_gen_check_privilege(jitc); ofs = HID_OFS(SPR750_HID0); break;
++        case 17: ppc_opc_gen_check_privilege(jitc); ofs = HID_OFS(SPR750_HID1); break;
++        case 30: ppc_opc_gen_check_privilege(jitc); ofs = HID_OFS(SPR750_THRM3); break;
++        case 22: case 23: case 31: ppc_opc_gen_check_privilege(jitc); zero = true; break;
++        case 28: ppc_opc_gen_check_privilege(jitc); h = jitc_thrm1_read; break;
++        case 29: ppc_opc_gen_check_privilege(jitc); h = jitc_thrm2_read; break;
++        }
++        if (zero) {
++            jitc.asmMOV(W16, (uint32)0);
++            jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++            return flowContinue;
++        }
++        if (h) {
++            jitc.clobberAll();
++            jitc.asmCALLpure((NativeAddress)h);
++            jitc.asmSTRw_cpu(REG_r0, GPR_OFS(rD));
++            return flowContinue;
++        }
++    }
++    if (spr2 == 0 && spr1 == 22) {
++        /* jit/0243: mfspr DEC (ppc_dec_read also sets gCPU->dec, as readDEC) */
++        ppc_opc_gen_check_privilege(jitc);
++        jitc.clobberAll();
++        jitc.asmCALLpure((NativeAddress)ppc_dec_read);
++        jitc.asmSTRw_cpu(REG_r0, GPR_OFS(rD));
++        return flowContinue;
+     }
+     if (ofs >= 0) {
+         jitc.asmLDRw_cpu(W16, (uint32)ofs);
+@@ -4275,7 +4343,18 @@ JITCFlow ppc_opc_gen_mtmsr(JITC &jitc)
+     return flowEndBlock;
+ }
+ 
+-GEN_INTERPRET(mfsr)
++/* jit/0243: mfsr inline (0.55 M interpreter fallbacks in the OS X 10.1
++ * boot to the Dock), as the interpreter: sr[SR & 15] */
++JITCFlow ppc_opc_gen_mfsr(JITC &jitc)
++{
++    int rD, SR, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, SR, rB);
++    (void)rB;
++    ppc_opc_gen_check_privilege(jitc);
++    jitc.asmLDRw_cpu(W16, offsetof(PPC_CPU_State, sr) + 4 * (SR & 0xf));
++    jitc.asmSTRw_cpu(W16, GPR_OFS(rD));
++    return flowContinue;
++}
+ 
+ GEN_INTERPRET(mfsrin)
+ 
+@@ -4285,7 +4364,21 @@ GEN_INTERPRET(mfsrin)
+ 
+ JITCFlow ppc_opc_gen_mtsr(JITC &jitc)
+ {
++    /* jit/0243: an mtsr that writes the value the SR already holds changes
++     * nothing (the interpreter's jitcSrChanged finds no change either):
++     * skip the call. 0.84 M of the 2.9 M mtsr of the OS X 10.1 boot to the
++     * Dock. The privilege check stays in front. */
++    int rS, SR, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rS, SR, rB);
++    (void)rB;
++    ppc_opc_gen_check_privilege(jitc);
++    jitc.clobberAll();
++    jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rS));
++    jitc.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, sr) + 4 * (SR & 0xf));
++    jitc.asmCMPw(REG_r0, REG_r1);
++    NativeAddress same = jitc.asmBccFixup(CC_EQ);
+     ppc_opc_gen_interpret(jitc, ppc_opc_mtsr);   /* reloads r10 (jit/0162) */
++    jitc.asmResolveFixup(same);
+     return flowContinue;
+ }
+ 
+-- 
+2.17.1
+

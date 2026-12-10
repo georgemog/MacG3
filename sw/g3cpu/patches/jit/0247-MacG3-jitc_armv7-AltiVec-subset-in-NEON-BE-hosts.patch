@@ -1,0 +1,421 @@
+From d82a540238710e6c8ec794abacf763bff32731e6 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:44:54 +0000
+Subject: [PATCH] MacG3: jitc_armv7: AltiVec subset in NEON (BE hosts)
+
+jit/0247: the guest is a 7400 and Mac OS X 10.1 uses AltiVec. Translated in NEON on big-endian hosts (the BE8 firmware, where vr[] holds guest byte order and element loads give guest element order): vperm (VTBL), vsel (VBSL), vsldoi (VEXT), vmhaddshs (VMULL/VSHR/VADDW/VQMOVN, QC -> VSCR[SAT]), vaddu{b,h,w}m, vsubu{b,h,w}m, vrl/vsl/vsr/vsra{b,h,w} (VSHL by masked lane counts), vand/vandc/vor/vnor/vxor, vmaxub/vminub, vmrgh/vmrgl{b,h,w} (VZIP), vsplt{b,h,w}, vspltis{b,h,w}, vpkuhum/vpkuwum (VMOVN), vpkshus (VQMOVUN, QC -> SAT), lvsl/lvsr. MSR[VEC] checked once per block (else the interpreter raises the exception). Other AltiVec ops and LE hosts: the interpreter as before. NEON encoders in armv7asm.h, checked against GNU as. Prof builds key AltiVec fallbacks by decoder index (op 4/5).
+---
+ src/cpu/cpu_jitc_armv7/armv7asm.h |  66 +++++++
+ src/cpu/cpu_jitc_armv7/jitc.cc    |   4 +
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 294 +++++++++++++++++++++++++++++-
+ 3 files changed, 361 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/armv7asm.h b/src/cpu/cpu_jitc_armv7/armv7asm.h
+index fb10e51..22ae9ef 100644
+--- a/src/cpu/cpu_jitc_armv7/armv7asm.h
++++ b/src/cpu/cpu_jitc_armv7/armv7asm.h
+@@ -641,6 +641,72 @@ static inline uint32 arm_vmrs(unsigned cc, int Rt)
+ static inline uint32 arm_vmsr(unsigned cc, int Rt)
+ { return INSN_TO_LE((cc << 28) | 0x0EE10A10u | ((uint32)Rt << 12)); }
+ 
++/* -----------------------------------------------------------------------
++ * Advanced SIMD (NEON), jit/0247: AltiVec templates. Q registers are given
++ * as their first D register (q3 = 6). esz: 0 = 8, 1 = 16, 2 = 32 bits.
++ * All unconditional (0xF2/0xF3/0xF4 space).
++ * ----------------------------------------------------------------------- */
++#define ARM_NQ (1u << 6)
++/* three registers, same length (Q form) */
++static inline uint32 arm_n3q(uint32 op, int d, int n, int m)
++{ return INSN_TO_LE(op | ARM_NQ | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++static inline uint32 arm_vadd_i(int esz, int d, int n, int m) { return arm_n3q(0xF2000800u | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vsub_i(int esz, int d, int n, int m) { return arm_n3q(0xF3000800u | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vmax_u(int esz, int d, int n, int m) { return arm_n3q(0xF3000600u | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vmin_u(int esz, int d, int n, int m) { return arm_n3q(0xF3000610u | ((uint32)esz << 20), d, n, m); }
++static inline uint32 arm_vand_q(int d, int n, int m) { return arm_n3q(0xF2000110u, d, n, m); }
++static inline uint32 arm_vbic_q(int d, int n, int m) { return arm_n3q(0xF2100110u, d, n, m); }   /* n & ~m */
++static inline uint32 arm_vorr_q(int d, int n, int m) { return arm_n3q(0xF2200110u, d, n, m); }
++static inline uint32 arm_veor_q(int d, int n, int m) { return arm_n3q(0xF3000110u, d, n, m); }
++static inline uint32 arm_vbsl_q(int d, int n, int m) { return arm_n3q(0xF3100110u, d, n, m); }   /* d ? n : m */
++/* VSHL.{S,U}<esz> Qd, Qm, Qn: Qm shifted by the signed low byte of each lane of Qn */
++static inline uint32 arm_vshl_r(bool u, int esz, int d, int m, int n)
++{ return arm_n3q((u ? 0xF3000400u : 0xF2000400u) | ((uint32)esz << 20), d, n, m); }
++/* VEXT.8 Qd, Qn, Qm, #imm: bytes imm.. of Qm:Qn */
++static inline uint32 arm_vext_q(int d, int n, int m, int imm)
++{ return INSN_TO_LE(0xF2B00000u | ARM_NQ | ((uint32)(imm & 15) << 8) | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++/* VTBL.8 Dd, {Dn..Dn+3}, Dm */
++static inline uint32 arm_vtbl4(int d, int n, int m)
++{ return INSN_TO_LE(0xF3B00B00u | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++/* two registers, misc: VZIP.<esz> Qd, Qm; VNEG.S<esz> Qd, Qm; VMVN Qd, Qm */
++static inline uint32 arm_vzip_q(int esz, int d, int m)
++{ return INSN_TO_LE(0xF3B20180u | ARM_NQ | ((uint32)esz << 18) | ARM_VD(d) | ARM_VM(m)); }
++static inline uint32 arm_vneg_s(int esz, int d, int m)
++{ return INSN_TO_LE(0xF3B10380u | ARM_NQ | ((uint32)esz << 18) | ARM_VD(d) | ARM_VM(m)); }
++static inline uint32 arm_vmvn_q(int d, int m)
++{ return INSN_TO_LE(0xF3B00580u | ARM_NQ | ARM_VD(d) | ARM_VM(m)); }
++/* narrowing Dd, Qm (esz = size of the result lanes): VMOVN.I, VQMOVUN.S, VQMOVN.S */
++static inline uint32 arm_vmovn(int esz, int d, int m)
++{ return INSN_TO_LE(0xF3B20200u | ((uint32)esz << 18) | ARM_VD(d) | ARM_VM(m)); }
++static inline uint32 arm_vqmovun_s(int esz, int d, int m)
++{ return INSN_TO_LE(0xF3B20240u | ((uint32)esz << 18) | ARM_VD(d) | ARM_VM(m)); }
++static inline uint32 arm_vqmovn_s(int esz, int d, int m)
++{ return INSN_TO_LE(0xF3B20280u | ((uint32)esz << 18) | ARM_VD(d) | ARM_VM(m)); }
++/* VMULL.S<esz> Qd, Dn, Dm; VADDW.S<esz> Qd, Qn, Dm; VSHR.S32 Qd, Qm, #sh (1..32) */
++static inline uint32 arm_vmull_s(int esz, int d, int n, int m)
++{ return INSN_TO_LE(0xF2800C00u | ((uint32)esz << 20) | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++static inline uint32 arm_vaddw_s(int esz, int d, int n, int m)
++{ return INSN_TO_LE(0xF2800100u | ((uint32)esz << 20) | ARM_VD(d) | ARM_VN(n) | ARM_VM(m)); }
++static inline uint32 arm_vshr_s32_q(int d, int m, int sh)
++{ return INSN_TO_LE(0xF2800010u | ARM_NQ | ((uint32)(64 - sh) << 16) | ARM_VD(d) | ARM_VM(m)); }
++/* VDUP.<esz> Qd, Dm[x] */
++static inline uint32 arm_vdup_s(int esz, int d, int m, int x)
++{
++	uint32 imm4 = esz == 0 ? (((uint32)x << 1) | 1u) : esz == 1 ? (((uint32)x << 2) | 2u) : (((uint32)x << 3) | 4u);
++	return INSN_TO_LE(0xF3B00C00u | ARM_NQ | ((imm4 & 15u) << 16) | ARM_VD(d) | ARM_VM(m));
++}
++/* VDUP.<esz> Qd, Rt */
++static inline uint32 arm_vdup_r(int esz, int d, int Rt)
++{
++	uint32 be = esz == 0 ? (1u << 22) : esz == 1 ? (1u << 5) : 0u;
++	return INSN_TO_LE(0xEEA00B10u | be | (((uint32)d & 15u) << 16) | (((uint32)d & 16u) << 3) | ((uint32)Rt << 12));
++}
++/* VLD1.<esz> / VST1.<esz> {Dd, Dd+1}, [Rn] */
++static inline uint32 arm_vld1_q(int esz, int d, int Rn)
++{ return INSN_TO_LE(0xF4200A0Fu | ((uint32)esz << 6) | ((uint32)Rn << 16) | ARM_VD(d)); }
++static inline uint32 arm_vst1_q(int esz, int d, int Rn)
++{ return INSN_TO_LE(0xF4000A0Fu | ((uint32)esz << 6) | ((uint32)Rn << 16) | ARM_VD(d)); }
++
+ /* -----------------------------------------------------------------------
+  * Emit helper: write one instruction to a code stream
+  * ----------------------------------------------------------------------- */
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index f61af2e..af25bb6 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -3581,6 +3581,10 @@ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+ 		/* jit/0145: count fallbacks by opcode at run time */
+ 		uint32 op = jitc.current_opc, pri = op >> 26;
+ 		uint32 xo = (pri == 19 || pri == 31 || pri == 59 || pri == 63) ? (op >> 1) & 0x3ff : 0;
++		/* jit/0247: AltiVec by its decoder index: op 4 xo = (op >> 1) & 0x3ff
++		 * with Rc (bit 0) clear, reported as op 5 when set (VA forms: xo
++		 * also holds vC) */
++		if (pri == 4) { xo = (op >> 1) & 0x3ff; if (op & 1) pri = 5; }
+ 		jitc.asmMOV(REG_r0, (pri << 10) | xo);
+ 		jitc.asmCALLpure((NativeAddress)jprof_interp);
+ 	}
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index a4ef8ed..e3d9a95 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -237,8 +237,7 @@ JITCFlow ppc_opc_gen_icbi(JITC &jitc)
+ GEN_INTERPRET_LOADSTORE(lvebx)
+ GEN_INTERPRET_LOADSTORE(lvehx)
+ GEN_INTERPRET_LOADSTORE(lvewx)
+-GEN_INTERPRET_LOADSTORE(lvsl)
+-GEN_INTERPRET_LOADSTORE(lvsr)
++/* lvsl, lvsr: ppc_opc_gen_group_v's section (jit/0247) */
+ GEN_INTERPRET_LOADSTORE(stvebx)
+ GEN_INTERPRET_LOADSTORE(stvehx)
+ GEN_INTERPRET_LOADSTORE(stvewx)
+@@ -975,9 +974,298 @@ static int ppc_opc_group_v(PPC_CPU_State &aCPU)
+     return ppc_opc_table_groupv[ext](aCPU);
+ }
+ 
++/*
++ * jit/0247: AltiVec in NEON. The guest is a 7400 and Mac OS X uses AltiVec
++ * (vperm, vsldoi, the rotates and shifts, vmhaddshs, vpkshus, ...: 2.3 M
++ * interpreted to the Dock); a subset is translated, the rest goes to the
++ * interpreter as before. Big-endian hosts only (the bare-metal firmware,
++ * BE8): there vr[] holds the guest bytes in guest order (ppc_vec.h), so
++ * VLD1.8 puts guest byte i in lane i and VLD1.16 / VLD1.32 (element-wise
++ * big-endian) guest element i in lane i, and the byte permutes (VTBL, VEXT,
++ * VZIP) and the lane-wise ops follow guest element numbering. An LE host
++ * keeps vr[] byte-reversed, so the Linux testelf keeps the interpreter.
++ *
++ * Operands are loaded from gCPU into q0 (vA), q1 (vB), q2 (vC), the result
++ * built in q3 and stored; q8-q11 are temporaries (all caller-saved; no NEON
++ * register lives across guest instructions). MSR[VEC] is checked once per
++ * block (checkedVector): when it is clear the op goes to the interpreter,
++ * which raises the vector-unavailable exception and leaves the block.
++ * Saturating ops clear FPSCR.QC first and OR it into VSCR[SAT] after.
++ */
++#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#define JV_Q0 0
++#define JV_Q1 2
++#define JV_Q2 4
++#define JV_Q3 6
++#define JV_Q8 16
++#define JV_Q9 18
++#define JV_Q10 20
++#define JV_Q11 22
++static_assert(offsetof(PPC_CPU_State, vr) + 16 * 32 < 65536, "movw");
++static_assert(offsetof(PPC_CPU_State, vscr) < 4096, "ldr offset");
++
++static const byte jv_iota[16] __attribute__((aligned(16))) = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
++
++/* q (first D register) <- vr[v], lanes of 8 << esz bits */
++static void jv_load(JITC &j, int q, int v, int esz)
++{
++    j.asmMOV(REG_r12, (uint32)(offsetof(PPC_CPU_State, vr) + 16 * v));
++    j.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r12, REG_r11, REG_r12, ARM_SHIFT_LSL, 0));
++    j.emit32(arm_vld1_q(esz, q, REG_r12));
++}
++
++static void jv_store(JITC &j, int q, int v, int esz)
++{
++    j.asmMOV(REG_r12, (uint32)(offsetof(PPC_CPU_State, vr) + 16 * v));
++    j.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r12, REG_r11, REG_r12, ARM_SHIFT_LSL, 0));
++    j.emit32(arm_vst1_q(esz, q, REG_r12));
++}
++
++/* MSR[VEC] once per block: when it is clear the interpreter op raises the
++ * vector-unavailable exception and the block is left */
++static void jv_check(JITC &j, ppc_opc_function interp)
++{
++    if (j.checkedVector) return;
++    j.clobberAll();
++    j.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, msr));
++    j.asmTSTw_val(REG_r1, MSR_VEC);
++    NativeAddress ok = j.asmBccFixup(CC_NE);
++    ppc_opc_gen_interpret(j, interp);   /* raises the exception: npc changes, the block is left */
++    j.asmResolveFixup(ok);
++    j.checkedVector = true;
++}
++
++static void jv_qc_clear(JITC &j)
++{
++    uint32 qc;
++    arm_try_encode_imm12(0x08000000u, &qc);   /* FPSCR.QC */
++    j.emit32(arm_vmrs(ARM_CC_AL, REG_r1));
++    j.emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r1, REG_r1, qc));
++    j.emit32(arm_vmsr(ARM_CC_AL, REG_r1));
++}
++
++static void jv_qc_to_sat(JITC &j)
++{
++    uint32 qc;
++    arm_try_encode_imm12(0x08000000u, &qc);
++    j.emit32(arm_vmrs(ARM_CC_AL, REG_r1));
++    j.emit32(arm_tst_imm(ARM_CC_AL, REG_r1, qc));
++    j.asmLDRw_cpu(REG_r2, offsetof(PPC_CPU_State, vscr));
++    j.emit32(arm_orr_imm(ARM_CC_NE, 0, REG_r2, REG_r2, VSCR_SAT));
++    j.asmSTRw_cpu(REG_r2, offsetof(PPC_CPU_State, vscr));
++}
++
++/* lane mask / shift-count vector in q8 (value v in every lane) */
++static void jv_dup(JITC &j, int q, int esz, uint32 v)
++{
++    j.asmMOV(REG_r1, v);
++    j.emit32(arm_vdup_r(esz, q, REG_r1));
++}
++
++/* rotate (rot), shift left (sl), logical / arithmetic right (sr, sra) by the
++ * low log2(width) bits of each lane of vB */
++enum { JV_ROT, JV_SL, JV_SR, JV_SRA };
++static void jv_shift(JITC &j, int kind, int esz)
++{
++    jv_dup(j, JV_Q8, esz, (8u << esz) - 1);
++    j.emit32(arm_vand_q(JV_Q9, JV_Q1, JV_Q8));                    /* q9 = n */
++    switch (kind) {
++    case JV_SL:
++        j.emit32(arm_vshl_r(true, esz, JV_Q3, JV_Q0, JV_Q9));
++        break;
++    case JV_SR:
++    case JV_SRA:
++        j.emit32(arm_vneg_s(esz, JV_Q9, JV_Q9));
++        j.emit32(arm_vshl_r(kind == JV_SR, esz, JV_Q3, JV_Q0, JV_Q9));
++        break;
++    case JV_ROT:
++        jv_dup(j, JV_Q8, esz, 8u << esz);
++        j.emit32(arm_vsub_i(esz, JV_Q10, JV_Q9, JV_Q8));          /* q10 = n - width */
++        j.emit32(arm_vshl_r(true, esz, JV_Q3, JV_Q0, JV_Q9));     /* x << n */
++        j.emit32(arm_vshl_r(true, esz, JV_Q11, JV_Q0, JV_Q10));   /* x >> (width - n) */
++        j.emit32(arm_vorr_q(JV_Q3, JV_Q3, JV_Q11));
++        break;
++    }
++}
++
++/* the translated subset; false = interpret */
++static bool jv_gen(JITC &j)
++{
++    uint32 op = j.current_opc;
++    int vD = (op >> 21) & 31, vA = (op >> 16) & 31, vB = (op >> 11) & 31, vC = (op >> 6) & 31;
++    uint32 va = op & 0x3f, vx = op & 0x7ff;
++    int eload = -1, estore = 0;   /* element size of the vA/vB loads, of the vD store */
++    bool c = false, sat = false;
++    /* classify first (nothing emitted for ops left to the interpreter) */
++    enum { NONE, VPERM, VSEL, VSLDOI, VMHADDSHS, ADD, SUB, ROT, SL, SR, SRA, AND, ANDC, OR, NOR, XOR,
++           MAXU, MINU, MRGH, MRGL, SPLT, SPLTIS, PKUM, PKSHUS } k = NONE;
++    int esz = 0;
++    if (va >= 32 && va < 48) {
++        switch (va) {
++        case 42: k = VSEL; eload = 0; c = true; break;
++        case 43: k = VPERM; eload = 0; c = true; break;
++        case 44: k = VSLDOI; eload = 0; break;
++        case 32: k = VMHADDSHS; eload = 1; estore = 1; c = true; sat = true; break;
++        }
++    } else {
++        switch (vx) {
++        case 0:    k = ADD; esz = 0; break;      /* vaddubm */
++        case 64:   k = ADD; esz = 1; break;      /* vadduhm */
++        case 128:  k = ADD; esz = 2; break;      /* vadduwm */
++        case 1024: k = SUB; esz = 0; break;      /* vsububm */
++        case 1088: k = SUB; esz = 1; break;      /* vsubuhm */
++        case 1152: k = SUB; esz = 2; break;      /* vsubuwm */
++        case 4:    k = ROT; esz = 0; break;      /* vrlb */
++        case 68:   k = ROT; esz = 1; break;      /* vrlh */
++        case 132:  k = ROT; esz = 2; break;      /* vrlw */
++        case 260:  k = SL; esz = 0; break;       /* vslb */
++        case 324:  k = SL; esz = 1; break;       /* vslh */
++        case 388:  k = SL; esz = 2; break;       /* vslw */
++        case 516:  k = SR; esz = 0; break;       /* vsrb */
++        case 580:  k = SR; esz = 1; break;       /* vsrh */
++        case 644:  k = SR; esz = 2; break;       /* vsrw */
++        case 772:  k = SRA; esz = 0; break;      /* vsrab */
++        case 836:  k = SRA; esz = 1; break;      /* vsrah */
++        case 900:  k = SRA; esz = 2; break;      /* vsraw */
++        case 1028: k = AND; break;               /* vand */
++        case 1092: k = ANDC; break;              /* vandc */
++        case 1156: k = OR; break;                /* vor */
++        case 1284: k = NOR; break;               /* vnor */
++        case 1220: k = XOR; break;               /* vxor */
++        case 2:    k = MAXU; esz = 0; break;     /* vmaxub */
++        case 514:  k = MINU; esz = 0; break;     /* vminub */
++        case 12:   k = MRGH; esz = 0; break;     /* vmrghb */
++        case 76:   k = MRGH; esz = 1; break;     /* vmrghh */
++        case 140:  k = MRGH; esz = 2; break;     /* vmrghw */
++        case 268:  k = MRGL; esz = 0; break;     /* vmrglb */
++        case 332:  k = MRGL; esz = 1; break;     /* vmrglh */
++        case 396:  k = MRGL; esz = 2; break;     /* vmrglw */
++        case 524:  k = SPLT; esz = 0; break;     /* vspltb */
++        case 588:  k = SPLT; esz = 1; break;     /* vsplth */
++        case 652:  k = SPLT; esz = 2; break;     /* vspltw */
++        case 780:  k = SPLTIS; esz = 0; break;   /* vspltisb */
++        case 844:  k = SPLTIS; esz = 1; break;   /* vspltish */
++        case 908:  k = SPLTIS; esz = 2; break;   /* vspltisw */
++        case 14:   k = PKUM; esz = 0; break;     /* vpkuhum */
++        case 78:   k = PKUM; esz = 1; break;     /* vpkuwum */
++        case 270:  k = PKSHUS; esz = 0; sat = true; break;   /* vpkshus */
++        }
++        if (k != NONE && eload < 0) {
++            eload = esz; estore = esz;
++            if (k == AND || k == ANDC || k == OR || k == NOR || k == XOR) eload = estore = 0;
++            if (k == PKUM || k == PKSHUS) { eload = esz + 1; estore = esz; }
++        }
++    }
++    if (k == NONE) return false;
++    jv_check(j, ppc_opc_group_v);
++    j.clobberAll();
++    if (k == SPLTIS) {
++        int s = vA & 0x10 ? vA - 32 : vA;
++        jv_dup(j, JV_Q3, esz, (uint32)s);
++        jv_store(j, JV_Q3, vD, esz);
++        return true;
++    }
++    if (k == SPLT) {
++        int x = vA & ((16 >> esz) - 1);
++        int per = 8 >> esz;   /* lanes per D register */
++        jv_load(j, JV_Q1, vB, esz);
++        j.emit32(arm_vdup_s(esz, JV_Q3, JV_Q1 + x / per, x % per));
++        jv_store(j, JV_Q3, vD, esz);
++        return true;
++    }
++    jv_load(j, JV_Q0, vA, eload);
++    jv_load(j, JV_Q1, vB, eload);
++    if (c) jv_load(j, JV_Q2, vC, eload);
++    if (sat) jv_qc_clear(j);
++    int out = JV_Q3;
++    switch (k) {
++    case VPERM:
++        jv_dup(j, JV_Q8, 0, 0x1f);
++        j.emit32(arm_vand_q(JV_Q8, JV_Q2, JV_Q8));
++        j.emit32(arm_vtbl4(JV_Q3, JV_Q0, JV_Q8));          /* d6 <- {d0-d3}[d16] */
++        j.emit32(arm_vtbl4(JV_Q3 + 1, JV_Q0, JV_Q8 + 1));  /* d7 <- {d0-d3}[d17] */
++        break;
++    case VSEL:   /* vD = (vB & vC) | (vA & ~vC) */
++        j.emit32(arm_vorr_q(JV_Q3, JV_Q2, JV_Q2));
++        j.emit32(arm_vbsl_q(JV_Q3, JV_Q1, JV_Q0));
++        break;
++    case VSLDOI:
++        j.emit32(arm_vext_q(JV_Q3, JV_Q0, JV_Q1, vC & 15));
++        break;
++    case VMHADDSHS:   /* sat16(((vA * vB) >> 15) + vC) */
++        j.emit32(arm_vmull_s(1, JV_Q8, JV_Q0, JV_Q1));
++        j.emit32(arm_vmull_s(1, JV_Q9, JV_Q0 + 1, JV_Q1 + 1));
++        j.emit32(arm_vshr_s32_q(JV_Q8, JV_Q8, 15));
++        j.emit32(arm_vshr_s32_q(JV_Q9, JV_Q9, 15));
++        j.emit32(arm_vaddw_s(1, JV_Q8, JV_Q8, JV_Q2));
++        j.emit32(arm_vaddw_s(1, JV_Q9, JV_Q9, JV_Q2 + 1));
++        j.emit32(arm_vqmovn_s(1, JV_Q3, JV_Q8));
++        j.emit32(arm_vqmovn_s(1, JV_Q3 + 1, JV_Q9));
++        break;
++    case ADD:  j.emit32(arm_vadd_i(esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case SUB:  j.emit32(arm_vsub_i(esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case ROT:  jv_shift(j, JV_ROT, esz); break;
++    case SL:   jv_shift(j, JV_SL, esz); break;
++    case SR:   jv_shift(j, JV_SR, esz); break;
++    case SRA:  jv_shift(j, JV_SRA, esz); break;
++    case AND:  j.emit32(arm_vand_q(JV_Q3, JV_Q0, JV_Q1)); break;
++    case ANDC: j.emit32(arm_vbic_q(JV_Q3, JV_Q0, JV_Q1)); break;
++    case OR:   j.emit32(arm_vorr_q(JV_Q3, JV_Q0, JV_Q1)); break;
++    case NOR:  j.emit32(arm_vorr_q(JV_Q3, JV_Q0, JV_Q1)); j.emit32(arm_vmvn_q(JV_Q3, JV_Q3)); break;
++    case XOR:  j.emit32(arm_veor_q(JV_Q3, JV_Q0, JV_Q1)); break;
++    case MAXU: j.emit32(arm_vmax_u(esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case MINU: j.emit32(arm_vmin_u(esz, JV_Q3, JV_Q0, JV_Q1)); break;
++    case MRGH: j.emit32(arm_vzip_q(esz, JV_Q0, JV_Q1)); out = JV_Q0; break;   /* q0 = a0 b0 a1 b1 ... */
++    case MRGL: j.emit32(arm_vzip_q(esz, JV_Q0, JV_Q1)); out = JV_Q1; break;   /* q1 = the low halves' */
++    case PKUM:
++        j.emit32(arm_vmovn(esz, JV_Q3, JV_Q0));
++        j.emit32(arm_vmovn(esz, JV_Q3 + 1, JV_Q1));
++        break;
++    case PKSHUS:
++        j.emit32(arm_vqmovun_s(0, JV_Q3, JV_Q0));
++        j.emit32(arm_vqmovun_s(0, JV_Q3 + 1, JV_Q1));
++        break;
++    default:
++        break;
++    }
++    if (sat) jv_qc_to_sat(j);
++    jv_store(j, out, vD, estore);
++    return true;
++}
++
++/* lvsl / lvsr (op 31): vD byte i = (EA & 15) + i, or 16 - (EA & 15) + i */
++static JITCFlow jv_gen_lvs(JITC &j, bool right, ppc_opc_function interp)
++{
++    int vD, rA, rB;
++    PPC_OPC_TEMPL_X(j.current_opc, vD, rA, rB);
++    jv_check(j, interp);
++    j.clobberAll();
++    j.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, gpr) + 4 * rB);
++    if (rA) {
++        j.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, gpr) + 4 * rA);
++        j.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 0));
++    }
++    j.emit32(arm_and_imm(ARM_CC_AL, 0, REG_r0, REG_r0, 15));
++    if (right) j.emit32(arm_rsb_imm(ARM_CC_AL, 0, REG_r0, REG_r0, 16));
++    j.emit32(arm_vdup_r(0, JV_Q8, REG_r0));
++    j.asmMOV(REG_r1, (uint32)(uintptr_t)jv_iota);
++    j.emit32(arm_vld1_q(0, JV_Q9, REG_r1));
++    j.emit32(arm_vadd_i(0, JV_Q3, JV_Q9, JV_Q8));
++    jv_store(j, JV_Q3, vD, 0);
++    return flowContinue;
++}
++JITCFlow ppc_opc_gen_lvsl(JITC &jitc) { return jv_gen_lvs(jitc, false, ppc_opc_lvsl); }
++JITCFlow ppc_opc_gen_lvsr(JITC &jitc) { return jv_gen_lvs(jitc, true, ppc_opc_lvsr); }
++#else
++GEN_INTERPRET_LOADSTORE(lvsl)
++GEN_INTERPRET_LOADSTORE(lvsr)
++#endif
++
+ static JITCFlow ppc_opc_gen_group_v(JITC &jitc)
+ {
+-    // Route all AltiVec opcodes through interpreter for correctness
++#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++    if (jv_gen(jitc)) return flowContinue;   /* jit/0247 */
++#endif
+     ppc_opc_gen_interpret(jitc, ppc_opc_group_v);
+     return flowContinue;
+ }
+-- 
+2.17.1
+

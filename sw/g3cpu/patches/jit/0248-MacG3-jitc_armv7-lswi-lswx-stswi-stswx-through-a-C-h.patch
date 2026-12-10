@@ -1,0 +1,139 @@
+From 5a50daa54e40ac4afb27f4975c34bef14dfd647a Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:35:49 +0000
+Subject: [PATCH] MacG3: jitc_armv7: lswi/lswx/stswi/stswx through a C helper
+ on the soft-TLB
+
+jit/0248: jitcLsw maps every page the string touches (at most two) through the current soft-TLB (tag_r; tag_w for stores: RAM without translated code), translating and filling a miss without an exception as jitcLsFast does, then copies as the interpreter op does (registers wrap r31 -> r0, zero padding, NB = 0 writes 0 to rD for the loads). Anything else (I/O, DSI, code page) runs the interpreter op for the whole string. Called through the map call (it writes GPRs); the block goes on. OS X 10.1 interpreted 0.69 M lswx to the Dock, 9.2.2 0.26 M lswx and 0.28 M stswx.
+---
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  5 +-
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 97 +++++++++++++++++++++++++++++++
+ 2 files changed, 98 insertions(+), 4 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index e3d9a95..f7ec0f5 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -165,10 +165,7 @@ JITCFlow ppc_opc_gen_mftb(JITC &jitc)
+ /* lwzu..sthux now have native codegen in ppc_mmu.cc */
+ /* lmw/stmw now have native codegen in ppc_mmu.cc (unrolled for ≤4 regs) */
+ /* lwarx, stwcx_ — native codegen in ppc_mmu.cc */
+-GEN_INTERPRET_LOADSTORE(lswi)
+-GEN_INTERPRET_LOADSTORE(lswx)
+-GEN_INTERPRET_LOADSTORE(stswi)
+-GEN_INTERPRET_LOADSTORE(stswx)
++/* lswi, lswx, stswi, stswx: ppc_mmu.cc (jit/0248) */
+ /* lwbrx, lhbrx, stwbrx, sthbrx now have native codegen in ppc_mmu.cc */
+ 
+ /* Cache/stream hints (no-ops) */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index e6e8b72..f85f74a 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2617,6 +2617,103 @@ static JITCFlow gen_resv(JITC &jitc, bool store)
+     return flowContinue;
+ }
+ 
++/*
++ * jit/0248: lswi / lswx / stswi / stswx through a C helper. OS X 10.1
++ * interpreted 0.69 M lswx to the Dock (0.2 % of core #1 in the byte loop of
++ * ppc_opc_lswx), 9.2.2 0.26 M lswx + 0.28 M stswx. Every page the string
++ * touches (at most two) must be mapped by the current soft-TLB (tag_r, or
++ * tag_w for the stores: RAM without translated code); a miss is translated
++ * without an exception and filled, as jitcLsFast does; any page that still
++ * does not map (I/O, DSI, code page) and the whole op goes to the
++ * interpreter, so a fault part-way through behaves as before. The copy is
++ * the interpreter's loop: registers wrap r31 -> r0, the last register is
++ * padded with zero bytes, and a byte count of 0 (lswx/stswx with XER[n] = 0)
++ * still writes 0 to rD (load), as ppc_opc_lswx does.
++ * info = rD/rS | NB << 5 (immediate forms, 0 = 32) | store << 11 | xform << 12
++ */
++static byte *jitcLswPage(uint32 ea, bool w)
++{
++    byte *h = jitcTlbHostB(ea, w, 1);
++    if (!h) {
++        uint32 pa;
++        if (ppc_effective_to_physical(*gCPU, ea, (w ? PPC_MMU_WRITE : PPC_MMU_READ) | PPC_MMU_NO_EXC, pa) != PPC_MMU_OK)
++            return NULL;
++        if (w) jitcTlbFillW(ea, pa);
++        else jitcTlbFillR(ea, pa);
++        h = jitcTlbHostB(ea, w, 1);
++        if (!h) return NULL;
++    }
++    return h - (ea & 0xfff);   /* host address of the page */
++}
++
++extern "C" uint32 jitcLsw(uint32 ea, uint32 info)
++{
++    PPC_CPU_State &c = *gCPU;
++    bool store = (info >> 11) & 1;
++    uint32 nb = ((info >> 12) & 1) ? XER_n(c.xer) : (((info >> 5) & 31) ? (info >> 5) & 31 : 32);
++    uint32 r = info & 31;
++    byte *p0 = NULL, *p1 = NULL;
++    if (nb) {
++        if (!(p0 = jitcLswPage(ea, store))) return 1;
++        uint32 last = ea + nb - 1;
++        if ((last ^ ea) & ~0xfffu) {
++            if (!(p1 = jitcLswPage(last, store))) return 1;
++        }
++    }
++    if (store) {
++        uint32 v = 0;
++        int i = 0;
++        for (uint32 k = 0; k < nb; k++) {
++            if (!i) { v = c.gpr[r]; r = (r + 1) & 31; i = 4; }
++            uint32 a = ea + k;
++            (((a ^ ea) & ~0xfffu) ? p1 : p0)[a & 0xfff] = (byte)(v >> 24);
++            v <<= 8;
++            i--;
++        }
++    } else {
++        uint32 v = 0;
++        int i = 4;
++        for (uint32 k = 0; k < nb; k++) {
++            if (!i) { i = 4; c.gpr[r] = v; r = (r + 1) & 31; v = 0; }
++            uint32 a = ea + k;
++            v = (v << 8) | (((a ^ ea) & ~0xfffu) ? p1 : p0)[a & 0xfff];
++            i--;
++        }
++        while (i) { v <<= 8; i--; }
++        c.gpr[r] = v;
++    }
++    return 0;
++}
++
++static JITCFlow gen_lsw(JITC &jitc, ppc_opc_function slow, bool store, bool xform)
++{
++    int rD, rA, rB;
++    PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
++    jitc.clobberAll();
++    if (xform) {
++        jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rB));
++        if (rA) {
++            jitc.asmLDRw_cpu(REG_r1, GPR_OFS(rA));
++            jitc.asmADDw(REG_r0, REG_r0, REG_r1);
++        }
++    } else if (rA) {
++        jitc.asmLDRw_cpu(REG_r0, GPR_OFS(rA));
++    } else {
++        jitc.asmMOV(REG_r0, (uint32)0);
++    }
++    jitc.asmMOV(REG_r1, (uint32)rD | (xform ? 1u << 12 : (uint32)rB << 5) | (store ? 1u << 11 : 0));
++    jitc.asmCALL((NativeAddress)jitcLsw);   /* map call: it writes GPRs */
++    NativeAddress toDone = jitc.asmCBZwFixup(REG_r0);
++    ppc_opc_gen_interpret(jitc, slow);
++    jitc.asmResolveFixup(toDone);
++    return flowContinue;
++}
++
++JITCFlow ppc_opc_gen_lswi(JITC &jitc)  { return gen_lsw(jitc, ppc_opc_lswi, false, false); }
++JITCFlow ppc_opc_gen_lswx(JITC &jitc)  { return gen_lsw(jitc, ppc_opc_lswx, false, true); }
++JITCFlow ppc_opc_gen_stswi(JITC &jitc) { return gen_lsw(jitc, ppc_opc_stswi, true, false); }
++JITCFlow ppc_opc_gen_stswx(JITC &jitc) { return gen_lsw(jitc, ppc_opc_stswx, true, true); }
++
+ JITCFlow ppc_opc_gen_lwarx(JITC &jitc) { return gen_resv(jitc, false); }
+ 
+ JITCFlow ppc_opc_gen_stwcx_(JITC &jitc) { return gen_resv(jitc, true); }
+-- 
+2.17.1
+

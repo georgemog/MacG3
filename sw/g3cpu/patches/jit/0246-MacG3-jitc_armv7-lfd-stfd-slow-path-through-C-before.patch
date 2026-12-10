@@ -1,0 +1,84 @@
+From 2be8d90c86c3d18343d4af232fc913585e987f84 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:20:45 +0000
+Subject: [PATCH] MacG3: jitc_armv7: lfd/stfd slow path through C before the
+ interpreter
+
+jit/0246: jitcFlsFast (r0 = EA) translates the EA without an exception, fills the soft-TLB and does the access with ppc_read/write_physical_dword, as the interpreter op does; 1 (crosses the page, MMU refuses) falls back to the interpreter, which raises the DSI. Called through the map call (an update form writes rA). The OS X 10.1 boot interpreted ~14 M lfd/stfd to the Dock: copy loops whose source and destination share a soft-TLB slot, where each fill drops the other entry (one addend per slot).
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 44 ++++++++++++++++++++++++++++++-
+ 1 file changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index d0cb1c3..e6e8b72 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2810,6 +2810,39 @@ extern "C" void jitc_stfs_helper(uint32 frS, byte *host)
+     *(uint32 *)host = ppc_word_to_BE(s);
+ }
+ 
++/*
++ * jit/0246: the lfd/stfd slow path before the interpreter, as jitcLsFast
++ * (jit/0167, jit/0218) is for gen_ls: translate the EA (no exception),
++ * fill the soft-TLB and do the access with the same ppc_read/write_
++ * physical_dword the interpreter op uses (SMC check, I/O, lock-step
++ * hooks). 1 = not handled (crosses the page, the MMU refuses: the
++ * interpreter op then raises the DSI). The OS X 10.1 boot interpreted
++ * ~14 M lfd/stfd to the Dock: copy loops whose source and destination
++ * pages share a soft-TLB slot, where the write fill drops the read entry
++ * (one addend per slot) and the next read drops the write entry.
++ * info = frX | update << 5 | rA << 6 | store << 11
++ */
++extern "C" uint32 jitcFlsFast(uint32 ea, uint32 info)
++{
++    if ((ea & 0xfff) > 0xff8) return 1;
++    PPC_CPU_State &c = *gCPU;
++    bool store = (info >> 11) & 1;
++    uint32 fr = info & 31, ra = (info >> 6) & 31, pa;
++    if (ppc_effective_to_physical(c, ea, (store ? PPC_MMU_WRITE : PPC_MMU_READ) | PPC_MMU_NO_EXC, pa) != PPC_MMU_OK)
++        return 1;
++    if (store) {
++        jitcTlbFillW(ea, pa);
++        if (ppc_write_physical_dword(pa, c.fpr[fr]) != PPC_MMU_OK) return 0;
++    } else {
++        jitcTlbFillR(ea, pa);
++        uint64 v;
++        if (ppc_read_physical_dword(pa, v) != PPC_MMU_OK) return 0;
++        c.fpr[fr] = v;
++    }
++    if ((info >> 5) & 1) c.gpr[ra] = ea;
++    return 0;
++}
++
+ static void gen_fls_ea(JITC &jitc, int rA, int rB, uint32 d, bool xform)
+ {
+     if (xform) {
+@@ -2896,15 +2929,24 @@ static JITCFlow gen_fls(JITC &jitc, ppc_opc_function slow, bool dbl, bool store,
+         uint32 key = (pri << 10) | (pri == 31 ? (jitc.current_opc >> 1) & 0x3ff : 0);
+         jitc.asmMOV(REG_r2, key << 16 | (store ? 1u << 15 : 0) | (dbl ? 3u : 2u) << 12 |
+                             ((uint32)jitc.pc & 0xffc) >> 2);
+-        jitc.asmCALLpure((NativeAddress)jprof_ls);
++        jitc.asmCALLpure((NativeAddress)jprof_ls);   /* returns EA in r0 */
+     }
+ #endif
++    NativeAddress toDone2 = 0;
++    if (dbl) {
++        /* jit/0246: r0 = EA; the C slow path first (through the map call:
++         * it may write rA of an update form) */
++        jitc.asmMOV(REG_r1, (uint32)fr | (update ? 1u << 5 : 0) | (uint32)rA << 6 | (store ? 1u << 11 : 0));
++        jitc.asmCALL((NativeAddress)jitcFlsFast);
++        toDone2 = jitc.asmCBZwFixup(REG_r0);
++    }
+     jitc.asmResolveFixup(toSlowS);
+     ppc_opc_gen_interpret(jitc, slow);
+ #ifdef MACG3_JIT_PROF
+     jitc.asmCALLpure((NativeAddress)jprof_ls_finish);
+ #endif
+     jitc.asmResolveFixup(toDone);
++    if (toDone2) jitc.asmResolveFixup(toDone2);
+     return flowContinue;
+ }
+ 
+-- 
+2.17.1
+

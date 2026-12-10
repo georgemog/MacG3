@@ -1,0 +1,129 @@
+From e75c6893241c04cec47431c133cca121b7fbc8d7 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:17:34 +0000
+Subject: [PATCH] MacG3: jitc_armv7: tlbie class check from the remembered PTE
+ slot
+
+jit/0250: each listed IB page (jit/0199 class lists) remembers the PTE slot (gMemory offset | H) the last tlbie check found its translation in. A later tlbie of its congruence class keeps it when that slot, still inside the PTE group the current SDR1 and segment register hash the page to, holds a valid PTE for the page (VSID, API, H) with the same RPN; otherwise the page-table walk decides as before. Equal to the walk unless the page table holds two valid PTEs for one virtual page (architecturally undefined). The OS X exec path does ~66 tlbies per exec, each with ~80 class-page walks: jitcTlbInvalidatePage 6-7 % of core #1 in sh/exec loops (boot-speed session profile).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 53 +++++++++++++++++++++++++++++-----
+ 1 file changed, 45 insertions(+), 8 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index af25bb6..4652ef8 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -323,7 +323,9 @@ static inline void jitcAsKey(uint32 *k)
+  * and the IB tag (link caches) moves only when entries went.
+  */
+ #define JITC_IBCL_N 16
+-struct JitcIbcl { uint32 ea, pa; };   /* EA page, PA page */
++/* EA page, PA page; jit/0250: pte = gMemory offset of the PTE the last check found the translation in,
++ * | 1 when it is in the secondary group (PTE1_H), ~0 = not known */
++struct JitcIbcl { uint32 ea, pa, pte; };
+ 
+ struct JitcAs {
+ 	uint32 sr[JITC_AS_KEY];   /* jit/0192: the key, sr[0..15] the segment registers */
+@@ -851,6 +853,7 @@ static void jitcAsIbclNote(JitcAs *a, uint32 ea, uint32 pa)
+ 	uint32 n = a->ibcln[cl];
+ 	for (uint32 i = 0; i < n; i++)
+ 		if (l[i].ea == pg) {
++			if (l[i].pa != pp) l[i].pte = ~0u;   /* jit/0250 */
+ 			l[i].pa = pp;
+ 			a->ibcllast.ea = pg | 1;
+ 			a->ibcllast.pa = pp;
+@@ -867,6 +870,7 @@ static void jitcAsIbclNote(JitcAs *a, uint32 ea, uint32 pa)
+ 	}
+ 	l[n].ea = pg;
+ 	l[n].pa = pp;
++	l[n].pte = ~0u;   /* jit/0250: found by the first tlbie check */
+ 	a->ibcln[cl] = (uint8)(n + 1);
+ 	a->ibcllast.ea = pg | 1;
+ 	a->ibcllast.pa = pp;
+@@ -1025,7 +1029,7 @@ static void jitcTlbClear(JitcTlbEntry *t)
+ /* jit/0199: the PA page EA page pg translates to through the page table
+  * under segment register sr, as ppc_effective_to_physical finds it for
+  * a fetch (~0: none). Read only (the PTE's R bit was set by the fill). */
+-static uint32 jitcPtePa(uint32 sr, uint32 pg)
++static uint32 jitcPtePa(uint32 sr, uint32 pg, uint32 *where = NULL)
+ {
+ 	if (sr & (SR_T | SR_N)) return ~0u;
+ 	const PPC_CPU_State &c = *gCPU;
+@@ -1036,11 +1040,39 @@ static uint32 jitcPtePa(uint32 sr, uint32 pg)
+ 		if (a >= gMemorySize || gMemorySize - a < 64) return ~0u;
+ 		const uint32 *w = (const uint32 *)(gMemory + a);
+ 		for (int i = 0; i < 8; i++)
+-			if (ppc_word_from_BE(w[2 * i]) == w0) return ppc_word_from_BE(w[2 * i + 1]) & 0xfffff000;
++			if (ppc_word_from_BE(w[2 * i]) == w0) {
++				if (where) *where = (a + 8 * i) | k;   /* jit/0250 */
++				return ppc_word_from_BE(w[2 * i + 1]) & 0xfffff000;
++			}
+ 	}
+ 	return ~0u;
+ }
+ 
++/*
++ * jit/0250: the tlbie class check without the walk. A listed page whose
++ * translation an earlier check found in PTE slot l.pte is kept when that
++ * slot, which must still lie in the PTE group the current SDR1 and segment
++ * register hash the page to, still holds a valid PTE for the page (same
++ * VSID, API and H) with the same RPN. That is what jitcPtePa would find,
++ * unless the page table held two valid PTEs for one virtual page (left
++ * undefined by the architecture); otherwise the walk decides, as before.
++ * The Mac OS X exec path does ~66 tlbies per exec, and each walked ~80
++ * class pages of the other contexts (two PTE groups in guest RAM each):
++ * jitcTlbInvalidatePage was 6-7 % of core #1 in sh/exec loops.
++ */
++static inline bool jitcPteSame(uint32 sr, uint32 pg, const JitcIbcl &l)
++{
++	if (l.pte == ~0u || (sr & (SR_T | SR_N))) return false;
++	const PPC_CPU_State &c = *gCPU;
++	uint32 vsid = SR_VSID(sr), h = vsid ^ EA_PageIndex(pg), H = l.pte & 1;
++	if (H) h = ~h;
++	uint32 grp = ((h & c.pagetable_hashmask) << 6) | c.pagetable_base, a = l.pte & ~7u;
++	if ((a & ~63u) != grp || a >= gMemorySize || gMemorySize - a < 8) return false;
++	const uint32 *w = (const uint32 *)(gMemory + a);
++	return ppc_word_from_BE(w[0]) == (PTE1_V | (vsid << 7) | EA_API(pg) | (H ? PTE1_H : 0)) &&
++	       (ppc_word_from_BE(w[1]) & 0xfffff000) == l.pa;
++}
++
+ /* jit/0146: an MMU update (tlbie, tlbia, SDR1, BATs): the translated
+  * contexts only. The DR = 0 table and the IR = 0 hash map EA = PA.
+  * jit/0159: tlbie drops the page in every live context, like the 750's
+@@ -1059,7 +1091,7 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 	uint32 cl = (ea >> 12) & 63, epg = ea & 0xfffff000;
+ 	/* page-table walks of this tlbie, shared by the contexts (Mac OS X:
+ 	 * the kernel's segments are in every kernel context) */
+-	struct { uint32 sr, pg, pa; } memo[16];
++	struct { uint32 sr, pg, pa, where; } memo[16];
+ 	uint32 nmemo = 0;
+ 	for (int i = 0; i < JITC_IOC_ENTRIES; i++) {   /* I/O entries of the class */
+ 		JitcIocEntry &io = gJitcIoc[i];
+@@ -1096,15 +1128,20 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 				bump = true;   /* jit/0188: link caches too */
+ 				continue;
+ 			}
+-			uint32 sr = a.sr[pg >> 28], pa = ~0u, k;
++			uint32 sr = a.sr[pg >> 28], pa = ~0u, where = ~0u, k;
++			if (jitcPteSame(sr, pg, l[i])) {   /* jit/0250 */
++				l[j++] = l[i];
++				continue;
++			}
+ 			for (k = 0; k < nmemo; k++)
+-				if (memo[k].sr == sr && memo[k].pg == pg) { pa = memo[k].pa; break; }
++				if (memo[k].sr == sr && memo[k].pg == pg) { pa = memo[k].pa; where = memo[k].where; break; }
+ 			if (k == nmemo) {
+ 				JP_CTXC(JP_CTX_CL_WALK);
+-				pa = jitcPtePa(sr, pg);
+-				if (nmemo < 16) { memo[nmemo].sr = sr; memo[nmemo].pg = pg; memo[nmemo].pa = pa; nmemo++; }
++				pa = jitcPtePa(sr, pg, &where);
++				if (nmemo < 16) { memo[nmemo].sr = sr; memo[nmemo].pg = pg; memo[nmemo].pa = pa; memo[nmemo].where = where; nmemo++; }
+ 			}
+ 			if (pa == l[i].pa) {
++				l[i].pte = where;   /* jit/0250 */
+ 				l[j++] = l[i];
+ 				continue;
+ 			}
+-- 
+2.17.1
+
