@@ -352,7 +352,8 @@ loaded uncompressed with `insmod`.
   unchanged. Backup `backup/pvkit_20261209/run_main.sh`. Smoke (`pk.sh`, scripted Shut Down, AXI errors 0): MiSTer1
   9.2.2 Finder 97 s, Shut Down 21 s; MiSTer2 OS X Shut Down 31 s, 8.6 Finder 42 s, Shut Down 21 s.
 - **2026-12-10 22:58: run_main.sh b25ab91a -> 84391bb9 on both boards (main 2a53d71; MiSTer1 queued under
-  board.lock).** MiSTer1 rebooted at ~22:54, a minute after its install: the stock Main started before the install
+  board.lock; MiSTer1 23:08).** MiSTer1 kit smoke after it (scripted `OS=922 flock board.lock sh run_main.sh`, MMIDLE
+  skipped under `[MacG3]`): Finder 103 s, clean Shut Down 21 s, AXI 0, core #1 STOPPED. MiSTer1 rebooted at ~22:54, a minute after its install: the stock Main started before the install
   still ran with MacG3 loaded; another session's job (`bw/bw_run.sh`, its own old run_main copy, MMIDLE=20)
   restarted Main under the shim, the new stock Main exec'd MiSTer_MacG3 at once (MiSTer.ini `[MacG3]`), no `MiSTer`
   process was left, the old fallback started a second Main, and Linux rebooted. That job had not booted a guest yet.
