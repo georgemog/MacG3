@@ -260,6 +260,11 @@ elif [ -n "$RESTORE" ]; then
   echo "RESTORE=1: copy rc $rc in $(( $(date +%s) - rt )) s ($RL)"; [ $rc = 0 ] || exit 1
 fi
 mmidle() {   # MMIDLE: restart Main_MiSTer under the shim (header); never fatal
+  # MiSTer.ini [MacG3] main= (docs/osd_menu.md): MacG3 gets MiSTer_MacG3, which has the idle poll built in. A restarted
+  # stock Main_MiSTer would exec MiSTer_MacG3 at once (MacG3 loaded), find no "MiSTer" process, and the fallback below
+  # would start a second Main: 2026-12-10 22:54 MiSTer1 rebooted that way (stock Main still running right after the
+  # osdkit install). Never restart Main_MiSTer then.
+  grep -qi '^\[MacG3\]' /media/fat/MiSTer.ini 2>/dev/null && { echo "MMIDLE: MiSTer.ini has [MacG3] (MiSTer_MacG3 idles by itself), Main_MiSTer not restarted"; return 1; }
   so=$(readlink -f ${MMIDLE_SO:-./mmidle.so}); P=$(pidof MiSTer)
   [ -f "$so" ] && [ -n "$P" ] || { echo "MMIDLE: no $so or no Main_MiSTer, stock Main_MiSTer kept"; return 1; }
   tr '\0' '\n' < /proc/$P/environ | grep -q "^LD_PRELOAD=$so" && return 0
@@ -269,7 +274,7 @@ mmidle() {   # MMIDLE: restart Main_MiSTer under the shim (header); never fatal
   kill -0 $P 2>/dev/null && kill -9 $P; sleep 0.5
   ( cd / && exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- && LD_PRELOAD=$so MMIDLE_MS=$MMIDLE setsid /media/fat/MiSTer $A < /dev/null > /dev/console 2>&1 & )
   i=0; while ! ls -l /proc/$(pidof MiSTer)/fd 2>/dev/null | grep -q MiSTer_cmd && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
-  if [ -z "$(pidof MiSTer)" ]; then   # never leave the board without Main_MiSTer
+  if [ -z "$(pidof MiSTer)$(pidof MiSTer_MacG3)" ]; then   # never leave the board without Main_MiSTer (nor start a second one)
     ( cd / && exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- && setsid /media/fat/MiSTer $A < /dev/null > /dev/console 2>&1 & ); sleep 3
     echo "MMIDLE: shimmed Main_MiSTer did not start, stock one restarted"; return 1
   fi
