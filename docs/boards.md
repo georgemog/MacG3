@@ -352,6 +352,55 @@ loaded uncompressed with `insmod`.
   166.5 s, settled 196.0 -> 181.9 s after bootr. Core `d0867093`, g3core `281046e8`, firmware `103f71ab`, MGLs
   unchanged. Backup `backup/pvkit_20261209/run_main.sh`. Smoke (`pk.sh`, scripted Shut Down, AXI errors 0): MiSTer1
   9.2.2 Finder 97 s, Shut Down 21 s; MiSTer2 OS X Shut Down 31 s, 8.6 Finder 42 s, Shut Down 21 s.
+- **2026-12-10 22:58: run_main.sh b25ab91a -> 84391bb9 on both boards (main 2a53d71; MiSTer1 queued under
+  board.lock; MiSTer1 23:08).** MiSTer1 kit smoke after it (scripted `OS=922 flock board.lock sh run_main.sh`, MMIDLE
+  skipped under `[MacG3]`): Finder 103 s, clean Shut Down 21 s, AXI 0, core #1 STOPPED. MiSTer1 rebooted at ~22:54, a minute after its install: the stock Main started before the install
+  still ran with MacG3 loaded; another session's job (`bw/bw_run.sh`, its own old run_main copy, MMIDLE=20)
+  restarted Main under the shim, the new stock Main exec'd MiSTer_MacG3 at once (MiSTer.ini `[MacG3]`), no `MiSTer`
+  process was left, the old fallback started a second Main, and Linux rebooted. That job had not booted a guest yet.
+  After the reboot the FPGA still held MacG3, so Main came up as MiSTer_MacG3 and the launcher autostarted the
+  kit 9.2.2 (shut down cleanly 22:57 for the queued job). Fix: no MMIDLE restart when MiSTer.ini has `[MacG3]`;
+  the fallback counts MiSTer_MacG3. Old one: `backup/osdkit_20261210/run_main_b25ab91a.sh`. Private kit copies
+  with an old run_main should take the new one or run with `MMIDLE=0`.
+- **2026-12-10 22:19 (MiSTer2) / 22:53 (MiSTer1): OSD/menu boot kit INSTALLED (user "Merge and install", main
+  702dbb8).** `osdkit/osdkit_install.sh` under board.lock:
+  `_Computer/MacG3.rbf` d0867093 -> **4a08388b** (also `main/MacG3_ae1f670.rbf`, kit MGLs -> MacG3_ae1f670),
+  `main/run_main.sh` 38a0e53f -> **b25ab91a**, `main/macg3_net` 309c5587 -> **b301dd39**, new `main/MiSTer_MacG3`
+  5a07b769, `main/macg3_launch.sh` e135f197, `main/osdkey.py`, MiSTer.ini `[MacG3] main=macg3/main/MiSTer_MacG3`.
+  Backups `backup/osdkit_20261210/`. Smoke MiSTer2: kit 8.6 MGL pick -> autostart, Finder 42 s, OSD Power key +
+  Return -> Shut Down; Computer -> MacG3 -> Finder 46 s, `macg3_launch.sh shutdown` clean 21 s; scripted
+  `OS=86 flock board.lock sh run_main.sh` (new run_main, section active): Finder 42 s, Shut Down 21 s, AXI 0,
+  launcher stood down. Undo: `osdkit/osdkit_undo.sh`.
+- **2026-12-10 (evening): OSD/menu boot kit, install recipe (branch `claude/osd-menu-finish-5db97d`).** Stage on each board in `/media/fat/macg3/osdkit/`: `MacG3_osd.rbf`
+  (`4a08388b`, RTL `ae1f670`, seed 1, +0.376 ns), `MiSTer_MacG3` (`5a07b769`), `macg3_launch.sh`, `run_main.sh`,
+  `macg3_net` (`b301dd39`), `osdkey.py`, `osdkit_install.sh`, `osdkit_undo.sh` (repo `sw/g3cpu/tests/osdkit/`).
+  Then, with another core loaded under the stock Main_MiSTer and no Mac OS running:
+  `flock /media/fat/macg3/board.lock sh /media/fat/macg3/osdkit/osdkit_install.sh`. It checks every staged md5, that
+  `_Computer/MacG3.rbf` is `d0867093` and the kit MGLs name `MacG3_be35ffd`, that MiSTer.ini has no `[MacG3]` yet;
+  backs up to `backup/osdkit_20261210/` (rbf, run_main.sh, macg3_net, MGLs, MiSTer.ini); installs the core as
+  `_Computer/MacG3.rbf` + `main/MacG3_ae1f670.rbf` (kit MGLs repointed), the new files in `main/`, and appends
+  `[MacG3] main=macg3/main/MiSTer_MacG3` to `/media/fat/MiSTer.ini`. `osdkit_undo.sh` puts it all back and removes
+  only the `[MacG3]` section. Untouched: jitrom, g3core, g3disk, g3mem.ko, lowmem, mmidle.so, NVRAM templates,
+  `MacG3.txt`, `config/MacG3.*`. After it: Computer -> MacG3 boots the disk last mounted on SCSI 0 / IDE 0 (MiSTer1:
+  `macos922.img`; MiSTer2: whatever the last test mounted: mount the kit image in the OSD Disks page once and Save
+  settings). Guest MAC changes from `02:47:33:xx` to `00:05:02:xx` (new macg3_net default): a DHCP server may hand out
+  a new address. Scripted kit runs and chains keep working (`docs/osd_menu.md` §2 "Scripted runs").
+- **2026-12-10 (evening): seed-1 core + launcher fixes tested on both boards (test folders, not the kit).** MiSTer1
+  `/media/fat/macg3/launch` created (copies of MiSTer1's kit tools, `g3mem.ko` 81db5323 is MiSTer1's own, + the
+  MiSTer2 test files), `macos922_osd.img` (copy of `macos922.img.pristine`, md5 ca9a0850), `MiSTer.ini`
+  `[MacG3] main=macg3/launch/MiSTer_MacG3` for the test window (backup `MiSTer.ini.osdbak`, logged in
+  `launch/logs/osdtest.log`). MiSTer2: `macos86_osd.img` (copy of `macos86_scsi.img.pristine`) for the switch loops.
+  Results: `docs/osd_menu.md` §7.
+- **2026-12-10: OSD tidy-up + menu-runnable core, MiSTer2 test install (not the kit; branch
+  `claude/osd-menu-boot-c3ef9a`, `docs/osd_menu.md`).** Test folder `/media/fat/macg3/launch`: `MiSTer_MacG3`
+  (Main_MiSTer Release 20261203 + `sw/main_mister/*.patch`), `macg3_launch.sh`, `run_main.sh` (launcher mode
+  `MGL=-`, `NETIF`, `RTCSET`, SECS on uptime), `macg3_net` (tap mode, Apple-OUI MAC), `osdkey.py`, `t.sh`, test MGLs
+  `t_{86,922,osx}.mgl` and core `MacG3_osd.rbf` (seam v3.12), copies of the kit tools. `MiSTer.ini` gets
+  `[MacG3] main=macg3/launch/MiSTer_MacG3` only during test windows (backup `MiSTer.ini.osdbak`); `_Computer/MacG3_osd.rbf`
+  + `MacG3_osd.txt` (copy of `MacG3.txt`) for the core-browser pick. `macos922_osd.img` = copy of MiSTer1's
+  `macos922.img.pristine` (4 GB). Kit, `_Computer/MacG3.rbf` and the kit MGLs untouched. Results in `docs/osd_menu.md`
+  §7. Gotcha: replacing `MiSTer_MacG3` while it runs makes the next core load cold-reboot the board into the Menu core
+  (Main_MiSTer re-execs `/proc/self/exe`).
 - **2026-12-10: JIT v7 as kit firmware (both boards, user OK "Merge and install").** `v7kit/v7_install.sh` (repo
   `sw/g3cpu/tests/v7kit/`) under board.lock on both boards at 01:31: `main/jitrom.bin` `103f71ab` -> **`b020ecd6`**
   (v7, main e6971fb, jit/0242-0252, `docs/jit_j5.md` §32), `main/jitromls_v7.bin` `b265bfd1`, `main/jr/boot_lockstep.sh`

@@ -1,0 +1,343 @@
+From 90ced0f843d78240cbe4cbba120c066bc85da033 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 13:26:43 +0000
+Subject: [PATCH 1/3] MacG3: per-core Main (MiSTer_MacG3): launcher start/stop,
+ idle poll, OSD power/restart, disk labels
+
+Selected only for the MacG3 core by MiSTer.ini [MacG3] main=<dir>/MiSTer_MacG3. Runs <dir>/macg3_launch.sh:
+start 3 s after each core load, stop synchronously before any FPGA reprogram/reset or reboot (core #1 must be
+stopped first), power/restart from the OSD T[16]/R[17]. Input poll() sleeps up to 20 ms while idle (one Linux CPU),
+flat out for 200 ms after an image seek. Disk lines show 'label file'.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ file_io.cpp             |   1 +
+ fpga_io.cpp             |   4 +
+ input.cpp               |   4 +-
+ menu.cpp                |   8 ++
+ support.h               |   1 +
+ support/macg3/macg3.cpp | 165 ++++++++++++++++++++++++++++++++++++++++
+ support/macg3/macg3.h   |  19 +++++
+ user_io.cpp             |   1 +
+ 8 files changed, 202 insertions(+), 1 deletion(-)
+ create mode 100644 support/macg3/macg3.cpp
+ create mode 100644 support/macg3/macg3.h
+
+diff --git a/file_io.cpp b/file_io.cpp
+index 4afe154..e7744c5 100644
+--- a/file_io.cpp
++++ b/file_io.cpp
+@@ -623,6 +623,7 @@ int FileOpen(fileTYPE *file, const char *name, char mute)
+ 
+ int FileSeek(fileTYPE *file, __off64_t offset, int origin)
+ {
++	macg3_note_seek();
+ 	if (file->filp)
+ 	{
+ 		__off64_t res = fseeko64(file->filp, offset, origin);
+diff --git a/fpga_io.cpp b/fpga_io.cpp
+index c291bb7..d309700 100644
+--- a/fpga_io.cpp
++++ b/fpga_io.cpp
+@@ -9,6 +9,7 @@
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ 
++#include "support/macg3/macg3.h"
+ #include "fpga_io.h"
+ #include "file_io.h"
+ #include "input.h"
+@@ -425,6 +426,7 @@ static int make_env(const char *name, const char *cfg)
+ 
+ int fpga_load_rbf(const char *name, const char *cfg, const char *xml)
+ {
++	macg3_leave("core load");
+ 	OsdDisable();
+ 	static char path[1024];
+ 	int ret = 0;
+@@ -603,6 +605,7 @@ int fpga_get_hdmi_int()
+ 
+ void reboot(int cold)
+ {
++	macg3_leave("reboot");
+ 	sync();
+ 	fpga_core_reset(1);
+ 
+@@ -635,6 +638,7 @@ char *getappname()
+ 
+ void app_restart(const char *path, const char *xml, const char *exe)
+ {
++	macg3_leave("Main_MiSTer restart");
+ 	sync();
+ 	fpga_core_reset(1);
+ 
+diff --git a/input.cpp b/input.cpp
+index 014f0d2..013993d 100644
+--- a/input.cpp
++++ b/input.cpp
+@@ -5596,6 +5596,7 @@ int input_test(int getchar)
+ 	{
+ 		int timeout = 0;
+ 		if (is_menu() && video_fb_state()) timeout = 25;
++		int ptimeout = macg3_poll_timeout(timeout); // MacG3: idle sleep on the first poll only, drains keep 0
+ 
+ 		while (1)
+ 		{
+@@ -5617,7 +5618,8 @@ int input_test(int getchar)
+ 			if (cfg.rumble && !is_menu()) ffb_poll();
+ 
+ 
+-			int return_value = poll(pool, NUMDEV + 3, timeout);
++			int return_value = poll(pool, NUMDEV + 3, ptimeout);
++			ptimeout = timeout;
+ 			if (!return_value) break;
+ 
+ 			if (return_value < 0)
+diff --git a/menu.cpp b/menu.cpp
+index a97e9e7..7af2f4c 100644
+--- a/menu.cpp
++++ b/menu.cpp
+@@ -2358,6 +2358,13 @@ void HandleUI(void)
+ 									strcpy(pos, GetExt(pos));
+ 								}
+ 							}
++							else if (is_macg3() && (p[0] == 'S'))
++							{
++								char lab[64] = {};
++								substrcpy(lab, p, 2);
++								const char *n = get_image_name(num);
++								snprintf(s, sizeof(s), "%s", macg3_slot_label(lab, n ? n : "-"));
++							}
+ 							else if ((p[0] == 'S') && get_image_name(num))
+ 							{
+ 								strcpy(s, "\x16");
+@@ -2902,6 +2909,7 @@ void HandleUI(void)
+ 									user_io_status_set(opt, 1, ex);
+ 									if (is_n64() && !ex && !strcmp(opt, "[41]")) n64_save_dd_disk();
+ 									user_io_status_set(opt, 0, ex);
++									if (!ex) macg3_osd_trigger(bit);
+ 
+ 									menustate = MENU_GENERIC_MAIN1;
+ 									if (p[0] == 'R' || p[0] == 'r') menustate = MENU_NONE1;
+diff --git a/support.h b/support.h
+index edab25b..42c3ca6 100644
+--- a/support.h
++++ b/support.h
+@@ -1,5 +1,6 @@
+ // Minimig support
+ #include "support/minimig/minimig.h"
++#include "support/macg3/macg3.h"
+ 
+ // NeXT
+ #include "support/next/next_enet.h"
+diff --git a/support/macg3/macg3.cpp b/support/macg3/macg3.cpp
+new file mode 100644
+index 0000000..9d06be8
+--- /dev/null
++++ b/support/macg3/macg3.cpp
+@@ -0,0 +1,165 @@
++// MacG3 per-core Main_MiSTer support (see macg3.h).
++//
++// The PowerPC runs as an ARM JIT on HPS core #1 (bare metal); the board-side launcher, a shell script next to this
++// binary (macg3_launch.sh), starts it with the disks and options from the OSD. This file only:
++//  - starts "macg3_launch.sh start" once the core is loaded and settled (each core load re-executes Main, so once per
++//    load);
++//  - runs "macg3_launch.sh stop" synchronously before anything takes the FPGA or the bridges away from core #1
++//    (another core, the same core again, menu.rbf, a Linux reboot): reprogramming the FPGA under a running core #1
++//    and its LW-bridge daemons can hang the board;
++//  - gives the input poll() an idle timeout while MacG3 is loaded (one Linux CPU: Main_MiSTer must not spin), as
++//    the mmidle.so preload did for the stock binary;
++//  - passes the OSD's Power key / Restart entries to the launcher.
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <signal.h>
++#include <time.h>
++#include <limits.h>
++#include <sys/types.h>
++#include <sys/wait.h>
++
++#include "macg3.h"
++#include "../../user_io.h"
++
++#define SETTLE_MS     3000   // after this process started with the core loaded: launcher "start"
++#define IDLE_MS       20     // poll() timeout while idle (docs/main_mister.md: 20 recommended)
++#define HOLD_MS       200    // flat out for this long after an image seek
++#define STOP_WAIT_MS  15000  // longest wait for "macg3_launch.sh stop"
++
++#define BIT_POWER     16     // CONF_STR T[16]
++#define BIT_RESTART   17     // CONF_STR T[17]
++
++static int macg3_type = 0;
++static int left = 0;          // macg3_leave ran: never touch the core (or start the launcher) again
++static int started = 0;
++static unsigned long long t_start = 0, busy_until = 0;
++
++static unsigned long long now_ms()
++{
++	struct timespec t;
++	clock_gettime(CLOCK_MONOTONIC, &t);
++	return t.tv_sec * 1000ULL + t.tv_nsec / 1000000;
++}
++
++int is_macg3()
++{
++	if (!macg3_type)
++	{
++		const char *n = user_io_get_core_name(1);
++		if (!n || !n[0]) return 0;
++		macg3_type = strcasecmp(n, "MacG3") ? 2 : 1;
++	}
++	return macg3_type == 1;
++}
++
++static const char *launcher()
++{
++	static char path[PATH_MAX] = {};
++	if (!path[0])
++	{
++		ssize_t n = readlink("/proc/self/exe", path, sizeof(path) - 32);
++		if (n <= 0) strcpy(path, "/media/fat/macg3/main/");
++		else
++		{
++			path[n] = 0;
++			char *p = strrchr(path, '/');
++			if (p) p[1] = 0;
++		}
++		strcat(path, "macg3_launch.sh");
++	}
++	return path;
++}
++
++// fork + exec "sh macg3_launch.sh <cmd>" in its own session with none of Main_MiSTer's descriptors or preload.
++static pid_t run(const char *cmd)
++{
++	pid_t pid = fork();
++	if (pid) return pid;
++
++	setsid();
++	for (int fd = 3; fd < 1024; fd++) close(fd);
++	int nul = open("/dev/null", O_RDWR);
++	if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
++	unsetenv("LD_PRELOAD");
++	signal(SIGCHLD, SIG_DFL);
++	execl("/bin/sh", "sh", launcher(), cmd, (char *)NULL);
++	_exit(127);
++}
++
++static void run_async(const char *cmd)
++{
++	// double fork: the launcher is re-parented to init and never left as a zombie of Main_MiSTer
++	pid_t pid = fork();
++	if (pid < 0) return;
++	if (!pid)
++	{
++		run(cmd);
++		_exit(0);
++	}
++	waitpid(pid, NULL, 0);
++	printf("MacG3: %s %s\n", launcher(), cmd);
++}
++
++void macg3_poll()
++{
++	if (left || started || !is_macg3()) return;
++	if (!t_start) t_start = now_ms();
++	if (now_ms() - t_start < SETTLE_MS) return;
++	started = 1;
++	if (access(launcher(), R_OK)) { printf("MacG3: no %s, Mac OS not started\n", launcher()); return; }
++	run_async("start");
++}
++
++void macg3_leave(const char *why)
++{
++	if (left || !is_macg3()) return;
++	left = 1;
++	if (access(launcher(), R_OK)) return;
++
++	printf("MacG3: %s: stopping core #1 (%s stop)\n", why, launcher());
++	pid_t pid = run("stop");
++	if (pid < 0) return;
++	unsigned long long t0 = now_ms();
++	int st;
++	while (waitpid(pid, &st, WNOHANG) == 0)
++	{
++		if (now_ms() - t0 > STOP_WAIT_MS)
++		{
++			printf("MacG3: launcher stop did not finish in %d ms\n", STOP_WAIT_MS);
++			kill(pid, SIGKILL);
++			waitpid(pid, &st, 0);
++			break;
++		}
++		usleep(20000);
++	}
++	printf("MacG3: core #1 stop done after %llu ms\n", now_ms() - t0);
++}
++
++int macg3_poll_timeout(int timeout)
++{
++	if (timeout || left || !is_macg3()) return timeout;
++	return (now_ms() >= busy_until) ? IDLE_MS : 0;
++}
++
++void macg3_note_seek()
++{
++	if (macg3_type == 1) busy_until = now_ms() + HOLD_MS;
++}
++
++void macg3_osd_trigger(int bit)
++{
++	if (left || !is_macg3()) return;
++	if (bit == BIT_POWER) run_async("power");
++	else if (bit == BIT_RESTART || bit == 0) run_async("restart");
++}
++
++const char *macg3_slot_label(const char *label, const char *file)
++{
++	static char str[300];
++	snprintf(str, sizeof(str), " %s %s", label, file);
++	return str;
++}
+diff --git a/support/macg3/macg3.h b/support/macg3/macg3.h
+new file mode 100644
+index 0000000..e7cc016
+--- /dev/null
++++ b/support/macg3/macg3.h
+@@ -0,0 +1,19 @@
++// MacG3 (Beige Power Mac G3, PPC JIT on HPS core #1) support for a per-core Main_MiSTer build.
++//
++// Installed as MiSTer_MacG3 next to the board launcher and selected only for the MacG3 core by
++//   [MacG3]
++//   main=macg3/main/MiSTer_MacG3
++// in MiSTer.ini (stock Main_MiSTer switches to it when the MacG3 core loads, and back to the stock binary when
++// any other core loads). See MacG3 repo docs/osd_menu.md.
++#ifndef MACG3_H
++#define MACG3_H
++
++int  is_macg3();
++void macg3_poll();                     // main loop: starts the launcher once the core has settled
++void macg3_leave(const char *why);     // before the FPGA is reprogrammed/reset or Linux reboots: stop core #1
++int  macg3_poll_timeout(int timeout);  // input poll() timeout: idle sleep while MacG3 is loaded
++void macg3_note_seek();                // an image seek (hps_io disk/floppy service): run flat out for a while
++void macg3_osd_trigger(int bit);       // OSD T/R entry pressed (status bit)
++const char *macg3_slot_label(const char *label, const char *file); // disk line: "label  file"
++
++#endif
+diff --git a/user_io.cpp b/user_io.cpp
+index 1bc6f1b..14da867 100644
+--- a/user_io.cpp
++++ b/user_io.cpp
+@@ -3170,6 +3170,7 @@ void user_io_reset_res_timer()
+ 
+ void user_io_poll()
+ {
++	macg3_poll();
+ 	mt32pi_usb_poll_synth();
+ 	#ifdef PROFILING
+ 		PROFILE_FUNCTION();
+-- 
+2.54.0 (Apple Git-157)
+

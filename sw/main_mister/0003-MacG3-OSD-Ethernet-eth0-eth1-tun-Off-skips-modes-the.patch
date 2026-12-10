@@ -1,0 +1,84 @@
+From 409ac56c11a5348eca668741e8d1a65663be19f3 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:56:07 +0000
+Subject: [PATCH 3/3] MacG3: OSD Ethernet eth0/eth1/tun/Off skips modes the
+ board cannot do (as Minimig's A2065)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ menu.cpp                |  1 +
+ support/macg3/macg3.cpp | 25 +++++++++++++++++++++++++
+ support/macg3/macg3.h   |  3 +++
+ 3 files changed, 29 insertions(+)
+
+diff --git a/menu.cpp b/menu.cpp
+index 7af2f4c..8cb004a 100644
+--- a/menu.cpp
++++ b/menu.cpp
+@@ -2857,6 +2857,7 @@ void HandleUI(void)
+ 								if (!strlen(s) || get_arc(s) < 0) x = 0;
+ 							}
+ 
++							if (!ex) x = macg3_option_next(p + 1, x, minus);
+ 							user_io_status_set(p + 1, x, ex);
+ 
+ 							if (is_x86() && p[1] == 'A')
+diff --git a/support/macg3/macg3.cpp b/support/macg3/macg3.cpp
+index bd56829..2189fe8 100644
+--- a/support/macg3/macg3.cpp
++++ b/support/macg3/macg3.cpp
+@@ -160,6 +160,31 @@ void macg3_osd_trigger(int bit)
+ 	else if (bit == BIT_RESTART || bit == 0) run_async("restart");
+ }
+ 
++// OSD "Ethernet" (CONF_STR O[19:18]: eth0, eth1, tun, Off), as Minimig's A2065 menu: skip what this board cannot do
++// (no second NIC, no tun driver). eth0 and Off always qualify. The launcher falls back to Off for a saved choice
++// that is no longer possible (USB NIC unplugged).
++#define ETH_OPT "[19:18]"
++enum { ETH_ETH0, ETH_ETH1, ETH_TUN, ETH_OFF, ETH_MODES };
++
++static int eth_available(uint32_t m)
++{
++	if (m == ETH_ETH1) return access("/sys/class/net/eth1", F_OK) == 0;
++	if (m == ETH_TUN)
++	{
++		static int tun = -1;
++		if (tun < 0) { int fd = open("/dev/net/tun", O_RDWR); tun = fd >= 0; if (fd >= 0) close(fd); }
++		return tun;
++	}
++	return 1;
++}
++
++uint32_t macg3_option_next(const char *opt, uint32_t x, int minus)
++{
++	if (!is_macg3() || strncmp(opt, ETH_OPT, strlen(ETH_OPT))) return x;
++	for (int i = 0; i < ETH_MODES && !eth_available(x); i++) x = (x + (minus ? ETH_MODES - 1 : 1)) % ETH_MODES;
++	return x;
++}
++
+ const char *macg3_slot_label(const char *label, const char *file)
+ {
+ 	static char str[300];
+diff --git a/support/macg3/macg3.h b/support/macg3/macg3.h
+index e7cc016..6b25f81 100644
+--- a/support/macg3/macg3.h
++++ b/support/macg3/macg3.h
+@@ -8,12 +8,15 @@
+ #ifndef MACG3_H
+ #define MACG3_H
+ 
++#include <stdint.h>
++
+ int  is_macg3();
+ void macg3_poll();                     // main loop: starts the launcher once the core has settled
+ void macg3_leave(const char *why);     // before the FPGA is reprogrammed/reset or Linux reboots: stop core #1
+ int  macg3_poll_timeout(int timeout);  // input poll() timeout: idle sleep while MacG3 is loaded
+ void macg3_note_seek();                // an image seek (hps_io disk/floppy service): run flat out for a while
+ void macg3_osd_trigger(int bit);       // OSD T/R entry pressed (status bit)
++uint32_t macg3_option_next(const char *opt, uint32_t x, int minus); // OSD option step: skip unusable values
+ const char *macg3_slot_label(const char *label, const char *file); // disk line: "label  file"
+ 
+ #endif
+-- 
+2.54.0 (Apple Git-157)
+

@@ -232,16 +232,13 @@ Kit on both boards: core `d0867093` (OS X Shut Down fix), `run_main.sh` `38a0e53
 
 Open, in order:
 
-1. **OSD tidy-up + core runnable from the MiSTer menu** (one task, session osd-menu-boot, branch
-   `claude/osd-menu-boot-c3ef9a`, user chose the BigMig route). A per-core Main, `MiSTer_MacG3` (Main_MiSTer release
-   20261203 + `support/macg3`), selected by MiSTer.ini `[MacG3] main=MiSTer_MacG3`, runs `macg3_launch.sh`
-   start/stop/power/restart; every other core keeps stock Main. New Minimig-style menu (`CONF_STR`, OSD v3.12),
-   disk paths from Main's saved mounts (`config/MacG3.s0`-`s3`), Ethernet eth0/eth1/tun/Off, guest MAC from the
-   Apple OUI + host bytes, Power key closes the OSD. First MiSTer2 test window (kit core): 8.6 autostart from the OSD,
-   Shut Down, power-key boot, guest Restart, hard restart, MacG3->MacG3 and Menu<->MacG3 reloads all OK. Left: new
-   core fit + timing, 9.2.2 / OS X / CD from the OSD, repeated core switches, docs (`docs/osd_menu.md`, boards.md,
-   release README install steps). Then the user's OK to merge and install on both boards (MiSTer.ini change,
-   `MiSTer_MacG3`, launcher, core), and decide whether `mmidle.so` is still needed.
+1. **OSD tidy-up + core runnable from the MiSTer menu: DONE, merged and installed 2026-12-10 (user "Merge and
+   install").** BigMig route: `MiSTer_MacG3` (Main_MiSTer release 20261203 + `support/macg3`), MiSTer.ini
+   `[MacG3] main=macg3/main/MiSTer_MacG3`, launcher `macg3_launch.sh` (start/stop/power/restart/shutdown), new
+   Minimig-style OSD (v3.12), core `4a08388b` (seed 1). Tested on both boards from the OSD (9.2.2, 8.6, OS X, 9.2.2
+   CD boot, Power key / Restart / guest Restart / Shut Down, 12 core switches with the guest running, scripted runs
+   alongside): `docs/osd_menu.md` §7.1; install `docs/boards.md`. Open: OS X installer CD boot via the OSD (IDE1) on
+   the seed-1 core; same-image `mmidle.so` A/B (kept in the kit for stock-Main scripted runs).
 2. **Release repo refresh** after that kit change (scrub script, firmware rebuilt from the release tree on the box;
    the release must ship `MiSTer_MacG3` built from source in the tree and the MiSTer.ini step).
 3. **OS X boot speed: parked.** Desktop settles ~182 s after `0 bootr`. Kernel -> syslogd (~85 s) is guest CPU work

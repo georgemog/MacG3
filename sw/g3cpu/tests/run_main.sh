@@ -12,6 +12,11 @@
 # (nvram_ab_false.bin; nvram_osx.bin for OS=osx); saved to nvram_$OS.bin on Shut Down / Restart (NVSAVE=0: off; off by
 # default for osx so the nvramrc patch always comes from the template).
 # progress.txt: one line per 30 s, one per power event, "FINDER at Ns" once low memory shows the Finder (OS 8/9).
+# Launcher mode (2026-12-10, docs/osd_menu.md): macg3_launch.sh, run by the MacG3 Main_MiSTer (MiSTer_MacG3) when the
+# core loads or from the OSD, calls this script with NOLOAD=1 MGL=- MMIDLE=0 and the OS / image / options taken from
+# the OSD (KIT = the launcher's folder).
+# RTCSET=0 (launcher, right after a Linux boot before NTP has set the clock): keep the guest clock saved in PRAM
+# instead of setting it from Linux (which would say 1970).
 # env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), OFCMD (tests: OF command line instead of bye / 0 bootr), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
 #      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
@@ -125,8 +130,11 @@
 # and presses Return; progress.txt logs "DFA alert dismissed". DFA=0: leave it.
 # NET=1 (default since 2026-12-02; NET=0 turns it off: the guest then sees its Ethernet port with no cable): the guest's
 # Ethernet on the LAN (seam >= v3.8, BMac core). macg3_net (MACG3_NET, default ./macg3_net) writes
-# the guest MAC (NETMAC, default 02:47:33 + the last 3 bytes of eth0's MAC, so each board differs) before the first
-# boot, then bridges the BMac frame slots to eth0 with a raw packet socket (net.log: counters every 60 s; NETLOG=1 also
+# the guest MAC (NETMAC, default Apple's OUI 00:05:02 + the last 3 bytes of the host interface's MAC, as Minimig's A2065
+# does with Commodore's OUI, so each board differs; 02:47:33 + those bytes before 2026-12-10) before the first boot,
+# then bridges the BMac frame slots to the host interface (NETIF, default eth0; eth1 = a second, USB NIC; tap0 = a tap
+# device, a link to the MiSTer itself whose IP setup / NAT is up to the host: OSD Ethernet eth0/eth1/tun) with a raw
+# packet socket (net.log: counters every 60 s; NETLOG=1 also
 # one line per frame in netframes.log, NETLOG=N > 1 also N payload bytes in hex). No change to eth0 (no tap, no bridge): ssh is untouched. The guest cannot reach
 # the MiSTer itself, only the rest of the LAN. Stopped with the script (after the guest is off). If it cannot start
 # (no macg3_net, a core without the BMac window, the daemon exits) the run logs "net: ... no cable" and boots anyway;
@@ -151,7 +159,12 @@ NVF=${NVF:-nvram_$OS.bin}
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo "Menu core loaded: load another core first"; exit 1; }
 [ -e $IMG ] || { echo "image $IMG missing"; exit 1; }
 [ -e $NVT ] || { echo "NVRAM template $NVT missing"; exit 1; }
-grep -q "path=\"$IMG\"" $MGL || { echo "$MGL does not mount $IMG"; exit 1; }
+# MGL=- (macg3_launch.sh, docs/osd_menu.md): the core is loaded and the images mounted by Main_MiSTer from the OSD;
+# no MGL to check or build (FLOPPY= is ignored: the OSD's floppy is in the drive; CD= is only used for g3disk -c and
+# the OS X CD partition)
+if [ "$MGL" = - ]; then
+  [ -n "$NOLOAD" ] || { echo "MGL=- needs NOLOAD=1"; exit 1; }; FLOPPY=
+else grep -q "path=\"$IMG\"" $MGL || { echo "$MGL does not mount $IMG"; exit 1; }; fi
 if [ -n "$FLOPPY" ]; then
   [ -e "$FLOPPY" ] || { echo "floppy image $FLOPPY missing"; exit 1; }
   case $(stat -c %s "$FLOPPY") in 1474560|737280) ;; *) echo "FLOPPY: need a raw 1474560 or 737280 byte image"; exit 1 ;; esac
@@ -164,11 +177,13 @@ fi
 if [ -n "$CD" ]; then
   [ -e "$CD" ] || { echo "CD image $CD missing"; exit 1; }
   [ $(( $(stat -c %s "$CD") % 512 )) = 0 ] || { echo "CD: need a raw image (ISO, 2048-byte blocks; size a multiple of 512)"; exit 1; }
-  [ -n "$NOLOAD" ] && { echo "CD: NOLOAD ignored, the core is loaded with the CD MGL"; NOLOAD=; }
-  CMGL=$(dirname $MGL)/cd_$(basename $MGL)
-  sed "s#</mistergamedescription>#\t<file delay=\"1\" type=\"s\" index=\"2\" path=\"$CD\"/>\n</mistergamedescription>#" \
-    $MGL > $CMGL || exit 1
-  MGL=$CMGL
+  if [ "$MGL" != - ]; then
+    [ -n "$NOLOAD" ] && { echo "CD: NOLOAD ignored, the core is loaded with the CD MGL"; NOLOAD=; }
+    CMGL=$(dirname $MGL)/cd_$(basename $MGL)
+    sed "s#</mistergamedescription>#\t<file delay=\"1\" type=\"s\" index=\"2\" path=\"$CD\"/>\n</mistergamedescription>#" \
+      $MGL > $CMGL || exit 1
+    MGL=$CMGL
+  fi
 fi
 PW=; [ -n "$PRAM" ] && PW="--pram $PRAM"
 T0=$(date +%s); UP=
@@ -245,6 +260,11 @@ elif [ -n "$RESTORE" ]; then
   echo "RESTORE=1: copy rc $rc in $(( $(date +%s) - rt )) s ($RL)"; [ $rc = 0 ] || exit 1
 fi
 mmidle() {   # MMIDLE: restart Main_MiSTer under the shim (header); never fatal
+  # MiSTer.ini [MacG3] main= (docs/osd_menu.md): MacG3 gets MiSTer_MacG3, which has the idle poll built in. A restarted
+  # stock Main_MiSTer would exec MiSTer_MacG3 at once (MacG3 loaded), find no "MiSTer" process, and the fallback below
+  # would start a second Main: 2026-12-10 22:54 MiSTer1 rebooted that way (stock Main still running right after the
+  # osdkit install). Never restart Main_MiSTer then.
+  grep -qi '^\[MacG3\]' /media/fat/MiSTer.ini 2>/dev/null && { echo "MMIDLE: MiSTer.ini has [MacG3] (MiSTer_MacG3 idles by itself), Main_MiSTer not restarted"; return 1; }
   so=$(readlink -f ${MMIDLE_SO:-./mmidle.so}); P=$(pidof MiSTer)
   [ -f "$so" ] && [ -n "$P" ] || { echo "MMIDLE: no $so or no Main_MiSTer, stock Main_MiSTer kept"; return 1; }
   tr '\0' '\n' < /proc/$P/environ | grep -q "^LD_PRELOAD=$so" && return 0
@@ -254,7 +274,7 @@ mmidle() {   # MMIDLE: restart Main_MiSTer under the shim (header); never fatal
   kill -0 $P 2>/dev/null && kill -9 $P; sleep 0.5
   ( cd / && exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- && LD_PRELOAD=$so MMIDLE_MS=$MMIDLE setsid /media/fat/MiSTer $A < /dev/null > /dev/console 2>&1 & )
   i=0; while ! ls -l /proc/$(pidof MiSTer)/fd 2>/dev/null | grep -q MiSTer_cmd && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
-  if [ -z "$(pidof MiSTer)" ]; then   # never leave the board without Main_MiSTer
+  if [ -z "$(pidof MiSTer)$(pidof MiSTer_MacG3)" ]; then   # never leave the board without Main_MiSTer (nor start a second one)
     ( cd / && exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- && setsid /media/fat/MiSTer $A < /dev/null > /dev/console 2>&1 & ); sleep 3
     echo "MMIDLE: shimmed Main_MiSTer did not start, stock one restarted"; return 1
   fi
@@ -320,11 +340,12 @@ net_on() {   # before the first boot: OF reads the station address from the SROM
   [ -x $MACG3_NET ] || { log "net: no $MACG3_NET, booting with no cable"; return 1; }
   [ $(($(devmem 0xFF200004 32))) -ge $((0x00030008)) ] || { log "net: seam $(devmem 0xFF200004 32) has no BMac window, booting with no cable"; return 1; }
   NM=; [ -n "$NETMAC" ] && NM="-m $NETMAC"; NL=; [ -n "$NETLOG" ] && [ "$NETLOG" != 0 ] && NL="--log netframes.log"; [ "${NETLOG:-0}" -gt 1 ] 2>/dev/null && NL="$NL --log-bytes $NETLOG"
+  NM="$NM -i ${NETIF:-eth0}"
   m=$($MACG3_NET $NM --set-mac 2>&1) || { log "net: macg3_net --set-mac failed ($m), booting with no cable"; return 1; }
   log "net: $(echo "$m" | sed 's/^macg3_net: //')"
   $MACG3_NET $NM --stats 60 $NL $NETX > net.log 2>&1 & ND=$!   # NETX: extra daemon args (tests)
   sleep 1; kill -0 $ND 2>/dev/null || { ND=; log "net: macg3_net exited ($(tail -1 net.log)), booting with no cable"; return 1; }
-  log "net: macg3_net bridging the BMac to eth0 ($(head -1 net.log | sed 's/^macg3_net: //'))"
+  log "net: macg3_net bridging the BMac to ${NETIF:-eth0} ($(head -1 net.log | sed 's/^macg3_net: //'))"
 }
 if [ "$NET" = 1 ]; then net_on
 else   # link down even if an earlier daemon died with it up (BMac window CTRL, LW 0x23004)
@@ -380,7 +401,7 @@ boot() {
   devmem 0xFF200008 32 $(( (C | 1) )); sleep 0.1; devmem 0xFF200008 32 $(( C & ~1 )); sleep 0.1
   if [ -n "$PRAM" ]; then     # after the pulse: Cuda PRAM + RTC as left by the last save
     [ -e "$PRAM" ] && $G3CORE pram load "$PRAM"
-    $G3CORE rtc set
+    if [ "${RTCSET:-1}" = 1 ]; then $G3CORE rtc set; else log "boot $boots: Linux clock not set (RTCSET=0), guest clock from $PRAM"; fi
   fi
   if [ "$CMD" = bye ] && [ "$STARTDEV" != off ] && [ $(( $(devmem 0xFF218068 32) & 4 )) != 0 ]; then   # disc in the drive: startup device (header)
     cp $NV nvram_boot.bin && NV=nvram_boot.bin
@@ -424,7 +445,8 @@ boot() {
 
 boot
 PWI=30; [ -n "$FINDEREND" ] && PWI=5; LM=-30   # FINDEREND: 5 s polls, the status line still every 30 s
-while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
+UT() { cut -d. -f1 /proc/uptime; }; U0=$(UT)   # SECS on the monotonic clock: NTP may move the date during a run
+while [ $(( $(UT) - U0 )) -lt $SECS ]; do
   $G3CORE powerwatch $PWI $PW; rc=$?
   case $rc in
     0)  if [ -n "$FINDEREND" ]; then

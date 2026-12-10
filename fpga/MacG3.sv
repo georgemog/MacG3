@@ -41,27 +41,37 @@ assign BUTTONS = 0;
 
 
 `include "build_id.v"
+// OSD (docs/osd_menu.md). Every option is read by the board launcher (macg3_launch.sh -> run_main.sh) through the
+// seam OSD register (0x94 = status[31:0]); disk paths come from Main_MiSTer's config/MacG3.s0-s3. Status bits:
+//   [4:3] monitor (RTL, at restart)  [5] boot from CD-ROM  [7:6] RAM 128/256/64 MB  [8] CD-ROM on IDE1 (RTL + launcher)
+//   [10:9] Mac OS auto/8-9/X  [12:11] CPU auto/G3 750/G4 7400  [14] no autostart at load
+//   [19:18] Ethernet eth0/eth1/tun/Off (MiSTer_MacG3 skips eth1 without a second NIC, tun without /dev/net/tun)
+//   R[16] Power key, R[17] Restart: handled by the MacG3 Main_MiSTer (MiSTer_MacG3), which runs the launcher.
+//   [2:1] (old Video debug modes) and [0] are unused; neither resets the chipset any more (core #1 may be running).
 localparam CONF_STR = {
 	"MacG3;;",
 	"-;",
-	"-,CPU runs on HPS core #1;",
-	"-,Console: /dev/ttyS1 115200;",
-	"-;",
-	"SC0,IMGVHDHDADSK,SCSI HDD (ID 0);",
-	"SC1,IMGVHDHDADSK,ATA HDD (IDE0);",
-	"SC2,ISOCDRTOAIMG,CD-ROM (ID 3);",
-	"SC3,IMGDSK,Floppy (1.44 MB);",
-	"-;",
-	"O[2:1],Video,Rage Pro,Debug strip,Test bars;",
+	"P1,Disks;",
+	"P1-;",
+	"P1SC0,IMGVHDHDADSK,SCSI 0:;",
+	"P1SC1,IMGVHDHDADSK,IDE 0:;",
+	"P1SC2,ISOCDRTOAIMG,CD-ROM:;",
+	"P1O[8],CD-ROM bus,SCSI ID 3,IDE1 (ATAPI);",
+	"P1SC3,IMGDSK,Floppy:;",
+	"P2,System;",
+	"P2-;",
+	"P2O[10:9],Mac OS,Auto,8 / 9,X;",
+	"P2O[5],Boot from,Hard disk,CD-ROM;",
+	"P2O[12:11],CPU,Auto,G3 (750),G4 (7400);",
+	"P2O[7:6],RAM,128 MB,256 MB,64 MB;",
+	"P2O[19:18],Ethernet,eth0,eth1,tun,Off;",
+	"P2-;",
+	"P2-,Applies at the next boot;",
 	"O[4:3],Monitor,13in RGB 640x480,MultiScan 17in,MultiScan 21in,VGA-SVGA;",
-	"-,Monitor: applies at restart;",
-	"O[5],Boot from,Hard disk,CD-ROM;",
-	"O[7:6],RAM,128 MB,256 MB,64 MB;",
-	"O[8],CD-ROM bus,SCSI ID 3,IDE1 (ATAPI);",
-	"-,Boot/RAM: read at each boot;",
-	"-,Keep: System > Save settings;",
-	"T[0],Reset chipset;",
-	"R[0],Reset chipset and close OSD;",
+	"-;",
+	"O[14],Start Mac OS at load,Yes,No;",
+	"R[16],Power key;",
+	"R[17],Restart Mac;",
 	"V,v",`BUILD_DATE
 };
 
@@ -137,7 +147,7 @@ pll pll
 	.locked(pll_locked)
 );
 
-wire reset = RESET | status[0] | buttons[1] | ~pll_locked;
+wire reset = RESET | ~pll_locked;   // OSD Reset/Restart and the USER button go to the launcher (core #1 may be running)
 
 ///////////////////////   CHIPSET   //////////////////////////////
 
@@ -216,42 +226,18 @@ assign LED_DISK = {1'b0, |disk_act};
 // One pixel per pix_stb (about every 2.2 clk_sys); the CRTC holds R/G/B/DE/
 // HS/VS between strobes. Sync polarity follows the CRTC registers;
 // sys_top's sync_fix normalises it for ascal / the analog output.
-// Bring-up diagnostics (OSD "Video"): per-frame flags of the card's stream in
-// a 16-line strip over the top of the picture, or colour bars on the card's
-// own timing. Strip, left to right in 80-pixel blocks: frame toggle (white /
-// grey), scanout underflow in the last frame (red), a non-black pixel in the
-// last frame (green), the CRTC interrupt line (yellow), chipset activity (cyan).
-reg        de_q, uf_f, nb_f, uf_l, nb_l, ftog;
+// Active size of the last frame -> VIDEO_ARX/ARY (square pixels). (The OSD "Video" debug strip / colour bars
+// were removed with the OSD tidy-up, docs/osd_menu.md.)
+reg        de_q;
 reg [11:0] dx, dy, aw, vid_w = 12'd4, vid_h = 12'd3;
 always @(posedge clk_sys) if (pix_stb) begin
 	de_q <= pix_de;
 	if (pix_de) dx <= de_q ? dx + 12'd1 : 12'd0;
 	if (de_q && !pix_de) begin dy <= dy + 12'd1; aw <= dx + 12'd1; end
-	// active size of the last frame -> VIDEO_ARX/ARY (square pixels)
 	if (pix_sof && dy >= 12'd200 && aw >= 12'd256) begin vid_w <= aw; vid_h <= dy; end
-	if (pix_uf) uf_f <= 1'b1;
-	if (pix_de && (pix_r | pix_g | pix_b) != 8'd0) nb_f <= 1'b1;
-	if (pix_sof) begin
-		dy <= 12'd0; ftog <= ~ftog;
-		uf_l <= uf_f; nb_l <= nb_f; uf_f <= 1'b0; nb_f <= 1'b0;
-	end
+	if (pix_sof) dy <= 12'd0;
 end
-wire [11:0] dxx = (pix_de && !de_q) ? 12'd0 : dx + 12'd1;
-wire        strip = status[2:1] == 2'd1 && dy < 12'd16;
-wire  [2:0] blk = dxx < 12'd80 ? 3'd0 : dxx < 12'd160 ? 3'd1 : dxx < 12'd240 ? 3'd2 :
-                  dxx < 12'd320 ? 3'd3 : dxx < 12'd400 ? 3'd4 : 3'd5;
-reg   [23:0] sc;
-always @(*) case (blk)
-	3'd0: sc = ftog ? 24'hFFFFFF : 24'h606060;
-	3'd1: sc = uf_l ? 24'hFF0000 : 24'h200000;
-	3'd2: sc = nb_l ? 24'h00FF00 : 24'h002000;
-	3'd3: sc = led_irq ? 24'hFFFF00 : 24'h202000;
-	3'd4: sc = led_act ? 24'h00FFFF : 24'h002020;
-	default: sc = 24'h000040;
-endcase
-wire  [2:0] bar = dxx[9:7];
-wire [23:0] bc = {{8{bar[2]}}, {8{bar[1]}}, {8{bar[0]}}};
-wire [23:0] rgb = !pix_de ? 24'h0 : status[2:1] == 2'd2 ? bc : strip ? sc : {pix_r, pix_g, pix_b};
+wire [23:0] rgb = pix_de ? {pix_r, pix_g, pix_b} : 24'h0;
 
 // Aspect: square pixels (Mac), the active size of the last frame (640x480 = 4:3 as before).
 assign VIDEO_ARX = {1'b0, vid_w};

@@ -42,8 +42,11 @@
  *                  chipset reset
  *   0x8C FLOPPY_TRC read: next SWIM3 trace entry (rtl/swim3.v "Trace"), write bit0: clear and start it
  *   0x90 FLOPPY_TRN read: trace entries stored (0x2000 = full; stopped until started)
- *   0x94 OSD       read-only: Main_MiSTer OSD status[31:0] (hps_io; bit0 reset, [2:1] video,
- *                  [4:3] monitor, [5] boot from CD-ROM, [7:6] RAM 0 128 / 1 256 / 2 64 MB);
+ *   0x94 OSD       read-only: Main_MiSTer OSD status[31:0] (hps_io; [4:3] monitor, [5] boot from
+ *                  CD-ROM, [7:6] RAM 0 128 / 1 256 / 2 64 MB, [8] CD-ROM on IDE1; v3.12 OSD
+ *                  layout, docs/osd_menu.md: [10:9] Mac OS auto/8-9/X, [12:11] CPU auto/750/7400,
+ *                  [14] no autostart, [19:18] Ethernet eth0/eth1/tun/Off; [13], [2:1] and [0]
+ *                  unused);
  *                  Main_MiSTer loads it from config/MacG3.CFG at the core load  (v3.10)
  *   0x98 CFG       read/write: bit0 CD-ROM on IDE1 as an ATAPI drive instead of SCSI ID 3
  *                  (or OSD status[8]); not touched by the chipset reset   (v3.11)
@@ -58,7 +61,7 @@
  * The seam registers alias in LW 0x00000-0x0FFFF (address bits 7:2).
  */
 module macg3_seam #(
-    parameter [31:0] VERSION = 32'h0003000B
+    parameter [31:0] VERSION = 32'h0003000C   /* v3.12: OSD tidy-up (docs/osd_menu.md) */
 ) (
     input  wire        clk,
     input  wire        rst_n,

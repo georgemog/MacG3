@@ -4,15 +4,24 @@
  * The guest's on-board Ethernet (rtl/bmac.v) hands frames to the HPS
  * through a window of frame slots on the LW bridge (LW 0x20000-0x2FFFF,
  * seam v3.8). This daemon runs on Linux (core #0) and moves them between
- * that window and a raw packet socket on a host interface, so the guest
- * appears on the LAN with its own MAC address (DHCP, ping, AppleShare ...).
+ * that window and a host interface, so the guest appears on the LAN with its
+ * own MAC address (DHCP, ping, AppleShare ...). Modes, as Minimig's A2065
+ * (OSD Ethernet eth0 / eth1 / tun, docs/osd_menu.md):
+ *   eth0, eth1   a raw packet socket on that wired NIC (eth1: a second, USB
+ *                NIC, brought up if it is down); the guest shares the wire
+ *   tap*         a tap device (e.g. tap0) created by the daemon: a point-to-
+ *                point link to the MiSTer itself; routing / NAT / DHCP for it
+ *                is up to the host (ip addr add 10.0.3.1/24 dev tap0, ...)
  *
  *   macg3_net [options]
  *     -i, --iface IF      host interface (default eth0; must be wired:
- *                         Wi-Fi drops frames from a second MAC)
- *     -m, --mac MAC       guest station address (default 02:47:33 + the
- *                         last three bytes of IF's MAC: locally
- *                         administered, different per board)
+ *                         Wi-Fi drops frames from a second MAC), or tapN
+ *     -m, --mac MAC       guest station address (default: Apple's OUI
+ *                         00:05:02 + the last three bytes of IF's MAC, as
+ *                         Minimig uses Commodore's OUI + the host NIC's low
+ *                         bytes; a tap device gets the MAC 02:00:00 + eth0's
+ *                         last three bytes, so the guest's stays the same
+ *                         from run to run)
  *     --set-mac           write the MAC (link down, host detached) and exit:
  *                         run before the guest boots so OF and the drivers
  *                         read it from the SROM
@@ -71,6 +80,7 @@
 #include <arpa/inet.h>
 #include <linux/if_packet.h>
 #include <linux/if_ether.h>
+#include <linux/if_tun.h>
 
 #include "seam.h"
 
@@ -178,6 +188,48 @@ static void status(void)
 	       rd(G3NET_RX_FRAMES), rd(G3NET_RX_DROP));
 }
 
+/* ifname's MAC through any socket; 0 on failure */
+static int iface_mac(int sk, const char *ifname, uint8_t m[6])
+{
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof ifr);
+	snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
+	if (ioctl(sk, SIOCGIFHWADDR, &ifr) < 0) return 0;
+	memcpy(m, ifr.ifr_hwaddr.sa_data, 6);
+	return 1;
+}
+
+/* bring ifname up if it is down (a second USB NIC usually is) */
+static void iface_up(int sk, const char *ifname)
+{
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof ifr);
+	snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
+	if (ioctl(sk, SIOCGIFFLAGS, &ifr) < 0 || (ifr.ifr_flags & IFF_UP)) return;
+	ifr.ifr_flags |= IFF_UP;
+	if (ioctl(sk, SIOCSIFFLAGS, &ifr) < 0) fprintf(stderr, "macg3_net: %s up: %s\n", ifname, strerror(errno));
+	else fprintf(stderr, "macg3_net: %s brought up\n", ifname);
+}
+
+/* tap mode: create ifname (non-persistent: gone when the daemon exits) with MAC tapmac, up; returns its fd */
+static int open_tap(int sk, const char *ifname, const uint8_t tapmac[6])
+{
+	int fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
+	if (fd < 0) die("/dev/net/tun: %s", strerror(errno));
+	struct ifreq ifr;
+	memset(&ifr, 0, sizeof ifr);
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+	snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
+	if (ioctl(fd, TUNSETIFF, &ifr) < 0) die("TUNSETIFF %s: %s", ifname, strerror(errno));
+	memset(&ifr, 0, sizeof ifr);
+	snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
+	ifr.ifr_hwaddr.sa_family = 1;   /* ARPHRD_ETHER */
+	memcpy(ifr.ifr_hwaddr.sa_data, tapmac, 6);
+	if (ioctl(sk, SIOCSIFHWADDR, &ifr) < 0) fprintf(stderr, "macg3_net: %s MAC: %s\n", ifname, strerror(errno));
+	iface_up(sk, ifname);
+	return fd;
+}
+
 static void usage(void)
 {
 	fprintf(stderr, "usage: macg3_net [-i IF] [-m MAC] [--set-mac | --status] [--poll-us N] [--spin-us N]\n"
@@ -228,21 +280,28 @@ int main(int argc, char **argv)
 	if (want_status) { status(); return 0; }
 
 	/* host interface */
-	int sk = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
-	if (sk < 0) die("packet socket: %s", strerror(errno));
+	int tap = !strncmp(ifname, "tap", 3);
+	int sk = tap ? socket(AF_INET, SOCK_DGRAM, 0) : socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+	if (sk < 0) die("socket: %s", strerror(errno));
 	struct ifreq ifr;
-	memset(&ifr, 0, sizeof ifr);
-	snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
-	if (ioctl(sk, SIOCGIFINDEX, &ifr) < 0) die("%s: %s", ifname, strerror(errno));
-	int ifindex = ifr.ifr_ifindex;
-	if (ioctl(sk, SIOCGIFHWADDR, &ifr) < 0) die("%s hwaddr: %s", ifname, strerror(errno));
-	uint8_t hostmac[6], mac[6];
-	memcpy(hostmac, ifr.ifr_hwaddr.sa_data, 6);
+	uint8_t hostmac[6], mac[6], e0[6] = { 0 };
+	int ifindex = 0;
+	if (tap) {   /* the tap device's MAC: 02:00:00 + eth0's low bytes (stable; created below) */
+		iface_mac(sk, "eth0", e0);
+		hostmac[0] = 0x02; hostmac[1] = 0; hostmac[2] = 0; memcpy(hostmac + 3, e0 + 3, 3);
+	} else {
+		memset(&ifr, 0, sizeof ifr);
+		snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
+		if (ioctl(sk, SIOCGIFINDEX, &ifr) < 0) die("%s: %s", ifname, strerror(errno));
+		ifindex = ifr.ifr_ifindex;
+		if (!iface_mac(sk, ifname, hostmac)) die("%s hwaddr: %s", ifname, strerror(errno));
+	}
 	if (macarg) {
 		if (parse_mac(macarg, mac) < 0) die("bad MAC %s", macarg);
-	} else {
-		mac[0] = 0x02; mac[1] = 0x47; mac[2] = 0x33;
-		mac[3] = hostmac[3]; mac[4] = hostmac[4]; mac[5] = hostmac[5];
+	} else {   /* Apple's OUI (the BMac of a Power Mac G3/G4) + the host interface's last three bytes */
+		mac[0] = 0x00; mac[1] = 0x05; mac[2] = 0x02;
+		memcpy(mac + 3, hostmac + 3, 3);
+		if (!(mac[3] | mac[4] | mac[5]) && iface_mac(sk, "eth0", e0)) memcpy(mac + 3, e0 + 3, 3);   /* no MAC: eth0's */
 	}
 	if (!memcmp(mac, hostmac, 6) || (mac[0] & 1)) die("guest MAC must be unicast and differ from %s's", ifname);
 
@@ -253,6 +312,12 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
+	int io = sk;   /* frames: the packet socket, or the tap fd */
+	if (tap) {
+		io = open_tap(sk, ifname, hostmac);
+		goto bound;
+	}
+	iface_up(sk, ifname);
 	struct sockaddr_ll sll;
 	memset(&sll, 0, sizeof sll);
 	sll.sll_family = AF_PACKET;
@@ -277,7 +342,8 @@ int main(int argc, char **argv)
 	mr.mr_type = PACKET_MR_ALLMULTI;
 	if (setsockopt(sk, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &mr, sizeof mr) < 0)
 		fprintf(stderr, "macg3_net: all-multicast: %s\n", strerror(errno));
-	fcntl(sk, F_SETFL, fcntl(sk, F_GETFL) | O_NONBLOCK);
+bound:
+	fcntl(io, F_SETFL, fcntl(io, F_GETFL) | O_NONBLOCK);
 
 	if (logpath && !(logf = fopen(logpath, "w"))) die("%s: %s", logpath, strerror(errno));
 	if (logf) setvbuf(logf, NULL, _IOLBF, 0);
@@ -331,7 +397,7 @@ int main(int argc, char **argv)
 			tx_get = (tx_get + 1) & 15;
 			wr(G3NET_TX_GET, tx_get);
 			if (len >= 14 && len <= 1514) {
-				if (send(sk, buf, len, 0) < 0) n_tx_err++;
+				if ((tap ? write(io, buf, len) : send(io, buf, len, 0)) < 0) n_tx_err++;
 				else n_tx++;
 				logframe("tx", buf, len);
 			} else
@@ -365,7 +431,8 @@ int main(int argc, char **argv)
 		for (;;) {
 			struct sockaddr_ll from;
 			socklen_t fl = sizeof from;
-			ssize_t n = recvfrom(sk, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
+			from.sll_pkttype = 0;
+			ssize_t n = tap ? read(io, buf, sizeof buf) : recvfrom(io, buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
 			if (n < 0) break;
 			if (from.sll_pkttype == PACKET_OUTGOING || n < 14 || n > 1514) continue;
 			uint32_t rxcfg = rd(G3NET_RXCFG);
@@ -406,7 +473,7 @@ int main(int argc, char **argv)
 				rd(G3NET_RX_DROP));
 		}
 		long nap = (t - t_busy) * 1e6 < spin_us ? 50 : poll_us;
-		struct pollfd pfd = { sk, POLLIN, 0 };
+		struct pollfd pfd = { io, POLLIN, 0 };
 		struct timespec ts = { nap / 1000000, (nap % 1000000) * 1000 };
 		ppoll(&pfd, 1, &ts, NULL);
 	}
