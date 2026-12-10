@@ -242,6 +242,13 @@ Kit on both boards: core `d0867093` (OS X Shut Down fix), `run_main.sh` `38a0e53
    (e.g. a Main_MiSTer hook or a watcher on `/tmp/CORENAME`, honouring the no-bridge-access-during-load rule), OS and
    disk choice from the OSD/MGL instead of env vars, clean stop when another core is picked, and an install recipe
    for the release `README`.
+   **Status (2+3, 2026-12-10 evening, branch `claude/osd-menu-finish-5db97d`, not merged/installed):** done as the
+   BigMig route (`[MacG3] main=macg3/main/MiSTer_MacG3`, launcher `macg3_launch.sh`), `docs/osd_menu.md`. Seed-1
+   core `4a08388b` tested on both boards from the OSD (9.2.2, 8.6, OS X, 9.2.2 CD boot, Power key / Restart /
+   guest Restart / Shut Down, 12 core switches with the guest running, scripted runs alongside: §7.1). Kit install
+   ready, NOT run: `sw/g3cpu/tests/osdkit/osdkit_install.sh` (+ undo), recipe `docs/boards.md`. Release README
+   draft in the local release repo (not pushed). Open: OS X installer CD boot via the OSD (IDE1) not re-run on
+   the seed-1 core; same-image `mmidle.so` A/B (recommendation: keep it for stock-Main scripted runs, §2).
 4. Release repo refresh after each kit change (scrub script, firmware rebuilt from the release tree on the box).
 5. Kept on purpose: `claude/ragepro-3d-a11bcf` (3D survey, unmerged), worktree `jit-retrans-gap-ae3d3c`
    (uncommitted jit 0172-0174), `../MacG3-boot` (untracked HPS clock-speed note), origin `922-rtl-card*`.

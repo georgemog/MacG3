@@ -75,7 +75,8 @@ MiSTer_MacG3 (this core only)     user_io_init: mounts config/MacG3.s0-s3 again
   3 s later                       -> macg3_launch.sh start
                                      reads the OSD (seam 0x94) + slot files -> run_main.sh NOLOAD=1 MGL=- ...
                                      session = own process group, holds board.lock
-OSD: Power key                    -> macg3_launch.sh power: ADB power key (Mac OS Shut Down dialog), or boot
+OSD: Power key                    -> macg3_launch.sh power: mouse wiggle + ADB power key (Mac OS Shut Down
+                                     dialog; Return = Shut Down), or boot when Mac OS is off
 OSD: Restart Mac                  -> macg3_launch.sh restart: core #1 stopped, boot again
 Mac OS: Shut Down                 run_main.sh ends (Cuda POWER_DOWN, chipset held in reset): Power key boots again
 Mac OS: Restart                   run_main.sh boots again (MAXBOOTS 1000)
@@ -84,6 +85,11 @@ OSD: any core / MGL / menu.rbf,   MiSTer_MacG3: fpga_load_rbf / reboot / app_res
                                      core #1 stopped, the session group killed; then the load goes on. The next
                                      core's user_io_init execs the stock MiSTer again (no main= for it)
 ```
+
+**Another core while Mac OS runs = pulling the plug.** The stop hook must finish before the load (it cannot wait
+minutes for a Shut Down), so it saves PRAM and stops core #1. Disk writes already sent are on the image (g3disk
+writes through), but Mac OS did not unmount: 9.2.2 runs Disk First Aid at its next boot (run_main.sh's DFA
+watcher dismisses the alert), OS X fsck's. Shut Mac OS down first (OSD Power key, Return).
 
 **No bridge access during a core load.** The stop runs inside Main_MiSTer before the load starts. Main_MiSTer
 does nothing else meanwhile, so no LW access can overlap the load. The start runs 3 s after the MiSTer_MacG3
@@ -100,16 +106,53 @@ image seek (hps_io disk or floppy). This is the `mmidle.so` preload built in (do
 runs run_main.sh with `MMIDLE=0`. A Main_MiSTer that still has the preload (`LD_PRELOAD` survives the exec) is
 harmless.
 
+**Is `mmidle.so` still needed? (2026-12-10)** Not for the menu path: MiSTer_MacG3 has the same idle rule built in
+(20 ms poll timeout when idle, flat out for 200 ms after an image seek), and it is the Main whenever MacG3 is loaded
+under the `[MacG3]` section, for menu sessions and for scripted runs alike (run_main.sh's MMIDLE restart finds no
+process named `MiSTer` and skips itself). Only a scripted run with **no** `[MacG3]` section (stock Main_MiSTer)
+still uses it. Recommendation: keep `main/mmidle.so` (4 KB) and run_main.sh's `MMIDLE=20` default in the kit for
+that path; drop both once the menu path is the only documented one. Numbers on the board (9.2.2, MiSTer1, Finder
+mark on 5 s polls): launcher sessions 99-105 s after a clean Shut Down, 109-110 s after an unclean stop; a
+scripted run under MiSTer_MacG3 (shim skipped) 100 s; the kit (stock Main + shim, kit image) 96-97 s. A same-image
+A/B of built-in idle vs shim vs none was not run: both boards were taken by another session's jobs at 20:58.
+
 **Environment.** Main_MiSTer can carry a shell's variables: run_main.sh's MMIDLE restart starts it from an ssh
 shell, which once left `SECS=240` and `OS=86` in its environment. run_main.sh honours those (and `RESTORE=1`
 would copy a 4 GB image). So MiSTer_MacG3 runs the launcher with a fixed `PATH`/`HOME`, and the launcher
 re-executes itself under `env -i`.
 
-**Scripted runs.** Without the `[MacG3]` section nothing changes: stock Main_MiSTer, run_main.sh over ssh as
-before. With it, a session holds `board.lock`, and `start` stands down when the lock is already held (a scripted
-run). The stop hook also stops core #1 and kills `g3disk`/`macg3_net` of a scripted run before a core load: such a
-run must never be left polling the bridges across a reprogram. MiSTer_MacG3's process name is not `MiSTer`, so
-run_main.sh's MMIDLE restart finds no Main_MiSTer and keeps it.
+**Power key and a sleeping display.** OS X 10.1 puts the display to sleep after ~5 min with no input, and a power
+key then only wakes the display. The launcher's `power` therefore wiggles the mouse first (net 0), waits 2 s and
+then sends the power key, so one OSD press always brings up the dialog (2026-12-10: before this an idle OS X ignored
+the first press). As on a real Mac the dialog waits for the user: Return (or a click on Shut Down) shuts down,
+Restart restarts.
+
+**Restart Mac and a waiting job.** `restart` kills the session (which frees `board.lock`) and then takes the lock
+again for the new boot. A scripted job already blocked in `flock board.lock` can win that gap; the launcher then
+logs "board.lock held (...)" and the Mac stays off (seen 2026-12-10 21:07 on MiSTer2, another session's queued
+job). Only matters while scripted jobs are queued on the board.
+
+**Scripted runs (kit checks, JIT chains) alongside the menu.** Without the `[MacG3]` section nothing changes: stock
+Main_MiSTer, run_main.sh over ssh as before. With it:
+- A scripted run is started as before, `flock /media/fat/macg3/board.lock sh run_main.sh` (the chains and kit
+  checks already do this). Its MGL load starts MiSTer_MacG3 (the core is MacG3), whose `start` finds the lock held
+  and stands down (`launch.log`: "board.lock held (a scripted run: <pid> <command>), not booting"). Tested on
+  MiSTer1: 9.2.2 scripted run with the section active, Finder 100 s, clean Shut Down 21 s, no launcher session.
+- A menu session holds `board.lock` itself, so a scripted `flock` waits for it (for ever: a session runs until Mac
+  OS shuts down). End it first with a clean Shut Down: `sh /media/fat/macg3/main/macg3_launch.sh shutdown` (run_main's
+  TERM trap: mouse wiggle, power key, Return until Cuda POWER_DOWN; then the lock is free). Use `flock -w <s>` in
+  unattended chains so a session left running fails the job instead of blocking the queue.
+- The stop hook also stops core #1 and kills `g3disk`/`macg3_net` of a scripted run before a core load: such a run
+  must never be left polling the bridges across a reprogram.
+- run_main.sh's MMIDLE restart (kit default `MMIDLE=20`) only restarts a process named `MiSTer`. Under the section
+  MiSTer_MacG3 is the Main while MacG3 is loaded, so the restart is skipped ("no Main_MiSTer, stock Main_MiSTer
+  kept") and MiSTer_MacG3's built-in idle poll does the same job. Lock-step (`boot_lockstep.sh`) goes through the same
+  `board.lock` and needs nothing else.
+
+**Disk slots.** Main_MiSTer stores each slot's path in `config/MacG3.sN`, a 1024-byte buffer rewritten in place: the
+path ends at the first NUL and old bytes may follow it (`puma101.iso\0mg`); an unmounted slot starts with a NUL. The
+launcher reads up to the first NUL (until 2026-12-10 it dropped the NULs and glued the tail on, so the CD path was
+wrong and the CD was never passed to run_main.sh; an empty slot looked like a path).
 
 ## 3. Mechanism: the options and the choice
 
@@ -154,6 +197,13 @@ Folder `/media/fat/macg3/main` (the kit), or a test folder:
 
 Undo: delete the `[MacG3]` section (stock Main_MiSTer, run_main.sh over ssh as before).
 
+The stock Main_MiSTer must know the `main=` key (Main_MiSTer `e61b111`, 2024-03-25, "Add INI option Main for
+custom binary"); both boards' binaries have it (MiSTer1 `803d2a76`, MiSTer2 `531f328b`).
+
+**Kit install on our boards:** `sw/g3cpu/tests/osdkit/osdkit_install.sh` (staged in `/media/fat/macg3/osdkit/`,
+run under `board.lock` with another core loaded under the stock Main), undo `osdkit_undo.sh`; recipe and checks in
+`docs/boards.md` (2026-12-10 evening entry).
+
 **Replace `MiSTer_MacG3` only while another core is loaded** (stock Main_MiSTer running). A running Main_MiSTer
 re-executes its own binary at every core load (`/proc/self/exe`). If the file was replaced under it, that exec
 fails, and Main_MiSTer's fallback is a cold reboot into the Menu core (seen on MiSTer2, 2026-12-10 16:22).
@@ -177,6 +227,8 @@ Install `bin/MiSTer` as `MiSTer_MacG3`. The launcher is found next to the binary
 
 ## 6. Tests
 
+`sw/g3cpu/tests/osd_menu_test.sh` (run from the launcher's folder) wraps the steps used in §7: core loads, waits for
+the session / Finder / Shut Down, OSD Power key and Restart Mac through the real OSD, screenshots, lock holders.
 `sw/g3cpu/tools/osdkey.py` drives the OSD from a shell: it creates a uinput keyboard that Main_MiSTer takes like a
 USB one (`python3 osdkey.py f12 down down down down enter` presses Power key).
 
@@ -190,7 +242,39 @@ moved the date ~56 years forward the run "ended" and shut the Mac down (first me
 run_main.sh times `SECS` on `/proc/uptime`, and the launcher waits up to 60 s for the date. If it is still not
 set, the launcher passes `RTCSET=0`: the guest keeps the clock saved in PRAM.
 
-## 7. Results (MiSTer2, 2026-12-10)
+## 7. Results
+
+### 7.1 Seed-1 core `4a08388b` (RTL `ae1f670`, +0.376 ns setup, +0.180 ns hold, 29,582 ALMs), 2026-12-10 evening
+
+Test folders `/media/fat/macg3/launch` on both boards (MiSTer1 created for this: MiSTer1's own kit tools + the test
+files), `[MacG3] main=macg3/launch/MiSTer_MacG3` in MiSTer.ini only for the window (reverted on both boards at
+21:03 / 21:11, `launch/logs/osdtest.log`). Keys through `osdkey.py` (real OSD), loads through `load_core` (= an MGL
+or core-browser pick), helper `sw/g3cpu/tests/osd_menu_test.sh`. Launcher `e135f197`.
+
+| Test | Board | Result |
+|---|---|---|
+| Menu -> `_Computer/MacG3_osd.rbf` (`.txt`, the core-browser path) | MiSTer2 | stock Main -> MiSTer_MacG3, autostart OS X 10.1 (IDE 0 mounted last), desktop at 200 s |
+| OS X idle 7 min (display asleep), OSD Power key | MiSTer2 | first fix needed (below); then the dialog shows on one press, Return -> Shut Down 10 s |
+| OS X: Power key -> Restart (R) | MiSTer2 | Cuda RESTART_SYSTEM, desktop again |
+| `macg3_launch.sh shutdown` (OS X, 8.6, 9.2.2) | both | clean Shut Down 21-32 s (+ up to 30 s for run_main's trap), lock freed |
+| 9.2.2 autostart from an MGL pick (`macos922_osd.img`) | MiSTer1 | stock Main -> MiSTer_MacG3, Finder 103 s |
+| 9.2.2 guest Restart (Power key, R) / OSD Restart Mac / OSD Power key + Return / Power key boot | MiSTer1 | Finder 99 s / 105 s / Shut Down clean / Finder 101 s |
+| 9.2.2 CD boot: OSD System -> Boot from CD-ROM, Restart Mac (SCSI CD, `Mac-OS-9.2.2.iso`) | both | holding C, Finder 60-61 s on the CD (screenshot: CD window); Power key + Return -> Shut Down |
+| 8.6 (`macos86_osd.img`) switch loops x3: MacG3 -> C64 -> MacG3, MacG3 -> Menu -> MacG3, MacG3 -> MacG3 reload, guest running at each switch | MiSTer2 | 12 switches, `stop: session N killed (core #1 stopped)` before every load, autostart after every MacG3 load, Finder 42-52 s each time, no hang |
+| 9.2.2 MacG3 -> MacPlus with the guest running | MiSTer1 | stop hook first, MacPlus loaded; the rest of the MiSTer1 loops stood down (another session's job held board.lock, see §2 "Scripted runs") |
+| Scripted `flock board.lock sh run_main.sh` (9.2.2, MGL load) with the section active | MiSTer1 | launcher stood down, Finder 100 s, Shut Down 21 s |
+| Another session's kit job (`speedo`, OS=86, kit MGL) started while the section was active | both | MiSTer_MacG3 became the Main for its load; launcher logged "board.lock held (a scripted run: <pid> flock ... job.sh ...), not booting" each time; the job ran |
+
+Fixes from these tests (launcher): slot paths cut at the first NUL (the CD was never passed before; §2 "Disk
+slots"); mouse wiggle before the OSD power key (OS X display sleep); `shutdown` command; the stand-down log names
+the lock holders (processes with the lock file open; `/proc/locks` only names the `flock` that took it).
+
+Not covered: OS X installer CD boot from IDE1 through the OSD (set up, OSD register 0x130 = CD bus IDE1 + Boot
+from CD, but the Restart lost the lock to the other session's queued job); its run_main path was proven 5/5 in
+`docs/cdrom_boot.md`. A real Linux reboot on the `.txt` pick (both boards already run with cpu1 offline, so Main
+did not reboot; the reboot path was seen in §7.2).
+
+### 7.2 Earlier core `0c836d05` and kit core (MiSTer2, 2026-12-10 afternoon)
 
 Test folder `/media/fat/macg3/launch` (MiSTer_MacG3 + launcher + copies of the kit tools), `[MacG3]` section only
 during test windows (board.lock free, osx-boot-speed-2 told). Keys through `osdkey.py` (real OSD navigation),

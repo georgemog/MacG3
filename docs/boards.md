@@ -351,6 +351,27 @@ loaded uncompressed with `insmod`.
   166.5 s, settled 196.0 -> 181.9 s after bootr. Core `d0867093`, g3core `281046e8`, firmware `103f71ab`, MGLs
   unchanged. Backup `backup/pvkit_20261209/run_main.sh`. Smoke (`pk.sh`, scripted Shut Down, AXI errors 0): MiSTer1
   9.2.2 Finder 97 s, Shut Down 21 s; MiSTer2 OS X Shut Down 31 s, 8.6 Finder 42 s, Shut Down 21 s.
+- **2026-12-10 (evening): OSD/menu boot kit, install recipe DRAFT (not run; waits for the user's OK; branch
+  `claude/osd-menu-finish-5db97d`).** Stage on each board in `/media/fat/macg3/osdkit/`: `MacG3_osd.rbf`
+  (`4a08388b`, RTL `ae1f670`, seed 1, +0.376 ns), `MiSTer_MacG3` (`5a07b769`), `macg3_launch.sh`, `run_main.sh`,
+  `macg3_net` (`b301dd39`), `osdkey.py`, `osdkit_install.sh`, `osdkit_undo.sh` (repo `sw/g3cpu/tests/osdkit/`).
+  Then, with another core loaded under the stock Main_MiSTer and no Mac OS running:
+  `flock /media/fat/macg3/board.lock sh /media/fat/macg3/osdkit/osdkit_install.sh`. It checks every staged md5, that
+  `_Computer/MacG3.rbf` is `d0867093` and the kit MGLs name `MacG3_be35ffd`, that MiSTer.ini has no `[MacG3]` yet;
+  backs up to `backup/osdkit_20261210/` (rbf, run_main.sh, macg3_net, MGLs, MiSTer.ini); installs the core as
+  `_Computer/MacG3.rbf` + `main/MacG3_ae1f670.rbf` (kit MGLs repointed), the new files in `main/`, and appends
+  `[MacG3] main=macg3/main/MiSTer_MacG3` to `/media/fat/MiSTer.ini`. `osdkit_undo.sh` puts it all back and removes
+  only the `[MacG3]` section. Untouched: jitrom, g3core, g3disk, g3mem.ko, lowmem, mmidle.so, NVRAM templates,
+  `MacG3.txt`, `config/MacG3.*`. After it: Computer -> MacG3 boots the disk last mounted on SCSI 0 / IDE 0 (MiSTer1:
+  `macos922.img`; MiSTer2: whatever the last test mounted: mount the kit image in the OSD Disks page once and Save
+  settings). Guest MAC changes from `02:47:33:xx` to `00:05:02:xx` (new macg3_net default): a DHCP server may hand out
+  a new address. Scripted kit runs and chains keep working (`docs/osd_menu.md` §2 "Scripted runs").
+- **2026-12-10 (evening): seed-1 core + launcher fixes tested on both boards (test folders, not the kit).** MiSTer1
+  `/media/fat/macg3/launch` created (copies of MiSTer1's kit tools, `g3mem.ko` 81db5323 is MiSTer1's own, + the
+  MiSTer2 test files), `macos922_osd.img` (copy of `macos922.img.pristine`, md5 ca9a0850), `MiSTer.ini`
+  `[MacG3] main=macg3/launch/MiSTer_MacG3` for the test window (backup `MiSTer.ini.osdbak`, logged in
+  `launch/logs/osdtest.log`). MiSTer2: `macos86_osd.img` (copy of `macos86_scsi.img.pristine`) for the switch loops.
+  Results: `docs/osd_menu.md` §7.
 - **2026-12-10: OSD tidy-up + menu-runnable core, MiSTer2 test install (not the kit; branch
   `claude/osd-menu-boot-c3ef9a`, `docs/osd_menu.md`).** Test folder `/media/fat/macg3/launch`: `MiSTer_MacG3`
   (Main_MiSTer Release 20261203 + `sw/main_mister/*.patch`), `macg3_launch.sh`, `run_main.sh` (launcher mode

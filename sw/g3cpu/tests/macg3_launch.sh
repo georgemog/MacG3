@@ -8,6 +8,8 @@
 #            again, menu.rbf, a reboot): PRAM saved, core #1 stopped, the session (run_main.sh and its daemons) killed
 #   power    OSD "Power key": the ADB power key while Mac OS runs (its Shut Down dialog), else boots Mac OS
 #   restart  OSD "Restart Mac": core #1 stopped, Mac OS booted again (hard restart, as the reset button of a real Mac)
+#   shutdown (ssh / scripts) clean Mac OS Shut Down of a running session (as the user would), then board.lock is free:
+#            run this before a scripted run_main.sh, whose `flock board.lock` would otherwise wait for the session
 #   status   one line: session state
 # The session is run_main.sh (NOLOAD=1 MGL=- MMIDLE=0) with the settings from the OSD (seam OSD register 0x94) and the
 # disks Main_MiSTer mounted (config/MacG3.s0-s3): SCSI 0 = s0, IDE 0 = s1, CD-ROM = s2 (the floppy, s3, is served by
@@ -20,7 +22,7 @@
 # env (tests): LOCK (default /media/fat/macg3/board.lock), SECS (session length, default 1 year), MAXBOOTS (1000).
 # a clean environment whoever runs it (run_main.sh honours many variables): only the test overrides are kept
 [ -n "$MACG3_CLEAN" ] || exec env -i MACG3_CLEAN=1 PATH=/usr/bin:/bin:/usr/sbin:/sbin:/media/fat/linux HOME=/root \
-  ${LOCK:+LOCK=$LOCK} ${SECS:+SECS=$SECS} ${MAXBOOTS:+MAXBOOTS=$MAXBOOTS} /bin/sh "$0" "$@"
+  ${LOCK:+LOCK=$LOCK} ${SECS:+SECS=$SECS} ${MAXBOOTS:+MAXBOOTS=$MAXBOOTS} ${SDWAIT:+SDWAIT=$SDWAIT} /bin/sh "$0" "$@"
 L=$(cd "$(dirname "$0")" && pwd); cd $L || exit 1
 LOCK=${LOCK:-/media/fat/macg3/board.lock}; S=$L/state; mkdir -p $S $L/logs
 G3CORE=$L/g3core; LOG=$L/logs/launch.log; CFG=/media/fat/config
@@ -32,8 +34,10 @@ running() {   # session pid (= its process group) while run_main.sh is alive
   return 1
 }
 
-slot() {   # path Main_MiSTer stored for OSD slot $1 (NUL padded; may be relative to /media/fat), if the file exists
-  p=$(tr -d '\000' < $CFG/MacG3.s$1 2>/dev/null); [ -n "$p" ] || return 1
+slot() {   # path Main_MiSTer stored for OSD slot $1 (may be relative to /media/fat), if the file exists. The file is
+  # a 1024-byte buffer rewritten in place: the path ends at the first NUL, old bytes may follow it ("x.iso\0mg"),
+  # and an unmounted slot starts with a NUL
+  p=$(tr '\000' '\n' < $CFG/MacG3.s$1 2>/dev/null | head -1); [ -n "$p" ] || return 1
   case $p in /*) ;; ./*) p=/media/fat/${p#./} ;; *) p=/media/fat/$p ;; esac
   [ -f "$p" ] && echo "$p"
 }
@@ -50,10 +54,17 @@ kill_session() {   # core #1 first (no more chipset/bridge traffic from the gues
   log "$1: session $p killed (core #1 stopped)"
 }
 
+holder() {   # processes with $LOCK open (/proc/locks names the `flock` that took it, often gone: its fd lives on in
+  # the shell that opened it and that shell's children)
+  h=; for d in /proc/[0-9]*; do ls -l $d/fd 2>/dev/null | grep -q " $LOCK\$" && \
+    h="$h${h:+; }${d#/proc/} $(tr '\0' ' ' < $d/cmdline 2>/dev/null | cut -c1-60)"; done
+  echo "${h:-holder not found}"
+}
+
 boot() {   # $1: why. Settings from the OSD, disks from Main_MiSTer's slot files
   coreok || { log "$1: CORENAME $(cat /tmp/CORENAME), not booting"; return 1; }
   running > /dev/null && { log "$1: session already running"; return 0; }
-  flock -n -x $LOCK true || { log "$1: $LOCK held (a scripted run), not booting"; return 1; }
+  flock -n -x $LOCK true || { log "$1: $LOCK held (a scripted run: $(holder)), not booting"; return 1; }
   V=$(devmem 0xFF200004 32); O=0; [ $((V)) -ge $((0x0003000A)) ] && O=$(($(devmem 0xFF200094 32)))
   S0=$(slot 0); S1=$(slot 1); S2=$(slot 2)
   case $(( (O >> 9) & 3 )) in
@@ -107,13 +118,24 @@ case $1 in
       log "stop: core #1 of a scripted run stopped, its g3disk/macg3_net killed"
     fi ;;
   power)
-    if running > /dev/null; then
+    if running > /dev/null; then   # OS X sleeps the display after ~5 min idle and a power key then only wakes it:
+      # a mouse wiggle first (net 0), as run_main.sh's Shut Down does (2026-12-10: an idle OS X ignored the OSD one)
+      $G3CORE adb mouse 8 0 > /dev/null; sleep 0.2; $G3CORE adb mouse -8 0 > /dev/null; sleep 2
       $G3CORE adb down 0x7f 0x7f > /dev/null; sleep 0.1; $G3CORE adb up 0x7f 0x7f > /dev/null; log "power: ADB power key"
     else boot "Power key"; fi ;;
   restart)
     kill_session restart; boot "Restart" ;;
+  shutdown)   # (ssh, scripted runs) clean end of a menu session: run_main.sh's TERM trap shuts Mac OS down the way a
+    # user would (mouse wiggle, power key, Return; Cuda POWER_DOWN) and frees board.lock. Waits up to SDWAIT s
+    # (default 660: OS X's limit in run_main.sh is 600 s)
+    p=$(running) || { echo "no session"; exit 0; }
+    log "shutdown: session $p, clean guest Shut Down (run_main.sh TERM)"; kill -TERM $p
+    i=0; while kill -0 $p 2>/dev/null && [ $i -lt ${SDWAIT:-660} ]; do sleep 1; i=$((i+1)); done
+    if kill -0 $p 2>/dev/null; then kill_session shutdown; else rm -f $S/session.pid; fi
+    r=$(grep -E "shutdown: guest Shut Down|shutdown failed" $(ls -t $L/logs/session_*.log | head -1) | tail -1 | sed "s/^[0-9]*s //")
+    log "shutdown: ${r:-session ended} after ${i}s"; echo "${r:-session ended} after ${i}s" ;;
   status)
     if p=$(running); then echo "session $p: $(tail -1 $L/progress.txt 2>/dev/null)"; else echo "no session"; fi ;;
-  *) echo "usage: $0 start|stop|power|restart|status"; exit 1 ;;
+  *) echo "usage: $0 start|stop|power|restart|shutdown|status"; exit 1 ;;
 esac
 exit 0
