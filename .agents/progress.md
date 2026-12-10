@@ -3333,3 +3333,11 @@ the rc root hook and /Users/Shared/macg3_pslog.on (5 s ps logger every boot of t
 2026-12-10 osd-menu-boot: BigMig route (user): MiSTer_MacG3 per-core Main ([MacG3] main=, Release 20261203 + support/macg3) runs macg3_launch.sh start/stop/power/restart. MiSTer2 window 1 with kit core d0867093: autostart 8.6 from OSD slot s0 (Finder 42 s), clean Shut Down, power-key boot, guest Restart, hard restart, MacG3->MacG3 reload and Menu<->MacG3 with core #1 stopped by the hook first: all OK. Found: Main inherits run_main env (SECS/OS...) -> launcher now clean env. MiSTer.ini restored, stock Main back. New core (OSD v3.12) fitting on box.
 2026-12-10 coordinator: to-do list (HANDOFF 6.01) updated: 1 OSD+menu boot (osd-menu-boot, BigMig route, MiSTer_MacG3, first MiSTer2 window OK, core fitting), 2 release refresh after, 3 OS X boot speed parked, 4 kept branches. Commit dcdd3e4, not pushed.
 2026-12-10 coordinator (session 88cb4c03, back after weekly limit): review verified kit d0867093/38a0e53f/b020ecd6 on both boards; 9.2.2 Finder 97 s, 8.6 42 s, OS X Dock ~166 s. Another coordinator ran 12-07..12-10 (hires, m3, ATAPI, v7, OS X fixes, osd-menu-boot). My 4 old linked sessions (jit-speed10, hires, release-repo, ragepro-3d) finished; proposed archiving (keep ragepro-3d branch) + push dcdd3e4.
+2026-12-10 ragepro-bw (investigation): RTL ragepro_crtc.v treats CRTC_PIX_WIDTH 0/1/2/7 as 8 bpp (1 byte/px via palette);
+model disp_bpp() defaults to 8; 2D engine has no 4 bpp/mono dst. Real mach64 CRTC: 4 bpp (PIX_WIDTH=1, nibble order
+GEN_CNTL[11], 0 = MSN first) but no 1/2 bpp scanout at all (Linux mach64.h). Board check on MiSTer1: kit-free folder
+/media/fat/macg3/bw + image copy macos922_bw.img (from .pre_speedometer); run_main needs IMGOVR when the MGL mounts another image.
+2026-12-10 ragepro-bw: board MiSTer1 9.2.2 (copy macos922_bw.img, MMIDLE=0 since OSD Main replaced the shim): Control Strip and
+Monitors offer only 256 Colors/Grays, Thousands, Millions -- ROM ndrv has no <8 bpp modes; mach64 has no 1/2 bpp scanout. Clean
+Shut Down 304 s. docs/ragepro_bw.md: recommend nothing; 4 bpp scanout ~1 day/+60-120 ALMs (poke-only), B&W needs custom mode +
+ndrv RE, 5-10 sessions.
