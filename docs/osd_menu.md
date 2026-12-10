@@ -144,9 +144,11 @@ Main_MiSTer, run_main.sh over ssh as before. With it:
   unattended chains so a session left running fails the job instead of blocking the queue.
 - The stop hook also stops core #1 and kills `g3disk`/`macg3_net` of a scripted run before a core load: such a run
   must never be left polling the bridges across a reprogram.
-- run_main.sh's MMIDLE restart (kit default `MMIDLE=20`) only restarts a process named `MiSTer`. Under the section
-  MiSTer_MacG3 is the Main while MacG3 is loaded, so the restart is skipped ("no Main_MiSTer, stock Main_MiSTer
-  kept") and MiSTer_MacG3's built-in idle poll does the same job. Lock-step (`boot_lockstep.sh`) goes through the same
+- run_main.sh's MMIDLE restart (kit default `MMIDLE=20`) is skipped when MiSTer.ini has a `[MacG3]` section
+  (run_main.sh `84391bb9`, 2026-12-10): MiSTer_MacG3's built-in idle poll does the same job. An older run_main
+  restarts a process named `MiSTer`; while the stock Main runs with MacG3 loaded (right after an install, before
+  the next core load) that restart exec's MiSTer_MacG3, finds no `MiSTer`, starts a second Main, and the board
+  reboots (MiSTer1, 2026-12-10 22:54). Private kit copies must take the new run_main.sh or use `MMIDLE=0`. Lock-step (`boot_lockstep.sh`) goes through the same
   `board.lock` and needs nothing else.
 
 **Disk slots.** Main_MiSTer stores each slot's path in `config/MacG3.sN`, a 1024-byte buffer rewritten in place: the
