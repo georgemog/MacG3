@@ -16,7 +16,9 @@ The guest's processes use only about 93 s of CPU in the first 238 s. That first 
 timeouts, disk). A board-side profile later showed the opposite: the guest is almost never idle from the kernel to
 the desktop, the CPU (and the JIT's own C code) is the limit, and the network and disk add almost nothing. Running
 the CPU as a 750 instead of g3core's default 7400 G4 saves ~6 s to login and Dock and ~14 s to settled; run_main
-now does that for OS=osx (see "Speed-up work (2026-12-09)").
+now does that for OS=osx (see "Speed-up work (2026-12-09)"). The second pass ("Speed-up work 2") attributed the kernel-to-syslogd phase per
+process (kextd, kernel threads loading kexts, SystemStarter's startup panel, configd, netinfod), found no device
+timeout; three JIT changes for fork/exec were measured and none was a real gain (§ below).
 
 ## Method
 
@@ -251,6 +253,121 @@ instruction at a time (3.47 M interpreted AltiVec ops in one profiled boot). The
 2. **Guest-side** (test disk only, not tried): `AUTOMOUNT=-NO-` and `NFSLOCKS=-NO-` in `/etc/hostconfig` remove two
    SystemStarter items, which saves their fork/exec work, not a timeout.
 3. G3 PVR for 9.2.2 and 8.6: measure before changing their default.
+
+## Speed-up work 2 (2026-12-10)
+
+Branch `claude/osx-boot-speed2-b351ae`. MiSTer2, kit core d0867093, kit `run_main.sh` 38a0e53f (G3 PVR), kit firmware
+v7 `b020ecd6`, test disk `MacOSPuma2_prof.img`, no HDMI shots. Board folders `/media/fat/macg3/ob2` (runs) and
+`ob2g` (both boards: copy of the s12 gate harness).
+
+### Guest-side instrumentation (test disk only)
+
+- **Root hook in rc.** `/etc/rc` on the test copy sources `/Users/Shared/macg3_rchook.sh` right after the local file
+  systems are mounted (~27 s after bootr), as root. The hook can be changed over ssh as the guest user `nshearma`
+  (delete and re-create it: a file the Mac wrote into the image carries an xattr that 10.1 cannot open, ENOENT), so
+  further instrumentation needs no image patch. The kept copy is `sw/g3cpu/tests/osxprof/macg3_rchook.sh`.
+  The kit disk `MacOSPuma2.img` is untouched.
+- **Process logger.** With `/Users/Shared/macg3_pslog.on` holding an interval, the hook starts a perl loop that writes
+  `ps -axo pid,ppid,time,command` every 5 s to `/Users/Shared/macg3_pslog.txt` from ~27 s on (a 5 s poll is free, see
+  the logger cost above). `pslog.py <bootdir>` prints the CPU each process gained per interval. Processes that start
+  and exit inside one interval are invisible; kernel threads (IOKit matching, driver start) never show.
+- **BSD process accounting does not work on 10.1:** `accton` returns 0, the file stays empty (xnu-201 never writes a
+  record). `acct.py` is kept for later systems.
+- **Image patching without copying 4 GB:** the board's USB disk is exFAT mounted `sync` (7 MB/s writes). `blkdiff.py`
+  writes only the changed 4 KiB blocks (with the old ones for undo); `imgsync.py pull|push` moves only the differing
+  1 MiB chunks between the board image and a Mac copy (two hashes of 4 GB on the board, ~8 min).
+
+### Kernel to syslogd: what runs (5 s ps logger, product firmware, boot a4; seconds after bootr)
+
+| s | CPU the processes gained | what |
+|---|---:|---|
+| 27–37 | 8.2 s in 10 s | **kextd** (8.9 s in all): reads and parses every kext's Info.plist |
+| 37–53 | 0.5–0.8 s per 5 s | kmodload (kext linking) and **kernel threads**: kext start, IOKit matching and driver init. The guest is busy (idle < 3 %), but almost none of it is process time |
+| 53–74 | 2–4 s per 5 s | WindowServer and ATSServer start, **SystemStarter** starts (2 s per 5 s at 58–68 s), autodiskmount |
+| 74–90 | 3–4.5 s per 5 s | **configd** (4.9 s: network setup), kextload of the network kexts |
+| 90–128 | 1.3–4 s per 5 s | SystemStarter ~0.7 and WindowServer ~0.6 per 5 s all the time, syslogd (~99 s), netinfod (4.7 s at 106–128 s), lookupd, automount, sshd |
+
+- **SystemStarter's startup panel costs ~15 s of CPU.** SystemStarter gains 10.9 s and WindowServer 10 s over the log,
+  steadily ~25 % of the CPU from 58 s to the login window: the GUI startup panel (status text and progress bar drawn
+  through CoreGraphics). With `-v` (`BARGS=-v`, text console, no early WindowServer) SystemStarter takes 0.9 s and
+  syslogd comes 7 s earlier (93–95 s), but the login window and the desktop come later (2 boots: auto-login 143–147,
+  Dock 171–173, settled 188–202 s vs 141 / 167 / 182): the text console and the later WindowServer start cost more
+  than the panel saved. Not adopted.
+- **Network and disk:** as before, nothing waits on them.
+- **Delay spins (busy waits on the timebase):** profiled with the v7 prof firmware at 2 kHz, the guest's
+  `clock_delay_until` / `clock_get_uptime` (kernel pages 0x93000/0x94000) and the timebase reads add up to ~3.5 s of
+  prof time over the whole boot, in two places: ~0.5 s at ~33 s (kernel, kext start) and ~1.5 s at ~49 s. In the
+  second, a kext at 0x2c16000 (the graphics driver, by its traffic) also spends ~1 s in `bus_write` / `bm_mister_write`:
+  uncached writes to the card over the H2F bridge. **No device timeout:** no wait is longer than the driver's own
+  delays, and every 5 s bucket is busy.
+- **Kernel to syslogd is CPU work at the JIT's speed.** In the prof boot's window (26–125 s prof time): guest kernel
+  36 %, guest user 36 %, JIT C 28 %. The C part is spread out: the dispatcher miss path (`ppc_new_pc_common`, IB fill,
+  page walk) ~5 %, `jitcMmuContext` 1.9 %, tlbie 0.9 %, `jitcCallMap` 0.95 %, lock helpers ~1 %, the framebuffer
+  path (`bus_write`, `mister_wr`, `jitcLsFast`) ~2 %, FP helpers 0.7–1.4 %. The hot user page 0xd000 at 40–50 s (20 %)
+  is a process's own code (the sampler's low bits are host offsets, not guest ones; prof.cc).
+
+### Daemon phase
+
+The automount gap (13 s) and the getfsent → sshd gap (11 s) are CPU work too: netinfod gains 2.2 and 1.7 s in the
+5 s intervals there, automount 0.2–3 s, plus the panel (SystemStarter + WindowServer ~1.3 s per 5 s) and the
+StartupItem shell scripts.
+
+### Process creation (target 3)
+
+Product firmware, idle desktop, 30 s loops (perl): fork 35 ms, `system("/usr/bin/true")` 45 ms, `sh -c true` 180 ms
+(the 2026-12-09 figures 45 / 56 ms were from the prof firmware). The v7 prof firmware in the fork and exec loops:
+guest kernel ~60 %, JIT C ~30 %, guest user ~8 %; the guest runs ~17 M instructions/s there against ~32 M/s in the
+boot. Per fork: ~80 tlbie, ~64 DSI, ~13 ISI, ~75 system calls, ~1,400 soft-TLB fills, ~700 IB misses, ~5,000
+interpreter fallbacks (mostly cheap: `mfspr` of the BATs, `mtsr`, `mtmsr`; `jitcInterp` ~1 % of samples). C
+breakdown: `jitcTlbInvalidatePage` 5–6 % (~45 % of it the jit/0250 PTE re-check of each context's class pages, up to
+16 × 16 guest PTE reads per tlbie), `ppc_new_pc_common` 1.9 %, `jitcCallMap` 1.8 %, `jitcMmuContext` 1.7 % (a
+quarter of it the code-TLB scan on every context retarget), `memcmp` 1.1 % (context keys, a byte loop),
+`jitcLwarx` + `jitcStwcx` 1.8 %. Kernel pages: 0x88000 (locks and atomics) 6.6 %, 0x2000 (exception entry/exit,
+the 16 `mtsr` on the way back to user) 5.3 %, 0x8e000 (bcopy/bzero/copyin) 4.5 %.
+
+JIT candidates (docs/jit_j5.md §33, not kept): a tlbie memo that shares the PTE checks between contexts, context
+keys compared by hash with the code-TLB retarget scan skipped for unfilled segments, and lwarx/stwcx. helpers called
+without the register map's store/reload.
+
+### Results (MiSTer2, product firmware, one board.lock per boot, interleaved; seconds after bootr, mean [range])
+
+Three firmware candidates against K = kit v7, each boot: the guest read at bootr+235 s, then 30 s loops on the idle
+desktop. Chains `K o1 o1`, `K o2 o1 o2 K o1 K o2 o1 o1 K o2 K o1 o2`, `K o3 o3 K o3 K K o3 o3 K`. The ps logger
+ran in every boot (same on all sides). All 28 boots ended in a clean guest Shut Down.
+
+| | K (11) | o1 = tlbie memo + key hash (7) | o2 = o1 + lwarx/stwcx. (5) | o3 = lwarx/stwcx. alone (5) |
+|---|---:|---:|---:|---:|
+| syslogd | 100.7 [99.2–102.1] | 100.5 [97.8–105.1] | 100.8 [99.2–102.5] | 100.2 [99.1–102.0] |
+| sshd | 130.6 [128.2–136.1] | 130.4 [125.8–134.0] | 129.2 [128.2–131.5] | 129.2 [128.1–130.0] |
+| auto-login | 143.7 [141.0–149.1] | 143.8 [140.3–147.2] | 141.8 [140.2–143.6] | 142.0 [140.9–144.0] |
+| Dock seen | 169.7 [164.2–176.4] | 170.7 [163.9–174.4] | 167.2 [164.0–170.2] | 167.6 [163.6–170.4] |
+| guest settled | 189.0 [182.0–200.1] | 189.9 [180.3–204.1] | 185.6 [182.4–188.2] | 185.0 [181.9–188.0] |
+| fork (ms) | 34.7 [33.5–35.2] | 35.3 [34.4–36.5] | 34.2 [33.8–34.7] | 35.0 [34.4–35.7] |
+| exec (ms) | 44.6 [43.6–45.0] | 44.1 [43.0–44.7] | 43.9 [43.3–44.3] | 44.1 [43.3–44.8] |
+| sh -c (ms) | 180.5 [178.6–182.9] | 178.9 [175.4–181.8] | 177.1 [176.5–177.5] | 181.0 [179.6–182.9] (4; a 297 ms loop that ran into the scripted shutdown left out) |
+
+Mac OS 9 gates (docs/jit_j5.md §33): 9.2.2 FINDER2 flat for all three; **8.6 FINDER2 0.2–0.5 % slower** for o1,
+o2 and o3 (v7 43.1–43.2 s in every chain, the candidates 43.2–43.5 s).
+
+- **None of the three is a gain worth installing.** The prof firmware showed the C work they remove (tlbie PTE
+  re-reads, key memcmp, the code-TLB scan, the map store/reload around the lock helpers), but in product firmware
+  fork and exec stay inside their spread. o2's 1.4–1.8 % on the loops did not come back with o3 (the same lwarx
+  code), so it was noise. The desktop times of o2/o3 sit ~2–4 s earlier than K, but the ranges overlap.
+- They are kept out of the series (jit/ stays at 0252) and are in the shared notes folder for a later round.
+
+### What is left, and the size of each lever
+
+- The boot is CPU-bound guest work at the JIT's speed. The core can cut it only by running guest code faster in
+  general: no device, timeout or interrupt problem was found, and the waits that exist (delay spins ~3 s, graphics
+  driver VRAM writes ~1 s) are small.
+- Process creation: the JIT's C share in fork/exec is ~30 %, spread over a dozen functions of 1–6 % each; the
+  three changes tried here removed what the prof firmware showed and gained nothing measurable. A large cut would need structural work: IB-hash and soft-TLB entries
+  shared between contexts with the same segment register (the kernel's segments are in every context; jit/0190's
+  profile found 56 % of IB empties to be EAs another context held, before jit/0194), or the IB-miss path (`ppc_new_pc_common`, ~5 % of the boot window)
+  taking the entry from such a context.
+- Guest side (test disk only, not a product fix): the GUI startup panel costs ~15 s of CPU between 58 s and the login
+  window; `-v` is not a way around it (above). Removing StartupItems (AUTOMOUNT, NFS) would save their fork/exec work.
+
 
 ## What to speed up next (first read, before the profile)
 

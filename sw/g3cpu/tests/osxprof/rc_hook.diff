@@ -1,0 +1,6 @@
+# /etc/rc on the TEST copy MacOSPuma2_prof.img only (added after the mount_volfs line):
+##
+# MacG3 boot profiling (test disk MacOSPuma2_prof.img only): root hook
+##
+# MacG3 profiling hook (root, sourced): edit /Users/Shared/macg3_rchook.sh over ssh, no image patch needed
+if [ -f /Users/Shared/macg3_rchook.sh ]; then . /Users/Shared/macg3_rchook.sh; fi
