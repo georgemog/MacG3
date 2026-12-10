@@ -2,7 +2,9 @@
 
 HANDOFF §6.01 step 5 (user, 2026-12-10). Speedometer 4.02 (Scott Berfield, 1994, PowerPC native, shareware) run on
 both boards with the standard kit: core **`d0867093`** (`MacG3_be35ffd.rbf`), JIT v7 **`b020ecd6`** (`jitrom.bin`),
-`run_main.sh` **`38a0e53f`**, 128 MB guest RAM, guest CPU = g3core's default PVR (7400).
+`run_main.sh` **`38a0e53f`**, 128 MB guest RAM, guest CPU = g3core's default PVR (7400). All runs ended before the
+OSD/menu kit install the same evening (MiSTer2 22:19, MiSTer1 23:08: core `4a08388b`, `run_main.sh` `84391bb9`,
+docs/boards.md); the JIT is the same, so CPU/Math should carry over, but they were not re-measured on that kit.
 
 ## 1. Results
 
