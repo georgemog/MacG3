@@ -351,6 +351,16 @@ loaded uncompressed with `insmod`.
   166.5 s, settled 196.0 -> 181.9 s after bootr. Core `d0867093`, g3core `281046e8`, firmware `103f71ab`, MGLs
   unchanged. Backup `backup/pvkit_20261209/run_main.sh`. Smoke (`pk.sh`, scripted Shut Down, AXI errors 0): MiSTer1
   9.2.2 Finder 97 s, Shut Down 21 s; MiSTer2 OS X Shut Down 31 s, 8.6 Finder 42 s, Shut Down 21 s.
+- **2026-12-10: OSD tidy-up + menu-runnable core, MiSTer2 test install (not the kit; branch
+  `claude/osd-menu-boot-c3ef9a`, `docs/osd_menu.md`).** Test folder `/media/fat/macg3/launch`: `MiSTer_MacG3`
+  (Main_MiSTer Release 20261203 + `sw/main_mister/*.patch`), `macg3_launch.sh`, `run_main.sh` (launcher mode
+  `MGL=-`, `NETIF`, `RTCSET`, SECS on uptime), `macg3_net` (tap mode, Apple-OUI MAC), `osdkey.py`, `t.sh`, test MGLs
+  `t_{86,922,osx}.mgl` and core `MacG3_osd.rbf` (seam v3.12), copies of the kit tools. `MiSTer.ini` gets
+  `[MacG3] main=macg3/launch/MiSTer_MacG3` only during test windows (backup `MiSTer.ini.osdbak`); `_Computer/MacG3_osd.rbf`
+  + `MacG3_osd.txt` (copy of `MacG3.txt`) for the core-browser pick. `macos922_osd.img` = copy of MiSTer1's
+  `macos922.img.pristine` (4 GB). Kit, `_Computer/MacG3.rbf` and the kit MGLs untouched. Results in `docs/osd_menu.md`
+  §7. Gotcha: replacing `MiSTer_MacG3` while it runs makes the next core load cold-reboot the board into the Menu core
+  (Main_MiSTer re-execs `/proc/self/exe`).
 - **2026-12-10: JIT v7 as kit firmware (both boards, user OK "Merge and install").** `v7kit/v7_install.sh` (repo
   `sw/g3cpu/tests/v7kit/`) under board.lock on both boards at 01:31: `main/jitrom.bin` `103f71ab` -> **`b020ecd6`**
   (v7, main e6971fb, jit/0242-0252, `docs/jit_j5.md` §32), `main/jitromls_v7.bin` `b265bfd1`, `main/jr/boot_lockstep.sh`

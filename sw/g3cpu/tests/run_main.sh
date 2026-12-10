@@ -15,6 +15,8 @@
 # Launcher mode (2026-12-10, docs/osd_menu.md): macg3_launch.sh, run by the MacG3 Main_MiSTer (MiSTer_MacG3) when the
 # core loads or from the OSD, calls this script with NOLOAD=1 MGL=- MMIDLE=0 and the OS / image / options taken from
 # the OSD (KIT = the launcher's folder).
+# RTCSET=0 (launcher, right after a Linux boot before NTP has set the clock): keep the guest clock saved in PRAM
+# instead of setting it from Linux (which would say 1970).
 # env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), OFCMD (tests: OF command line instead of bye / 0 bootr), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
 #      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
@@ -394,7 +396,7 @@ boot() {
   devmem 0xFF200008 32 $(( (C | 1) )); sleep 0.1; devmem 0xFF200008 32 $(( C & ~1 )); sleep 0.1
   if [ -n "$PRAM" ]; then     # after the pulse: Cuda PRAM + RTC as left by the last save
     [ -e "$PRAM" ] && $G3CORE pram load "$PRAM"
-    $G3CORE rtc set
+    if [ "${RTCSET:-1}" = 1 ]; then $G3CORE rtc set; else log "boot $boots: Linux clock not set (RTCSET=0), guest clock from $PRAM"; fi
   fi
   if [ "$CMD" = bye ] && [ "$STARTDEV" != off ] && [ $(( $(devmem 0xFF218068 32) & 4 )) != 0 ]; then   # disc in the drive: startup device (header)
     cp $NV nvram_boot.bin && NV=nvram_boot.bin
@@ -438,7 +440,8 @@ boot() {
 
 boot
 PWI=30; [ -n "$FINDEREND" ] && PWI=5; LM=-30   # FINDEREND: 5 s polls, the status line still every 30 s
-while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do
+UT() { cut -d. -f1 /proc/uptime; }; U0=$(UT)   # SECS on the monotonic clock: NTP may move the date during a run
+while [ $(( $(UT) - U0 )) -lt $SECS ]; do
   $G3CORE powerwatch $PWI $PW; rc=$?
   case $rc in
     0)  if [ -n "$FINDEREND" ]; then

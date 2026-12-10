@@ -154,6 +154,10 @@ Folder `/media/fat/macg3/main` (the kit), or a test folder:
 
 Undo: delete the `[MacG3]` section (stock Main_MiSTer, run_main.sh over ssh as before).
 
+**Replace `MiSTer_MacG3` only while another core is loaded** (stock Main_MiSTer running). A running Main_MiSTer
+re-executes its own binary at every core load (`/proc/self/exe`). If the file was replaced under it, that exec
+fails, and Main_MiSTer's fallback is a cold reboot into the Menu core (seen on MiSTer2, 2026-12-10 16:22).
+
 Logs: `logs/launch.log` (one line per start/stop/power/restart), `logs/session_<date>.log` (run_main.sh), and
 run_main.sh's own `progress.txt`, `tty.N.log`, `run.N.log`.
 
@@ -176,6 +180,30 @@ Install `bin/MiSTer` as `MiSTer_MacG3`. The launcher is found next to the binary
 `sw/g3cpu/tools/osdkey.py` drives the OSD from a shell: it creates a uinput keyboard that Main_MiSTer takes like a
 USB one (`python3 osdkey.py f12 down down down down enter` presses Power key).
 
-Results: §7.
+Main_MiSTer keeps the last page (Disks / System) open across F12 (stock behaviour): to script the OSD, leave a page
+with Backspace before closing it, so the next F12 starts on the top page. Unsaved OSD changes last until the next
+core load; Main_MiSTer then loads `config/MacG3.CFG` again (System → Save settings keeps them).
 
-## 7. Results
+**Clock after Computer → MacG3.** That pick reboots Linux, and at the launcher's start NTP may not have set the
+clock yet (1970). run_main.sh sets the guest's clock from Linux, and it timed `SECS` on the date, so when NTP then
+moved the date ~56 years forward the run "ended" and shut the Mac down (first menu-pick test). Now
+run_main.sh times `SECS` on `/proc/uptime`, and the launcher waits up to 60 s for the date. If it is still not
+set, the launcher passes `RTCSET=0`: the guest keeps the clock saved in PRAM.
+
+## 7. Results (MiSTer2, 2026-12-10)
+
+Test folder `/media/fat/macg3/launch` (MiSTer_MacG3 + launcher + copies of the kit tools), `[MacG3]` section only
+during test windows (board.lock free, osx-boot-speed-2 told). Keys through `osdkey.py` (real OSD navigation),
+loads through `load_core` (as an MGL pick) and one real core-browser pick with the `.txt` reboot.
+
+| Test | Result |
+|---|---|
+| Kit core `d0867093` + MiSTer_MacG3, MGL load | stock Main → MiSTer_MacG3; launcher booted 8.6 from slot s0, Finder 42 s |
+| end of run / launcher power, power with no session | clean Shut Down 21 s; Power key boots again (Finder 42 s) |
+| guest Restart (power key + R), launcher hard Restart | boot 2 Finder 42 s; hard restart Finder 42 s |
+| MacG3 → MacG3 reload, MacG3 → Menu → MacG3 with the guest running | stop hook first (`stop: session killed (core #1 stopped)`), stock Main on Menu, autostart again on MacG3 (Finder 41 s); no hang |
+| New core v3.12 (`0c836d05`), 8.6 | autostart Finder 45 s; **OSD Power key** → Shut Down 21 s; OSD Restart Mac → Finder 45 s |
+| 9.2.2 (`macos922_osd.img`, copy of MiSTer1's pristine), loaded over a running 8.6 | stop hook, autostart, Finder 99 s; guest Restart Finder 100 s; OSD Power key Shut Down |
+| OS X 10.1 (MacOSPuma2.img), via Menu → MGL | Mac OS Auto picked X (IDE 0 mounted last); desktop (1152x870); guest Restart → desktop; OSD Power key → Shut Down 24 s |
+| **Computer → MacG3_osd from the core browser** (`.txt`) | Linux rebooted with `maxcpus=1`, stock Main → MiSTer_MacG3, OS X autostarted to the desktop. Found the 1970 clock issue (above), fixed |
+| Ethernet (Main + macg3_net update) | guest MAC `00:05:02:2b:47:6c` on eth0 (eth0 `aa:4b:55:2b:47:6c`); OSD Ethernet steps eth0 → tun → Off → eth0, eth1 skipped (MiSTer2 has no second NIC); tun: `tap0` `02:00:00:2b:47:6c` created; OS X sent 11 frames to tap0 (DHCP), 3 broadcasts from the host reached it; OS X on eth0: tx 88 / rx 823 |

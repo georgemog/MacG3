@@ -79,6 +79,11 @@ boot() {   # $1: why. Settings from the OSD, disks from Main_MiSTer's slot files
     [ -n "$S2" ] && q CD "$S2"
     q KIT $L; q NOLOAD 1; q MGL -; q MMIDLE 0; q SECS ${SECS:-31536000}; q MAXBOOTS ${MAXBOOTS:-1000}
   } > $S/session.env
+  # right after a Linux boot (Computer -> MacG3 reboots with maxcpus=1) NTP may not have set the clock yet: wait up
+  # to 60 s, else keep the guest clock saved in PRAM (run_main.sh RTCSET=0) rather than set it to 1970
+  i=0; while [ $(date +%Y) -lt 2025 ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
+  if [ $(date +%Y) -lt 2025 ]; then echo "export RTCSET='0'" >> $S/session.env; log "$1: Linux clock not set after 60 s, guest clock from PRAM"
+  elif [ $i -gt 0 ]; then log "$1: waited ${i}s for the Linux clock (NTP)"; fi
   SL=$L/logs/session_$(date +%Y%m%d_%H%M%S).log
   log "$1: booting Mac OS $OSK from $U $IMG (OSD 0x$(printf %x $O), seam $V)${S2:+, CD $S2} -> $SL"
   # own session (process group = its pid) holding board.lock; Main_MiSTer's stop kills the whole group
