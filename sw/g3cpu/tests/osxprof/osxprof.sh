@@ -33,6 +33,7 @@ while [ $I -le $N ]; do
   { echo "mac_before $(python3 -c 'import time;print(time.time())') guest_ip ${GIP:-none}"
     ssh -F "$SC" ${GIP:+-o HostName=$GIP} guest /bin/sh -s < "$HERE/guest_collect.sh"
     echo "ssh_exit $? mac_after $(python3 -c 'import time;print(time.time())')"; } > $D/guest.txt 2>&1
+  ssh -F "$SC" ${GIP:+-o HostName=$GIP} guest cat /var/account/acct > $D/acct.bin 2>/dev/null || rm -f $D/acct.bin
   until ssh -o BatchMode=yes $BD "[ -e $H/b$I/done ]"; do sleep 10; done
   off > $D/offset_post.txt
   scp -q -r $BD:$H/b$I/. $D/

@@ -3206,3 +3206,84 @@ handed to the OS X boot-speed session (`claude/osx-boot-speed`), which ranks it 
 - tlbie: per-context IB drop of the own page (~0.6 % of core #1 on the OS X boot) — a per-page list of the filled
   IB slots would replace the eighth scans; ≤ 0.5 %.
 - 8.6's interpret-first: a first-pass translator (redesign) if 99 % there is to come without the time cost.
+## 33. Process creation on Mac OS X 10.1: three JIT changes measured, none kept (2026-12-10)
+
+Request (via the coordinator, OS X boot-speed session 2): cut what the JIT costs per fork / exec on Mac OS X 10.1
+(target 3 of `docs/osx_boot_timing.md` "Speed-up work 2"). Branch `claude/osx-boot-speed2-b351ae` (from main c4cbcab),
+box `~/w/ob2` (patched tree `~/w/ob2/pp`, branch `ob2` on top of s12's 0252; `build_ob2.sh`), board folders
+`/media/fat/macg3/ob2` (OS X runs, MiSTer2) and `/media/fat/macg3/ob2g` (copy of the s12 gate harness, both boards).
+K = kit v7 `b020ecd6`.
+
+### Step 1: measured (v7 prof, 2 kHz, idle OS X desktop, 30 s perl loops, G3 PVR)
+
+| | fork loop | exec loop (`system("/usr/bin/true")`) |
+|---|---:|---:|
+| guest kernel / guest user / JIT C | 60 / 8 / 33 % | 63 / 8 / 29 % |
+| guest instructions per second | 16.8 M | 17.3 M (boot window: 31.9 M) |
+| `jitcTlbInvalidatePage` | 6.4 % | 5.3 % |
+| `ppc_new_pc_common` + `jitcIbFill` + walk | 4.3 % | 4.1 % |
+| `jitcCallMap` | 1.8 % | 1.7 % |
+| `jitcMmuContext` + `memcmp` | 2.8 % | 2.3 % |
+| `jitcLwarx` + `jitcStwcx` | 1.8 % | 1.8 % |
+
+Per fork (counters): ~80 tlbie, ~1,400 soft-TLB fills, ~700 IB misses, ~5,000 interpreter fallbacks (BAT `mfspr`,
+`mtsr`, `mtmsr`: cheap, `jitcInterp` ~1 %), ~75 system calls, ~64 DSI. Inside `jitcTlbInvalidatePage` (host PC →
+source line): ~45 % in `jitcPteSame` (the jit/0250 re-check reads the guest PTE of every listed class page in every
+context: the kernel's segments are in all 16 contexts, so the same PTE was read up to 16 times per tlbie), 13 % in
+the class-list walk itself. Inside `jitcMmuContext`: a quarter in `jitcAsRetarget`'s scan of all 512 code-TLB
+entries; `memcmp` (a byte loop in the firmware libc) compares the 128-byte keys in `jitcAsResolve`.
+
+### Changes tried (not in the series: jit/ stays at 0252; patches in the shared notes folder, `osx-boot-speed2-dropped/`)
+
+| Change | What |
+|---|---|
+| A (o1) | tlbie: the result of a class-page check (PA, PTE slot) goes into a 64-entry direct-mapped memo stamped with the tlbie; other contexts' entries for the same (segment register, EA page) take it from there (the page table does not change during a tlbie). Replaces the 16-entry linear walk memo |
+| B (o1) | `jitcAsResolve` compares a 32-bit key hash first, then word by word (also the retarget BAT test and `jitcSrCheck`); `jitcAsRetarget` scans the code TLB only when a changed segment had code-TLB fills (per-context mask set in `jitcItlbNoteFill`, the only fill path) |
+| C (o2 = A+B+C, o3 = C alone) | lwarx / stwcx.: helpers that touch only the reservation, called with `asmCALLpure` (no `jitcCallMap` store/reload of the five mapped words); lwarx copies the reservation to rD (a register move when mapped), stwcx. returns stored / held bits and the translated code merges CR0 into the mapped CR (r9) exactly as `jitcStwcx` did (SO from XER only when a reservation was held). Builds without the map keep the old path |
+
+Builds (`~/w/ob2/<v>`): o1 = A+B (jitrom `31cb1724`, ls `3afd89f2`, prof `865166db`), o2 = A+B+C (jitrom `a78ef365`,
+ls `4c8ade78`, prof `86eecc3e`), o3 = C alone on 0252 (jitrom `3e811578`, ls `240d1e7e`, prof `5c30ea77`); 0 firmware
+warnings each.
+
+### Correctness
+
+All three are correct; none is faster where it matters.
+
+| Check | o1 | o2 | o3 |
+|---|---|---|---|
+| `check_series.sh last` | pass: 11/11, bcl/div/smc, J1-U 364, fpu_ieee 60000/0, 81 warnings (= kit) | pass, 81 | pass, 81 |
+| Linux JIT diff set + SMC (`ob2g/diffi2.sh`, MiSTer2) | | 60/60 + SMC, both heats | 60/60 + SMC, both heats |
+| `boot_lockstep.sh` 9.2.2 (MiSTer1) | 100 M, clean | 100 M, clean | 100 M, clean |
+| `boot_lockstep.sh` 8.6 (MiSTer2) | | 100 M, clean | 100 M, clean |
+
+Lock-step builds translate lwarx/stwcx. through the new path too (JITC_MAP is on), so C is compared against the
+interpreter there.
+
+### Results (product fw, folder `ob2g` both sides, one board.lock per boot)
+
+| chain | OS (board) | v7 (K) | candidate | mean |
+|---|---|---|---|---|
+| g1 `v7 o1 o1 v7 o1 v7 v7 o1` | 9.2.2 FINDER2 (MiSTer1) | 88.0 / 87.8 / 87.9 / 87.9 | 88.0 / 88.0 / 87.8 / 88.3 | 87.90 → 88.03: flat |
+| g3 same, o2 | 9.2.2 | 88.1 / 87.8 / 88.2 / 88.2 | 88.4 / 88.1 / 88.3 / 88.3 | 88.08 → 88.28 (+0.2 %) |
+| g5 same, o3 | 9.2.2 | 88.6 / 88.1 / 88.2 / 88.0 | 88.3 / 88.4 / 88.3 / 88.1 | 88.23 → 88.28: flat |
+| g4 same, o1 | 8.6 FINDER2 (MiSTer2) | 43.2 / 43.1 / 43.2 / 43.2 | 43.3 / 43.3 / 43.2 / 43.3 | 43.18 → 43.28 (+0.2 %) |
+| g2 same, o2 | 8.6 | 43.1 / 43.1 / 43.1 / 43.1 | 43.4 / 43.3 / 43.2 / 43.4 | 43.10 → 43.33 (+0.5 %) |
+| g6 same, o3 | 8.6 | 43.2 / 43.2 / 43.3 / 43.2 | 43.5 / 43.4 / 43.3 / 43.3 | 43.23 → 43.38 (+0.35 %) |
+
+OS X 10.1 (MiSTer2, G3 PVR, 28 boots, `docs/osx_boot_timing.md` "Speed-up work 2"): fork K 34.7 / o1 35.3 / o2 34.2 /
+o3 35.0 ms, exec 44.6 / 44.1 / 43.9 / 44.1 ms, `sh -c` 180.5 / 178.9 / 177.1 / 181.0 ms; boot phases within noise.
+o2's 1.4–1.8 % on the loops did not repeat with o3, which has the same lwarx/stwcx. code.
+
+**Verdict:** within the < 1 % flat rule on Mac OS 9 but consistently a little slower on 8.6, and no measurable OS X
+gain: not kept. The C time they removed in the prof firmware (tlbie PTE re-reads, byte-loop key compares, the
+retarget scan, the map store/reload around the lock helpers) was real but each piece is ~1–3 % of the fork loop
+and below the product firmware's run-to-run spread.
+
+### Next (process creation)
+
+- Only structural changes look big enough: IB-hash / soft-TLB entries shared by contexts with the same segment
+  register (kernel segments, shared libraries), so a new or re-targeted context does not refill the kernel's ~700
+  IB entries per fork through `ppc_new_pc_common`; or a cheaper IB-miss path that copies another context's entry.
+- Fewer contexts switched per fork: the 16 `mtsr` on each return to user each leave the context (`jitcSrChanged`);
+  resolving once per batch would cut `jitcMmuContext` work.
+
