@@ -225,33 +225,36 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.01 Next steps (2026-12-10, `main` at `364200f`)
+### 6.01 Next steps (updated 2026-12-10 evening, `main` at `849fc73`)
 
 Kit on both boards: core `d0867093` (OS X Shut Down fix), `run_main.sh` `38a0e53f` (OS X as a 750), JIT firmware v7
-`b020ecd6`; release repo `d088dff` matches (firmware rebuilt from the release tree as `59678b49`). Open, in order:
+`b020ecd6`; release repo `d088dff` matches (firmware rebuilt from the release tree as `59678b49`).
 
-1. **OS X boot speed** (session osx-boot-speed-2, branch `claude/osx-boot-speed2-b351ae`): the ~85 s kernel ->
-   syslogd phase, the daemon phase (automount ~13 s, getfsent -> sshd ~11 s), per-fork/exec `tlbie` + refill cost.
-   Desktop settles ~182 s after `0 bootr` now.
-2. **Tidy up the OSD** (user, 2026-12-10): review the MacG3 OSD menu (`CONF_STR` in `fpga/MacG3.sv`) for leftover
-   debug/test entries, naming, order and grouping (disks, CD-ROM bus/boot device, RAM, monitor type, floppy, system
-   items), and make the options match what `run_main.sh` and g3core actually honour.
-3. **Runnable core from the MiSTer menu** (user, 2026-12-10): picking Computer -> MacG3 in the OSD should boot Mac OS
-   with no ssh. Today the user must ssh in and run `OS=... sh run_main.sh` after loading the core (core #1 start,
-   g3disk/macg3_net daemons, OF `bye` / `0 bootr`). Needs a board-side launcher started when the MacG3 core loads
-   (e.g. a Main_MiSTer hook or a watcher on `/tmp/CORENAME`, honouring the no-bridge-access-during-load rule), OS and
-   disk choice from the OSD/MGL instead of env vars, clean stop when another core is picked, and an install recipe
-   for the release `README`.
-   **Status (2+3, 2026-12-10 evening, branch `claude/osd-menu-finish-5db97d`, not merged/installed):** done as the
-   BigMig route (`[MacG3] main=macg3/main/MiSTer_MacG3`, launcher `macg3_launch.sh`), `docs/osd_menu.md`. Seed-1
-   core `4a08388b` tested on both boards from the OSD (9.2.2, 8.6, OS X, 9.2.2 CD boot, Power key / Restart /
-   guest Restart / Shut Down, 12 core switches with the guest running, scripted runs alongside: §7.1). Kit install
-   ready, NOT run: `sw/g3cpu/tests/osdkit/osdkit_install.sh` (+ undo), recipe `docs/boards.md`. Release README
-   draft in the local release repo (not pushed). Open: OS X installer CD boot via the OSD (IDE1) not re-run on
-   the seed-1 core; same-image `mmidle.so` A/B (recommendation: keep it for stock-Main scripted runs, §2).
-4. Release repo refresh after each kit change (scrub script, firmware rebuilt from the release tree on the box).
-5. Kept on purpose: `claude/ragepro-3d-a11bcf` (3D survey, unmerged), worktree `jit-retrans-gap-ae3d3c`
+Open, in order:
+
+1. **OSD tidy-up + core runnable from the MiSTer menu: DONE, merged and installed 2026-12-10 (user "Merge and
+   install").** BigMig route: `MiSTer_MacG3` (Main_MiSTer release 20261203 + `support/macg3`), MiSTer.ini
+   `[MacG3] main=macg3/main/MiSTer_MacG3`, launcher `macg3_launch.sh` (start/stop/power/restart/shutdown), new
+   Minimig-style OSD (v3.12), core `4a08388b` (seed 1). Tested on both boards from the OSD (9.2.2, 8.6, OS X, 9.2.2
+   CD boot, Power key / Restart / guest Restart / Shut Down, 12 core switches with the guest running, scripted runs
+   alongside): `docs/osd_menu.md` §7.1; install `docs/boards.md`. Open: OS X installer CD boot via the OSD (IDE1) on
+   the seed-1 core; same-image `mmidle.so` A/B (kept in the kit for stock-Main scripted runs).
+2. **Release repo refresh** after that kit change (scrub script, firmware rebuilt from the release tree on the box;
+   the release must ship `MiSTer_MacG3` built from source in the tree and the MiSTer.ini step).
+3. **OS X boot speed: parked.** Desktop settles ~182 s after `0 bootr`. Kernel -> syslogd (~85 s) is guest CPU work
+   (kextd, kext linking/IOKit start, startup panel), no device timeout; fork/exec JIT changes jit/0253-0255 gave
+   nothing on OS X and cost 8.6 0.2-0.5 %, dropped (docs/osx_boot_timing.md, jit_j5.md). Only guest-side or broad
+   JIT-speed work is left.
+4. Kept on purpose: `claude/ragepro-3d-a11bcf` (3D survey, unmerged), worktree `jit-retrans-gap-ae3d3c`
    (uncommitted jit 0172-0174), `../MacG3-boot` (untracked HPS clock-speed note), origin `922-rtl-card*`.
+5. **Speedometer 4.02 benchmarks** (added 2026-12-10, user): download Speedometer 4.02
+   (https://www.macintoshrepository.org/33334-speedometer-4-02), install it on the Mac OS 8.6 and 9.2.2 disks, run it
+   on the boards and record the scores (CPU, FPU, graphics, disk, the "Performance Rating") against a real Beige G3 /
+   reference machines. Session speedometer.
+
+Done since the 2026-12-10 morning list: OS X boot-speed-2 merged (849fc73, docs + osxprof rc-hook tools); merged
+worktrees/branches removed, old note branches tagged `archive/*`; 7 finished sessions archived; release repo pushed
+with JIT v7.
 
 ### 6.00 Current state (2026-11-29, `main` at `106ba49`)
 
