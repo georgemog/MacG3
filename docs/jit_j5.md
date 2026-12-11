@@ -3287,3 +3287,292 @@ and below the product firmware's run-to-run spread.
 - Fewer contexts switched per fork: the 16 `mtsr` on each return to user each leave the context (`jitcSrChanged`);
   resolving once per batch would cut `jitcMmuContext` work.
 
+
+## 34. Round 13, the redesign items: operand traffic measured, r3 for XER flat, interpret-first, lazy CR and traces (2026-12-11)
+
+On the user's explicit reopening of the campaign for the redesign items of `docs/jit_speed_options.md`
+(`docs/jit_speed_redesign_prompt.md`). Branch `claude/jit-speed13-621c6d` (from main da6867f), box tree
+`~/Development/MacG3-s13`, builds `~/w/s13/<v>` (`build_s13.sh` = s12's), patched tree `~/w/s13/pp` (branch `s13`),
+board folders `/media/fat/macg3/s13` on both boards, scripts `sw/g3cpu/tests/s13`. K = kit v7 `b020ecd6` (lock-step
+`b265bfd1`) throughout, core `4a08388b` on both boards. Same-day kit numbers are higher than §31–33's (9.2.2 K ≈ 94 s,
+8.6 K ≈ 44.8 s): the boards now boot through the MacG3 Main and the 8.6 kit disk carries the ATI Graphics Accelerator
+(`docs/ati_86.md`); only paired numbers in one chain count, as always.
+
+### Changes
+
+| patch | what | product code |
+|---|---|---|
+| jit/0253 | operand-traffic counters (`-DMACG3_JIT_OPCNT` profiling builds): per-block / per-cold-stub execution counters, r11 access records from `emit32`, exits to C; `tools/opcnt.py`, `tests/s13/opdump.sh` | none |
+| jit/0254 | interpret-first prof counters: dispatcher and interpret-loop ticks, interpreted-first opcode histogram (`[PROF] ift`, `ifop`) | none |
+| jit/0255 | guest r3 in r4 instead of XER (`JITC_MAP_GD`) — flat, **in `patches/jit-pending/`** | (not in the series) |
+| jit/0256 | op-specialised interpret-first loop: 57 inline forms, handler called directly for the rest, soft-TLB words at any in-page alignment, `tag_x` stores into code pages; `MACG3_JIT_IFCHECK` / `MACG3_JIT_IFTEST` test modes, `MACG3_JIT_NO_IFAST` = old loop | yes |
+| jit/0257 | lazy-CR bound counters (OPCNT builds) | none |
+
+
+### Phase 0: operand traffic of the translated code (jit/0253, prof only)
+
+`-DMACG3_JIT_OPCNT` on top of the profiling build: every translated block, every rest of a block after an
+instruction that can leave it, and every cold stub gets an execution counter (7 words, `push {r1, r2}`, ++word,
+`pop`, flags kept), and `emit32` decodes each word it writes into a record of the guest-state accesses off r11 (field,
+load/store, template). Records live in the free 128 MB above guest RAM (128 MB guest RAM boots only) and are never
+freed, so dead code keeps its counts; `tests/s13/opdump.sh` dumps them after the doorbell-5 report and
+`tools/opcnt.py` multiplies. Accesses inside exit sequences (`asmJumpRel`, `asmDispatchHash`, `asmDispatchRel`,
+`asmCALL_cpu`) are tagged and left out of the operand table (only some of their paths run: a patched link skips
+them); accesses the static map turns into register uses are tagged too. Exits to C are counted in `jitc_mmu.S`.
+
+Getting the counts right took five builds (o0, o1, o3, o4, o5): a 1-instruction `b .` spin at PA `001d3df8` runs 800 M times per
+9.2.2 boot, which showed that exit sequences must be left out; jit/0230's in-line conditional returns continue the
+block (`flowContinue`) and conditional `bcctr` queues its taken exit for the cold code, so a new counter opens after
+any instruction that emitted or queued an exit. **Check** against independent counters (o5, kit + 0253): conditional
+`bclr` executions vs jit/0230's in-line site counters +0.9 % (9.2.2) / +1.8 % (8.6), `bcctr` −2.1 % / −4.1 %;
+translated + interpreted-first instructions vs the firmware's own instruction count `ops` +2.4 % on both. So the
+prompt's "within 1 %" holds for conditional `bclr` on 9.2.2 only; the remaining few percent are mid-block leaves the
+counters do not split (exceptions, DSI), small against the shares below. Every OPCNT prof boot reached FINDER2 and
+shut down cleanly.
+
+**Table (o5 = kit + jit/0253, prof boots to the Finder; shares of all operand loads and stores off r11, exit
+sequences left out).** 9.2.2: 4.35 G r11 word accesses per boot, 3.76 G translated instructions; 8.6: 2.76 G and
+1.93 G.
+
+| # | 9.2.2 | share | 8.6 | share |
+|---:|---|---:|---|---:|
+| 1 | LR | 9.8 % | r3 | 11.2 % |
+| 2 | r3 | 9.5 % | LR | 8.6 % |
+| 3 | r27 | 8.6 % | r5 | 7.6 % |
+| 4 | r6 | 5.7 % | r27 | 6.8 % |
+| 5 | r8 | 5.3 % | r14 | 6.2 % |
+| 6 | r1 | 4.9 % | CTR | 5.1 % |
+| 7 | r5 | 4.7 % | r10 | 4.9 % |
+| 8 | r0 | 4.7 % | r6 | 4.7 % |
+| 9 | r14 | 4.4 % | r7 | 4.5 % |
+| 10 | CTR | 4.2 % | r11 | 4.3 % |
+| 11 | XER CA (`xer_ca`) | 4.1 % | XER CA | 4.3 % |
+| 12 | r7 | 3.6 % | r0 | 3.9 % |
+| 13 | r10 | 3.5 % | r31 | 3.5 % |
+| 14 | r11 | 3.3 % | r1 | 3.2 % |
+| 15 | r9 | 2.9 % | r8 | 3.2 % |
+| 16 | r31 | 2.7 % | r20 | 2.1 % |
+| | top 4 / top 6 | 33.6 / 43.8 % | | 34.1 / 45.5 % |
+
+Uses of the mapped words (what they would add back off r11, same denominator): CR 17.9 / 18.1 %, XER 10.7 / 10.6 %
+(nearly all reads: SO for every compare and Rc = 1 op), r4 11.9 / 11.6 %, r29 11.4 / 9.4 %, r24 10.7 / 8.0 %.
+Templates by r11 traffic (9.2.2): lwz 12.4 %, addi 7.2 %, mtspr 6.2 %, xor 6.1 %, stw 5.3 %, stwu 5.0 %, rlwimi
+4.3 %, bclr 4.1 %. Ways out to C per boot (`jitc_mmu.S`): 9.2.2 13.2 M (helper calls through `jitcCallMap` 8.6 M,
+`ppc_new_pc_asm` 2.5 M, program exceptions 1.5 M, `ppc_link_asm` 0.6 M), 8.6 8.0 M (5.9 / 1.6 / 0.2 / 0.3 M).
+
+Where the time is (kit prof `8404f28b`, 2 kHz): 9.2.2 prof FINDER2 122.5 s, 72.6 % of samples in the translation
+cache; 8.6 56.5 s, 63.7 %. Core #1 is still mostly running translated code, so the work went on.
+
+### Phase 1: guest r3 in r4 instead of XER (jit/0255, tried, flat)
+
+jit/0255 maps guest r3 to r4 (`JITC_MAP_GD`; `MACG3_JIT_MAP_XER` = the old map). Phase 0 had already said it would
+be close: r3 is 9.5 % (9.2.2) / 11.2 % (8.6) of the remaining traffic, XER's uses would be 10.7 % / 10.6 %, and no
+unmapped register beats XER on both OSes (LR 9.8 / 8.6 %). Build x2 = 0253 + 0254 + 0255 (jitrom `29635312`, ls
+`78c37909`); gates: check_series 11/11, 81 warnings; diffi2 60/60 + SMC both heats; gate boots clean.
+
+| chain c6 `K x2 x2 K x2 K K x2` | K | x2 | mean |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 96.6 / 94.2 / 94.4 / 94.4 | 93.9 / 94.1 / 94.3 / 94.6 | 94.90 → 94.23 s (−0.68 s, −0.71 %), ranges overlap: flat |
+| 8.6 (MiSTer2) | 44.8 / 44.7 / 44.9 / 44.9 | 44.7 / 45.2 / 44.5 / 44.9 | 44.83 → 44.83 s: flat |
+
+16/16 clean Shut Down. jit/0255 is in `patches/jit-pending/` (the series keeps the gap).
+
+### Phase 2: op-specialised interpret-first loop (jit/0254 prof, jit/0256, accepted)
+
+**Measured first** (jit/0254, prof only: global-timer ticks in the dispatcher and in `ppc_jitc_interp_block`, and the
+interpreted-first instructions by opcode). i0 = kit + 0253 + 0254, 8.6: 27.2 M interpreted-first instructions in
+3.26 M blocks, **6.5 s inside the interpret loop** (47.6 ticks of 5 ns = 0.24 µs per instruction) of a 57.7 s prof
+FINDER2, 12.3 s in the dispatcher in all. Op mix: addi 4.5 M, lwz 2.8, stwu 2.6, addco 2.3, bc 2.3, b 2.2, rlwinm
+1.3, lwzu 1.3, add 1.1, rlwimi 1.0, addc 0.85, subfco 0.84 M …
+
+**Attempt 1** (i3): each word decoded once into a `JitcIfOp` in a 16 K-slot table by PA (validated against the RAM
+word at each fetch), 57 forms in line (integer, carry incl. the OE forms, loads/stores on the soft-TLB hit, mtcrf,
+mfspr LR/CTR, b, bc), the rest through the handler found once (`ppc_opc_lookup`) with current_opc / pc / pc_ofs /
+npc set as before. Gates passed (below), but chain c20 was flat on 9.2.2 (94.23 → 94.65 s, overlap) and **slower on
+8.6** (44.83 → 45.15 s, +0.7 %, disjoint). Prof, ticks per interpreted instruction inside the loop (8.6): old loop
+47.6, i3 47.5, no table (i4) 48.1, 1 K-slot table (i5) 51.2. Decode and dispatch were never the cost, and the 320 KB
+table crowded the caches the translated code uses.
+
+**What the time was.** The new counters showed 2.7–2.8 M of the 27 M interpreted ops per 8.6 boot missing the
+soft-TLB fast path and walking the MMU in their handler. Not stores into code pages (attempt 2, i6, gave interpreted
+stores the `tag_x` / line-map path of jit/0167 / jit/0217: misses unchanged): `ppc_read/write_effective_word`'s fast
+path wants 4-byte alignment, and the 68k emulator's longword accesses at 2-byte alignment walked the BATs every time.
+Translated code already does unaligned in-page words on the A9 (SCTLR.A is clear).
+
+**Final jit/0256 (i7):** no decode table (decode at fetch), the 57 inline forms, word accesses at any alignment
+inside the page on the host path, the `tag_x` path for stores into code pages. Misses 2.78 M → 85 k (8.6), ticks
+per interpreted instruction 47.6 → 43.0 (8.6), 49.3 → 44.8 (9.2.2). Interpret-first time is down ~10 %, not halved:
+what remains is the per-instruction work and the per-block dispatcher, not the decode.
+
+Builds: i7 jitrom `fc867422`, ls `6686803d`, prof `c53681e6`, testelf `ppc-i7`; check build ic7 (`-DMACG3_JIT_IFCHECK`)
+`b9c4127b`. The series files (0253, 0254, 0256, 0257) give the same tree as the i7 build (`git diff` empty).
+
+**Exactness** (lock-step never sees interpret-first blocks):
+
+- Random-state unit test (`MACG3_JIT_IFTEST`, Linux testelf `tests/s13/iftest.sh`, MiSTer2): 37 non-memory ops ×
+  20 000 random states (edge-heavy operands; every field random: registers, immediates, SH/MB/ME, BO/BI, Rc, LK,
+  AA; CR, XER SO/OV/CA, CTR 0/1/2/random, LR): **740 000 cases, 0 failures**. (Run from the bare-metal firmware's
+  init it stalled the loader, which wants an answer within a fraction of a second: Linux only.)
+- Boot check (`MACG3_JIT_IFCHECK`: every inline op also runs in its handler from the same state; registers, CR,
+  XER, CA, LR, CTR, next pc and the stored bytes compared, the handler's result kept): final code ic7 **125.6 M (9.2.2, 4 boots) and 119.1 M (8.6, 5 boots)**; the
+  earlier versions (ic3/ic4/ic6, same inline arithmetic) 97.7 M (9.2.2) and 22.0 M (8.6) more, **0 mismatches** in all.
+- Linux diff set: i7 60/60 + SMC at heat 0 and 0x80000009 (every RAM page interpreted first).
+
+| chain c28 `K i7 i7 K i7 K K i7` | K | i7 | mean |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 93.6 / 94.3 / 94.3 / 94.5 | 92.8 / 92.9 / 93.1 / 93.2 | **94.18 → 93.00 s (−1.18 s, −1.25 %), disjoint** |
+| 8.6 (MiSTer2) | 44.9 / 45.0 / 45.0 / 45.0 | 44.1 / 44.4 / 44.1 / 43.5 | **44.98 → 44.03 s (−0.95 s, −2.1 %), disjoint** |
+
+16/16 clean Shut Down. A real gain on both OSes; short of the prompt's targets (interpret-first time halved, −4 % on
+8.6).
+
+### Phase 3: register allocator across blocks (not started: bound under 1 %)
+
+The prompt's gate is met (top 4–6 unmapped registers carry ≥ 30 %: 33.6–45.5 %), but the skill's measure-first
+bound is not. The cost of r11 traffic was measured in §31: removing 39 % of the n0-era r11 traffic, in place, gave
+−2.0 % (9.2.2) / −2.4 % (8.6), about 0.05–0.06 % per point of that traffic. Today's traffic is ~61 % of n0's, so one
+point of the table above is worth ~0.03–0.04 %:
+
+- one more mapped register (LR or r3, ~10 %): ≈ 0.3–0.4 %, and r4–r7/r9 are taken, so a host register must be freed
+  first;
+- four more (top 4, 34 %): ≈ 1.0–1.3 % before costs. The host has no four spare callee-saved registers: r8 (link
+  budget) is on every same-page jump and exit, r10 (soft-TLB base) in every inline load/store (9–12 % of the time;
+  one extra load each costs about what the four registers save), r11 is `gCPU`, r0–r3/r12/lr are the templates'
+  scratch and the call registers. Each mapped register also adds a store and a load at each of the 13.2 M ways out to
+  C per 9.2.2 boot.
+
+So the target (−2 to −3 % on 9.2.2) is out of reach by this route; a real allocator would need fewer scratch
+registers in every template first. A direct measurement was tried and failed: d1 (kit, every guest LR and r3 access
+off r11 emitted twice) breaks fixed-size sequences (jit/0230's in-line `bclr` skips a precomputed byte count over
+its LR load), so its boots never reached the Finder (MiSTer1 firmware FAULT); it was not a candidate and not timed.
+
+### Phase 4: lazy CR (measured, dropped)
+
+jit/0257 (OPCNT builds only): for every whole CR field an instruction writes, an entry, and a second one when the
+field is written again before any read with no branch in between (`ppc_is_cr_field_dead_at`, the in-block liveness
+of `ppc_liveness`). Result (o6 = kit + 0253, 0254, the first 0256 and 0257, OPCNT; translated code = the kit's):
+
+| | 9.2.2 | 8.6 |
+|---|---:|---:|
+| CR field writes per boot | 267.7 M | 199.5 M |
+| overwritten before any read | 0.3 M (0.1 %) | 0.2 M (0.1 %) |
+| share of translated instructions | 0.01 % | 0.01 % |
+
+Almost every compare or Rc = 1 result is read by the branch right after it, and fields are not overwritten inside a
+block before that. Removing the 0.1 % saves ~5 words each: the bound is ~0.01 % of the boot, far under 1 %: dropped.
+(The CR stores themselves are cheap since jit/0239: CR lives in r9 and `gen_cr_insert` writes it in place.)
+
+### Phase 5: longer translation units (redesign item 5), proposal only
+
+Not implemented. This is the design the user can fund or not.
+
+**What the exits cost today.** A translation unit is a *run*: one guest page, straight on from an entry to the
+first unconditional branch or the page end (jit/0165). Everything that leaves the run is an exit:
+
+| exit (kit prof boots, `[PROF] exit`) | 9.2.2 per boot | 8.6 per boot | code per exit |
+|---|---:|---:|---|
+| cross-page direct exit (`b`/`bc` to another page), link-cache hit (jit/0188) | 205.5 M | 107.5 M | ~10 words: `movw r1`, budget `subs`/`ble`, `ldr r3, [pc]` tag, `ldr r1, [r11, #jit_ib_tag]`, `cmp`, `bne`, `ldr pc` |
+| … link-cache miss → IB hash | 2.9 M | 1.7 M | + the hash probe |
+| `blr` (IB hash, jit/0216 2-way probe) | 187.7 M | 97.0 M | ~12 words: `ldr r0, [r11, #lr]`, `ldr ip, [r11, #jit_ib_hash]`, index, 2 tag compares, `ldr pc` |
+| `bctr` | 22.6 M | 16.2 M | the same |
+| same-page jump (patched `B`, jit/0121) | — | — | 4–6 words (budget `subs`/`ble`, `B`) |
+
+The §29 profile puts direct exits out of the page at 7.6 % and IB-hash exits at 6.1 % of core #1 (product
+equivalent, 9.2.2), same-page branches at 3.6 %. Each executed exit also ends a host basic block (a taken branch,
+an indirect `ldr pc` the A9 predicts poorly).
+
+**Design.**
+
+1. *Traces across `b` / `bl`.* At translation, when the run ends in an unconditional `b` or `bl` to a target whose
+   page has the same context key (jit/0159 address-space context) and is mapped by the same kind of translation
+   (BAT or the same segment register), translation continues at the target instead of emitting an exit. A trace is
+   capped (4 guest pages, 256 instructions, or the first `rfi`/`sc`/`isync`/`mtmsr`/`mtsr`). `bl` stores LR as today
+   (an immediate, jit/0223) and continues in the callee. The trace has one entry (its first EA) in the IB hash; its
+   later pages get no entry points of their own (entries there translate their own runs, as today).
+2. *ClientPage and fragments.* Translated code stays in the first page's fragments (its `ClientPage` owns the
+   trace). Each other page the trace covers gets a *foreign reference*: `{trace owner page, word range}` in a small
+   per-page list (like `ibea[]`, jit/0164). The xlated bit map (jit/0143) and `code[]` copies (jit/0165) are set in
+   the page the words belong to, so SMC detection keeps working per page.
+3. *Invalidation.* An SMC store, `icbi` or DBDMA write that changes a translated word of page P already drops the
+   runs over it (jitcPartialDrop). With traces it must also drop every trace whose foreign reference covers that
+   word: walk P's foreign list, drop the trace in its owner page (its IB-hash entries — `jitcIbDropGroup` by owner
+   page and run — its patched links via `linkSlot[]`, and the link caches, by a tag bump as jit/0188 does). A page
+   destroy, eviction or context change drops the traces that reference the page in the same way. `tlbie` of a covered
+   EA page: drop the traces whose foreign pages it hits (the class list of jit/0199 gives the page). Lock-step
+   (`MACG3_JIT_LOCKSTEP`) builds keep runs (no traces), as jit/0228's forward jumps do, so the validator still sees
+   every block end.
+4. *Return prediction at `blr`.* A 16-entry return stack in `PPC_CPU_State` (off r11): a traced `bl` pushes
+   `{return EA, host address of the code after the call, trace generation}`; a `blr` pops one entry and, if the
+   guest LR equals the predicted EA and the generation word still matches the owner page's generation (bumped on any
+   drop of that page's code), branches to the host address; otherwise it takes today's hash exit. Interrupts and
+   `rfi` don't touch the stack; the generation check makes a stale prediction a miss, never a wrong jump.
+   Emu68 uses a 32-deep stack the same way (comparison paper).
+5. *Loops in the unit.* A backward `bc` to an earlier word of the same trace becomes an in-trace branch with the
+   budget check (jit/0121), as same-page jumps are now.
+
+**What it would remove (estimates).**
+
+- Cross-page direct exits that become in-trace jumps: the traced `b`/`bl` part of the 205 M link-cache exits. The
+  68k emulator's dispatch (`blr` into the handler table, `b` to the handler) is the bulk on 9.2.2; with a trace per
+  handler the `b` leg disappears. If ~60 % of the link-cache exits are traced, ~5 of the ~10 words each → about
+  60 % × 7.6 % × 0.5 ≈ **2.3 %** on 9.2.2, a little less on 8.6 (its code changes more: shorter-lived traces).
+- `blr` hash exits replaced by a predicted return: hit rate needs measuring (a prof counter at the hash exit of
+  `blr` comparing LR with the last `bl`'s return EA, jit/0253-style). With ~80 % hits and ~12 → ~5 words:
+  80 % × 6.1 % × 0.6 ≈ **2.9 %**.
+- Costs: more translated words (a trace duplicates a callee per caller; emit_words +10–30 %, more evictions — the
+  jit/0237 store-stub lesson says code growth can eat a gain), invalidation work on SMC pages (8.6's 68k emulator
+  rewrites code: 29 k SMC drops per boot), and the generation check.
+- Net estimate: **2–4 %** on 9.2.2, **1–3 %** on 8.6, OS X unknown (more `bctr`, more contexts).
+
+**Cost estimate.** ClientPage foreign lists and trace drops (jitc.cc), trace translation (jitcNewEntrypoint
+loop, the `b`/`bl` templates in ppc_alu.cc), the return stack (gen_bl, gen_bclr, `PPC_CPU_State`), lock-step
+fallback, OPCNT/prof counters for return hit rate and trace size, and the SMC/context tests (diffi set + a new
+SMC-across-pages ELF). About 3–5 sessions to a measured candidate, with the usual risk that the invalidation side
+(68k emulator code rewriting on 8.6, OS X context switches) costs more than the exits it saves. Measure first: the
+`blr` return-prediction hit rate and the share of link-cache exits that are `b`/`bl` with a same-context target —
+both are prof counters, a day's work, and they decide whether to go on.
+
+### Correctness of the final candidate i7 (all six gates)
+
+| gate | result |
+|---|---|
+| 1 `check_series.sh last` over the round's series (0253, 0254, 0256, 0257; `~/w/s13/cs3`) | 11/11, test_bcl / test_div / test_smc pass, J1-U 364 cases, **81 `-Wall` warnings (= kit)** |
+| 2 Linux JIT diff set + SMC (`s13/diffi2.sh i7`, MiSTer2) | **60/60 + SMC (REGS 00) at heat 0 and 0x80000009** |
+| 3 gate boots (product i7) | 9.2.2 FINDER2 92.5 s, 8.6 44.1 s, both Cuda POWER_DOWN, AXI 0, core #1 stopped |
+| 4 FPU | fpu_ieee 60000 vectors, 0 failures (no FPU code changed) |
+| 5 lock-step (`s13/ls.sh`, `jitromls_i7` `6686803d`) | **9.2.2 100 M instructions, 32.32 M blocks, clean; 8.6 100 M, 32.30 M blocks, clean** (lock-step builds keep the old interpret-first-free path; jit/0256 has its own exactness tests above) |
+| 6 Mac OS X 10.1 (MiSTer2, chain c29 `K i7 i7 K`, S = 240) | menu bar and Dock first seen K 172 / 157 s, i7 153 / 156 s (shots every ~15 s from 150 s, `osx_mbdock.py`); guest Shut Down 31–32 s in all four, AXI 0 |
+
+Every boot of the round ended in a clean guest Shut Down except the failed d1 measurement build (not a candidate).
+
+### Results summary
+
+| item | status | 9.2.2 | 8.6 |
+|---|---|---|---|
+| Phase 0 operand-traffic profile (jit/0253) | done (prof only) | top 6 unmapped = 43.8 % of r11 traffic | 45.5 % |
+| Phase 1 r3 for XER in r4 (jit/0255) | tried, flat; in jit-pending | −0.71 %, overlap | 0.0 % |
+| Phase 2 op-specialised interpret-first (jit/0254 prof, jit/0256) | **accepted** | **−1.25 %, disjoint** | **−2.1 %, disjoint** |
+| Phase 3 register allocator | not started: bound ~0.3–1 % before the cost of freeing host registers | | |
+| Phase 4 lazy CR (jit/0257 prof) | measured, dropped: 0.1 % of CR writes dead | 0.01 % of insns | 0.01 % |
+| Phase 5 longer translation units | proposal below | est. 2–4 % | est. 1–3 % |
+
+Cumulative over the kit = the c28 chain (the only product change is jit/0256): **9.2.2 −1.18 s (−1.25 %), 8.6
+−0.95 s (−2.1 %), OS X within the kit's range.** The round target (≥ 5 % on 9.2.2 or 8.6) was not reached. With one
+accepted product patch there is nothing to attribute between patches.
+
+### Profile after (i7 prof, 8.6 / 9.2.2 to the Finder)
+
+Interpret-first: 8.6 24.2 M instructions in 2.90 M blocks, 1.04 G ticks = 5.2 s in the loop (was 6.5 s), soft-TLB
+misses 85 k (were 2.78 M); 9.2.2 32.0 M in 3.56 M blocks, 7.2 s (was ~7.8 s). The dispatcher around the
+interpreted blocks (the C IB probe, `jitcInterpFirst`, the poll) is now about half of the interpret-first cost:
+8.6 dispatcher 10.4 s of which 5.2 s in the loop. Translated code is unchanged (no template touched).
+
+### Next (re-ranked, estimates)
+
+1. **Phase 5 traces** (proposal above): 2–4 % 9.2.2, 1–3 % 8.6; measure first (return-prediction hit rate, share of
+   link-cache exits that are `b`/`bl` to a same-context page), a day, then decide.
+2. **Interpreted blocks without the dispatcher round trip**: chain to the next interpret-first block of the same page
+   in `ppc_jitc_interp_block` while the mapping holds (jit/0226 already keeps `ifEa`/`ifPa`), so the C IB probe and
+   poll run every N blocks, not every block: ~5 s of dispatcher per 8.6 prof boot is the bucket; maybe 1–2 % on 8.6.
+3. Cheaper first-pass translator (options item 2), unchanged: ~1 % 8.6.
+4. Register allocator, lazy CR: dropped at their bounds (above); r3/XER swap flat.
