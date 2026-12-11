@@ -3338,3 +3338,7 @@ the rc root hook and /Users/Shared/macg3_pslog.on (5 s ps logger every boot of t
 IMGOVR=... FLOPPY=...; floppy dragged to "Macintosh HD" (root folder). Its VM was on (logical 132744K): turned off in
 the copy's Memory control panel + Restart. Full disk has ATI Graphics/3D/Video Accelerator + iMac ATI Driver enabled;
 the kit 8.6 disk has no ATI extension at all (hls). Runs going.
+2026-12-11 speedometer full-8.6 result: full disk (VM off, core 4a08388b) CPU 6.24-6.25, Disk 4.18-4.27, Math 484.6-486.2,
+Color QD 2.26-2.28 (= 9.2.2's 2.35; kit 8.6 0.48): the ATI extensions explain the Color gap; CPU/Math same within 1 %.
+Kit 8.6 on core 4a08388b (1 run): 6.283 / 4.073 / 483.8 / Color 0.479, within spread of the d0867093 runs. Original
+macos86_full.img still 10966ff5. Commits 9603d87, 347d48b on claude/speedometer-abb184 (not merged).
