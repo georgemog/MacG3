@@ -166,6 +166,8 @@ def main():
     mapped = defaultdict(lambda: [0, 0])         # field -> [reads, writes] of mapped registers
     xseq = Counter()                             # exit-sequence accesses x record count (upper bound)
     insns = 0
+    crw = [0, 0]                                 # CR field writes, of them dead before any read (jit/0257)
+    crw_f = Counter()
     cond_ret = [0, 0]                            # conditional bclr, bcctr executions
     site_exec = Counter()                        # (bclr 0 | bcctr 1, low 20 bits of the PA) -> executions
     rec_exec = Counter()
@@ -187,6 +189,11 @@ def main():
             if xs and kind:   # exit sequence: only some of its paths run (weight by the JP_EXIT counters)
                 if kind != 7:
                     xseq[(opname(key), name(4 * wo), 'st' if kind in (2, 4, 6) else 'ld')] += c
+                continue
+            if kind == 0 and key >= 0xFFFE:   # jit/0257: CR field writes, and the dead ones (lazy-CR bound)
+                if k == 0:
+                    crw[key - 0xFFFE] += c
+                    crw_f[(key - 0xFFFE, wo)] += c
                 continue
             if kind == 0:
                 if k == 0:
@@ -237,6 +244,11 @@ def main():
             mine = site_exec.get((kd, lo), 0)
             print('check: cbl site %s ..%05x exec %d, blocks %d (%+.2f %%)' % ('bclr' if kd == 0 else 'bcctr', lo, ex,
                   mine, 100.0 * (mine - ex) / ex if ex else 0))
+    if crw[0]:
+        print('CR field writes %.1f M, overwritten before any read %.1f M (%.1f %%) = %.2f %% of the translated instructions'
+              % (crw[0] / 1e6, crw[1] / 1e6, 100.0 * crw[1] / crw[0], 100.0 * crw[1] / insns))
+        print('  by field (all/dead M): ' + ', '.join('cr%d %.1f/%.1f' % (f, crw_f[(0, f)] / 1e6, crw_f[(1, f)] / 1e6)
+                                                for f in range(8) if crw_f[(0, f)]))
     print('exits to C: ' + ', '.join('%s %d' % kv for kv in exits.items()) + '; total %d' % sum(exits.values()))
     print()
     print('%-18s %12s %12s %12s %7s %7s' % ('field', 'ld', 'st', 'ld+st', 'share', 'cum'))

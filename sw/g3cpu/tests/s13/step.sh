@@ -2,7 +2,7 @@
 # jit-speed13 (copy of s12/s11) A/B (docs/jit_j5.md §19): one boot from /media/fat/macg3/s13; the caller holds board.lock.
 #   sh step.sh TAG FW OS        OS 922 | 86 (nv/vB1_10.bin) | 86t (8.6, kit NVRAM template) | osx (-v, shots every ~15 s from 150 s after OF ok)
 #   env PROF=1: 2 kHz sampler (FW must be a jitromprof), profdrain from OF ok, doorbell-5 reports,
-#   at the Finder also a dump of the 32 MB translation cache (PA 0x38000000) to /tmp/tc_TAG.bin (s13; was $d/tc_finder.bin);
+#   TCDUMP=1: at the Finder also a dump of the 32 MB translation cache (PA 0x38000000) to /tmp/tc_TAG.bin (s13; was $d/tc_finder.bin, always);
 #   OPCNT=1 (jit/0253 o-builds): the operand-traffic tables to /tmp/opc_TAG.rec/.ent instead (opdump.sh)
 #   OS 8/9 end FE s after the Finder (run_main FINDEREND, default 20; FE=0: off, run to S) then the clean Shut Down;
 #   S (env override) is the cap: 9.2.2 420 s, 8.6 260 s, OS X 240 s (Dock ~170 s; was 620). PROF=1: profdrain is stopped with the run.
@@ -44,7 +44,7 @@ while kill -0 $P 2>/dev/null; do t=$(( $(date +%s) - T0 ))
     elif [ -z "$fin" ] && grep -q FINDER progress.txt; then fin=1
         ./g3core doorbell 5 > /dev/null 2>&1; sleep 3; ./g3core log -a > $d/fwlog_finder.txt 2>&1
         if [ "$OPCNT" = 1 ]; then sh opdump.sh $d/fwlog_finder.txt /tmp/opc_$TAG > $d/opdump.log 2>&1   # jit/0253
-        elif [ -x ./memdump ]; then ./memdump 38000000 2000000 /tmp/tc_$TAG.bin; fi; fi   # s13: /tmp (32 MB), never /media/fat
+        elif [ -n "$TCDUMP" ] && [ -x ./memdump ]; then ./memdump 38000000 2000000 /tmp/tc_$TAG.bin; fi; fi   # s13: TCDUMP=1 only, /tmp (32 MB), never /media/fat
   fi
   if [ $OS = osx ] && [ $t -ge 150 ] && [ $t -le $S ]; then f=$(sh wake_shot.sh 1 2>/dev/null)
     [ -f "$f" ] && mv "$f" $d/shots/t$(printf %04d $(( $(date +%s) - T0 - 3 ))).png; sleep 9

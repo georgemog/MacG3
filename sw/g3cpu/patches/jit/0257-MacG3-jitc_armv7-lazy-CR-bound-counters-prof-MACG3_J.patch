@@ -1,0 +1,70 @@
+From 71937646c2c9325a14498881c6ac234d1bbab349 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:48:40 +0000
+Subject: [PATCH 257/257] MacG3: jitc_armv7: lazy-CR bound counters (prof,
+ MACG3_JIT_OPCNT)
+
+jit/0257, docs/jit_j5.md section 34 (redesign item 4, measure first). In
+OPCNT profiling builds each whole CR field an instruction writes gets an
+entry, and a second one when the field is written again before any read
+with no branch in between (ppc_is_cr_field_dead_at): the writes lazy CR
+would not make, counted per execution by tools/opcnt.py.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index a15db9c..182ee6b 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -64,6 +64,9 @@ struct JitcOpcX { uint32 s; JitcOpcX() : s(gOpcntX) { gOpcntX = 1u << 29; gOpcnt
+ #include "ppc_mmu.h"
+ #include "armv7asm.h"
+ #include "cpu/ppc_liveness.h"
++#ifdef JP_OPCNT
++#include "cpu/ppc_semantics_dispatch.h"   /* jit/0257 */
++#endif
+ 
+ extern PPC_CPU_State *gCPU;
+ 
+@@ -2195,6 +2198,29 @@ static void jitcOpcntOpen(JITC &jitc, uint32 kind, uint32 pa)
+ 	gOpcntActive = 1;
+ }
+ 
++/*
++ * jit/0257: lazy-CR bound (redesign item 4). For each CR field the
++ * instruction writes whole (a compare, an Rc = 1 op, mcrf, ...): a key
++ * 0xFFFE entry, and a key 0xFFFF entry when the field is written again
++ * before any read with no branch or "everything" instruction in between
++ * (ppc_is_cr_field_dead_at, straight on in the page): a write lazy CR
++ * would not make. ofs field = the CR field. tools/opcnt.py multiplies by
++ * the record counts.
++ */
++static void jitcOpcntCr(const byte *physpage, uint32 ofs, uint32 opc)
++{
++	if (!gOpcntActive) return;
++	InsnEffect fx = ppc_analyze_insn(opc);
++	if (fx.is_everything || !fx.cr_write) return;
++	for (int f = 0; f < 8; f++) {
++		uint32 m = 0xfu << ((7 - f) * 4);
++		if ((fx.cr_write & m) != m) continue;
++		jitcOpcPut(0xFFFEu | (uint32)f << 16);
++		if (ofs + 4 < 4096 && ppc_is_cr_field_dead_at(physpage, ofs + 4, f))
++			jitcOpcPut(0xFFFFu | (uint32)f << 16);
++	}
++}
++
+ /* the guest instruction about to be translated (template count) */
+ static inline void jitcOpcntInsn(uint32 opc)
+ {
+@@ -2283,6 +2309,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 		if (opcNew || gOpcntSawExit) { jitcOpcntOpen(jitc, 0, baseaddr + ofs); opcNew = false; }
+ 		gOpcntSawExit = 0;
+ 		jitcOpcntInsn(jitc.current_opc);
++		jitcOpcntCr(physpage, ofs, jitc.current_opc);   /* jit/0257 */
+ #endif
+ 
+ #ifdef JP_OPCNT
+-- 
+2.54.0 (Apple Git-157)
+

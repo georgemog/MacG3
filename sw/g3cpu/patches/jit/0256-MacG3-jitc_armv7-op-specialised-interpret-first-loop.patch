@@ -1,28 +1,32 @@
-From 8c4bda5bf9b4254fab352f807ff5b353e5cb677a Mon Sep 17 00:00:00 2001
+From 4270c09d506e93d3edc7fe657e8af88568ff8d5e Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
-Date: Fri, 11 Dec 2026 18:04:36 +0000
-Subject: [PATCH] MacG3: jitc_armv7: op-specialised interpret-first loop
+Date: Fri, 11 Dec 2026 20:02:28 +0000
+Subject: [PATCH 256/257] MacG3: jitc_armv7: op-specialised interpret-first
+ loop
 
 jit/0256, docs/jit_j5.md section 34 (redesign item 1). The interpret-first
-loop (jit/0174) ran every instruction through ppc_exec_opc. Each word is
-now decoded once into a JitcIfOp (16 K direct-mapped slots by PA, valid
-while its raw word is the one in RAM, so stores into a block are still
-seen at the next fetch); 57 integer, carry, load/store, CR and branch
-forms run in line with their handlers' arithmetic, the rest through the
-cached handler (ppc_opc_lookup) with current_opc, pc, pc_ofs and npc set
-as before. Inline loads and stores take only the soft-TLB hit the
-handlers take first; anything else goes to the handler.
-MACG3_JIT_IFCHECK runs every inline op in its handler too and compares;
-MACG3_JIT_IFTEST runs a random-state unit test of the non-memory ops at
-start-up. MACG3_JIT_NO_IFAST keeps the old loop.
+loop (jit/0174) ran every instruction through ppc_exec_opc. Each fetched
+word is now decoded into a JitcIfOp and 57 integer, carry, load/store, CR
+and branch forms run in line with their handlers' arithmetic; the rest
+call their handler directly (ppc_opc_lookup) with current_opc, pc, pc_ofs
+and npc set as before. Inline loads and stores use the soft-TLB at any
+alignment inside the page (ppc_*_effective_word's fast path wanted 4-byte
+alignment and walked the MMU for the 68k emulator's longwords at 2-byte
+alignment: 2.8 M per 8.6 boot), and stores into code pages take the tag_x
+/ line-map path translated code has (jit/0167, jit/0217). A decode table
+by PA was measured and dropped (no faster, 320 KB of cache pressure).
+MACG3_JIT_IFCHECK runs every inline op in its handler too and compares
+(boot test); MACG3_JIT_IFTEST runs a random-state unit test of the
+non-memory ops at start-up of a Linux testelf. MACG3_JIT_NO_IFAST keeps
+the old loop.
 ---
- src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 514 ++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 558 ++++++++++++++++++++++++++++++
  src/cpu/cpu_jitc_armv7/ppc_dec.cc |  12 +
  src/cpu/cpu_jitc_armv7/ppc_dec.h  |   1 +
- 3 files changed, 527 insertions(+)
+ 3 files changed, 571 insertions(+)
 
 diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
-index 0cbb045..8106e93 100644
+index 0cbb045..994da14 100644
 --- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
 +++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
 @@ -42,6 +42,7 @@
@@ -33,7 +37,7 @@ index 0cbb045..8106e93 100644
  #include "jitc.h"
  #include "jitc_asm.h"
  #include "jitc_debug.h"
-@@ -579,6 +580,508 @@ static uint32 gJitcInterpSincePoll = 0;
+@@ -579,6 +580,559 @@ static uint32 gJitcInterpSincePoll = 0;
   * context (mtsr, mtsrin, tlbie, tlbia, mtspr, sync, sc, isync, ...), so
   * the next block in the same EA page is at the same PA page.
   */
@@ -42,16 +46,18 @@ index 0cbb045..8106e93 100644
 + * jit/0256: op-specialised interpret-first (docs/jit_j5.md section 34).
 + * The loop above ran every instruction through ppc_exec_opc: four stores
 + * (current_opc, pc, pc_ofs, npc), two table dispatches for group 31 and
-+ * the handler's own decode. Here each word is decoded once into a JitcIfOp
-+ * (gJitcIf, direct-mapped by PA, valid while its raw word is the word in
-+ * RAM now, so a store into the block is still seen at the next fetch):
-+ * the hot integer, load/store and branch forms run in line (jitcIfExec,
-+ * the same arithmetic as their ppc_opc_* handlers), the rest through the
-+ * cached handler (ppc_opc_lookup) with the state the handler may read.
-+ * Inline loads and stores only take the soft-TLB hit that the handlers'
-+ * ppc_*_effective_* take first (jit/0182, jit/0221); anything else, an
-+ * unaligned word, a store into a code page, I/O, a fault, goes to the
-+ * handler. MACG3_JIT_NO_IFAST: the old loop (after this one).
++ * the handler's own decode. Here each word is decoded into a JitcIfOp as
++ * it is fetched (RAM is read at each fetch, so a store into the block is
++ * still seen; a decode table by PA was measured, round 13: no faster, and
++ * its 320 KB crowded the caches the translated code uses): the hot
++ * integer, carry, load/store, CR and branch forms run in line (jitcIfExec,
++ * the same arithmetic as their ppc_opc_* handlers), the rest through their
++ * handler (ppc_opc_lookup) with the state the handler may read. Inline
++ * loads and stores take the soft-TLB hit the handlers' ppc_*_effective_*
++ * take first (jit/0182, jit/0221); stores into a code page take the
++ * tag_x path translated code has (jitcIfStoreX, jit/0167, jit/0217);
++ * anything else, an unaligned word, I/O, a fault, goes to the handler.
++ * MACG3_JIT_NO_IFAST: the old loop (after this one).
 + * MACG3_JIT_IFCHECK (test builds): every inline op also runs in its
 + * handler from the same state and the two results are compared
 + * (registers, CR, XER, CA, LR, CTR, the next pc, the bytes stored).
@@ -71,8 +77,6 @@ index 0cbb045..8106e93 100644
 +	uint32 imm;
 +	ppc_opc_function fn;
 +};
-+#define JITC_IF_SLOTS 16384
-+static JitcIfOp *gJitcIf = NULL;
 +#ifdef MACG3_JIT_PROF
 +extern "C" { uint32 gJpIfC[4]; }   /* inline, handler, decodes, inline ops sent to the handler (no TLB hit) */
 +#endif
@@ -180,14 +184,58 @@ index 0cbb045..8106e93 100644
 +	c.cr = (c.cr & ~(15u << (cr * 4))) | (v << (cr * 4));
 +}
 +
-+/* the soft-TLB hit of ppc_read/write_effective_* (ppc_mmu.cc jitcTlbHost / jitcTlbHostB) */
++/*
++ * The soft-TLB hit of ppc_read/write_effective_* (ppc_mmu.cc jitcTlbHostB),
++ * for words too at any alignment inside the page: ppc_*_effective_word's
++ * own fast path (jitcTlbHost) wants 4-byte alignment and walks the MMU for
++ * the rest; the 68k emulator's longword accesses at 2-byte alignment were
++ * most of the interpreted accesses that missed (2.8 M per 8.6 boot). The
++ * A9 does unaligned word accesses to normal memory (SCTLR.A clear), as the
++ * translated loads and stores already do.
++ */
 +static inline byte *jitcIfHost(uint32 ea, bool w, uint32 size)
 +{
-+	if (size == 4 ? (ea & 3) != 0 : (ea & 0xfff) > 0x1000 - size) return NULL;
++	if ((ea & 0xfff) > 0x1000 - size) return NULL;
 +	if (!gJitcTlb) return NULL;
 +	const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
 +	if ((w ? e.tag_w : e.tag_r) != JITC_TLB_TAG(ea)) return NULL;
 +	return (byte *)(uintptr_t)(ea + e.addend);
++}
++
++static inline uint32 jitcIfRd32(const byte *h) { uint32 v; memcpy(&v, h, 4); return ppc_word_from_BE(v); }
++static inline void jitcIfWr32(byte *h, uint32 v) { v = ppc_word_to_BE(v); memcpy(h, &v, 4); }
++static inline uint32 jitcIfRd16(const byte *h) { uint16 v; memcpy(&v, h, 2); return ppc_half_from_BE(v); }
++static inline void jitcIfWr16(byte *h, uint32 v) { uint16 x = ppc_half_to_BE((uint16)v); memcpy(h, &x, 2); }
++
++extern byte *gJitcLineMap;   /* jitc.cc, jit/0217 */
++
++/*
++ * A store the soft-TLB has no tag_w for: a RAM page with translated code
++ * (or interpret-first counts) has tag_x = EA page | JITC_TLBX_CODE_W
++ * (jit/0167). As jitcLsFast / jitcLsStore_asm do for translated code: no
++ * EA -> PA walk; a 32-byte line with no translated or counted word
++ * (gJitcLineMap clear) is stored directly, else through
++ * ppc_write_physical_* (the SMC check), which is what the handler does
++ * after its walk. Returns false for the handler (no tag_x, page cross).
++ */
++static bool jitcIfStoreX(uint32 ea, uint32 size, uint32 v)
++{
++	if ((ea & 0xfff) > 0x1000 - size || !gJitcTlb) return false;
++	const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++	if (((e.tag_x ^ ea) & 0xfffff000) || !(e.tag_x & JITC_TLBX_CODE_W)) return false;
++	uint32 pa = ea + e.addend - (uint32)(uintptr_t)gMemory;
++	if (gJitcCodePage[pa >> 12] && !((gJitcLineMap[pa >> 8] >> ((pa >> 5) & 7)) & 1)) {
++		byte *h = gMemory + pa;
++		if (size == 4) jitcIfWr32(h, v);
++		else if (size == 2) jitcIfWr16(h, v);
++		else *h = (uint8)v;
++		return true;
++	}
++	if (size == 4) ppc_write_physical_word(pa, v);
++	else if (size == 2) ppc_write_physical_half(pa, (uint16)v);
++	else ppc_write_physical_byte(pa, (uint8)v);
++	if (!gJitcCodePage[pa >> 12]) jitcTlbFillW(ea, pa);   /* SMC dropped the page's code: a plain page again */
++	return true;
 +}
 +
 +#define IF_NOHIT 1u   /* jitcIfExec: run the handler instead (never a valid npc) */
@@ -218,29 +266,29 @@ index 0cbb045..8106e93 100644
 +#define IF_EA0 ((a ? g[a] : 0) + imm)
 +#define IF_LD(size, conv) { x = IF_EA0; if (!(h = jitcIfHost(x, false, size))) return IF_NOHIT; g[d] = conv; } break
 +#define IF_LDU(size, conv) { x = g[a] + imm; if (!(h = jitcIfHost(x, false, size))) return IF_NOHIT; uint32 v = conv; g[a] += imm; g[d] = v; } break
-+#define IF_ST(size, put) { x = IF_EA0; if (!(h = jitcIfHost(x, true, size))) return IF_NOHIT; put; } break
-+#define IF_STU(size, put) { x = g[a] + imm; if (!(h = jitcIfHost(x, true, size))) return IF_NOHIT; put; g[a] += imm; } break
-+	case IF_LWZ:  IF_LD(4, ppc_word_from_BE(*(const uint32 *)h));
++#define IF_ST(size, put) { x = IF_EA0; if (!(h = jitcIfHost(x, true, size))) { if (!jitcIfStoreX(x, size, g[d])) return IF_NOHIT; break; } put; } break
++#define IF_STU(size, put) { x = g[a] + imm; if (!(h = jitcIfHost(x, true, size))) { if (!jitcIfStoreX(x, size, g[d])) return IF_NOHIT; g[a] += imm; break; } put; g[a] += imm; } break
++	case IF_LWZ:  IF_LD(4, jitcIfRd32(h));
 +	case IF_LBZ:  IF_LD(1, *h);
-+	case IF_LHZ:  IF_LD(2, ppc_half_from_BE(*(const uint16 *)h));
-+	case IF_LHA:  IF_LD(2, (uint32)(sint32)(sint16)ppc_half_from_BE(*(const uint16 *)h));
-+	case IF_LWZU: IF_LDU(4, ppc_word_from_BE(*(const uint32 *)h));
++	case IF_LHZ:  IF_LD(2, jitcIfRd16(h));
++	case IF_LHA:  IF_LD(2, (uint32)(sint32)(sint16)jitcIfRd16(h));
++	case IF_LWZU: IF_LDU(4, jitcIfRd32(h));
 +	case IF_LBZU: IF_LDU(1, *h);
-+	case IF_LHZU: IF_LDU(2, ppc_half_from_BE(*(const uint16 *)h));
-+	case IF_LHAU: IF_LDU(2, (uint32)(sint32)(sint16)ppc_half_from_BE(*(const uint16 *)h));
-+	case IF_STW:  IF_ST(4, *(uint32 *)h = ppc_word_to_BE(g[d]));
++	case IF_LHZU: IF_LDU(2, jitcIfRd16(h));
++	case IF_LHAU: IF_LDU(2, (uint32)(sint32)(sint16)jitcIfRd16(h));
++	case IF_STW:  IF_ST(4, jitcIfWr32(h, g[d]));
 +	case IF_STB:  IF_ST(1, *h = (uint8)g[d]);
-+	case IF_STH:  IF_ST(2, *(uint16 *)h = ppc_half_to_BE((uint16)g[d]));
-+	case IF_STWU: IF_STU(4, *(uint32 *)h = ppc_word_to_BE(g[d]));
++	case IF_STH:  IF_ST(2, jitcIfWr16(h, g[d]));
++	case IF_STWU: IF_STU(4, jitcIfWr32(h, g[d]));
 +	case IF_STBU: IF_STU(1, *h = (uint8)g[d]);
-+	case IF_STHU: IF_STU(2, *(uint16 *)h = ppc_half_to_BE((uint16)g[d]));
++	case IF_STHU: IF_STU(2, jitcIfWr16(h, g[d]));
 +#define IF_XEA ((a ? g[a] : 0) + g[b])
-+	case IF_LWZX: { x = IF_XEA; if (!(h = jitcIfHost(x, false, 4))) return IF_NOHIT; g[d] = ppc_word_from_BE(*(const uint32 *)h); } break;
++	case IF_LWZX: { x = IF_XEA; if (!(h = jitcIfHost(x, false, 4))) return IF_NOHIT; g[d] = jitcIfRd32(h); } break;
 +	case IF_LBZX: { x = IF_XEA; if (!(h = jitcIfHost(x, false, 1))) return IF_NOHIT; g[d] = *h; } break;
-+	case IF_LHZX: { x = IF_XEA; if (!(h = jitcIfHost(x, false, 2))) return IF_NOHIT; g[d] = ppc_half_from_BE(*(const uint16 *)h); } break;
-+	case IF_STWX: { x = IF_XEA; if (!(h = jitcIfHost(x, true, 4))) return IF_NOHIT; *(uint32 *)h = ppc_word_to_BE(g[d]); } break;
-+	case IF_STBX: { x = IF_XEA; if (!(h = jitcIfHost(x, true, 1))) return IF_NOHIT; *h = (uint8)g[d]; } break;
-+	case IF_STHX: { x = IF_XEA; if (!(h = jitcIfHost(x, true, 2))) return IF_NOHIT; *(uint16 *)h = ppc_half_to_BE((uint16)g[d]); } break;
++	case IF_LHZX: { x = IF_XEA; if (!(h = jitcIfHost(x, false, 2))) return IF_NOHIT; g[d] = jitcIfRd16(h); } break;
++	case IF_STWX: { x = IF_XEA; if (!(h = jitcIfHost(x, true, 4))) { if (!jitcIfStoreX(x, 4, g[d])) return IF_NOHIT; break; } jitcIfWr32(h, g[d]); } break;
++	case IF_STBX: { x = IF_XEA; if (!(h = jitcIfHost(x, true, 1))) { if (!jitcIfStoreX(x, 1, g[d])) return IF_NOHIT; break; } *h = (uint8)g[d]; } break;
++	case IF_STHX: { x = IF_XEA; if (!(h = jitcIfHost(x, true, 2))) { if (!jitcIfStoreX(x, 2, g[d])) return IF_NOHIT; break; } jitcIfWr16(h, g[d]); } break;
 +#undef IF_EA0
 +#undef IF_LD
 +#undef IF_LDU
@@ -335,7 +383,11 @@ index 0cbb045..8106e93 100644
 +	default: return NULL;
 +	}
 +	*size = sz;
-+	return jitcIfHost(ea, true, sz);
++	if (byte *h = jitcIfHost(ea, true, sz)) return h;
++	if ((ea & 0xfff) > 0x1000 - sz || !gJitcTlb) return NULL;
++	const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++	if (((e.tag_x ^ ea) & 0xfffff000) || !(e.tag_x & JITC_TLBX_CODE_W)) return NULL;
++	return gMemory + (ea + e.addend - (uint32)(uintptr_t)gMemory);
 +}
 +/*
 + * The inline op and its handler from the same state: the handler's result
@@ -364,8 +416,10 @@ index 0cbb045..8106e93 100644
 +	gJitcIfChk[0]++;
 +	if (memcmp(&si, &sh, sizeof si) || (st && memcmp(mi, mh, size))) {
 +		if (gJitcIfChk[1]++ < 32) {
-+			cpu_log(CPU_LOG_NOTE, "[IFCHECK] mismatch op %08x id %u at %08x: npc %08x/%08x cr %08x/%08x xer %08x/%08x ca %u/%u lr %08x/%08x ctr %08x/%08x\n",
-+				opc, o.id, ea, si.npc, sh.npc, si.cr, sh.cr, si.xer, sh.xer, si.ca, sh.ca, si.lr, sh.lr, si.ctr, sh.ctr);
++			cpu_log(CPU_LOG_NOTE, "[IFCHECK] mismatch op %08x id %u at %08x\n", opc, o.id, ea);
++			cpu_log(CPU_LOG_NOTE, "[IFCHECK]   npc %08x/%08x cr %08x/%08x\n", si.npc, sh.npc, si.cr, sh.cr);
++			cpu_log(CPU_LOG_NOTE, "[IFCHECK]   xer %08x/%08x ca %u/%u\n", si.xer, sh.xer, si.ca, sh.ca);
++			cpu_log(CPU_LOG_NOTE, "[IFCHECK]   lr %08x/%08x ctr %08x/%08x\n", si.lr, sh.lr, si.ctr, sh.ctr);
 +			for (int i = 0; i < 32; i++)
 +				if (si.g[i] != sh.g[i]) cpu_log(CPU_LOG_NOTE, "[IFCHECK]   r%d %08x/%08x (before %08x)\n", i, si.g[i], sh.g[i], s0.g[i]);
 +			if (st && memcmp(mi, mh, size)) cpu_log(CPU_LOG_NOTE, "[IFCHECK]   store %u bytes differ\n", size);
@@ -388,13 +442,8 @@ index 0cbb045..8106e93 100644
 +	for (;;) {
 +		ofs = ea & 0xfff;
 +		opc = ppc_word_from_BE(*(const uint32 *)(page + ofs));
-+		JitcIfOp &o = gJitcIf[((pap | ofs) >> 2) & (JITC_IF_SLOTS - 1)];
-+		if (__builtin_expect(o.raw != opc || o.pa != (pap | ofs), 0)) {
-+			jitcIfDecode(o, pap | ofs, opc);
-+#ifdef MACG3_JIT_PROF
-+			gJpIfC[2]++;
-+#endif
-+		}
++		JitcIfOp o;
++		jitcIfDecode(o, pap | ofs, opc);
 +#ifdef MACG3_JIT_PROF
 +		{
 +			uint32 pri = opc >> 26, k = pri << 10;
@@ -452,7 +501,7 @@ index 0cbb045..8106e93 100644
 +	gJitcInterpSincePoll += n;   /* jit/0221 */
 +	return ea;
 +}
-+#ifdef MACG3_JIT_IFTEST
++#if defined(MACG3_JIT_IFTEST) && !defined(MACG3_BAREMETAL)
 +/*
 + * jit/0256: random-state unit test of every inline op that needs no
 + * memory against its handler (MACG3_JIT_IFTEST builds run it from
@@ -462,7 +511,8 @@ index 0cbb045..8106e93 100644
 + * immediates, SH/MB/ME, BO/BI, Rc, LK, AA), CR, XER (SO/OV/CA), CTR (0, 1,
 + * 2, random) and LR are random. Loads and stores are left to the boot
 + * check (MACG3_JIT_IFCHECK): the soft-TLB a test state would need is the
-+ * guest's.
++ * guest's. Linux testelf builds only (tests/s13/iftest.sh); the bare-metal
++ * firmware must be ready for the loader within a fraction of a second.
 + */
 +static uint32 gIfRnd = 0x2545F491;
 +static inline uint32 jitcIfRand()
@@ -526,9 +576,14 @@ index 0cbb045..8106e93 100644
 +			jitcIfSave(st, sh);
 +			sh.npc = st.npc;
 +			if (memcmp(&si, &sh, sizeof si)) {
-+				if (nb++ < 4)
-+					cpu_log(CPU_LOG_NOTE, "[IFTEST] %s %08x: npc %08x/%08x cr %08x/%08x lr %08x/%08x ctr %08x/%08x\n",
-+						T[t].name, opc, si.npc, sh.npc, si.cr, sh.cr, si.lr, sh.lr, si.ctr, sh.ctr);
++				if (nb++ < 4) {
++					cpu_log(CPU_LOG_NOTE, "[IFTEST] %s %08x mismatch, ea %08x\n", T[t].name, opc, ea);
++					cpu_log(CPU_LOG_NOTE, "[IFTEST]   npc %08x/%08x cr %08x/%08x\n", si.npc, sh.npc, si.cr, sh.cr);
++					cpu_log(CPU_LOG_NOTE, "[IFTEST]   lr %08x/%08x ctr %08x/%08x\n", si.lr, sh.lr, si.ctr, sh.ctr);
++					cpu_log(CPU_LOG_NOTE, "[IFTEST]   xer %08x/%08x ca %u/%u msr %08x/%08x\n", si.xer, sh.xer, si.ca, sh.ca, si.msr, sh.msr);
++					for (int r = 0; r < 32; r++)
++						if (si.g[r] != sh.g[r]) cpu_log(CPU_LOG_NOTE, "[IFTEST]   r%d %08x/%08x was %08x\n", r, si.g[r], sh.g[r], s0.g[r]);
++				}
 +			}
 +		}
 +		cpu_log(CPU_LOG_NOTE, "[IFTEST] %-7s %u cases, %u failed\n", T[t].name, iters, nb);
@@ -542,7 +597,7 @@ index 0cbb045..8106e93 100644
  static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool *same)
  {
  #ifdef MACG3_JIT_PROF
-@@ -627,6 +1130,7 @@ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool
+@@ -627,6 +1181,7 @@ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool
  	gJitcInterpSincePoll += n;   /* jit/0221 */
  	return ea;
  }
@@ -550,19 +605,12 @@ index 0cbb045..8106e93 100644
  #endif
  
  static NativeAddress ppc_new_pc_common(uint32 ea, bool segment, const uint32 *slot)
-@@ -892,6 +1396,16 @@ bool ppc_cpu_init()
+@@ -892,6 +1447,9 @@ bool ppc_cpu_init()
  
  	ppc_dec_init();
  	jitcLockstepInit();
-+#if !defined(MACG3_JIT_LOCKSTEP) && !defined(MACG3_JIT_NO_IFAST)
-+	if (!gJitcIf) {   /* jit/0256 */
-+		gJitcIf = (JitcIfOp *)cpu_platform_alloc(JITC_IF_SLOTS * sizeof(JitcIfOp));
-+		if (!gJitcIf) return false;
-+	}
-+	for (int i = 0; i < JITC_IF_SLOTS; i++) gJitcIf[i].pa = gJitcIf[i].raw = 0xffffffffu;   /* never a word's PA */
-+#ifdef MACG3_JIT_IFTEST
-+	jitcIfSelfTest(20000);
-+#endif
++#if !defined(MACG3_JIT_LOCKSTEP) && !defined(MACG3_JIT_NO_IFAST) && defined(MACG3_JIT_IFTEST) && !defined(MACG3_BAREMETAL)
++	jitcIfSelfTest(20000);   /* jit/0256, Linux testelf only: the firmware must answer the loader during init */
 +#endif
  	// initialize srs (mostly for prom)
  	for (int i = 0; i < 16; i++) {
