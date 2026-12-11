@@ -3384,3 +3384,4 @@ Monitors offer only 256 Colors/Grays, Thousands, Millions -- ROM ndrv has no <8 
 Shut Down 304 s. docs/ragepro_bw.md: recommend nothing; 4 bpp scanout ~1 day/+60-120 ALMs (poke-only), B&W needs custom mode +
 ndrv RE, 5-10 sessions.
 2026-12-11 ragepro-bw: user decided option 0 (leave as is); no implementation. Doc only on branch, not merged/pushed.
+2026-12-11 coordinator: user 'do step 1': merged claude/ragepro-bw-842233 (88bd114, progress union), pushed main; archived osd-menu-finish, speedometer, ragepro-bw.
