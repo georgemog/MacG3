@@ -3333,12 +3333,3 @@ the rc root hook and /Users/Shared/macg3_pslog.on (5 s ps logger every boot of t
 2026-12-10 osd-menu-boot: BigMig route (user): MiSTer_MacG3 per-core Main ([MacG3] main=, Release 20261203 + support/macg3) runs macg3_launch.sh start/stop/power/restart. MiSTer2 window 1 with kit core d0867093: autostart 8.6 from OSD slot s0 (Finder 42 s), clean Shut Down, power-key boot, guest Restart, hard restart, MacG3->MacG3 reload and Menu<->MacG3 with core #1 stopped by the hook first: all OK. Found: Main inherits run_main env (SECS/OS...) -> launcher now clean env. MiSTer.ini restored, stock Main back. New core (OSD v3.12) fitting on box.
 2026-12-10 coordinator: to-do list (HANDOFF 6.01) updated: 1 OSD+menu boot (osd-menu-boot, BigMig route, MiSTer_MacG3, first MiSTer2 window OK, core fitting), 2 release refresh after, 3 OS X boot speed parked, 4 kept branches. Commit dcdd3e4, not pushed.
 2026-12-10 coordinator (session 88cb4c03, back after weekly limit): review verified kit d0867093/38a0e53f/b020ecd6 on both boards; 9.2.2 Finder 97 s, 8.6 42 s, OS X Dock ~166 s. Another coordinator ran 12-07..12-10 (hires, m3, ATAPI, v7, OS X fixes, osd-menu-boot). My 4 old linked sessions (jit-speed10, hires, release-repo, ragepro-3d) finished; proposed archiving (keep ragepro-3d branch) + push dcdd3e4.
-2026-12-11 speedometer full-8.6 (coordinator request): copy macos86_full.img -> macos86_full_speedo.img (MiSTer2,
-10966ff5 both), MGL macg3/speedo/macg3_full86.mgl, kit run_main 84391bb9 + core 4a08388b with MGL=../speedo/...
-IMGOVR=... FLOPPY=...; floppy dragged to "Macintosh HD" (root folder). Its VM was on (logical 132744K): turned off in
-the copy's Memory control panel + Restart. Full disk has ATI Graphics/3D/Video Accelerator + iMac ATI Driver enabled;
-the kit 8.6 disk has no ATI extension at all (hls). Runs going.
-2026-12-11 speedometer full-8.6 result: full disk (VM off, core 4a08388b) CPU 6.24-6.25, Disk 4.18-4.27, Math 484.6-486.2,
-Color QD 2.26-2.28 (= 9.2.2's 2.35; kit 8.6 0.48): the ATI extensions explain the Color gap; CPU/Math same within 1 %.
-Kit 8.6 on core 4a08388b (1 run): 6.283 / 4.073 / 483.8 / Color 0.479, within spread of the d0867093 runs. Original
-macos86_full.img still 10966ff5. Commits 9603d87, 347d48b on claude/speedometer-abb184 (not merged).
