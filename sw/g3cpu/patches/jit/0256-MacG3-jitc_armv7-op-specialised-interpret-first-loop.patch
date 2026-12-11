@@ -1,0 +1,607 @@
+From 8c4bda5bf9b4254fab352f807ff5b353e5cb677a Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:04:36 +0000
+Subject: [PATCH] MacG3: jitc_armv7: op-specialised interpret-first loop
+
+jit/0256, docs/jit_j5.md section 34 (redesign item 1). The interpret-first
+loop (jit/0174) ran every instruction through ppc_exec_opc. Each word is
+now decoded once into a JitcIfOp (16 K direct-mapped slots by PA, valid
+while its raw word is the one in RAM, so stores into a block are still
+seen at the next fetch); 57 integer, carry, load/store, CR and branch
+forms run in line with their handlers' arithmetic, the rest through the
+cached handler (ppc_opc_lookup) with current_opc, pc, pc_ofs and npc set
+as before. Inline loads and stores take only the soft-TLB hit the
+handlers take first; anything else goes to the handler.
+MACG3_JIT_IFCHECK runs every inline op in its handler too and compares;
+MACG3_JIT_IFTEST runs a random-state unit test of the non-memory ops at
+start-up. MACG3_JIT_NO_IFAST keeps the old loop.
+---
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 514 ++++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc |  12 +
+ src/cpu/cpu_jitc_armv7/ppc_dec.h  |   1 +
+ 3 files changed, 527 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 0cbb045..8106e93 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -42,6 +42,7 @@
+ #include "ppc_dec.h"
+ #include "ppc_exc.h"
+ #include "ppc_mmu.h"
++#include "ppc_tools.h"   /* jit/0256: ppc_word_rotl */
+ #include "jitc.h"
+ #include "jitc_asm.h"
+ #include "jitc_debug.h"
+@@ -579,6 +580,508 @@ static uint32 gJitcInterpSincePoll = 0;
+  * context (mtsr, mtsrin, tlbie, tlbia, mtspr, sync, sc, isync, ...), so
+  * the next block in the same EA page is at the same PA page.
+  */
++#ifndef MACG3_JIT_NO_IFAST
++/*
++ * jit/0256: op-specialised interpret-first (docs/jit_j5.md section 34).
++ * The loop above ran every instruction through ppc_exec_opc: four stores
++ * (current_opc, pc, pc_ofs, npc), two table dispatches for group 31 and
++ * the handler's own decode. Here each word is decoded once into a JitcIfOp
++ * (gJitcIf, direct-mapped by PA, valid while its raw word is the word in
++ * RAM now, so a store into the block is still seen at the next fetch):
++ * the hot integer, load/store and branch forms run in line (jitcIfExec,
++ * the same arithmetic as their ppc_opc_* handlers), the rest through the
++ * cached handler (ppc_opc_lookup) with the state the handler may read.
++ * Inline loads and stores only take the soft-TLB hit that the handlers'
++ * ppc_*_effective_* take first (jit/0182, jit/0221); anything else, an
++ * unaligned word, a store into a code page, I/O, a fault, goes to the
++ * handler. MACG3_JIT_NO_IFAST: the old loop (after this one).
++ * MACG3_JIT_IFCHECK (test builds): every inline op also runs in its
++ * handler from the same state and the two results are compared
++ * (registers, CR, XER, CA, LR, CTR, the next pc, the bytes stored).
++ */
++enum {
++	IF_GEN = 0, IF_ADDI, IF_LI, IF_ADDIS, IF_LIS, IF_ORI, IF_ORIS, IF_XORI, IF_XORIS, IF_ANDI, IF_ANDIS,
++	IF_CMPI, IF_CMPLI, IF_RLWINM, IF_RLWIMI,
++	IF_LWZ, IF_LBZ, IF_LHZ, IF_LHA, IF_STW, IF_STB, IF_STH, IF_LWZU, IF_LBZU, IF_LHZU, IF_LHAU, IF_STWU, IF_STBU, IF_STHU,
++	IF_ADD, IF_SUBF, IF_NEG, IF_AND, IF_ANDC, IF_OR, IF_XOR, IF_NOR, IF_CMP, IF_CMPL, IF_EXTSH, IF_EXTSB, IF_SLW, IF_SRW,
++	IF_LWZX, IF_STWX, IF_LBZX, IF_STBX, IF_LHZX, IF_STHX, IF_MFLR, IF_MFCTR,
++	IF_ADDC, IF_ADDCO, IF_SUBFC, IF_SUBFCO, IF_ADDE, IF_SUBFE, IF_MTCRF,
++	IF_B, IF_BC, IF_N
++};
++struct JitcIfOp {
++	uint32 pa, raw;
++	uint8 id, d, a, b;
++	uint32 imm;
++	ppc_opc_function fn;
++};
++#define JITC_IF_SLOTS 16384
++static JitcIfOp *gJitcIf = NULL;
++#ifdef MACG3_JIT_PROF
++extern "C" { uint32 gJpIfC[4]; }   /* inline, handler, decodes, inline ops sent to the handler (no TLB hit) */
++#endif
++
++static inline uint32 ppc_if_mask(uint32 MB, uint32 ME)
++{
++	uint32 mask;
++	if (MB <= ME) {
++		if (ME - MB == 31) mask = 0xffffffff;
++		else mask = ((1u << (ME - MB + 1)) - 1) << (31 - ME);
++	} else {
++		mask = ppc_word_rotl((1u << (32 - MB + ME + 1)) - 1, 31 - ME);
++	}
++	return mask;
++}
++
++static void jitcIfDecode(JitcIfOp &o, uint32 pa, uint32 opc)
++{
++	uint32 p = opc >> 26, d = (opc >> 21) & 31, a = (opc >> 16) & 31, b = (opc >> 11) & 31;
++	o.pa = pa;
++	o.raw = opc;
++	o.fn = ppc_opc_lookup(opc);
++	o.d = (uint8)d; o.a = (uint8)a; o.b = (uint8)b;
++	o.imm = (uint32)(sint32)(sint16)(opc & 0xffff);
++	uint8 id = IF_GEN;
++	switch (p) {
++	case 14: id = a ? IF_ADDI : IF_LI; break;
++	case 15: id = a ? IF_ADDIS : IF_LIS; o.imm = opc << 16; break;
++	case 24: id = IF_ORI; o.imm = opc & 0xffff; break;
++	case 25: id = IF_ORIS; o.imm = opc << 16; break;
++	case 26: id = IF_XORI; o.imm = opc & 0xffff; break;
++	case 27: id = IF_XORIS; o.imm = opc << 16; break;
++	case 28: id = IF_ANDI; o.imm = opc & 0xffff; break;
++	case 29: id = IF_ANDIS; o.imm = opc << 16; break;
++	case 11: id = IF_CMPI; break;
++	case 10: id = IF_CMPLI; o.imm = opc & 0xffff; break;
++	case 21: id = IF_RLWINM; o.imm = ppc_if_mask((opc >> 6) & 31, (opc >> 1) & 31); break;
++	case 20: id = IF_RLWIMI; o.imm = ppc_if_mask((opc >> 6) & 31, (opc >> 1) & 31); break;
++	case 32: id = IF_LWZ; break;
++	case 33: id = IF_LWZU; break;
++	case 34: id = IF_LBZ; break;
++	case 35: id = IF_LBZU; break;
++	case 40: id = IF_LHZ; break;
++	case 41: id = IF_LHZU; break;
++	case 42: id = IF_LHA; break;
++	case 43: id = IF_LHAU; break;
++	case 36: id = IF_STW; break;
++	case 37: id = IF_STWU; break;
++	case 38: id = IF_STB; break;
++	case 39: id = IF_STBU; break;
++	case 44: id = IF_STH; break;
++	case 45: id = IF_STHU; break;
++	case 18: id = IF_B; o.imm = (opc & 0x02000000) ? (opc & 0x03fffffc) | 0xfc000000 : (opc & 0x03fffffc); break;
++	case 16: id = IF_BC; o.imm = (uint32)(sint32)(sint16)(opc & 0xfffc); break;
++	case 31:
++		switch ((opc >> 1) & 0x3ff) {
++		case 266: id = IF_ADD; break;
++		case 40:  id = IF_SUBF; break;
++		case 104: id = IF_NEG; break;
++		case 28:  id = IF_AND; break;
++		case 60:  id = IF_ANDC; break;
++		case 444: id = IF_OR; break;
++		case 316: id = IF_XOR; break;
++		case 124: id = IF_NOR; break;
++		case 0:   id = IF_CMP; break;
++		case 32:  id = IF_CMPL; break;
++		case 922: id = IF_EXTSH; break;
++		case 954: id = IF_EXTSB; break;
++		case 24:  id = IF_SLW; break;
++		case 536: id = IF_SRW; break;
++		case 23:  id = IF_LWZX; break;
++		case 151: id = IF_STWX; break;
++		case 87:  id = IF_LBZX; break;
++		case 215: id = IF_STBX; break;
++		case 279: id = IF_LHZX; break;
++		case 407: id = IF_STHX; break;
++		case 339: if (b == 0 && a == 8) id = IF_MFLR; else if (b == 0 && a == 9) id = IF_MFCTR; break;
++		case 10:  id = IF_ADDC; break;
++		case 522: id = IF_ADDCO; break;
++		case 8:   id = IF_SUBFC; break;
++		case 520: id = IF_SUBFCO; break;
++		case 138: id = IF_ADDE; break;
++		case 136: id = IF_SUBFE; break;
++		case 144: id = IF_MTCRF; o.imm = (opc >> 12) & 0xff; break;
++		}
++		break;
++	}
++	o.id = id;
++}
++
++static inline void jitcIfCr0(PPC_CPU_State &c, uint32 r)   /* = ppc_update_cr0 */
++{
++	c.cr &= 0x0fffffff;
++	if (!r) c.cr |= CR_CR0_EQ;
++	else if (r & 0x80000000) c.cr |= CR_CR0_LT;
++	else c.cr |= CR_CR0_GT;
++	if (c.xer & XER_SO) c.cr |= CR_CR0_SO;
++}
++
++static inline void jitcIfCmp(PPC_CPU_State &c, uint32 crfD, bool lt, bool gt)   /* = ppc_opc_cmp* */
++{
++	uint32 v = lt ? 8 : gt ? 4 : 2;
++	if (c.xer & XER_SO) v |= 1;
++	uint32 cr = 7 - (crfD >> 2);
++	c.cr = (c.cr & ~(15u << (cr * 4))) | (v << (cr * 4));
++}
++
++/* the soft-TLB hit of ppc_read/write_effective_* (ppc_mmu.cc jitcTlbHost / jitcTlbHostB) */
++static inline byte *jitcIfHost(uint32 ea, bool w, uint32 size)
++{
++	if (size == 4 ? (ea & 3) != 0 : (ea & 0xfff) > 0x1000 - size) return NULL;
++	if (!gJitcTlb) return NULL;
++	const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
++	if ((w ? e.tag_w : e.tag_r) != JITC_TLB_TAG(ea)) return NULL;
++	return (byte *)(uintptr_t)(ea + e.addend);
++}
++
++#define IF_NOHIT 1u   /* jitcIfExec: run the handler instead (never a valid npc) */
++
++/* one inline op at ea; returns the next pc, or IF_NOHIT with nothing changed */
++static inline uint32 jitcIfExec(PPC_CPU_State &c, const JitcIfOp &o, uint32 ea, uint32 opc)
++{
++	uint32 *g = c.gpr;
++	const uint32 d = o.d, a = o.a, b = o.b, imm = o.imm;
++	const bool rc = opc & PPC_OPC_Rc;
++	byte *h;
++	uint32 x;
++	switch (o.id) {
++	case IF_ADDI:  g[d] = g[a] + imm; break;
++	case IF_LI:    g[d] = imm; break;
++	case IF_ADDIS: g[d] = g[a] + imm; break;
++	case IF_LIS:   g[d] = imm; break;
++	case IF_ORI:   g[a] = g[d] | imm; break;
++	case IF_ORIS:  g[a] = g[d] | imm; break;
++	case IF_XORI:  g[a] = g[d] ^ imm; break;
++	case IF_XORIS: g[a] = g[d] ^ imm; break;
++	case IF_ANDI:  g[a] = g[d] & imm; jitcIfCr0(c, g[a]); break;
++	case IF_ANDIS: g[a] = g[d] & imm; jitcIfCr0(c, g[a]); break;
++	case IF_CMPI:  jitcIfCmp(c, d, (sint32)g[a] < (sint32)imm, (sint32)g[a] > (sint32)imm); break;
++	case IF_CMPLI: jitcIfCmp(c, d, g[a] < imm, g[a] > imm); break;
++	case IF_RLWINM: g[a] = ppc_word_rotl(g[d], b) & imm; if (rc) jitcIfCr0(c, g[a]); break;
++	case IF_RLWIMI: g[a] = (ppc_word_rotl(g[d], b) & imm) | (g[a] & ~imm); if (rc) jitcIfCr0(c, g[a]); break;
++#define IF_EA0 ((a ? g[a] : 0) + imm)
++#define IF_LD(size, conv) { x = IF_EA0; if (!(h = jitcIfHost(x, false, size))) return IF_NOHIT; g[d] = conv; } break
++#define IF_LDU(size, conv) { x = g[a] + imm; if (!(h = jitcIfHost(x, false, size))) return IF_NOHIT; uint32 v = conv; g[a] += imm; g[d] = v; } break
++#define IF_ST(size, put) { x = IF_EA0; if (!(h = jitcIfHost(x, true, size))) return IF_NOHIT; put; } break
++#define IF_STU(size, put) { x = g[a] + imm; if (!(h = jitcIfHost(x, true, size))) return IF_NOHIT; put; g[a] += imm; } break
++	case IF_LWZ:  IF_LD(4, ppc_word_from_BE(*(const uint32 *)h));
++	case IF_LBZ:  IF_LD(1, *h);
++	case IF_LHZ:  IF_LD(2, ppc_half_from_BE(*(const uint16 *)h));
++	case IF_LHA:  IF_LD(2, (uint32)(sint32)(sint16)ppc_half_from_BE(*(const uint16 *)h));
++	case IF_LWZU: IF_LDU(4, ppc_word_from_BE(*(const uint32 *)h));
++	case IF_LBZU: IF_LDU(1, *h);
++	case IF_LHZU: IF_LDU(2, ppc_half_from_BE(*(const uint16 *)h));
++	case IF_LHAU: IF_LDU(2, (uint32)(sint32)(sint16)ppc_half_from_BE(*(const uint16 *)h));
++	case IF_STW:  IF_ST(4, *(uint32 *)h = ppc_word_to_BE(g[d]));
++	case IF_STB:  IF_ST(1, *h = (uint8)g[d]);
++	case IF_STH:  IF_ST(2, *(uint16 *)h = ppc_half_to_BE((uint16)g[d]));
++	case IF_STWU: IF_STU(4, *(uint32 *)h = ppc_word_to_BE(g[d]));
++	case IF_STBU: IF_STU(1, *h = (uint8)g[d]);
++	case IF_STHU: IF_STU(2, *(uint16 *)h = ppc_half_to_BE((uint16)g[d]));
++#define IF_XEA ((a ? g[a] : 0) + g[b])
++	case IF_LWZX: { x = IF_XEA; if (!(h = jitcIfHost(x, false, 4))) return IF_NOHIT; g[d] = ppc_word_from_BE(*(const uint32 *)h); } break;
++	case IF_LBZX: { x = IF_XEA; if (!(h = jitcIfHost(x, false, 1))) return IF_NOHIT; g[d] = *h; } break;
++	case IF_LHZX: { x = IF_XEA; if (!(h = jitcIfHost(x, false, 2))) return IF_NOHIT; g[d] = ppc_half_from_BE(*(const uint16 *)h); } break;
++	case IF_STWX: { x = IF_XEA; if (!(h = jitcIfHost(x, true, 4))) return IF_NOHIT; *(uint32 *)h = ppc_word_to_BE(g[d]); } break;
++	case IF_STBX: { x = IF_XEA; if (!(h = jitcIfHost(x, true, 1))) return IF_NOHIT; *h = (uint8)g[d]; } break;
++	case IF_STHX: { x = IF_XEA; if (!(h = jitcIfHost(x, true, 2))) return IF_NOHIT; *(uint16 *)h = ppc_half_to_BE((uint16)g[d]); } break;
++#undef IF_EA0
++#undef IF_LD
++#undef IF_LDU
++#undef IF_ST
++#undef IF_STU
++#undef IF_XEA
++	case IF_ADD:   g[d] = g[a] + g[b]; if (rc) jitcIfCr0(c, g[d]); break;
++	case IF_SUBF:  g[d] = ~g[a] + g[b] + 1; if (rc) jitcIfCr0(c, g[d]); break;
++	case IF_NEG:   g[d] = -g[a]; if (rc) jitcIfCr0(c, g[d]); break;
++	case IF_AND:   g[a] = g[d] & g[b]; if (rc) jitcIfCr0(c, g[a]); break;
++	case IF_ANDC:  g[a] = g[d] & ~g[b]; if (rc) jitcIfCr0(c, g[a]); break;
++	case IF_OR:    g[a] = g[d] | g[b]; if (rc) jitcIfCr0(c, g[a]); break;
++	case IF_XOR:   g[a] = g[d] ^ g[b]; if (rc) jitcIfCr0(c, g[a]); break;
++	case IF_NOR:   g[a] = ~(g[d] | g[b]); if (rc) jitcIfCr0(c, g[a]); break;
++	case IF_CMP:   jitcIfCmp(c, d, (sint32)g[a] < (sint32)g[b], (sint32)g[a] > (sint32)g[b]); break;
++	case IF_CMPL:  jitcIfCmp(c, d, g[a] < g[b], g[a] > g[b]); break;
++	case IF_EXTSH: g[a] = (uint32)(sint32)(sint16)g[d]; if (rc) jitcIfCr0(c, g[a]); break;
++	case IF_EXTSB: g[a] = (uint32)(sint32)(sint8)g[d]; if (rc) jitcIfCr0(c, g[a]); break;
++	case IF_SLW:   x = g[b] & 0x3f; g[a] = x > 31 ? 0 : g[d] << x; if (rc) jitcIfCr0(c, g[a]); break;
++	case IF_SRW:   x = g[b] & 0x3f; g[a] = x > 31 ? 0 : g[d] >> x; if (rc) jitcIfCr0(c, g[a]); break;
++	/* the carrying forms as ppc_opc_addcx / addcox / subfcx / subfcox / addex / subfex
++	 * (the OE forms: OV, SO, then CR0 with the new SO, as ppc_xo_finish) */
++	case IF_ADDC:   { uint32 va = g[a], vb = g[b], r = va + vb; g[d] = r; c.xer_ca = r < va; if (rc) jitcIfCr0(c, r); } break;
++	case IF_ADDCO:  { uint32 va = g[a], vb = g[b], r = va + vb; g[d] = r; c.xer_ca = r < va;
++			  if (((~(va ^ vb)) & (va ^ r)) >> 31) c.xer |= XER_SO | XER_OV; else c.xer &= ~XER_OV;
++			  if (rc) jitcIfCr0(c, r); } break;
++	case IF_SUBFC:  { uint32 va = g[a], vb = g[b], r = ~va + vb + 1; g[d] = r; c.xer_ca = ppc_carry_3(~va, vb, 1);
++			  if (rc) jitcIfCr0(c, r); } break;
++	case IF_SUBFCO: { uint32 va = g[a], vb = g[b], r = ~va + vb + 1; g[d] = r; c.xer_ca = ppc_carry_3(~va, vb, 1);
++			  if (((~(~va ^ vb)) & (~va ^ r)) >> 31) c.xer |= XER_SO | XER_OV; else c.xer &= ~XER_OV;
++			  if (rc) jitcIfCr0(c, r); } break;
++	case IF_ADDE:   { uint32 va = g[a], vb = g[b], ca = c.xer_ca, r = va + vb + ca; g[d] = r; c.xer_ca = ppc_carry_3(va, vb, ca);
++			  if (rc) jitcIfCr0(c, r); } break;
++	case IF_SUBFE:  { uint32 va = g[a], vb = g[b], ca = c.xer_ca, r = ~va + vb + ca; g[d] = r; c.xer_ca = ppc_carry_3(~va, vb, ca);
++			  if (rc) jitcIfCr0(c, r); } break;
++	case IF_MTCRF: {
++		uint32 m = 0;
++		for (int i = 0; i < 8; i++) if (imm & (0x80u >> i)) m |= 0xf0000000u >> (4 * i);
++		c.cr = (g[d] & m) | (c.cr & ~m);
++		break;
++	}
++	case IF_MFLR:  g[d] = c.lr; break;
++	case IF_MFCTR: g[d] = c.ctr; break;
++	case IF_B:
++		if (opc & PPC_OPC_LK) c.lr = ea + 4;   /* = ppc_opc_bx */
++		return (opc & PPC_OPC_AA) ? imm : ea + imm;
++	case IF_BC: {   /* = ppc_opc_bcx: BO = d, BI = a */
++		if (!(d & 4)) c.ctr--;
++		bool cr = (c.cr & (1u << (31 - a))) != 0;
++		bool taken = ((d & 4) || ((c.ctr != 0) ^ ((d & 2) != 0))) && ((d & 16) || !(cr ^ ((d & 8) != 0)));
++		if (opc & PPC_OPC_LK) c.lr = ea + 4;
++		if (taken) return (opc & PPC_OPC_AA) ? imm : ea + imm;
++		break;
++	}
++	default:
++		return IF_NOHIT;
++	}
++	return ea + 4;
++}
++
++#if defined(MACG3_JIT_IFCHECK) || defined(MACG3_JIT_IFTEST)
++/* jit/0256: [0] ops checked, [1] mismatches, [2] checks skipped (handler took it) */
++extern "C" { uint32 gJitcIfChk[4]; }
++struct JitcIfSnap { uint32 g[32], cr, xer, ca, lr, ctr, msr, npc; };
++static inline void jitcIfSave(const PPC_CPU_State &c, JitcIfSnap &s)
++{
++	memcpy(s.g, c.gpr, sizeof s.g);
++	s.cr = c.cr; s.xer = c.xer; s.ca = c.xer_ca; s.lr = c.lr; s.ctr = c.ctr; s.msr = c.msr;
++}
++static inline void jitcIfLoad(PPC_CPU_State &c, const JitcIfSnap &s)
++{
++	memcpy(c.gpr, s.g, sizeof s.g);
++	c.cr = s.cr; c.xer = s.xer; c.xer_ca = s.ca; c.lr = s.lr; c.ctr = s.ctr; c.msr = s.msr;
++}
++#endif
++#ifdef MACG3_JIT_IFCHECK
++/* the bytes a store op would write: host address and size, or NULL */
++static byte *jitcIfStoreAt(const PPC_CPU_State &c, const JitcIfOp &o, uint32 *size)
++{
++	const uint32 *g = c.gpr;
++	uint32 ea, sz;
++	switch (o.id) {
++	case IF_STW: ea = (o.a ? g[o.a] : 0) + o.imm; sz = 4; break;
++	case IF_STB: ea = (o.a ? g[o.a] : 0) + o.imm; sz = 1; break;
++	case IF_STH: ea = (o.a ? g[o.a] : 0) + o.imm; sz = 2; break;
++	case IF_STWU: ea = g[o.a] + o.imm; sz = 4; break;
++	case IF_STBU: ea = g[o.a] + o.imm; sz = 1; break;
++	case IF_STHU: ea = g[o.a] + o.imm; sz = 2; break;
++	case IF_STWX: ea = (o.a ? g[o.a] : 0) + g[o.b]; sz = 4; break;
++	case IF_STBX: ea = (o.a ? g[o.a] : 0) + g[o.b]; sz = 1; break;
++	case IF_STHX: ea = (o.a ? g[o.a] : 0) + g[o.b]; sz = 2; break;
++	default: return NULL;
++	}
++	*size = sz;
++	return jitcIfHost(ea, true, sz);
++}
++/*
++ * The inline op and its handler from the same state: the handler's result
++ * is kept (it is the reference). Returns the next pc, or IF_NOHIT when
++ * the inline op would not take it (the caller runs the handler alone).
++ */
++static uint32 jitcIfCheck(PPC_CPU_State &c, const JitcIfOp &o, uint32 ea, uint32 opc)
++{
++	JitcIfSnap s0, si, sh;
++	byte old[4], mi[4], mh[4];
++	uint32 size = 0;
++	byte *st = jitcIfStoreAt(c, o, &size);
++	if (st) memcpy(old, st, size);
++	jitcIfSave(c, s0);
++	uint32 npc = jitcIfExec(c, o, ea, opc);
++	if (npc == IF_NOHIT) { gJitcIfChk[2]++; return IF_NOHIT; }
++	jitcIfSave(c, si);
++	si.npc = npc;
++	if (st) { memcpy(mi, st, size); memcpy(st, old, size); }
++	jitcIfLoad(c, s0);
++	c.current_opc = opc; c.pc = ea; c.pc_ofs = ea & 0xfff; c.npc = ea + 4;
++	o.fn(c);
++	jitcIfSave(c, sh);
++	sh.npc = c.npc;
++	if (st) memcpy(mh, st, size);
++	gJitcIfChk[0]++;
++	if (memcmp(&si, &sh, sizeof si) || (st && memcmp(mi, mh, size))) {
++		if (gJitcIfChk[1]++ < 32) {
++			cpu_log(CPU_LOG_NOTE, "[IFCHECK] mismatch op %08x id %u at %08x: npc %08x/%08x cr %08x/%08x xer %08x/%08x ca %u/%u lr %08x/%08x ctr %08x/%08x\n",
++				opc, o.id, ea, si.npc, sh.npc, si.cr, sh.cr, si.xer, sh.xer, si.ca, sh.ca, si.lr, sh.lr, si.ctr, sh.ctr);
++			for (int i = 0; i < 32; i++)
++				if (si.g[i] != sh.g[i]) cpu_log(CPU_LOG_NOTE, "[IFCHECK]   r%d %08x/%08x (before %08x)\n", i, si.g[i], sh.g[i], s0.g[i]);
++			if (st && memcmp(mi, mh, size)) cpu_log(CPU_LOG_NOTE, "[IFCHECK]   store %u bytes differ\n", size);
++		}
++	}
++	return sh.npc;
++}
++#endif
++
++static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool *same)
++{
++#ifdef MACG3_JIT_PROF
++	JprofGt tm(&gJpIfT[1]);   /* jit/0254 */
++	gJpIfT[2]++;
++#endif
++	const byte *page = gMemory + (pa & 0xfffff000);
++	const uint32 pap = pa & 0xfffff000;
++	uint32 msr = c.msr, n = 0, opc, ofs;
++	c.current_code_base = ea & 0xfffff000;
++	for (;;) {
++		ofs = ea & 0xfff;
++		opc = ppc_word_from_BE(*(const uint32 *)(page + ofs));
++		JitcIfOp &o = gJitcIf[((pap | ofs) >> 2) & (JITC_IF_SLOTS - 1)];
++		if (__builtin_expect(o.raw != opc || o.pa != (pap | ofs), 0)) {
++			jitcIfDecode(o, pap | ofs, opc);
++#ifdef MACG3_JIT_PROF
++			gJpIfC[2]++;
++#endif
++		}
++#ifdef MACG3_JIT_PROF
++		{
++			uint32 pri = opc >> 26, k = pri << 10;
++			if (pri == 19 || pri == 31 || pri == 59 || pri == 63) k |= (opc >> 1) & 0x3ff;
++			if (gJpIfOps) gJpIfOps[k]++;   /* jit/0254 */
++		}
++#endif
++		uint32 npc = IF_NOHIT;
++		if (o.id != IF_GEN) {
++#ifdef MACG3_JIT_IFCHECK
++			npc = jitcIfCheck(c, o, ea, opc);
++#else
++			npc = jitcIfExec(c, o, ea, opc);
++#endif
++#ifdef MACG3_JIT_PROF
++			gJpIfC[npc != IF_NOHIT ? 0 : 3]++;
++#endif
++		}
++		if (npc != IF_NOHIT) {
++			n++;
++			if (npc != ea + 4) { ea = npc; break; }
++		} else {
++			c.current_opc = opc;
++			c.pc = ea;
++			c.pc_ofs = ofs;
++			c.npc = ea + 4;
++			if (opc == 0x00333304) {   /* host-call exit (testelf): never returns, count what ran */
++				ppc_jitc_retire_n(n);
++				n = 0;
++			}
++#ifdef MACG3_JIT_PROF
++			gJpIfC[1]++;
++#endif
++			o.fn(c);
++			n++;
++			if (c.npc != ea + 4 || c.msr != msr) { ea = c.npc; break; }
++		}
++		ea += 4;
++		if (!(ea & 0xfff) || n >= JITC_INTERP_MAX || ppc_interp_ends(opc)) break;
++	}
++	c.current_opc = opc;   /* as the handler loop left them: the last instruction */
++	c.pc_ofs = ofs;
++	c.pc = ea;
++	c.npc = ea + 4;
++	{
++		uint32 pri = opc >> 26, xo = (opc >> 1) & 0x3ff;
++		bool br = pri == 16 || pri == 18 || (pri == 19 && (xo == 16 || xo == 528));
++		*same = c.msr == msr && (br || !ppc_interp_ends(opc));
++	}
++#ifdef MACG3_JIT_PROF
++	gJpInterp[0]++;
++	gJpInterp[1] += n;
++#endif
++	ppc_jitc_retire_n(n);
++	gJitcInterpSincePoll += n;   /* jit/0221 */
++	return ea;
++}
++#ifdef MACG3_JIT_IFTEST
++/*
++ * jit/0256: random-state unit test of every inline op that needs no
++ * memory against its handler (MACG3_JIT_IFTEST builds run it from
++ * ppc_cpu_init and log the result). Operands are drawn from edge values
++ * (0, +-1, 0x7fffffff, 0x80000000, 0xffff, 0x8000, 0x7fff, 0x10000,
++ * 0xffff0000) and random words; every instruction field (registers,
++ * immediates, SH/MB/ME, BO/BI, Rc, LK, AA), CR, XER (SO/OV/CA), CTR (0, 1,
++ * 2, random) and LR are random. Loads and stores are left to the boot
++ * check (MACG3_JIT_IFCHECK): the soft-TLB a test state would need is the
++ * guest's.
++ */
++static uint32 gIfRnd = 0x2545F491;
++static inline uint32 jitcIfRand()
++{
++	gIfRnd ^= gIfRnd << 13; gIfRnd ^= gIfRnd >> 17; gIfRnd ^= gIfRnd << 5;
++	return gIfRnd;
++}
++static uint32 jitcIfRandVal()
++{
++	static const uint32 edge[] = { 0, 1, 0xffffffff, 0x7fffffff, 0x80000000, 0xffff, 0x8000, 0x7fff, 0x10000,
++				       0xffff0000, 2, 0xfffffffe, 31, 32, 63, 0x3f };
++	uint32 r = jitcIfRand();
++	return (r & 3) ? edge[(r >> 2) % (sizeof edge / sizeof edge[0])] : jitcIfRand();
++}
++void jitcIfSelfTest(uint32 iters)
++{
++	static const struct { uint32 base, mask; const char *name; } T[] = {
++		{ 14u << 26, 0x03ffffff, "addi" }, { 15u << 26, 0x03ffffff, "addis" }, { 24u << 26, 0x03ffffff, "ori" },
++		{ 25u << 26, 0x03ffffff, "oris" }, { 26u << 26, 0x03ffffff, "xori" }, { 27u << 26, 0x03ffffff, "xoris" },
++		{ 28u << 26, 0x03ffffff, "andi." }, { 29u << 26, 0x03ffffff, "andis." }, { 11u << 26, 0x039fffff, "cmpi" },
++		{ 10u << 26, 0x039fffff, "cmpli" }, { 21u << 26, 0x03ffffff, "rlwinm" }, { 20u << 26, 0x03ffffff, "rlwimi" },
++		{ 31u << 26 | 266 << 1, 0x03fff801, "add" }, { 31u << 26 | 40 << 1, 0x03fff801, "subf" },
++		{ 31u << 26 | 104 << 1, 0x03fff801, "neg" }, { 31u << 26 | 28 << 1, 0x03fff801, "and" },
++		{ 31u << 26 | 60 << 1, 0x03fff801, "andc" }, { 31u << 26 | 444 << 1, 0x03fff801, "or" },
++		{ 31u << 26 | 316 << 1, 0x03fff801, "xor" }, { 31u << 26 | 124 << 1, 0x03fff801, "nor" },
++		{ 31u << 26 | 0 << 1, 0x039ff800, "cmp" }, { 31u << 26 | 32 << 1, 0x039ff800, "cmpl" },
++		{ 31u << 26 | 922 << 1, 0x03fff801, "extsh" }, { 31u << 26 | 954 << 1, 0x03fff801, "extsb" },
++		{ 31u << 26 | 24 << 1, 0x03fff801, "slw" }, { 31u << 26 | 536 << 1, 0x03fff801, "srw" },
++		{ 31u << 26 | 339 << 1 | 8 << 16, 0x03e00000, "mflr" }, { 31u << 26 | 339 << 1 | 9 << 16, 0x03e00000, "mfctr" },
++		{ 18u << 26, 0x03ffffff, "b" }, { 16u << 26, 0x03ffffff, "bc" },
++		{ 31u << 26 | 10 << 1, 0x03fff801, "addc" }, { 31u << 26 | 522 << 1, 0x03fff801, "addco" },
++		{ 31u << 26 | 8 << 1, 0x03fff801, "subfc" }, { 31u << 26 | 520 << 1, 0x03fff801, "subfco" },
++		{ 31u << 26 | 138 << 1, 0x03fff801, "adde" }, { 31u << 26 | 136 << 1, 0x03fff801, "subfe" },
++		{ 31u << 26 | 144 << 1, 0x03fff801, "mtcrf" },
++	};
++	static PPC_CPU_State st __attribute__((aligned(16)));
++	uint32 tot = 0, bad = 0;
++	for (uint32 t = 0; t < sizeof T / sizeof T[0]; t++) {
++		uint32 nb = 0;
++		for (uint32 i = 0; i < iters; i++) {
++			uint32 opc = T[t].base | (jitcIfRand() & T[t].mask);
++			JitcIfOp o;
++			jitcIfDecode(o, 0, opc);
++			if (o.id == IF_GEN) { nb++; continue; }   /* decoder refused: counted as a failure */
++			memset(&st, 0, sizeof st);
++			for (int r = 0; r < 32; r++) st.gpr[r] = jitcIfRandVal();
++			st.cr = jitcIfRand();
++			st.xer = jitcIfRand() & 0xe000007f;
++			st.xer_ca = jitcIfRand() & 1;
++			st.lr = jitcIfRand() & ~3u;
++			uint32 k = jitcIfRand() & 7;
++			st.ctr = k == 0 ? 0 : k == 1 ? 1 : k == 2 ? 2 : jitcIfRandVal();
++			uint32 ea = jitcIfRand() & ~3u;
++			JitcIfSnap s0, si, sh;
++			jitcIfSave(st, s0);
++			si.npc = jitcIfExec(st, o, ea, opc);
++			{ uint32 np = si.npc; jitcIfSave(st, si); si.npc = np; }
++			jitcIfLoad(st, s0);
++			st.current_opc = opc; st.pc = ea; st.pc_ofs = ea & 0xfff; st.npc = ea + 4;
++			o.fn(st);
++			jitcIfSave(st, sh);
++			sh.npc = st.npc;
++			if (memcmp(&si, &sh, sizeof si)) {
++				if (nb++ < 4)
++					cpu_log(CPU_LOG_NOTE, "[IFTEST] %s %08x: npc %08x/%08x cr %08x/%08x lr %08x/%08x ctr %08x/%08x\n",
++						T[t].name, opc, si.npc, sh.npc, si.cr, sh.cr, si.lr, sh.lr, si.ctr, sh.ctr);
++			}
++		}
++		cpu_log(CPU_LOG_NOTE, "[IFTEST] %-7s %u cases, %u failed\n", T[t].name, iters, nb);
++		tot += iters;
++		bad += nb;
++	}
++	cpu_log(CPU_LOG_NOTE, "[IFTEST] %u cases, %u failed: %s\n", tot, bad, bad ? "FAIL" : "PASS");
++}
++#endif
++#else /* MACG3_JIT_NO_IFAST */
+ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool *same)
+ {
+ #ifdef MACG3_JIT_PROF
+@@ -627,6 +1130,7 @@ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool
+ 	gJitcInterpSincePoll += n;   /* jit/0221 */
+ 	return ea;
+ }
++#endif /* MACG3_JIT_NO_IFAST */
+ #endif
+ 
+ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment, const uint32 *slot)
+@@ -892,6 +1396,16 @@ bool ppc_cpu_init()
+ 
+ 	ppc_dec_init();
+ 	jitcLockstepInit();
++#if !defined(MACG3_JIT_LOCKSTEP) && !defined(MACG3_JIT_NO_IFAST)
++	if (!gJitcIf) {   /* jit/0256 */
++		gJitcIf = (JitcIfOp *)cpu_platform_alloc(JITC_IF_SLOTS * sizeof(JitcIfOp));
++		if (!gJitcIf) return false;
++	}
++	for (int i = 0; i < JITC_IF_SLOTS; i++) gJitcIf[i].pa = gJitcIf[i].raw = 0xffffffffu;   /* never a word's PA */
++#ifdef MACG3_JIT_IFTEST
++	jitcIfSelfTest(20000);
++#endif
++#endif
+ 	// initialize srs (mostly for prom)
+ 	for (int i = 0; i < 16; i++) {
+ 		gCPU->sr[i] = 0x2aa * i;
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index 385dc65..aed5c0c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -1707,6 +1707,18 @@ void FASTCALL ppc_exec_opc(PPC_CPU_State &aCPU)
+     ppc_opc_table_main[mainopc](aCPU);
+ }
+ 
++/* jit/0256: the interpreter function ppc_exec_opc runs for opc (the
++ * group-31 table entry itself, so a cached call skips both levels) */
++ppc_opc_function ppc_opc_lookup(uint32 opc)
++{
++    uint32 mainopc = PPC_OPC_MAIN(opc);
++    if (mainopc == 31) {
++        uint32 ext = PPC_OPC_EXT(opc);
++        if (ext < (sizeof ppc_opc_table_group2 / sizeof ppc_opc_table_group2[0])) return ppc_opc_table_group2[ext];
++    }
++    return ppc_opc_table_main[mainopc];
++}
++
+ /*
+  * jit/0151 (J5): native integer ALU ops that may run with the GPR cache
+  * (jitc.h): no helper call, no exit, GPRs only through asmLDRw_cpu /
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.h b/src/cpu/cpu_jitc_armv7/ppc_dec.h
+index f503cf9..4e72321 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.h
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.h
+@@ -27,6 +27,7 @@
+ #include "cpu/ppc_opc_decode.h"
+ 
+ void FASTCALL ppc_exec_opc(PPC_CPU_State &aCPU);
++ppc_opc_function ppc_opc_lookup(uint32 opc);   /* jit/0256 */
+ JITCFlow FASTCALL ppc_gen_opc(JITC &jitc);
+ void ppc_dec_init();
+ 
+-- 
+2.54.0 (Apple Git-157)
+

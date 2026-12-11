@@ -24,6 +24,7 @@
  * lr (saved by the vector) and no VFP register (this file is built with
  * -mgeneral-regs-only), so translated code and helpers are unaffected.
  */
+#include <stddef.h>
 #include "fw.h"
 #include "system/types.h"
 #include "cpu/cpu.h"
@@ -33,6 +34,8 @@
 
 extern PPC_CPU_State *gCPU;
 extern "C" uint32 gJpSpr[2][1024];   /* jit/0219, jitc.cc */
+extern "C" uint32 gJpIfC[4] __attribute__((weak));       /* jit/0256, ppc_cpu.cc */
+extern "C" uint32 gJitcIfChk[4] __attribute__((weak));   /* jit/0256, MACG3_JIT_IFCHECK builds */
 
 #define GICD_ISENABLER0	(A9_GICD_BASE + 0x100)
 #define GICD_IPRIORITY	(A9_GICD_BASE + 0x400)
@@ -193,6 +196,31 @@ void prof_report()
 	/* jit/0226: fast = blocks that skipped the dispatcher's lookups */
 	fw_printf("[PROF] interp_first blocks %u insns %u fast %u\n", gJpInterp[0], gJpInterp[1], gJpInterp[2]);
 #endif
+#ifdef JP_IFT
+	{
+		/* jit/0256: inline ops, handler calls, decodes, inline ops the soft-TLB sent to the handler;
+		 * MACG3_JIT_IFCHECK builds: inline ops checked against their handler, mismatches, skipped */
+		if (gJpIfC) fw_printf("[PROF] ifast inline %u handler %u decodes %u tlb_miss %u\n", gJpIfC[0], gJpIfC[1], gJpIfC[2], gJpIfC[3]);
+		if (gJitcIfChk) fw_printf("[PROF] ifcheck checked %u mismatches %u skipped %u\n", gJitcIfChk[0], gJitcIfChk[1], gJitcIfChk[2]);
+	}
+	/* jit/0254: dispatcher and interpret-first time (global timer, 200 MHz), interpreted-first ops */
+	fw_printf("[PROF] ift dispatcher_ticks %llu interp_block_ticks %llu interp_blocks %llu\n",
+		  (unsigned long long)gJpIfT[0], (unsigned long long)gJpIfT[1], (unsigned long long)gJpIfT[2]);
+	{
+		static uint32 iu[48];
+		for (int k = 0; k < 48; k++) {
+			uint32 best = 0, bi = 0;
+			for (uint32 i = 0; i < JP_OPS_KEYS; i++) {
+				bool taken = false;
+				for (int j = 0; j < k; j++) if (iu[j] == i) taken = true;
+				if (!taken && gJpIfOps[i] > best) { best = gJpIfOps[i]; bi = i; }
+			}
+			if (!best) break;
+			iu[k] = bi;
+			fw_printf("[PROF] ifop %2u xo %4u: %u\n", bi >> 10, bi & 0x3ff, best);
+		}
+	}
+#endif
 #ifdef JP_AS_LOG
 	/* jit/0177: context table resets from the fill log / whole table */
 	fw_printf("[PROF] as_reset ib log %u all %u tlb log %u all %u\n", gJpAsLog[0], gJpAsLog[1], gJpAsLog[2], gJpAsLog[3]);
@@ -273,6 +301,29 @@ void prof_report()
 	for (int i = 0; i < JP_BATV && gJpBatV[i][2]; i++)
 		fw_printf("[PROF] batv %c%u%c %08x: %u\n", (gJpBatV[i][0] & 16) ? 'D' : 'I', (gJpBatV[i][0] >> 1) & 7,
 			  (gJpBatV[i][0] & 1) ? 'L' : 'U', gJpBatV[i][1], gJpBatV[i][2]);
+#endif
+#ifdef JP_OPCNT
+	/* jit/0253: operand traffic tables for tools/opcnt.py (memdump of the
+	 * region after this report): header, exits to C, PPC_CPU_State offsets */
+	if (gOpcnt) {
+		uint32 *h = gOpcnt, nr = h[1], ne = h[2];
+		fw_printf("[OPCNT] hdr pa %08x records %u entries %u maxrec %u maxent %u lost %u rec_ofs %u ent_ofs %u\n",
+			  h[6], nr, ne, h[3], h[4], h[5], h[7], h[8]);
+		fw_printf("[OPCNT] exits new_pc %u new_pc_rel %u program %u no_fpu %u link %u callmap %u\n",
+			  gJpOpExit[0], gJpOpExit[1], gJpOpExit[2], gJpOpExit[3], gJpOpExit[4], gJpOpExit[5]);
+#define OFS(f) fw_printf("[OPCNT] ofs %s %u\n", #f, (unsigned)offsetof(PPC_CPU_State, f))
+		OFS(gpr); OFS(fpr); OFS(cr); OFS(fpscr); OFS(xer); OFS(xer_ca); OFS(lr); OFS(ctr); OFS(msr);
+		OFS(sr); OFS(dar); OFS(dsisr); OFS(sprg); OFS(srr); OFS(dec); OFS(tb); OFS(hid); OFS(pc); OFS(npc);
+		OFS(current_opc); OFS(reserve); OFS(have_reservation); OFS(temp); OFS(temp2); OFS(pc_ofs);
+		OFS(current_code_base); OFS(jit_ib_hash); OFS(jit_link_limit); OFS(jit_ib_tag); OFS(vscr);
+		OFS(vrsave); OFS(vr); OFS(stubs);
+#undef OFS
+		fw_printf("[OPCNT] sizeof %u\n", (unsigned)sizeof(PPC_CPU_State));
+		byte *b = (byte *)h;
+		dcache_clean_range(b, 64);
+		for (int k = 0; k < 4; k++) dcache_clean_range(b + h[7] + 4 * k * h[3], 4 * nr);
+		dcache_clean_range(b + h[8], 4 * ne);
+	}
 #endif
 	/* top 64 fallback opcodes (selection, the table is 64K; jit-speed12: 64, AltiVec keys) */
 	static uint32 used[64];

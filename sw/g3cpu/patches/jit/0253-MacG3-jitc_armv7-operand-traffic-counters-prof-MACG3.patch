@@ -1,0 +1,457 @@
+From 6ea7bc51ddd7b9d831024ff5421a50c9c52eaa0e Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 16:57:03 +0000
+Subject: [PATCH 253/255] MacG3: jitc_armv7: operand traffic counters (prof,
+ MACG3_JIT_OPCNT)
+
+jit/0253, docs/jit_j5.md section 34. Profiling builds with
+-DMACG3_JIT_OPCNT (bare metal, <= 128 MB guest RAM): an execution counter
+per translated block and per cold stub, and a record of the guest-state
+loads and stores off r11 each one was emitted with (decoded in emit32),
+kept in the 128 MB above guest RAM for tools/opcnt.py; counts of the
+ways out to C in jitc_mmu.S. No change without the define.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 177 +++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h      |   3 +
+ src/cpu/cpu_jitc_armv7/jitc_mmu.S  |  16 +++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  38 +++++++
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc  |   3 +
+ 5 files changed, 237 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 0d19d4d..ad83055 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -51,6 +51,16 @@
+ #include "jitc_asm.h"
+ #include "ppc_alu.h"
+ #include "ppc_dec.h"
++#ifdef JP_OPCNT
++/* jit/0253: r11 accesses of an exit sequence (direct, link-cache, IB-hash
++ * exits and stub calls) are tagged: they run only on some of its paths */
++extern "C" uint32 gOpcntX;
++extern "C" uint32 gOpcntSawExit;
++struct JitcOpcX { uint32 s; JitcOpcX() : s(gOpcntX) { gOpcntX = 1u << 29; gOpcntSawExit = 1; } ~JitcOpcX() { gOpcntX = s; } };
++#define OPCNT_EXIT_SEQ JitcOpcX opcx_
++#else
++#define OPCNT_EXIT_SEQ do {} while (0)
++#endif
+ #include "ppc_mmu.h"
+ #include "armv7asm.h"
+ #include "cpu/ppc_liveness.h"
+@@ -2070,6 +2080,128 @@ static bool jitcEmitNextFragment(JITC &jitc, uint size)
+ 	}
+ }
+ 
++
++#ifdef JP_OPCNT
++/* jit/0253: operand traffic counters (jitc_prof.h) */
++uint32 *gOpcnt = NULL;
++uint32 gJpOpExit[8];
++uint32 gOpcntActive;
++uint32 gOpcntX;   /* 1 << 29 while an exit sequence is emitted */
++uint32 gOpcntSawExit;   /* the instruction just translated emitted one: it may leave mid-block */
++static uint32 *gOpcCount, *gOpcStart, *gOpcPa, *gOpcKind, *gOpcEnt;
++static uint32 gOpcMaxEnt;
++
++static void jitcOpcntInit()
++{
++	if (gMemorySize > (128u << 20)) {
++		cpu_log(CPU_LOG_NOTE, "[OPCNT] off: guest RAM %u MB > 128 MB\n", gMemorySize >> 20);
++		return;
++	}
++	byte *ram;
++	ppc_direct_physical_memory_handle(0, ram);
++	uint32 *h = (uint32 *)(ram + (128u << 20));
++	memset(h, 0, JP_OPC_HDR_BYTES);
++	uint32 recb = JP_OPC_MAXREC * 4;
++	gOpcCount = h + JP_OPC_HDR_BYTES / 4;
++	gOpcStart = gOpcCount + JP_OPC_MAXREC;
++	gOpcPa = gOpcStart + JP_OPC_MAXREC;
++	gOpcKind = gOpcPa + JP_OPC_MAXREC;
++	gOpcEnt = gOpcKind + JP_OPC_MAXREC;
++	gOpcMaxEnt = ((128u << 20) - JP_OPC_HDR_BYTES - 4 * recb) / 4;
++	h[0] = JP_OPC_MAGIC;
++	h[3] = JP_OPC_MAXREC;
++	h[4] = gOpcMaxEnt;
++	h[6] = (uint32)(uintptr_t)h;
++	h[7] = JP_OPC_HDR_BYTES;
++	h[8] = JP_OPC_HDR_BYTES + 4 * recb;
++	gOpcnt = h;
++	cpu_log(CPU_LOG_NOTE, "[OPCNT] at %08x: %u records, %u entries\n", h[6], JP_OPC_MAXREC, gOpcMaxEnt);
++}
++
++static inline uint32 jitcOpcKey(uint32 opc)
++{
++	uint32 p = opc >> 26, k = p << 10;
++	if (p == 19 || p == 31 || p == 59 || p == 63) k |= (opc >> 1) & 0x3ff;
++	return k;
++}
++
++static inline void jitcOpcPut(uint32 e)
++{
++	uint32 n = gOpcnt[2];
++	if (n >= gOpcMaxEnt) { gOpcntActive = 0; gOpcnt[5]++; return; }
++	gOpcEnt[n] = e;
++	gOpcnt[2] = n + 1;
++}
++
++/* every word emit32 writes while a record is open: an access off r11? */
++void jitcOpcntWord(uint32 insn, uint32 opc)
++{
++	uint32 w = INSN_TO_LE(insn), kind = 0, ofs = 0;
++	uint32 rn = (w >> 16) & 15;
++	if (rn != 11) return;
++	uint32 key = jitcOpcKey(opc);
++	if ((w >> 28) == 0xF) {
++		if ((w & 0x0F000000u) == 0x04000000u) kind = 7;   /* vld1/vst1 */
++	} else if ((w & 0x0E000000u) == 0x04000000u) {           /* ldr/str imm */
++		uint32 P = (w >> 24) & 1, U = (w >> 23) & 1, B = (w >> 22) & 1, W = (w >> 21) & 1, L = (w >> 20) & 1;
++		if (!B && P && U && !W) { kind = L ? 1 : 2; ofs = w & 0xfff; }
++		else kind = 7;
++	} else if ((w & 0x0E000010u) == 0x06000000u || (w & 0x0E000000u) == 0x08000000u) {
++		kind = 7;                                         /* reg offset, ldm/stm */
++	} else if ((w & 0x0E000090u) == 0x00000090u && (w & 0x60)) {
++		uint32 sh = (w >> 5) & 3, L = (w >> 20) & 1, I = (w >> 22) & 1, P = (w >> 24) & 1, U = (w >> 23) & 1, W = (w >> 21) & 1;
++		if (!L && sh >= 2 && I && P && U && !W) { kind = sh == 2 ? 3 : 4; ofs = ((w >> 4) & 0xf0) | (w & 0xf); }
++		else kind = 7;
++	} else if ((w & 0x0F200E00u) == 0x0D000A00u) {           /* vldr/vstr */
++		if ((w >> 23) & 1) { kind = ((w >> 20) & 1) ? 5 : 6; ofs = (w & 0xff) * 4; }
++		else kind = 7;
++	} else if ((w & 0x0C000000u) == 0) {
++		uint32 op = (w >> 21) & 15;
++		if (op == 4 || op == 2) kind = 7;                 /* add / sub rX, r11, ... */
++	}
++	if (!kind) return;
++	jitcOpcPut(key | ((ofs >> 2) & 0x3ff) << 16 | kind << 26 | gOpcntX);
++}
++
++/* a guest-state access the static map (jitc_map.h) turned into a register
++ * use: what it would cost off r11 (bit 30) */
++void jitcOpcntMapped(uint32 ofs, bool st, uint32 opc)
++{
++	if (gOpcntActive) jitcOpcPut(jitcOpcKey(opc) | ((ofs >> 2) & 0x3ff) << 16 | (st ? 2u : 1u) << 26 | gOpcntX | 1u << 30);
++}
++
++/* a new record at the code about to be emitted, with its counter */
++static void jitcOpcntOpen(JITC &jitc, uint32 kind, uint32 pa)
++{
++	uint32 *h = gOpcnt;
++	if (!h) return;
++	uint32 n = h[1];
++	if (n >= JP_OPC_MAXREC || h[2] + 64 >= gOpcMaxEnt) { h[5]++; gOpcntActive = 0; return; }
++	gOpcntActive = 0;   /* the counter's own words are not traffic */
++	gOpcCount[n] = 0;
++	gOpcStart[n] = h[2];
++	gOpcPa[n] = pa;
++	gOpcKind[n] = kind | jitcOpcKey(jitc.current_opc) << 16;   /* cold stubs: their instruction */
++	h[1] = n + 1;
++	uint32 a = (uint32)(uintptr_t)&gOpcCount[n];
++	jitc.emitAssure(32);
++	jitc.emit32(arm_push(ARM_CC_AL, (1u << 1) | (1u << 2)));
++	jitc.emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)a));
++	jitc.emit32(arm_movt(ARM_CC_AL, REG_r1, (uint16)(a >> 16)));
++	jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
++	jitc.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r2, REG_r2, 1));
++	jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
++	jitc.emit32(arm_pop(ARM_CC_AL, (1u << 1) | (1u << 2)));
++	gOpcntActive = 1;
++}
++
++/* the guest instruction about to be translated (template count) */
++static inline void jitcOpcntInsn(uint32 opc)
++{
++	if (gOpcntActive) jitcOpcPut(jitcOpcKey(opc) | ((opc >> 16) & 0x3ff) << 16);   /* + rD/BO, rA/BI */
++}
++#endif
++
+ /* --------------------------------------------------------------------------
+  * Translation: new entrypoint within an existing or new ClientPage
+  * -------------------------------------------------------------------------- */
+@@ -2115,6 +2247,11 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	}
+ #endif
+ 
++#ifdef JP_OPCNT
++	jitcOpcntOpen(jitc, 0, baseaddr + ofs);   /* jit/0253 */
++	bool opcNew = false;
++	gOpcntSawExit = 0;
++#endif
+ 	jitc.pc = ofs;
+ 	jitc.nCold = 0;   /* jit/0210 */
+ 	jitc.crfEnd = NULL;   /* jit/0212 */
+@@ -2139,8 +2276,23 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ #endif
+ 		jitc.current_opc = ppc_word_from_BE(raw);
+ 		if (gJitcDebugLog) jitcDebugLogNewInstruction(jitc);   /* jit/0172: was a call per instruction */
++#ifdef JP_OPCNT
++		/* jit/0253: a block start, or the instruction after one that can
++		 * leave the block (jit/0230's in-line conditional returns go on
++		 * with flowContinue): a new counter */
++		if (opcNew || gOpcntSawExit) { jitcOpcntOpen(jitc, 0, baseaddr + ofs); opcNew = false; }
++		gOpcntSawExit = 0;
++		jitcOpcntInsn(jitc.current_opc);
++#endif
+ 
++#ifdef JP_OPCNT
++		int opcCold = jitc.nCold;
++#endif
+ 		JITCFlow flow = ppc_gen_opc(jitc);
++#ifdef JP_OPCNT
++		/* jit/0253: a taken exit queued for the cold code (jit/0214) leaves too */
++		for (int k = opcCold; k < jitc.nCold; k++) if (jitc.cold[k].emit) gOpcntSawExit = 1;
++#endif
+ 		if (flow == flowContinue) {
+ 			/* continue to next instruction */
+ 		} else if (flow == flowEndBlock) {
+@@ -2151,6 +2303,9 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 			jitc.checkedVector = false;
+ 			if (ofs + 4 < 4096) {
+ 				jitcCreateEntrypoint(cp, ofs + 4);
++#ifdef JP_OPCNT
++				opcNew = true;
++#endif
+ 			}
+ 		} else {
+ 			/* flowEndBlockUnreachable */
+@@ -2167,6 +2322,9 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	}
+ 
+ 	jitc.coldFlush();   /* jit/0210: the run's slow paths, after its last exit */
++#ifdef JP_OPCNT
++	gOpcntActive = 0;   /* jit/0253 */
++#endif
+ 
+ #ifdef MACG3_JIT_PROF
+ 	if (run < JITC_CP_RUNS && baseaddr < gMemorySize && gJitProfDropped[baseaddr >> 12])
+@@ -2339,6 +2497,9 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	memset(gJitProfDisp, 0, JP_DISP_SLOTS * 8);
+ 	gJitProfDropped = (byte *)jitcAlloc(maxPages);   /* jit/0165 */
+ 	memset(gJitProfDropped, 0, maxPages);
++#ifdef JP_OPCNT
++	jitcOpcntInit();   /* jit/0253 */
++#endif
+ #endif
+ 
+ 	/* Build fragment free list: slice TC into FRAGMENT_SIZE chunks.
+@@ -2723,6 +2884,9 @@ void JITC::asmLDRw_cpu(NativeReg rd, uint32 offset)
+ #ifdef JITC_MAP
+ 	{
+ 		int m = jitcMapReg(offset);
++#ifdef JP_OPCNT
++		if (m >= 0) jitcOpcntMapped(offset, false, current_opc);
++#endif
+ 		if (m >= 0) { if (m != (int)rd) emit32(arm_mov_reg(ARM_CC_AL, 0, rd, m)); return; }
+ 	}
+ #endif
+@@ -2741,6 +2905,9 @@ NativeReg JITC::asmSrc_cpu(NativeReg tmp, uint32 offset)
+ {
+ #ifdef JITC_MAP
+ 	int m = jitcMapReg(offset);
++#ifdef JP_OPCNT
++	if (m >= 0) jitcOpcntMapped(offset, false, current_opc);
++#endif
+ 	if (m >= 0) return (NativeReg)m;
+ #endif
+ 	asmLDRw_cpu(tmp, offset);
+@@ -2752,6 +2919,9 @@ void JITC::asmSTRw_cpu(NativeReg rs, uint32 offset)
+ #ifdef JITC_MAP
+ 	{
+ 		int m = jitcMapReg(offset);
++#ifdef JP_OPCNT
++		if (m >= 0) jitcOpcntMapped(offset, true, current_opc);
++#endif
+ 		if (m >= 0) { if (m != (int)rs) emit32(arm_mov_reg(ARM_CC_AL, 0, m, rs)); return; }
+ 	}
+ #endif
+@@ -2831,6 +3001,7 @@ void JITC::asmCALLraw(NativeAddress to)
+ 
+ void JITC::asmCALL_cpu(int idx)
+ {
++	OPCNT_EXIT_SEQ;   /* jit/0253 */
+ 	uint32 ofs = offsetof(PPC_CPU_State, stubs) + (uint32)idx * sizeof(NativeAddress);
+ 	emitAssure(asmCALL_cpu_size);
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r11, (int)ofs));
+@@ -2899,6 +3070,7 @@ uint JITC::jumpRelSize(uint32 target) const
+ 
+ void JITC::asmJumpRel(uint32 target)
+ {
++	OPCNT_EXIT_SEQ;   /* jit/0253 */
+ 	if (jitcJumpFwd(pc, target)) {
+ 		uint size = jumpRelSize(target);
+ 		emitAssure(size);
+@@ -3001,6 +3173,7 @@ void JITC::asmEnterTarget()
+ 
+ void JITC::asmDispatchHash()
+ {
++	OPCNT_EXIT_SEQ;   /* jit/0253 */
+ 	emitAssure(asmDispatchHash_size);
+ #ifndef MACG3_JIT_LOCKSTEP
+ 	NativeAddress start = currentPage->tcp;
+@@ -3064,6 +3237,7 @@ void JITC::asmDispatchHash()
+  */
+ void JITC::asmDispatchRel(uint32 ofs)
+ {
++	OPCNT_EXIT_SEQ;   /* jit/0253 */
+ 	if (exitKind == JITC_EXIT_OTHER) exitKind = ofs == 4096 ? JITC_EXIT_PAGEEND : JITC_EXIT_XPAGE;   /* jit/0179 */
+ 	/* jit/0233: what it emits (was asmDispatchRel_size, 16 bytes more on a constant-EA page: a caller that
+ 	 * had assured its own sized sequence could see the fragment switch inside it) */
+@@ -3773,6 +3947,9 @@ void JITC::coldFlush()
+ 		emitAssure(4);
+ 		asmResolveFixup(s.fix);
+ 		jitcFlushFixup(*this, s.fix);
++#ifdef JP_OPCNT
++		if (gOpcntActive) jitcOpcntOpen(*this, s.emit ? 2 : 1, currentPage->baseaddress + s.pc);   /* jit/0253 */
++#endif
+ 		if (s.emit) {   /* jit/0214 */
+ 			s.emit(*this, s);
+ 			continue;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index d6ec23e..00c6a98 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -724,6 +724,9 @@ static inline uint32 jitcIbEighth(uint32 ea, uint32 r) { return ((r ^ (ea >> 21)
+ inline void JITC::emit32(uint32 insn)
+ {
+ 	JPROF(JP_EMIT_WORDS);
++#ifdef JP_OPCNT
++	if (gOpcntActive) jitcOpcntWord(insn, current_opc);   /* jit/0253 */
++#endif
+ 	if (__builtin_expect((int)currentPage->bytesLeft < 8, 0)) emitAssure(4);
+ 	*(uint32 *)currentPage->tcp = insn;
+ 	currentPage->tcp += 4;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index ec4933a..998f073 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -54,6 +54,16 @@
+ #endif
+ 	.endm
+ 
++/* jit/0253: ++gJpOpExit[k] (MACG3_JIT_OPCNT profiling builds), ra/rb clobbered */
++	.macro opcnt_exit k, ra, rb
++#if defined(MACG3_JIT_OPCNT) && defined(MACG3_BAREMETAL) && defined(MACG3_JIT_PROF)
++	ldr	\ra, =gJpOpExit + 4 * \k
++	ldr	\rb, [\ra]
++	add	\rb, \rb, #1
++	str	\rb, [\ra]
++#endif
++	.endm
++
+ /*
+  * ppc_start_jitc_asm — dispatcher entry from C
+  *
+@@ -142,6 +152,7 @@ jitc_exit_asm:
+ 	.global ppc_new_pc_asm
+ 	.type   ppc_new_pc_asm, %function
+ ppc_new_pc_asm:
++	opcnt_exit 0, r2, r3
+ 	exit_site
+ .Lnew_pc_first:
+ 	bl	ppc_new_pc_c
+@@ -150,6 +161,7 @@ ppc_new_pc_asm:
+ 	.global ppc_new_pc_rel_asm
+ 	.type   ppc_new_pc_rel_asm, %function
+ ppc_new_pc_rel_asm:
++	opcnt_exit 1, r2, r3
+ 	exit_site
+ 	bl	ppc_new_pc_rel_c
+ 	b	.Ljump
+@@ -157,6 +169,7 @@ ppc_new_pc_rel_asm:
+ 	.global ppc_program_exception_asm
+ 	.type   ppc_program_exception_asm, %function
+ ppc_program_exception_asm:
++	opcnt_exit 2, r2, r3
+ 	exit_site
+ 	bl	ppc_program_exception_c
+ 	b	.Ljump
+@@ -164,6 +177,7 @@ ppc_program_exception_asm:
+ 	.global ppc_no_fpu_exception_asm
+ 	.type   ppc_no_fpu_exception_asm, %function
+ ppc_no_fpu_exception_asm:
++	opcnt_exit 3, r2, r3
+ 	exit_site
+ 	bl	ppc_no_fpu_exception_c
+ .Ljump:
+@@ -186,6 +200,7 @@ ppc_no_fpu_exception_asm:
+ 	.global ppc_link_asm
+ 	.type   ppc_link_asm, %function
+ ppc_link_asm:
++	opcnt_exit 4, r2, r3
+ 	map_store			@ jit/0238
+ 	ldr	r3, =gJitcSeg
+ 	str	r8, [r3]
+@@ -293,6 +308,7 @@ jitcLsStore_asm:
+ jitcCallMap:
+ 	map_store
+ 	push	{r4, lr}		@ 8-byte aligned frame for the AAPCS call
++	opcnt_exit 5, r4, lr
+ 	blx	r12
+ 	pop	{r4, lr}
+ 	map_load
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 2cfd010..97e7773 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -156,6 +156,44 @@ extern uint32 gJpCtx[JP_CTX_N];
+ extern uint32 gJpBatV[JP_BATV][3];
+ void jprof_bat(uint32 key, uint32 value);
+ void jprof_ib_miss(uint32 ea, bool empty);
++/*
++ * jit/0253: operand traffic (-DMACG3_JIT_OPCNT on top of the profiling
++ * build, bare metal only; docs/jit_j5.md section 34). Every translated
++ * block (and the rest of a block after an instruction that may leave it,
++ * e.g. jit/0230's in-line conditional return) and every cold stub gets an
++ * execution counter (7 words: push
++ * {r1, r2}, ++word, pop; flags and registers kept) and a record of the
++ * guest-state accesses off r11 its code was emitted with (emit32 decodes
++ * them). Records and entries live in the 128 MB above guest RAM (only with
++ * <= 128 MB of guest RAM), never freed, so dead code keeps its counts.
++ * A Linux reader dumps them (memdump) and multiplies (tools/opcnt.py).
++ *   hdr[0] 'OPCN', [1] records, [2] entries, [3] max records, [4] max
++ *   entries, [5] blocks not counted (full), [6] PA of the header,
++ *   [7] byte offset of count[], start[], pa[], kind[] (each max records
++ *   words), [8] byte offset of the entries.
++ *   entry = key (primary << 10 | XO) | (ofs / 4) << 16 | kind << 26:
++ *   kind 0 = one guest instruction of the block (ofs field = opcode
++ *   bits 25-16: rD/rS/BO, rA/BI), 1 ldr, 2 str (word,
++ *   immediate offset), 3 ldrd, 4 strd, 5 vldr, 6 vstr, 7 any other use of
++ *   r11 (byte/half, register offset, ldm/stm, add rX, r11).
++ *   bit 30: no r11 access, a use of a mapped register (jitc_map.h) instead.
++ *   bit 29: emitted inside an exit sequence (asmJumpRel, asmDispatchHash,
++ *   asmDispatchRel, asmCALL_cpu), which runs only on some of its paths.
++ *   record kind 0 = block, 1 = load/store slow path, 2 = taken branch exit.
++ * gJpOpExit: ways out to C (jitc_mmu.S): [0] ppc_new_pc_asm, [1] _rel,
++ * [2] program exception, [3] no FPU, [4] ppc_link_asm, [5] jitcCallMap.
++ */
++#if defined(MACG3_JIT_OPCNT) && defined(MACG3_BAREMETAL)
++#define JP_OPCNT 1
++#define JP_OPC_HDR_BYTES 65536
++#define JP_OPC_MAXREC (2u << 20)
++#define JP_OPC_MAGIC 0x4F50434Eu
++extern uint32 *gOpcnt;
++extern uint32 gJpOpExit[8];
++extern uint32 gOpcntActive;
++void jitcOpcntWord(uint32 insn, uint32 opc);
++void jitcOpcntMapped(uint32 ofs, bool st, uint32 opc);
++#endif
+ bool jprof_as_sr(int n, uint32 *sr);   /* the n-th context's SRs, false if unused */
+ }
+ #define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 6bbf6a5..575b960 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2423,6 +2423,9 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+         if (!swap && !sext) {
+             int mr = jitcMapGprReg(rD);
+             if (mr >= 0) t = (NativeReg)mr;
++#ifdef JP_OPCNT
++            if (mr >= 0) jitcOpcntMapped(GPR_OFS(rD), true, jitc.current_opc);   /* jit/0253 */
++#endif
+         }
+         if (size == 4) jitc.asmLDRw_reg(t, REG_r0, REG_r2, false);
+         if (size == 2) jitc.emit32(arm_ldrh_reg(ARM_CC_AL, t, REG_r0, REG_r2));
+-- 
+2.54.0 (Apple Git-157)
+
