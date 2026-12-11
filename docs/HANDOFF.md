@@ -262,6 +262,12 @@ Open, in order:
    `<img>.pre_speedometer`; `.pristine` not changed, so `RESTORE=1` removes it). Quadra 605 = 1.0; graphics n/a and
    no PR on any Power Mac. 8.6 640×480: CPU 6.21, Disk 3.86, Math 480.6; 9.2.2 640×480 (VM on): CPU 6.09, Disk
    2.89, Math 472.8; real Beige G3/266 (Low End Mac 2002): 21.05 / 3.54 / 745.5 → CPU ~0.30, Math ~0.64 of it.
+6. **ATI 2D acceleration on the 8.6 kit disk** (2026-12-11, session ati-86, docs/ati_86.md): `ATI Graphics
+   Accelerator` 3.8.9 alone takes Speedometer Color QD from 0.48 to 2.28 (= full 8.6 install / 9.2.2); iMac ATI
+   Driver is inert on the Beige G3 (matches `ATY,RageIIC_C` only), ATI 3D/Video Accelerator add nothing to 2D. No
+   boot (Finder 43.8 vs 44.5 s, paired) or Shut Down cost; clean at 640×480 and 1152×870. Kit update script
+   `sw/g3cpu/tests/ati86/kit_ati_update.sh` (backup `<img>.pre_ati`, md5-checked; `PRISTINE=1` also does the
+   `.pristine`). **Applied 2026-12-11** to MiSTer2 `macos86_scsi.img` + `.pristine` (backups `.pre_ati`); kit 8.6 Color QD now 2.30, Finder 48 s (docs/ati_86.md §7).
 
 Done since the 2026-12-10 morning list: OS X boot-speed-2 merged (849fc73, docs + osxprof rc-hook tools); merged
 worktrees/branches removed, old note branches tagged `archive/*`; 7 finished sessions archived; release repo pushed
