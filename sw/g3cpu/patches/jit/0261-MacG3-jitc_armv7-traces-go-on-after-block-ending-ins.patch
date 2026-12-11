@@ -1,0 +1,64 @@
+From 99a14ba84394b3799c1aa0301ea23f0914f5d085 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:00:21 +0000
+Subject: [PATCH] MacG3: jitc_armv7: traces go on after block-ending
+ instructions and across page ends
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 26 +++++++++++++++++++++-----
+ 1 file changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 6ec1e59..df0b562 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2724,6 +2724,16 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 			if (run < JITC_CP_RUNS) cp->runEnd[run] = ofs >> 2;
+ 		}
+ 		jitc.trWords++;
++		/* jit/0261: after an instruction that may change the MSR, a BAT
++		 * or a segment register (or synchronize), no more trace jumps:
++		 * their mapping was looked up at translation */
++		if (jitc.trOn) {
++			uint32 o = ppc_word_from_BE(raw), pri = o >> 26, xo = (o >> 1) & 0x3ff;
++			if (pri == 17 || (pri == 19 && (xo == 50 || xo == 150)) ||   /* sc, rfi, isync */
++			    (pri == 31 && (xo == 146 || xo == 178 || xo == 210 || xo == 242 ||   /* mtmsr(d), mtsr(in) */
++			                   xo == 467 || xo == 306 || xo == 370)))                /* mtspr, tlbie, tlbia */
++				jitc.trOn = false;
++		}
+ 		/* jit/0260: a word of another page code of the trace may branch to */
+ 		if (jitc.trForeign && jitc.crfEnd != jitc.asmHERE() && jitc.trNW < JITC_TR_WORDS + 8) {
+ 			jitc.emitAssure(4);   /* the word's code starts here, not behind a fragment switch */
+@@ -2769,11 +2779,11 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 			jitc.checkedFloat = false;
+ 			jitc.checkedRounding = false;
+ 			jitc.checkedVector = false;
+-			if (jitc.trForeign) {   /* jit/0259: no entry points in a trace's other pages: leave */
+-				jitc.asmDispatchRel(ofs + 4);
+-				break;
+-			}
+-			if (ofs + 4 < 4096) {
++			if (jitc.trForeign) {
++				/* jit/0261: no entry points in a trace's other pages;
++				 * the code goes on as in the run's own page (jit/0259
++				 * left here: an exit after every interpreted load/store) */
++			} else if (ofs + 4 < 4096) {
+ 				jitcCreateEntrypoint(cp, ofs + 4);
+ #ifdef JP_OPCNT
+ 				opcNew = true;
+@@ -2786,6 +2796,12 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 		ofs += 4;
+ 		if (ofs == 4096) {
+ 			jitc.clobberAll();
++			/* jit/0261: the trace goes on in the next page, as after a b */
++			if (jitc.ccbConst && jitc.traceJump(jitc.ccbValue + 4096)) {
++				ofs = jitc.pc;
++				physpage = jitc.currentPhysPage;
++				continue;
++			}
+ 			/* emit page-end dispatch: load 4096 into r0, call stub */
+ 			jitc.asmDispatchRel(4096);   /* jit/0127 */
+ 			break;
+-- 
+2.17.1
+

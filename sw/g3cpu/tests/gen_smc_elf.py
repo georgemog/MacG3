@@ -6,7 +6,7 @@ instruction word it translated (jit/0120: any store into the page; jit/0143:
 only a store that covers a translated word, so Open Firmware's variables,
 whose data cells sit right after their code, no longer throw the page away).
 This ELF checks both halves against the architecture, with code in RAM pages
-of its own (TEXT + 0x4000 .. TEXT + 0x6fff):
+of its own (TEXT + 0x10000 .. TEXT + 0x13fff):
 
   1. data next to code: a routine "li r29,K; blr" followed by a data word;
      100 times: call it, store a new value into the data word, load it back
@@ -28,6 +28,9 @@ of its own (TEXT + 0x4000 .. TEXT + 0x6fff):
      a second copy (other immediates) in another 128 KB block, and IBAT0
      moved between the two blocks: a trace made under one mapping must not
      run under the other (a BAT change leaves the JIT's address-space context)
+  9. (jit/0260) a trace whose second page holds a bdnz loop and a forward beq
+     (direct branches inside the trace), the loop body and the skipped add
+     rewritten
 
 Every rewrite is followed by dcbst / sync / icbi / isync, as Book II asks.
 It prints the REGS lines like the J1-D ELFs (a jd_* case for
@@ -44,18 +47,20 @@ from gen_jit_diff_elf import (TEXT, REGS, d_form, mtspr, bc, li32,  # noqa: E402
                               hexdump_code, elf)
 
 FAIL = 30           # r30 = failure count
-PAGE_A = 0x4000     # V (data next to code), F (rewritten), F2 (written, never translated)
-PAGE_B = 0x5000     # H (halfword / byte patched immediate)
-PAGE_C = 0x6000     # G (first word rewritten by a page-crossing stw)
-PAGE_D = 0x7000     # M (three fall-through blocks, later ones rewritten)
+PAGE_A = 0x10000    # V (data next to code), F (rewritten), F2 (written, never translated)
+PAGE_B = 0x11000    # H (halfword / byte patched immediate)
+PAGE_C = 0x12000    # G (first word rewritten by a page-crossing stw)
+PAGE_D = 0x13000    # M (three fall-through blocks, later ones rewritten)
 # cases 7, 8: offsets in the IBAT0 block (EA BAT_EA, PA BAT_PA), images at TEXT + IMG + offset
 PAGE_E, PAGE_F, PAGE_G = 0x1000, 0x2000, 0x3000   # T: a trace over three pages (case 7)
 PAGE_H = 0x8000     # U: case 8 (+ 0x0000, 0x1100, 0x2200)
 BLOCK_B = 0x20000   # case 8: block B's images at TEXT + IMG + BLOCK_B, at PA BAT_PA + BLOCK_B (128 KB aligned)
 BAT_EA, BAT_EB = 0x40000000, 0x50000000
 BAT_PA = 0x01000000   # 16 MB: above the ELF (loaded at 8 MB), below the PROM at the top of RAM
-IMG = 0x8000
-IMAGES_A = ((PAGE_E, 2), (PAGE_F + 0x100, 3), (PAGE_G + 0x200, 2), (PAGE_H, 2), (PAGE_H + 0x1100, 2), (PAGE_H + 0x2200, 2))
+IMG = 0x14000
+PAGE_I, PAGE_J = 0x4000, 0x5000   # V: case 9 (a loop and a forward branch in a trace's second page)
+IMAGES_A = ((PAGE_E, 2), (PAGE_F + 0x100, 3), (PAGE_G + 0x200, 2), (PAGE_H, 2), (PAGE_H + 0x1100, 2), (PAGE_H + 0x2200, 2),
+            (PAGE_I, 4), (PAGE_J + 0x100, 6))
 IMAGES_B = ((PAGE_H, 2), (PAGE_H + 0x1100, 2), (PAGE_H + 0x2200, 2))
 OFS_V, OFS_F, OFS_F2 = 0x000, 0x100, 0x200
 BLR = 0x4e800020
@@ -246,6 +251,24 @@ def build():
             call_ea(BAT_EA + start)
             c.check_eq(29, k1 + k2)
 
+    # 9. V: I: li r29,0 ; li r21,5 ; mtctr r21 ; b J+0x100 / J+0x100: addi r29,r29,K3 ;
+    #    bdnz J+0x100 ; cmpwi r3,0 ; beq +8 ; addi r29,r29,K4 ; blr. The loop and the
+    #    beq stay in the trace's second page (jit/0260); K3 / K4 rewritten
+    k3, k4 = 1, 0x40
+    for i in range(16):
+        if i % 4 == 1:
+            k3 = 2 + i
+            c.add(li32(22, BAT_EA + PAGE_J + 0x100), li32(23, d_form(14, 29, 29, k3)))
+            c.add(d_form(36, 23, 22, 0), sync_code(22))
+        if i % 4 == 2:
+            k4 = 0x40 + i
+            c.add(li32(22, BAT_EA + PAGE_J + 0x110), li32(23, d_form(14, 29, 29, k4)))
+            c.add(d_form(36, 23, 22, 0), sync_code(22))
+        for r3 in (0, 1, i & 1):
+            c.add(li(3, r3))
+            call_ea(BAT_EA + PAGE_I)
+            c.check_eq(29, 5 * k3 + (k4 if r3 else 0))
+
     # 8. U at BAT_EA + PAGE_H (three pages, one trace): block A has 1 + 2,
     #    block B 0x10 + 0x20; IBAT0 moved between them (a context change)
     for i in range(6):
@@ -290,6 +313,9 @@ def build():
         put(base, [li(29, 0), b_rel(0x1100, 4)])
         put(base + 0x1100, [d_form(14, 29, 29, ka), b_rel(0x2200, 0x1104)])
         put(base + 0x2200, [d_form(14, 29, 29, kb), BLR])
+    put(IMG + PAGE_I, [li(29, 0), li(21, 5), mtspr(9, 21), b_rel(PAGE_J + 0x100, PAGE_I + 12)])
+    put(IMG + PAGE_J + 0x100, [d_form(14, 29, 29, 1), bc(16, 0, -4), d_form(11, 0, 3, 0), bc(12, 2, 8),
+                               d_form(14, 29, 29, 0x40), BLR])
     data = bytearray(0x400)
     data[0:16] = b'0123456789abcdef'
     data[0x100:0x100 + 17] = b'REGS nn ________\n'

@@ -1,0 +1,212 @@
+From 96d2fffeb4e293b9eb81105eda6f6a12ba31d941 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:36:58 +0000
+Subject: [PATCH 260/261] MacG3: jitc_armv7: same-page jumps in a trace s other
+ pages as direct branches
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 127 ++++++++++++++++++++++++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc.h  |  14 ++++
+ 2 files changed, 139 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index a1af554..6ec1e59 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2478,6 +2478,119 @@ bool JITC::traceJump(uint32 target)
+ #endif
+ }
+ 
++/*
++ * jit/0260: a jump to page offset target in a trace's other page (the
++ * same page). A word of that page the trace has translated, with no
++ * compare flags pending at its start: a direct branch, with the budget
++ * check (every loop of a trace passes one):
++ *
++ *   movw r1, #(pc + 4) ; subs r2, r8, r1 ; ble slow
++ *   movw r1, #target ; add r8, r2, r1 ; b <code of target>
++ *   slow: movw/movt r0, #EA ; ldr ip, [r11, #stubs[NEW_PC]] ; blx ip ; .word pc
++ *
++ * A word further on: the segment moves (as jit/0228) and a branch that the
++ * end of the trace points at the word's code if it was translated after
++ * the jump (trResolve; code made before it could close a loop with no
++ * budget check), else at the exit after it, which takes the move back:
++ *
++ *   movw r1, #delta ; add r8, r8, r1 ; b <resolved>
++ *   movw r1, #delta ; sub r8, r8, r1 ; <the direct exit (asmDispatchRel)>
++ *
++ * Anything else (a word behind not translated here, no fix-up slot left):
++ * the direct exit. Never under lock-step (no traces).
++ */
++NativeAddress JITC::trHost(uint32 pa, uint32 w, int from) const
++{
++	for (int i = from; i < trNW; i++)
++		if (trW[i].w == w && trW[i].pa == pa) return trW[i].host;
++	return NULL;
++}
++
++#ifdef MACG3_JIT_PROF
++static constexpr uint kTrJumpBack = 8 * 4 + JITC::asmCALL_cpu_size + 20;   /* + jprofCount */
++#else
++static constexpr uint kTrJumpBack = 8 * 4 + JITC::asmCALL_cpu_size;
++#endif
++
++/* the PA page of the trace's page at EA page ccbValue (cold stubs come after the whole trace) */
++static uint32 jitcTrPa(const JITC &j)
++{
++	for (int i = j.trN - 1; i >= 0; i--)
++		if (j.trPart[i].ea == j.ccbValue) return j.trPart[i].pa;
++	return ~0u;
++}
++
++uint JITC::trJumpSize(uint32 target) const
++{
++	uint32 pa = jitcTrPa(*this);
++	if (trHost(pa, target >> 2)) return kTrJumpBack;
++	if (target > pc && trNFix < TR_FIX_MAX) return 5 * 4 + dispatchRelSize();
++	return dispatchRelSize();
++}
++
++void JITC::trJump(uint32 target)
++{
++	uint32 pa = jitcTrPa(*this);
++	NativeAddress host = trHost(pa, target >> 2);
++	uint size = trJumpSize(target);
++	emitAssure(size);
++	NativeAddress start = currentPage->tcp;
++	if (host) {
++		emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)(pc + 4)));
++		emit32(arm_sub_reg(ARM_CC_AL, 1, REG_r2, REG_r8, REG_r1, ARM_SHIFT_LSL, 0));   /* subs */
++#ifdef MACG3_JIT_PROF
++		emit32(arm_b(ARM_CC_LE, 4 + 5));
++#else
++		emit32(arm_b(ARM_CC_LE, 4));                                                    /* ble slow (arm_b: words from itself) */
++#endif
++		emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)target));
++		emit32(arm_add_reg(ARM_CC_AL, 0, REG_r8, REG_r2, REG_r1, ARM_SHIFT_LSL, 0));
++#ifdef MACG3_JIT_PROF
++		jprofCount(*this, &gJpTrace[6]);   /* run (r1, r2) */
++#endif
++		emit32(arm_b(ARM_CC_AL, (sint32)((host - currentPage->tcp) / 4)));
++		uint32 ea = ccbValue + target;
++		emit32(arm_movw(ARM_CC_AL, REG_r0, (uint16)ea));
++		emit32(arm_movt(ARM_CC_AL, REG_r0, (uint16)(ea >> 16)));
++		asmCALL_cpu(PPC_STUB_NEW_PC);
++	} else if (target > pc && trNFix < TR_FIX_MAX) {
++		uint32 delta = target - (pc + 4);
++		emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)delta));
++		emit32(arm_add_reg(ARM_CC_AL, 0, REG_r8, REG_r8, REG_r1, ARM_SHIFT_LSL, 0));
++		TrFix &f = trFix[trNFix++];
++		f.site = currentPage->tcp;
++		emit32(arm_b(ARM_CC_AL, 1));   /* -> the next word (the exit) until resolved */
++		f.fallback = currentPage->tcp;
++		f.pa = pa;
++		f.w = (uint16)(target >> 2);
++		f.nw = (uint16)trNW;
++		emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)delta));
++		emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r8, REG_r8, REG_r1, ARM_SHIFT_LSL, 0));
++		asmDispatchRel(target);
++	} else {
++		asmDispatchRel(target);
++	}
++	if ((uint)(currentPage->tcp - start) != size)
++		ppc_fatal("[JITC] trJump size %d, not %u\n", (int)(currentPage->tcp - start), size);
++}
++
++/* the forward jumps' branches: to their target's code, or their exit */
++void JITC::trResolve()
++{
++	for (int i = 0; i < trNFix; i++) {
++		TrFix &f = trFix[i];
++		/* only code translated after the jump: a trace runs forward in
++		 * the order it was made, so a jump without the budget check
++		 * must not reach code made before it (a cycle through the trace
++		 * jumps would never reach the budget check or the dispatcher) */
++		NativeAddress to = trHost(f.pa, f.w, f.nw);
++		if (to) JP_TRC(7);
++		else to = f.fallback;
++		*(uint32 *)f.site = arm_b(ARM_CC_AL, (sint32)((to - f.site) / 4));
++	}
++	trNFix = 0;
++}
++
+ /* the trace in run `run` of cp is translated: its foreign references */
+ static void jitcTraceFinish(JITC &jitc, ClientPage *cp, uint32 run)
+ {
+@@ -2575,6 +2688,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	jitc.trOn = jitc.trForeign = false;
+ 	jitc.trN = 0;
+ 	jitc.trWords = 0;
++	jitc.trNW = jitc.trNFix = 0;   /* jit/0260 */
+ #ifndef MACG3_JIT_NO_TRACE
+ 	if (jitc.ccbConst && run < JITC_CP_RUNS && cp->nlinks < JITC_CP_LINKS) {
+ 		uint32 u, l, k = jitcTrMapKey(jitc.ccbValue, &u, &l);
+@@ -2610,6 +2724,14 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 			if (run < JITC_CP_RUNS) cp->runEnd[run] = ofs >> 2;
+ 		}
+ 		jitc.trWords++;
++		/* jit/0260: a word of another page code of the trace may branch to */
++		if (jitc.trForeign && jitc.crfEnd != jitc.asmHERE() && jitc.trNW < JITC_TR_WORDS + 8) {
++			jitc.emitAssure(4);   /* the word's code starts here, not behind a fragment switch */
++			JITC::TrWord &tw = jitc.trW[jitc.trNW++];
++			tw.pa = jitc.trPart[jitc.trN - 1].pa;
++			tw.w = (uint16)(ofs >> 2);
++			tw.host = jitc.asmHERE();
++		}
+ 		JPROF(JP_XLATE_INSNS);
+ #ifdef MACG3_JIT_PROF
+ 		if (baseaddr < gMemorySize && gJitProfDropped[baseaddr >> 12]) JPROF(JP_XLATE_RE);
+@@ -2673,6 +2795,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 
+ 	if (jitc.trN > 1) jitc.trPart[jitc.trN - 1].w1 = (uint16)((ofs >= 4096 ? 4092 : ofs) >> 2);   /* jit/0259 */
+ 	jitc.coldFlush();   /* jit/0210: the run's slow paths, after its last exit */
++	if (jitc.trNFix) jitc.trResolve();   /* jit/0260 */
+ 	if (jitc.trN > 1) jitcTraceFinish(jitc, cp, run);   /* jit/0259 */
+ 	jitc.trForeign = false;
+ #ifdef JP_OPCNT
+@@ -3431,7 +3554,7 @@ static inline bool jitcJumpFwd(uint32 pc, uint32 target)
+ 
+ uint JITC::jumpRelSize(uint32 target) const
+ {
+-	if (trForeign) return dispatchRelSize();   /* jit/0259 */
++	if (trForeign) return trJumpSize(target);   /* jit/0259, jit/0260 */
+ 	if (!jitcJumpFwd(pc, target)) return asmJumpRel_size;
+ 	uint32 delta = target - (pc + 4);
+ 	return (delta == 0 ? 0 : delta <= 1020 ? 4 : 8) + 5 * 4;
+@@ -3442,7 +3565,7 @@ void JITC::asmJumpRel(uint32 target)
+ 	/* jit/0259: a same-page jump in a trace's other page: no patched link
+ 	 * (its slot would sit in the owner's code, where the target page's
+ 	 * drops cannot find it), the direct exit with its link cache */
+-	if (trForeign) { asmDispatchRel(target); return; }
++	if (trForeign) { trJump(target); return; }   /* jit/0260 */
+ 	OPCNT_EXIT_SEQ;   /* jit/0253 */
+ 	if (jitcJumpFwd(pc, target)) {
+ 		uint size = jumpRelSize(target);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 975ab6c..431cfc5 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -458,6 +458,20 @@ public:
+ 	int trN;
+ 	struct { uint32 pa, ea; uint16 w0, w1; } trPart[JITC_TR_PARTS];
+ 	bool traceJump(uint32 target);   /* jit/0259: b/bl to EA target: go on there (flowTrace) */
++	/* jit/0260: words translated in the trace's other pages that code may
++	 * branch to (no compare flags pending, jit/0212), and forward jumps in
++	 * them waiting for their target (resolved when the trace is done) */
++	struct TrWord { uint32 pa; uint16 w; NativeAddress host; };
++	TrWord trW[JITC_TR_WORDS + 8];
++	int trNW;
++	struct TrFix { NativeAddress site, fallback; uint32 pa; uint16 w, nw; };
++	static constexpr int TR_FIX_MAX = 64;
++	TrFix trFix[TR_FIX_MAX];
++	int trNFix;
++	NativeAddress trHost(uint32 pa, uint32 w, int from = 0) const;
++	uint trJumpSize(uint32 target) const;
++	void trJump(uint32 target);
++	void trResolve();
+ 	void asmTrProf(uint32 info);   /* jit/0258: JP_TR builds, the jprof_tr call (JITC_TRP_BYTES) */
+ 	/* rd = current_code_base + add (r2, or r3 if rd = r2, may be used) */
+ 	void asmCcbAdd(NativeReg rd, uint32 add);
+-- 
+2.17.1
+
