@@ -3341,3 +3341,4 @@ GEN_CNTL[11], 0 = MSN first) but no 1/2 bpp scanout at all (Linux mach64.h). Boa
 Monitors offer only 256 Colors/Grays, Thousands, Millions -- ROM ndrv has no <8 bpp modes; mach64 has no 1/2 bpp scanout. Clean
 Shut Down 304 s. docs/ragepro_bw.md: recommend nothing; 4 bpp scanout ~1 day/+60-120 ALMs (poke-only), B&W needs custom mode +
 ndrv RE, 5-10 sessions.
+2026-12-11 ragepro-bw: user decided option 0 (leave as is); no implementation. Doc only on branch, not merged/pushed.
