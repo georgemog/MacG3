@@ -7,8 +7,8 @@ extension gives the 2D speed-up, what does it cost, and should the kit disk get 
 **Answer: `ATI Graphics Accelerator` 3.8.9 alone gives all of it** (Color QD 0.48 → 2.28, 4.7×). `iMac ATI Driver`
 does nothing on the Beige G3, ATI 3D / Video Accelerator add nothing to 2D. No measurable boot-time or Shut Down
 cost, no CPU/FPU/Math/Disk change. Recommended kit change: add that one file to
-`Mac OS 8.6:System Folder:Extensions:` (script `sw/g3cpu/tests/ati86/kit_ati_update.sh`, **not run**: needs the
-user's OK).
+`Mac OS 8.6:System Folder:Extensions:` (script `sw/g3cpu/tests/ati86/kit_ati_update.sh`). **Applied 2026-12-11** to
+`macos86_scsi.img` and its `.pristine` on MiSTer2 with the user's OK: kit Color QD now 2.30 (§7).
 
 ## 1. Method
 
@@ -89,7 +89,7 @@ Add **only `ATI Graphics Accelerator`** to `Mac OS 8.6:System Folder:Extensions:
 MiSTer1 has no 8.6 image). Patch = 9 sector runs, 1115 sectors (X: `aec0f5d3…` → `dab76291…` on the copy pulled
 for this work; the script rebuilds the patch from the image as it is on the day).
 
-`sw/g3cpu/tests/ati86/kit_ati_update.sh` (prepared, **not run**):
+`sw/g3cpu/tests/ati86/kit_ati_update.sh` (run 2026-12-11 with `PRISTINE=1 GO=1`, §7):
 
 - `sh kit_ati_update.sh` — dry run: pull the image under the lock (md5 checked), build the patch on the Mac, stage it
   in `/media/fat/macg3/ati86/kit_macos86_scsi.img/`; nothing on the board changes.
@@ -111,3 +111,36 @@ under the lock; `MON13=0` env keeps the OSD monitor), `ati86_{a,b}.mgl`, `drive.
 Mac: `~/Development/ati86/` (kit copy, MacBinary files, patches, screenshots `shots/`). Board (MiSTer2):
 `/media/fat/macg3/ati86/` (patches, logs), `/media/usb0/games/MacG3/ati86_{a,b}.img` (test copies, delete when
 done).
+
+## 7. Applied to the kit (2026-12-11, user "do step 2" via the coordinator)
+
+After the clean visual check: `PRISTINE=1 GO=1 sh kit_ati_update.sh` on MiSTer2 (under `board.lock`, guest stopped):
+
+| Image (`/media/usb0/games/MacG3/`) | before | after | backup (md5 = before) |
+|---|---|---|---|
+| `macos86_scsi.img` | `aec0f5d32ac2a638638cd3067764cd5c` | `238641f34e4a67b6585d91414892a317` | `macos86_scsi.img.pre_ati` |
+| `macos86_scsi.img.pristine` | `f231cd1581fb9ab45b7e2a81a505a729` | `352476310ec71d8683e79b801c599a01` | `macos86_scsi.img.pristine.pre_ati` |
+
+(The kit disk's md5 changes on every boot, so `238641f3…` is only the state right after the update; the `.pristine`
+md5 stays until changed on purpose. Nothing pins the old `.pristine` md5. Staged patches:
+`/media/fat/macg3/ati86/kit_macos86_scsi.img{,.pristine}/`.)
+
+Verify, kit disk itself (kit MGL, MON13=1 640×480, VM off), two boots:
+
+| Boot | Finder | Speedometer run | CPU/Mix | Disk | Math | FPU | Color QD (8 / 16-bit s) | Shut Down |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 48 s | 1 | Mix 11.683 | 2.019 | 366.5 | 2.930 | 2.045 (5.71 / 6.08) | clean |
+| 2 | 48 s | 1 | Mix 12.246 | 4.103 | 484.1 | 3.021 | **2.291** (4.88 / 5.64) | clean |
+| | | 2 | Mix 12.697 | 3.988 | 483.0 | 3.073 | **2.303** (4.81 / 5.65) | |
+
+Boot 1's run was slow in every test (Disk half, Math −24 %): a guest-side hiccup on that run, not graphics; boot 2
+matches the copies (G 2.28, kit before 0.48). **Kit 8.6 Color QD 0.48 → 2.30**, Finder 48 s (kit copies 42–47 s
+the same morning; within the drift seen in §3).
+
+Afterwards MiSTer2's `config/MacG3.s0` and `macg3/main/pram.bin` were put back from `macg3/osdfu/bak/` (s0
+`0cb7939a`, pram.bin `ac8bc233`; the values before are kept in `macg3/ati86/*.before_restore`), so s0-s3, CFG,
+pram.bin and MiSTer.ini again equal the osd-followups 06:14 restore set. Test copies `ati86_{a,b,test}.img` deleted.
+
+Undo (guest stopped, under the lock): `cp macos86_scsi.img.pre_ati macos86_scsi.img` and
+`cp macos86_scsi.img.pristine.pre_ati macos86_scsi.img.pristine`. Not done: release repo (ships the disk? add the
+same file there), MiSTer1 (no 8.6 image).

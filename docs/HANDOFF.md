@@ -260,7 +260,7 @@ Open, in order:
    Driver is inert on the Beige G3 (matches `ATY,RageIIC_C` only), ATI 3D/Video Accelerator add nothing to 2D. No
    boot (Finder 43.8 vs 44.5 s, paired) or Shut Down cost; clean at 640×480 and 1152×870. Kit update script
    `sw/g3cpu/tests/ati86/kit_ati_update.sh` (backup `<img>.pre_ati`, md5-checked; `PRISTINE=1` also does the
-   `.pristine`). Applied state: see docs/ati_86.md §7.
+   `.pristine`). **Applied 2026-12-11** to MiSTer2 `macos86_scsi.img` + `.pristine` (backups `.pre_ati`); kit 8.6 Color QD now 2.30, Finder 48 s (docs/ati_86.md §7).
 
 Done since the 2026-12-10 morning list: OS X boot-speed-2 merged (849fc73, docs + osxprof rc-hook tools); merged
 worktrees/branches removed, old note branches tagged `archive/*`; 7 finished sessions archived; release repo pushed
