@@ -190,10 +190,11 @@ kit's plain HFS 665 MB one).
 Why: the full disk's `System Folder:Extensions` has **ATI Graphics Accelerator**, ATI 3D Accelerator, ATI Video
 Accelerator, iMac ATI Driver, Apple QD3D HW Driver/Plug-In and QuickDraw 3D (+ IR, RAVE, Viewer), all enabled (no
 "Extensions (Disabled)" folder; listed read-only from the Mac copy `~/Development/qemu/macos86_full.img`); the kit
-8.6 disk (`macos86_scsi.img`, bare CD System Folder) has **no ATI extension at all** (hfsutils listing). The
-display driver itself is the card's ROM `ndrv` on both (no different card driver file on the kit disk); ATI
-Graphics Accelerator adds the accelerated QuickDraw path, which 9.2.2 also has. Not checked in the guest's
-Extensions Manager (the folder contents settle it; no extension conflicts or failures were seen at startup).
+8.6 disk (`macos86_scsi.img`, bare CD System Folder) has **no ATI extension at all** (hfsutils listing). The kit
+disk has no display-driver file, so it runs on the card ROM's driver; the full disk also has `iMac ATI Driver` (a
+driver update for the iMac's Rage Pro, installed for QEMU's mac99 host per disk_86_full.md), so which driver the
+Rage Pro uses there, and whether the speed-up comes from ATI Graphics Accelerator or that driver, was not checked
+(Extensions Manager / Apple System Profiler in the guest were not opened).
 
 Core d0867093 → 4a08388b on the kit 8.6 disk (one run vs the earlier mean): CPU +1.2 %, Disk +5 %, Math +0.7 %,
 Color +1 %: inside the run-to-run and boot-to-boot spread (§1), so the §1 numbers stand for the new kit.
