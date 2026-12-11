@@ -3375,3 +3375,12 @@ Color QD 2.26-2.28 (= 9.2.2's 2.35; kit 8.6 0.48): the ATI extensions explain th
 Kit 8.6 on core 4a08388b (1 run): 6.283 / 4.073 / 483.8 / Color 0.479, within spread of the d0867093 runs. Original
 macos86_full.img still 10966ff5. Commits 9603d87, 347d48b on claude/speedometer-abb184 (not merged).
 2026-12-11 speedometer: user 'Yes, merge': main fast-forwarded to 34bd616 (full-8.6 section, docs/speedometer.md §7). Not pushed.
+2026-12-10 ragepro-bw (investigation): RTL ragepro_crtc.v treats CRTC_PIX_WIDTH 0/1/2/7 as 8 bpp (1 byte/px via palette);
+model disp_bpp() defaults to 8; 2D engine has no 4 bpp/mono dst. Real mach64 CRTC: 4 bpp (PIX_WIDTH=1, nibble order
+GEN_CNTL[11], 0 = MSN first) but no 1/2 bpp scanout at all (Linux mach64.h). Board check on MiSTer1: kit-free folder
+/media/fat/macg3/bw + image copy macos922_bw.img (from .pre_speedometer); run_main needs IMGOVR when the MGL mounts another image.
+2026-12-10 ragepro-bw: board MiSTer1 9.2.2 (copy macos922_bw.img, MMIDLE=0 since OSD Main replaced the shim): Control Strip and
+Monitors offer only 256 Colors/Grays, Thousands, Millions -- ROM ndrv has no <8 bpp modes; mach64 has no 1/2 bpp scanout. Clean
+Shut Down 304 s. docs/ragepro_bw.md: recommend nothing; 4 bpp scanout ~1 day/+60-120 ALMs (poke-only), B&W needs custom mode +
+ndrv RE, 5-10 sessions.
+2026-12-11 ragepro-bw: user decided option 0 (leave as is); no implementation. Doc only on branch, not merged/pushed.
