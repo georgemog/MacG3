@@ -157,3 +157,51 @@ drag, ~5 min) or, with the user's OK, copy the current image over `.pristine` wi
 Undo: with the guest stopped and under the lock, `cp <img>.pre_speedometer <img>` (md5 above).
 Board files: `/media/fat/macg3/speedo/` (job.sh, run logs, progress copies, the 8.6 sector patch, the moved
 `nvram_86.bin.speedo_2140`), `/media/usb0/games/MacG3/speedo/speedo402.img{,.pristine}` (MiSTer1).
+
+## 7. Full Mac OS 8.6 install vs the kit 8.6 disk (2026-12-11)
+
+Coordinator request: the same benchmark on the full 8.6 install (`macos86_full.img`, QEMU-built Recommended install
+with ATI Graphics/3D/Video Accelerator, QuickDraw 3D etc., docs/disk_86_full.md), on a **copy**:
+`/media/usb0/games/MacG3/macos86_full_speedo.img` (MiSTer2, `cp` under the lock, md5 `10966ff5…` = the original's
+after `drop_caches`; the original full image, its `.pristine` and the kit disks untouched by this). Kit of that
+evening: core **`4a08388b`** (`MacG3_ae1f670`, OSD/menu kit), JIT v7 `b020ecd6`, `run_main.sh` `84391bb9`; MGL
+`macg3/speedo/macg3_full86.mgl` (= `macg3_main_86.mgl` with the copy's path) via `MGL=../speedo/macg3_full86.mgl
+IMGOVR=… FLOPPY=…speedo402.img MON13=1 OS=86 sh job.sh`. The full disk is HFS+ (wrapper), so the install was the
+floppy + Finder drag of §3 (into `Macintosh HD:Speedometer 4.02`, the disk root). Its **VM was on** (Memory control
+panel default, logical RAM 132744K): switched **Off** in the copy's Memory control panel and restarted (logical =
+physical 131072K) before the runs. 640×480 13" RGB for all.
+
+| 640×480, VM off, core 4a08388b | run | CPU | Disk | Math | Benchmark Mix | FPU | Color QD (8-bit / 16-bit s) |
+|---|---|---|---|---|---|---|---|
+| Full 8.6 (`macos86_full_speedo.img`) | 1 | 6.244 | 4.175 | 484.640 | 12.349 | 3.099 | 2.262 (5.007 / 5.641) |
+| | 2 | 6.250 | 4.237 | 486.219 | 12.472 | 3.079 | 2.277 (4.930 / 5.650) |
+| | 3 | 6.251 | 4.272 | 485.996 | 12.613 | 3.113 | 2.272 (4.972 / 5.631) |
+| Kit 8.6 (`macos86_scsi.img`), same session | 1 | 6.283 | 4.073 | 483.830 | 12.423 | 3.139 | 0.479 (18.554 / 34.939) |
+| Kit 8.6, core d0867093 (§1, mean of 3) | | 6.209 | 3.864 | 480.6 | 12.67 | 3.08 | 0.473 (18.9 / 35.2) |
+| 9.2.2, core d0867093 (§1, mean of 5, VM on) | | 6.089 | 2.890 | 472.8 | 12.27 | 3.04 | 2.349 (4.6 / 5.66) |
+
+(Color QD rating = mean of the 8- and 16-bit ratings, computed where the window's average was covered.)
+
+**Answer: yes.** With the ATI extensions the full 8.6 disk scores **Color QD 2.27**, like 9.2.2 (2.35) and 4.7× the
+kit 8.6 disk (0.48): 8-bit 5.0 s vs 18.6 s, 16-bit 5.6 s vs 34.9 s. CPU, Math and the Benchmark Mix are the same
+within 1 % (the extra extensions cost nothing measurable there); Disk 4.23 vs 4.07 (+4 %, HFS+ 2 GB volume vs the
+kit's plain HFS 665 MB one).
+
+Why: the full disk's `System Folder:Extensions` has **ATI Graphics Accelerator**, ATI 3D Accelerator, ATI Video
+Accelerator, iMac ATI Driver, Apple QD3D HW Driver/Plug-In and QuickDraw 3D (+ IR, RAVE, Viewer), all enabled (no
+"Extensions (Disabled)" folder; listed read-only from the Mac copy `~/Development/qemu/macos86_full.img`); the kit
+8.6 disk (`macos86_scsi.img`, bare CD System Folder) has **no ATI extension at all** (hfsutils listing). The
+display driver itself is the card's ROM `ndrv` on both (no different card driver file on the kit disk); ATI
+Graphics Accelerator adds the accelerated QuickDraw path, which 9.2.2 also has. Not checked in the guest's
+Extensions Manager (the folder contents settle it; no extension conflicts or failures were seen at startup).
+
+Core d0867093 → 4a08388b on the kit 8.6 disk (one run vs the earlier mean): CPU +1.2 %, Disk +5 %, Math +0.7 %,
+Color +1 %: inside the run-to-run and boot-to-boot spread (§1), so the §1 numbers stand for the new kit.
+
+Side notes: MiSTer2's Main_MiSTer had the "Mac OS X Install CD" in the CD-ROM slot (remembered OSD mount); Mac OS
+mounts it and opens its window at startup on both disks, which catches Finder type-select (close it first). The
+full disk reaches the Finder in 74 s (first boot of the copy) / 68 s (after the Restart) vs 42 s for the kit disk.
+Screenshots: [full 8.6 run 3](img/speedometer/86full_640x480_run3.png),
+[kit 8.6 on core 4a08388b](img/speedometer/86kit_core4a08388b_run1.png).
+Board files: `macos86_full_speedo.img` (2 GB, with Speedometer, VM off; delete when not needed),
+`macg3/speedo/macg3_full86.mgl`, `/media/usb0/games/MacG3/speedo/speedo402.img{,.pristine}` (MiSTer2 copy).
