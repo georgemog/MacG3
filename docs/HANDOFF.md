@@ -237,8 +237,15 @@ Open, in order:
    `[MacG3] main=macg3/main/MiSTer_MacG3`, launcher `macg3_launch.sh` (start/stop/power/restart/shutdown), new
    Minimig-style OSD (v3.12), core `4a08388b` (seed 1). Tested on both boards from the OSD (9.2.2, 8.6, OS X, 9.2.2
    CD boot, Power key / Restart / guest Restart / Shut Down, 12 core switches with the guest running, scripted runs
-   alongside): `docs/osd_menu.md` §7.1; install `docs/boards.md`. Open: OS X installer CD boot via the OSD (IDE1) on
-   the seed-1 core; same-image `mmidle.so` A/B (kept in the kit for stock-Main scripted runs).
+   alongside): `docs/osd_menu.md` §7.1; install `docs/boards.md`. **Follow-ups closed 2026-12-11 (§7.3):** OS X
+   installer CD from the OSD (IDE1, Boot from CD-ROM, Mac OS X) on the kit core: "Select Language" 3 of 3 (Restart
+   Mac / Power key, ~6070 CD requests, disk not written, ended with `macg3_launch.sh stop`). `mmidle.so` A/B: keep it
+   (stock Main: 9.2.2 −2.45 s, 8.6 −0.9 s, Main_MiSTer 28-30 % → 1.5-2 % CPU; skipped by itself under `[MacG3]`,
+   where MiSTer_MacG3's built-in idle is slightly faster still). **New open item:** Mac OS 9.2.2 hangs on "Starting
+   Up…" with any CD on IDE1 (ATAPI), on this core and on `0704cd22` (not a regression, not the launcher); use CD-ROM
+   bus = SCSI ID 3 for Mac OS 9. Also seen: launcher sessions boot 9.2.2 from the NVRAM template when no
+   `nvram_<image>.bin` exists (+3 s vs the saved `nvram_922.bin`), and Restart Mac can lose `board.lock` to a queued
+   job.
 2. **Release repo refresh** after that kit change (scrub script, firmware rebuilt from the release tree on the box;
    the release must ship `MiSTer_MacG3` built from source in the tree and the MiSTer.ini step).
 3. **OS X boot speed: parked.** Desktop settles ~182 s after `0 bootr`. Kernel -> syslogd (~85 s) is guest CPU work

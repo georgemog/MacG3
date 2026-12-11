@@ -110,11 +110,13 @@ harmless.
 (20 ms poll timeout when idle, flat out for 200 ms after an image seek), and it is the Main whenever MacG3 is loaded
 under the `[MacG3]` section, for menu sessions and for scripted runs alike (run_main.sh's MMIDLE restart finds no
 process named `MiSTer` and skips itself). Only a scripted run with **no** `[MacG3]` section (stock Main_MiSTer)
-still uses it. Recommendation: keep `main/mmidle.so` (4 KB) and run_main.sh's `MMIDLE=20` default in the kit for
-that path; drop both once the menu path is the only documented one. Numbers on the board (9.2.2, MiSTer1, Finder
-mark on 5 s polls): launcher sessions 99-105 s after a clean Shut Down, 109-110 s after an unclean stop; a
-scripted run under MiSTer_MacG3 (shim skipped) 100 s; the kit (stock Main + shim, kit image) 96-97 s. A same-image
-A/B of built-in idle vs shim vs none was not run: both boards were taken by another session's jobs at 20:58.
+still uses it. **Same-image A/B (2026-12-11, §7.3): keep it.** Under the stock Main the shim still saves
+2.45 s on 9.2.2 (Finder 95.0 vs 97.45 s after OF `ok`, every shim run ahead of every stock run) and 0.9 s on 8.6
+(37.15 vs 38.03 s), and takes Main_MiSTer from 28-30 % of the Linux CPU to 1.5-2 %. It costs 4 KB and run_main.sh
+skips it by itself when MiSTer.ini has the `[MacG3]` section, so it only acts where it helps (a board without the
+section: the undo path, a release user who skips the MiSTer.ini step). MiSTer_MacG3's built-in idle is a little
+better again (9.2.2 93.3 s, 8.6 36.5 s, Main 1.1 %). Drop the shim only if the release makes the `[MacG3]` section
+mandatory.
 
 **Environment.** Main_MiSTer can carry a shell's variables: run_main.sh's MMIDLE restart starts it from an ssh
 shell, which once left `SECS=240` and `OS=86` in its environment. run_main.sh honours those (and `RESTORE=1`
@@ -130,7 +132,9 @@ Restart restarts.
 **Restart Mac and a waiting job.** `restart` kills the session (which frees `board.lock`) and then takes the lock
 again for the new boot. A scripted job already blocked in `flock board.lock` can win that gap; the launcher then
 logs "board.lock held (...)" and the Mac stays off (seen 2026-12-10 21:07 on MiSTer2, another session's queued
-job). Only matters while scripted jobs are queued on the board.
+job). Only matters while scripted jobs are queued on the board. It happened twice more on MiSTer2 on 2026-12-11
+(another session's `ati_job.sh` queue), which is why the OS X CD runs of §7.3 moved to MiSTer1. A fix (restart
+keeps the lock: kill the guest and re-exec run_main.sh inside the same session) is not done.
 
 **Scripted runs (kit checks, JIT chains) alongside the menu.** Without the `[MacG3]` section nothing changes: stock
 Main_MiSTer, run_main.sh over ssh as before. With it:
@@ -271,9 +275,8 @@ Fixes from these tests (launcher): slot paths cut at the first NUL (the CD was n
 slots"); mouse wiggle before the OSD power key (OS X display sleep); `shutdown` command; the stand-down log names
 the lock holders (processes with the lock file open; `/proc/locks` only names the `flock` that took it).
 
-Not covered: OS X installer CD boot from IDE1 through the OSD (set up, OSD register 0x130 = CD bus IDE1 + Boot
-from CD, but the Restart lost the lock to the other session's queued job); its run_main path was proven 5/5 in
-`docs/cdrom_boot.md`. A real Linux reboot on the `.txt` pick (both boards already run with cpu1 offline, so Main
+Not covered here: OS X installer CD boot from IDE1 through the OSD (the Restart lost the lock to the other session's
+queued job; done 2026-12-11, 3 of 3, §7.3). A real Linux reboot on the `.txt` pick (both boards already run with cpu1 offline, so Main
 did not reboot; the reboot path was seen in §7.2).
 
 ### 7.2 Earlier core `0c836d05` and kit core (MiSTer2, 2026-12-10 afternoon)
@@ -293,3 +296,80 @@ loads through `load_core` (as an MGL pick) and one real core-browser pick with t
 | OS X 10.1 (MacOSPuma2.img), via Menu → MGL | Mac OS Auto picked X (IDE 0 mounted last); desktop (1152x870); guest Restart → desktop; OSD Power key → Shut Down 24 s |
 | **Computer → MacG3_osd from the core browser** (`.txt`) | Linux rebooted with `maxcpus=1`, stock Main → MiSTer_MacG3, OS X autostarted to the desktop. Found the 1970 clock issue (above), fixed |
 | Ethernet (Main + macg3_net update) | guest MAC `00:05:02:2b:47:6c` on eth0 (eth0 `aa:4b:55:2b:47:6c`); OSD Ethernet steps eth0 → tun → Off → eth0, eth1 skipped (MiSTer2 has no second NIC); tun: `tap0` `02:00:00:2b:47:6c` created; OS X sent 11 frames to tap0 (DHCP), 3 broadcasts from the host reached it; OS X on eth0: tx 88 / rx 823 |
+
+### 7.3 OS X installer CD from the OSD and the `mmidle.so` A/B (kit core `4a08388b`, 2026-12-11)
+
+Kit as installed (core `4a08388b` = `main/MacG3_ae1f670.rbf`, `MiSTer_MacG3` `5a07b769`, launcher `e135f197`, run_main
+`84391bb9`, JIT v7 `b020ecd6`). Test files in `/media/fat/macg3/osdfu` on both boards (scripts in
+`sw/g3cpu/tests/osdfu/`); `config/MacG3.CFG`/`.s0-.s3`, `MiSTer.ini` and `main/pram.bin` backed up in `osdfu/bak/`
+first and restored after (md5 checked; MiSTer2's restore queued behind another session's job). No kit disk was
+booted: test copies only.
+
+**OS X 10.1 installer CD, from the OSD (MiSTer1).** MGL pick of the kit core with `MacOSPuma2_osdfu.img` (a copy, on
+IDE 0) and `cdb/puma101.iso` (CD-ROM slot): the launcher autostarted OS X from the disk (OSD defaults); then, through
+the real OSD (`osdkey.py`): Disks → CD-ROM bus = IDE1 (ATAPI), System → Mac OS = X, Boot from = CD-ROM (register
+`0x520`). Run 1 started with OSD **Restart Mac**, runs 2 and 3 with OSD **Power key** (Mac off). Each run ended with
+`macg3_launch.sh stop` (PRAM saved, `g3core stop`, session killed; the installer ignores the power key; the CD is
+read-only and the disk was not written).
+
+| Run | Start | Screen at 90 s / 150 s after OF `ok` | CD requests / sectors | IDE 0 |
+|---|---|---|---|---|
+| 1 | Restart Mac | **Select Language** / **Select Language** | 6070 / 91,944 | R 7, W 0 |
+| 2 | Power key | installer window (empty) / **Select Language** | 6064 / 91,856 | R 7, W 0 |
+| 3 | Power key | installer window (empty) / **Select Language** | 6074 / 92,024 | R 7, W 0 |
+
+Same as the ATAPI kit reference (`docs/cdrom_boot.md` §3: 5 of 5 at 150 s, 6044-6056 requests, 7 ATA reads). Launch
+log: `Restart: booting Mac OS osx from IDE 0 … (OSD 0x520 …), CD …/puma101.iso`; run_main: `boot CD-ROM, CD-ROM on
+ide1`, `0 bootr`. Nothing to fix in the launcher or run_main for this path.
+
+**9.2.2 regression with the CD on IDE1: hangs (not new, not the launcher).** `macos922_osd.img` on SCSI 0,
+`cdb/Mac-OS-9.2.2.iso` on the CD-ROM slot, CD-ROM bus = IDE1:
+
+| Case | Result |
+|---|---|
+| OSD, Boot from CD-ROM (C held 20 s) | the ROM boots the disk (the Toast image is not bootable over ATAPI, §3 of cdrom_boot.md), then **hangs on "Starting Up…"** with 5 extension icons; guest MMIO/DMA counters frozen from ~110 s, heartbeat running; CD 42 requests |
+| OSD, Boot from Hard disk (no C) | same hang |
+| OSD, same CD on **SCSI ID 3**, Boot from Hard disk | Finder 99 s |
+| OSD, `puma101.iso` on IDE1, Boot from Hard disk | same hang (CD 99 requests) |
+| scripted run_main.sh `BOOT=hd CDBUS=ide1 CD=Mac-OS-9.2.2.iso`, kit core | same hang (no Finder; Shut Down failed, `g3core stop`) |
+| same, old ATAPI core `0704cd22` (`main/MacG3_e2a6101.rbf`) | same hang |
+
+So Mac OS 9.2.2 cannot start with any CD on the ATAPI drive, on this core and on the core that added ATAPI; 8.6
+with the 9.2.2 CD on IDE1 did boot (cdrom_boot.md s6). A guest/ATAPI interaction in 9.2.2's extension loading
+(ATA/ATAPI drivers), not the OSD path. Workaround: CD-ROM bus = SCSI ID 3 for Mac OS 9 (IDE1 is only needed for
+OS X CDs). Open item. (The killed 9.2.2 runs left `macos922_osd.img`, a test copy, unclean.)
+
+**`mmidle.so` A/B.** `osdfu/chain.sh`: phase A with the `[MacG3]` section taken out of MiSTer.ini (stock Main;
+restored right after, md5 checked), paired `K x x K x K K x`: K = run_main.sh `MMIDLE=20` (kit default: Main_MiSTer
+restarted under the shim), x = `MMIDLE=0` (stock Main restarted without the preload first). Phase B with the
+section back: M = the same scripted run under MiSTer_MacG3 (run_main skips the shim by itself), L = a launcher
+session from an MGL pick (MiSTer1 only: with the chain holding board.lock throughout, MiSTer2 ran M only). Test
+images `macos922_osd.img` (MiSTer1) / `macos86_osd.img` (MiSTer2), copies of the kit tools in `osdfu/`
+(`KIT=osdfu`), `FINDEREND=15`, clean Shut Down after each run. FINDER2 = s from OF `ok` to the Finder (`lowmem`,
+0.5 s polls); CPU = Main_MiSTer's utime+stime over that window; idle = Linux idle over that window.
+
+| 9.2.2, MiSTer1 | FINDER2 (s) | mean | Main_MiSTer CPU | Linux idle |
+|---|---|---|---|---|
+| K stock Main + shim | 95.1, 95.1, 95.0, 94.8 | **95.0** | 1.5 % | 23-24 % |
+| x stock Main, no shim | 97.5, 97.1, 97.7, 97.5 | **97.45** | 28.0-28.4 % | 0 % |
+| M MiSTer_MacG3, scripted | 93.1, 93.4, 93.6, 93.2 | **93.3** | 1.1 % | 21-23 % |
+| L MiSTer_MacG3, launcher session | 96.2, 96.2, 96.1, 96.4 | 96.2 | 1.1 % | 18-19 % |
+
+| 8.6, MiSTer2 | FINDER2 (s) | mean | Main_MiSTer CPU | Linux idle |
+|---|---|---|---|---|
+| K stock Main + shim | 38.0, 36.7, 36.8, 37.1 | **37.15** | 2.0 % | 24-26 % |
+| x stock Main, no shim | 38.2, 38.0, 37.9, 38.0 | **38.03** | 29.3-29.9 % | 0 % |
+| M MiSTer_MacG3, scripted | 36.3, 36.5, 36.7, 36.5 | **36.5** | 1.0-1.1 % | 25 % |
+
+Reading:
+- The shim still pays under the stock Main: **−2.45 s (−2.5 %) on 9.2.2**, every K run ahead of every x run, spread
+  under 1 s; **−0.9 s (−2.3 %) on 8.6** (3 of 4 K runs 0.8-1.3 s ahead; the first K run, right after the
+  MiSTer.ini change, tied). (The 2026-12-03 A/B found no 8.6 effect; the JIT has got faster since, a likely
+  but untested reason.)
+- MiSTer_MacG3's built-in idle beats the shim slightly (9.2.2 −1.7 s, 8.6 −0.65 s vs K; why was not measured).
+- L vs M (3 s on 9.2.2) is not the Main: the launcher passes `NVF=nvram_<image>.bin`, which does not exist for a
+  test image, so run_main boots from the `nvram_ab_false.bin` template (OF `ok` 5 s vs 8 s), while the scripted runs
+  used the saved `nvram_922.bin`. Same Main CPU (1.1 %).
+- **Recommendation: keep** `main/mmidle.so` and run_main.sh's `MMIDLE=20` default. On our boards (with the section)
+  it is skipped automatically and costs nothing; without the section it is worth 2.5 % and takes ~27 % of the Linux
+  CPU off Main_MiSTer. Drop it only if the release makes the `[MacG3]` section mandatory.
