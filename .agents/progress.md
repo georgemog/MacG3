@@ -3385,3 +3385,5 @@ Shut Down 304 s. docs/ragepro_bw.md: recommend nothing; 4 bpp scanout ~1 day/+60
 ndrv RE, 5-10 sessions.
 2026-12-11 ragepro-bw: user decided option 0 (leave as is); no implementation. Doc only on branch, not merged/pushed.
 2026-12-11 coordinator: user 'do step 1': merged claude/ragepro-bw-842233 (88bd114, progress union), pushed main; archived osd-menu-finish, speedometer, ragepro-bw.
+2026-12-10 osd-menu-finish: merged to main (702dbb8, 2a53d71 run_main fix, 9ab7c09 docs), installed MiSTer2 22:19 + MiSTer1 22:53. Learned: an old run_main MMI[DLE Main_MiSTer restart started a second Main under MiSTer.ini [MacG3] and rebooted MiSTer1; fixed in 2a53d71] (line restored by coordinator 2026-12-11 from a truncated copy)
+2026-12-10 osd-menu-finish: MiSTer1 run_main fix installed 23:08, 9.2.2 kit smoke clean (Finder 103 s, SD 21 s); main pushed d95234e..6726b76 on user OK.
