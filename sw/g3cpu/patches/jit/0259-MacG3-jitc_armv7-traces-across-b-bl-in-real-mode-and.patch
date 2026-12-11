@@ -1,0 +1,687 @@
+From f29a7a543dd2b35e388c9977f76d158994ba3ca5 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:19:24 +0000
+Subject: [PATCH] MacG3: jitc_armv7: traces across b/bl in real mode and
+ IBAT-mapped code
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc      | 375 ++++++++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.h       |  38 +++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h  |   3 +
+ src/cpu/cpu_jitc_armv7/jitc_types.h |   1 +
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc   |   4 +
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc   |   2 +
+ 6 files changed, 409 insertions(+), 14 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 08689b6..a1af554 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1579,8 +1579,62 @@ static void jprof_run_xlated(ClientPage *cp, const byte *physpage, uint32 run)
+ 
+ /* jit/0161: ibflush = false when the caller destroys a batch of pages
+  * and flushes the IB hash once, before translated code runs again */
++/*
++ * jit/0259: foreign references of traces (jitc.h JitcTrRef). A reference
++ * is live while its owner page still has the code it was made with (gen)
++ * and the owner's run is alive; dead ones are freed when their page's
++ * list is walked.
++ */
++static JitcTrRef *gJitcTrRef = NULL;   /* [JITC_TR_REFS], index 0 unused */
++static uint32 gJitcTrFree = 0;         /* free list (next) */
++static uint32 gJitcTrNFree = 0;        /* how many are free */
++#ifdef MACG3_JIT_PROF
++extern "C" { uint32 gJpTrace[8]; }   /* traces made, foreign parts, refused (no ref, no room), killed via a foreign page, key kills, jumps run */
++#define JP_TRC(i) (gJpTrace[(i)]++)
++#else
++#define JP_TRC(i) ((void)0)
++#endif
++
++static inline bool jitcTrRefLive(const JitcTrRef &r)
++{
++	const ClientPage *o = r.owner;
++	return o->gen == r.gen && o->runStart[r.run] != JITC_RUN_DEAD && o->runTr[r.run];
++}
++
++static void jitcKillRuns(ClientPage *cp, uint32 *kill);
++
++/* drop run r of owner page o (a trace whose foreign words changed or went) */
++static void jitcKillRun(ClientPage *o, uint32 r)
++{
++	uint32 kill[(JITC_CP_RUNS + 31) / 32];
++	memset(kill, 0, sizeof kill);
++	kill[r >> 5] |= 1u << (r & 31);
++	JP_TRC(3);
++	jitcKillRuns(o, kill);
++}
++
++/* the page's code goes: every trace with words in it goes too, and its references */
++static void jitcTrRefsDrop(ClientPage *cp)
++{
++	uint32 i = cp->trRefs;
++	cp->trRefs = 0;
++	while (i) {
++		JitcTrRef &r = gJitcTrRef[i];
++		uint32 n = r.next;
++		if (r.owner != cp && jitcTrRefLive(r)) jitcKillRun(r.owner, r.run);
++		r.next = gJitcTrFree;
++		gJitcTrFree = i;
++		gJitcTrNFree++;
++		i = n;
++	}
++}
++
+ static void jitcDestroyClientPage(JITC &jitc, ClientPage *cp, bool ibflush = true)
+ {
++	cp->gen++;                         /* jit/0259: its traces' references elsewhere are dead */
++	cp->trKey = 0;
++	memset(cp->runTr, 0, sizeof cp->runTr);
++	jitcTrRefsDrop(cp);                /* jit/0259: traces with words in this page */
+ 	if (ibflush) jitcIbDropPage(cp);   /* jit/0127: hash entries may point into this page; jit/0164 */
+ 	cp->ibn = 0;
+ 	cp->ibctx = 0;                     /* jit/0171 */
+@@ -1685,15 +1739,65 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 	uint32 kill[(JITC_CP_RUNS + 31) / 32];
+ 	memset(kill, 0, sizeof kill);
+ 	bool any = false;
++	/* jit/0259: traces with a changed word in this page: their owners'
++	 * runs go, their references here too */
++	uint32 flo = 1024, fhi = 0;
+ 	for (uint32 w = w0; w <= w1; w++) {
+ 		if (!(cp->xlated[w >> 5] & (1u << (w & 31))) || mem[w] == cp->code[w]) continue;
+ 		for (uint32 r = 0; r < cp->nruns; r++)
+ 			if (cp->runStart[r] <= w && w <= cp->runEnd[r]) { kill[r >> 5] |= 1u << (r & 31); any = true; }
++		for (uint32 *pi = &cp->trRefs; *pi; ) {
++			JitcTrRef &f = gJitcTrRef[*pi];
++			bool live = jitcTrRefLive(f);
++			if (live && !(f.w0 <= w && w <= f.w1)) { pi = &f.next; continue; }
++			if (live) {
++				any = true;
++				if (f.owner == cp) kill[f.run >> 5] |= 1u << (f.run & 31);
++				else jitcKillRun(f.owner, f.run);   /* another page: touches nothing of this one */
++			}
++			if (f.w0 < flo) flo = f.w0;
++			if (f.w1 > fhi) fhi = f.w1;
++			uint32 i = *pi;
++			*pi = f.next;
++			f.next = gJitcTrFree;
++			gJitcTrFree = i;
++			gJitcTrNFree++;
++		}
+ 	}
+ 	if (!any) return false;   /* cannot happen: be safe */
++	jitcKillRuns(cp, kill);
++	if (flo <= fhi) {   /* jit/0259: xlated again from what is left over the references' words */
++		for (uint32 x = flo; x <= fhi; x++) cp->xlated[x >> 5] &= ~(1u << (x & 31));
++		for (uint32 r = 0; r < cp->nruns; r++) {
++			uint32 a = cp->runStart[r], b = cp->runEnd[r];
++			if (a == JITC_RUN_DEAD || b < flo || a > fhi) continue;
++			if (a < flo) a = flo;
++			if (b > fhi) b = fhi;
++			for (uint32 x = a; x <= b; x++) cp->xlated[x >> 5] |= 1u << (x & 31);
++		}
++		for (uint32 i = cp->trRefs; i; i = gJitcTrRef[i].next) {
++			const JitcTrRef &f = gJitcTrRef[i];
++			if (f.w1 < flo || f.w0 > fhi || !jitcTrRefLive(f)) continue;
++			for (uint32 x = f.w0 > flo ? f.w0 : flo; x <= f.w1 && x <= fhi; x++) cp->xlated[x >> 5] |= 1u << (x & 31);
++		}
++		jitcLinesRecalc(cp, flo, fhi);
++	}
++	return true;
++}
++
++/*
++ * jit/0165: drop the runs in kill (their entry points, the patched links
++ * into them, the page's IB hash slots) and keep the page's other
++ * translations. Their native code stays in the page's fragments until the
++ * page goes. The xlated bits are rebuilt from the live runs (and, jit/0259,
++ * the live foreign references), so the dropped words are copied again
++ * when they are translated again.
++ */
++static void jitcKillRuns(ClientPage *cp, uint32 *kill)
++{
+ 	uint32 words = 0, lo = 1024, hi = 0;
+-	for (uint32 r = 0; r < cp->nruns; r++) {
+-		if (!(kill[r >> 5] & (1u << (r & 31)))) continue;
++	for (uint32 r = 0; r < cp->nruns && r < JITC_CP_RUNS; r++) {
++		if (!(kill[r >> 5] & (1u << (r & 31))) || cp->runStart[r] == JITC_RUN_DEAD) continue;
+ 		uint32 a = cp->runStart[r], e = cp->runEnd[r];
+ 		for (uint32 x = a; x <= e; x++) {
+ 			if (cp->entrypoints[x] && cp->runOf[x] == r) cp->entrypoints[x] = NULL;
+@@ -1709,8 +1813,9 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 		words += e - a + 1;
+ 		cp->runStart[r] = JITC_RUN_DEAD;
+ 		cp->runEnd[r] = 0;
++		cp->runTr[r] = 0;   /* jit/0259: its references elsewhere are dead now */
+ 	}
+-	for (uint32 i = 0; i < cp->nlinks; ) {
++	for (uint32 i = 0; i < cp->nlinks && cp->nlinks <= JITC_CP_LINKS; ) {
+ 		uint32 r = cp->linkRun[i];
+ 		if (kill[r >> 5] & (1u << (r & 31))) {
+ 			uint32 *slot = cp->linkSlot[i];
+@@ -1723,19 +1828,24 @@ static bool jitcPartialDrop(ClientPage *cp, uint32 w0, uint32 w1)
+ 			i++;
+ 		}
+ 	}
++	if (lo > hi) return;
+ 	/* jit/0168: xlated again only where the dropped words were (was: the
+ 	 * whole page from every run) */
+-	for (uint32 r = 0; r < cp->nruns; r++) {
++	for (uint32 r = 0; r < cp->nruns && r < JITC_CP_RUNS; r++) {
+ 		uint32 a = cp->runStart[r], b = cp->runEnd[r];
+ 		if (a == JITC_RUN_DEAD || b < lo || a > hi) continue;
+ 		if (a < lo) a = lo;
+ 		if (b > hi) b = hi;
+ 		for (uint32 x = a; x <= b; x++) cp->xlated[x >> 5] |= 1u << (x & 31);
+ 	}
++	for (uint32 i = cp->trRefs; i; i = gJitcTrRef[i].next) {   /* jit/0259 */
++		const JitcTrRef &f = gJitcTrRef[i];
++		if (f.w1 < lo || f.w0 > hi || !jitcTrRefLive(f)) continue;
++		for (uint32 x = f.w0 > lo ? f.w0 : lo; x <= f.w1 && x <= hi; x++) cp->xlated[x >> 5] |= 1u << (x & 31);
++	}
+ 	jitcLinesRecalc(cp, lo, hi);   /* jit/0217 */
+ 	JPROF(JP_PART_DROP);
+ 	JPROF_ADD(JP_PART_WORDS, words);
+-	return true;
+ }
+ 
+ extern "C" void jitcNoteLink(ClientPage *cp, uint32 *slot, uint32 ofs)
+@@ -1743,6 +1853,20 @@ extern "C" void jitcNoteLink(ClientPage *cp, uint32 *slot, uint32 ofs)
+ 	uint32 n = cp->nlinks;
+ 	if (n > JITC_CP_LINKS) return;
+ 	if (n == JITC_CP_LINKS || cp->nruns > JITC_CP_RUNS) {
++		if (cp->trKey) {
++			/* jit/0259: a trace must be droppable with every link into it:
++			 * this page's traces go first, and this slot (it may point
++			 * into one) goes back to its slow path */
++			*slot = arm_b(ARM_CC_AL, 1);
++			platform_sync_icache(slot, 4);
++			uint32 kill[(JITC_CP_RUNS + 31) / 32];
++			memset(kill, 0, sizeof kill);
++			for (uint32 r = 0; r < cp->nruns && r < JITC_CP_RUNS; r++)
++				if (cp->runTr[r]) kill[r >> 5] |= 1u << (r & 31);
++			jitcKillRuns(cp, kill);
++			cp->trKey = 0;
++			JP_TRC(4);
++		}
+ 		cp->nlinks = JITC_CP_LINKS + 1;   /* unknown from now on */
+ 		return;
+ 	}
+@@ -2228,6 +2352,171 @@ static inline void jitcOpcntInsn(uint32 opc)
+ }
+ #endif
+ 
++/* --------------------------------------------------------------------------
++ * jit/0259: traces
++ * -------------------------------------------------------------------------- */
++
++/* how code at EA ea is fetched now: 1 = real mode, 0x10 + n = IBAT n (its
++ * upper and lower words in *u, *l), 0 = the page table (no traces) */
++static uint32 jitcTrMapKey(uint32 ea, uint32 *u, uint32 *l)
++{
++	const PPC_CPU_State &c = *gCPU;
++	*u = *l = 0;
++	if (!(c.msr & MSR_IR)) return 1;
++	if (c.bat_segs & (1u << (16 + (ea >> 28))))
++		for (int i = 0; i < 4; i++)
++			if ((ea & c.ibat_bl[i]) == c.ibat_bepi[i] && (c.ibatu[i] & ((c.msr & MSR_PR) ? BATU_Vp : BATU_Vs))) {
++				*u = c.ibatu[i];
++				*l = c.ibatl[i];
++				return 0x10 + i;
++			}
++	return 0;
++}
++
++static void jitcTrKillAll(ClientPage *cp)
++{
++	uint32 kill[(JITC_CP_RUNS + 31) / 32];
++	memset(kill, 0, sizeof kill);
++	for (uint32 r = 0; r < cp->nruns && r < JITC_CP_RUNS; r++)
++		if (cp->runTr[r]) kill[r >> 5] |= 1u << (r & 31);
++	jitcKillRuns(cp, kill);
++	cp->trKey = 0;
++	JP_TRC(4);
++}
++
++/* free the dead references of every page (the pool ran low) */
++static void jitcTrRefGc(JITC &jitc)
++{
++	for (ClientPage *cp = jitc.LRUpage; cp; cp = cp->moreRU)
++		for (uint32 *pi = &cp->trRefs; *pi; ) {
++			JitcTrRef &f = gJitcTrRef[*pi];
++			if (jitcTrRefLive(f)) { pi = &f.next; continue; }
++			uint32 i = *pi;
++			*pi = f.next;
++			f.next = gJitcTrFree;
++			gJitcTrFree = i;
++			gJitcTrNFree++;
++		}
++}
++
++/*
++ * A b/bl to EA target leaves the page: go on translating there instead of
++ * an exit when the trace may (same mapping, room, a page that is not
++ * rewritten, no word the trace has already). The jump is a move of the
++ * budget segment (as jit/0228's forward jumps: a trace runs straight on,
++ * every loop passes an exit or a backward branch with the budget check)
++ * and the target page's EA as current_code_base:
++ *
++ *   [add|sub r8, r8, #delta | movw/movt r1, #delta ; add r8, r8, r1]
++ *   movw r3, #page ; movt r3, #page ; str r3, [r11, #current_code_base]
++ */
++#ifdef MACG3_JIT_PROF
++/* ++*p (5 words, r1 and r2 clobbered, flags kept) */
++static void jprofCount(JITC &j, uint32 *p)
++{
++	uint32 a = (uint32)(uintptr_t)p;
++	j.emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)a));
++	j.emit32(arm_movt(ARM_CC_AL, REG_r1, (uint16)(a >> 16)));
++	j.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
++	j.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r2, REG_r2, 1));
++	j.emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
++}
++#endif
++bool JITC::traceJump(uint32 target)
++{
++#ifdef MACG3_JIT_LOCKSTEP
++	(void)target;
++	return false;
++#else
++	if (!trOn || trN >= JITC_TR_PARTS || trWords >= JITC_TR_WORDS) return false;
++	uint32 tpg = target & 0xfffff000;
++	if (tpg == ccbValue) return false;
++	uint32 u, l, k = jitcTrMapKey(target, &u, &l);
++	if (k != trKey || u != trBatU || l != trBatL) return false;
++	uint32 pa = k == 1 ? target : (target & gCPU->ibat_nbl[k - 0x10]) | gCPU->ibat_brpn[k - 0x10];
++	uint32 ppg = pa & 0xfffff000, w = (target & 0xfff) >> 2;
++	if (!jitcCodePA(pa)) return false;
++	if (ppg < gMemorySize && (gJitcSmcPage[ppg >> 12] || gJitcInterpAll)) return false;   /* rewritten code: not in traces */
++	for (int i = 0; i < trN; i++)   /* a word the trace has: a loop, not a trace */
++		if (trPart[i].pa == ppg && w >= trPart[i].w0 && w <= (i == trN - 1 ? (pc >> 2) : trPart[i].w1)) return false;
++	if (gJitcTrNFree < 2 * JITC_TR_PARTS) {
++		jitcTrRefGc(*this);
++		if (gJitcTrNFree < 2 * JITC_TR_PARTS) { JP_TRC(2); return false; }
++	}
++	/* the jump */
++	uint32 tofs = target & 0xfff;
++	sint32 delta = (sint32)tofs - (sint32)(pc + 4);
++	emitAssure(8 * 4 + 20);
++	uint32 enc;
++	if (delta > 0 && arm_try_encode_imm12((uint32)delta, &enc)) {
++		emit32(arm_add_imm(ARM_CC_AL, 0, REG_r8, REG_r8, enc));
++	} else if (delta < 0 && arm_try_encode_imm12((uint32)-delta, &enc)) {
++		emit32(arm_sub_imm(ARM_CC_AL, 0, REG_r8, REG_r8, enc));
++	} else if (delta) {
++		emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)delta));
++		emit32(arm_movt(ARM_CC_AL, REG_r1, (uint16)((uint32)delta >> 16)));
++		emit32(arm_add_reg(ARM_CC_AL, 0, REG_r8, REG_r8, REG_r1, ARM_SHIFT_LSL, 0));
++	}
++	emit32(arm_movw(ARM_CC_AL, REG_r3, (uint16)tpg));
++	emit32(arm_movt(ARM_CC_AL, REG_r3, (uint16)(tpg >> 16)));
++	emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r11, offsetof(PPC_CPU_State, current_code_base)));
++#ifdef MACG3_JIT_PROF
++	jprofCount(*this, &gJpTrace[5]);   /* trace jumps run (r1, r2) */
++#endif
++	trPart[trN - 1].w1 = (uint16)(pc >> 2);
++	trPart[trN].pa = ppg;
++	trPart[trN].ea = tpg;
++	trPart[trN].w0 = trPart[trN].w1 = (uint16)w;
++	trN++;
++	trForeign = true;
++	ccbValue = tpg;
++	pc = tofs;
++	ppc_direct_physical_memory_handle(ppg, currentPhysPage);
++	crfEnd = NULL;   /* jit/0212 */
++	checkedPriviledge = checkedFloat = checkedRounding = checkedVector = false;
++	return true;
++#endif
++}
++
++/* the trace in run `run` of cp is translated: its foreign references */
++static void jitcTraceFinish(JITC &jitc, ClientPage *cp, uint32 run)
++{
++	uint32 gen = cp->gen;
++	cp->runTr[run] = 1;
++	cp->trKey = jitc.trKey;
++	cp->trBatU = jitc.trBatU;
++	cp->trBatL = jitc.trBatL;
++	JP_TRC(0);
++	for (int i = 1; i < jitc.trN; i++) {
++		uint32 pa = jitc.trPart[i].pa, w0 = jitc.trPart[i].w0, w1 = jitc.trPart[i].w1;
++		ClientPage *q = jitcGetOrCreateClientPage(jitc, pa);
++		jitcTouchClientPage(jitc, q);
++		if (cp->gen != gen || jitc.clientPages[jitcPageIndex(cp->baseaddress)] != cp)
++			ppc_fatal("[JITC] trace owner page %08x went while its trace was made\n", cp->baseaddress);
++		uint32 k = gJitcTrFree;
++		gJitcTrFree = gJitcTrRef[k].next;
++		gJitcTrNFree--;
++		JitcTrRef &f = gJitcTrRef[k];
++		f.owner = cp;
++		f.gen = gen;
++		f.run = (uint8)run;
++		f.w0 = (uint16)w0;
++		f.w1 = (uint16)w1;
++		f.next = q->trRefs;
++		q->trRefs = k;
++		byte *pp;
++		ppc_direct_physical_memory_handle(pa, pp);
++		for (uint32 w = w0; w <= w1; w++) {
++			uint32 bit = 1u << (w & 31);
++			if (q->xlated[w >> 5] & bit) continue;
++			q->xlated[w >> 5] |= bit;
++			jitcLineMarkWord(q, w);   /* jit/0217 */
++			q->code[w] = *(uint32 *)&pp[4 * w];
++		}
++		JP_TRC(1);
++	}
++}
++
+ /* --------------------------------------------------------------------------
+  * Translation: new entrypoint within an existing or new ClientPage
+  * -------------------------------------------------------------------------- */
+@@ -2257,6 +2546,8 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	byte *physpage;
+ 	ppc_direct_physical_memory_handle(baseaddr, physpage);
+ 	jitc.currentPhysPage = physpage;
++	byte *physpage0 = physpage;   /* jit/0259: a trace moves on to other pages */
++	(void)physpage0;
+ #ifdef MACG3_JIT_PROF
+ 	/* jit/0173: count the entries into the run (r1, r12 are free at a
+ 	 * block entry: the dispatcher, the IB hash jump and a linked B all
+@@ -2280,6 +2571,25 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ #endif
+ 	jitc.pc = ofs;
+ 	jitc.runStartPc = ofs;   /* jit/0258 */
++	/* jit/0259: this run may become a trace */
++	jitc.trOn = jitc.trForeign = false;
++	jitc.trN = 0;
++	jitc.trWords = 0;
++#ifndef MACG3_JIT_NO_TRACE
++	if (jitc.ccbConst && run < JITC_CP_RUNS && cp->nlinks < JITC_CP_LINKS) {
++		uint32 u, l, k = jitcTrMapKey(jitc.ccbValue, &u, &l);
++		if (k && (!cp->trKey || (cp->trKey == k && cp->trBatU == u && cp->trBatL == l))) {
++			jitc.trOn = true;
++			jitc.trKey = k;
++			jitc.trBatU = u;
++			jitc.trBatL = l;
++			jitc.trPart[0].pa = baseaddr;
++			jitc.trPart[0].ea = jitc.ccbValue;
++			jitc.trPart[0].w0 = (uint16)(ofs >> 2);
++			jitc.trN = 1;
++		}
++	}
++#endif
+ 	jitc.nCold = 0;   /* jit/0210 */
+ 	jitc.crfEnd = NULL;   /* jit/0212 */
+ 	jitc.invalidateAll();
+@@ -2290,13 +2600,16 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 
+ 	while (1) {
+ 		uint32 raw = *(uint32 *)&physpage[ofs];
+-		uint32 bit = 1u << ((ofs >> 2) & 31);
+-		if (!(cp->xlated[ofs >> 7] & bit)) {   /* jit/0143 */
+-			cp->xlated[ofs >> 7] |= bit;
+-			jitcLineMarkWord(cp, ofs >> 2);   /* jit/0217 */
+-			cp->code[ofs >> 2] = raw;      /* jit/0165: the first translation's word */
++		if (!jitc.trForeign) {   /* jit/0259: a trace's other pages are marked when it is done */
++			uint32 bit = 1u << ((ofs >> 2) & 31);
++			if (!(cp->xlated[ofs >> 7] & bit)) {   /* jit/0143 */
++				cp->xlated[ofs >> 7] |= bit;
++				jitcLineMarkWord(cp, ofs >> 2);   /* jit/0217 */
++				cp->code[ofs >> 2] = raw;      /* jit/0165: the first translation's word */
++			}
++			if (run < JITC_CP_RUNS) cp->runEnd[run] = ofs >> 2;
+ 		}
+-		if (run < JITC_CP_RUNS) cp->runEnd[run] = ofs >> 2;
++		jitc.trWords++;
+ 		JPROF(JP_XLATE_INSNS);
+ #ifdef MACG3_JIT_PROF
+ 		if (baseaddr < gMemorySize && gJitProfDropped[baseaddr >> 12]) JPROF(JP_XLATE_RE);
+@@ -2321,6 +2634,11 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 		/* jit/0253: a taken exit queued for the cold code (jit/0214) leaves too */
+ 		for (int k = opcCold; k < jitc.nCold; k++) if (jitc.cold[k].emit) gOpcntSawExit = 1;
+ #endif
++		if (flow == flowTrace) {   /* jit/0259: on in the b/bl's target page (JITC::traceJump) */
++			ofs = jitc.pc;
++			physpage = jitc.currentPhysPage;
++			continue;
++		}
+ 		if (flow == flowContinue) {
+ 			/* continue to next instruction */
+ 		} else if (flow == flowEndBlock) {
+@@ -2329,6 +2647,10 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 			jitc.checkedFloat = false;
+ 			jitc.checkedRounding = false;
+ 			jitc.checkedVector = false;
++			if (jitc.trForeign) {   /* jit/0259: no entry points in a trace's other pages: leave */
++				jitc.asmDispatchRel(ofs + 4);
++				break;
++			}
+ 			if (ofs + 4 < 4096) {
+ 				jitcCreateEntrypoint(cp, ofs + 4);
+ #ifdef JP_OPCNT
+@@ -2349,14 +2671,17 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 		jitc.pc += 4;
+ 	}
+ 
++	if (jitc.trN > 1) jitc.trPart[jitc.trN - 1].w1 = (uint16)((ofs >= 4096 ? 4092 : ofs) >> 2);   /* jit/0259 */
+ 	jitc.coldFlush();   /* jit/0210: the run's slow paths, after its last exit */
++	if (jitc.trN > 1) jitcTraceFinish(jitc, cp, run);   /* jit/0259 */
++	jitc.trForeign = false;
+ #ifdef JP_OPCNT
+ 	gOpcntActive = 0;   /* jit/0253 */
+ #endif
+ 
+ #ifdef MACG3_JIT_PROF
+ 	if (run < JITC_CP_RUNS && baseaddr < gMemorySize && gJitProfDropped[baseaddr >> 12])
+-		jprof_run_xlated(cp, physpage, run);   /* jit/0173 */
++		jprof_run_xlated(cp, physpage0, run);   /* jit/0173 */
+ #endif
+ 	return entry;
+ }
+@@ -2424,6 +2749,12 @@ extern "C" NativeAddress jitcNewPC(JITC &jitc, uint32 entry)
+ 	}
+ 	jitc.ccbConst = !gJitcMultiEA[pidx];
+ 	jitc.ccbValue = ccb;
++	/* jit/0259: traces made under another mapping of the EA page (its BAT,
++	 * real mode) may jump to code no longer mapped there: they go */
++	if (cp->trKey) {
++		uint32 u, l, k = jitcTrMapKey(ccb, &u, &l);
++		if (k != cp->trKey || u != cp->trBatU || l != cp->trBatL) jitcTrKillAll(cp);
++	}
+ 
+ 	NativeAddress result;
+ 	if (!cp->tcf_current) {
+@@ -2545,6 +2876,13 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	}
+ 	freeFragmentsList = &frags[0];
+ 
++	/* jit/0259: the foreign reference pool (index 0 = none) */
++	gJitcTrRef = (JitcTrRef *)jitcAlloc(JITC_TR_REFS * sizeof(JitcTrRef));
++	memset(gJitcTrRef, 0, JITC_TR_REFS * sizeof(JitcTrRef));
++	gJitcTrFree = 0;
++	for (uint32 i = JITC_TR_REFS - 1; i > 0; i--) { gJitcTrRef[i].next = gJitcTrFree; gJitcTrFree = i; }
++	gJitcTrNFree = JITC_TR_REFS - 1;
++
+ 	/* Build client page free list */
+ 	ClientPage *pages = (ClientPage *)jitcAlloc(maxClientPages * sizeof(ClientPage));
+ 	memset(pages, 0, maxClientPages * sizeof(ClientPage));
+@@ -3093,6 +3431,7 @@ static inline bool jitcJumpFwd(uint32 pc, uint32 target)
+ 
+ uint JITC::jumpRelSize(uint32 target) const
+ {
++	if (trForeign) return dispatchRelSize();   /* jit/0259 */
+ 	if (!jitcJumpFwd(pc, target)) return asmJumpRel_size;
+ 	uint32 delta = target - (pc + 4);
+ 	return (delta == 0 ? 0 : delta <= 1020 ? 4 : 8) + 5 * 4;
+@@ -3100,6 +3439,10 @@ uint JITC::jumpRelSize(uint32 target) const
+ 
+ void JITC::asmJumpRel(uint32 target)
+ {
++	/* jit/0259: a same-page jump in a trace's other page: no patched link
++	 * (its slot would sit in the owner's code, where the target page's
++	 * drops cannot find it), the direct exit with its link cache */
++	if (trForeign) { asmDispatchRel(target); return; }
+ 	OPCNT_EXIT_SEQ;   /* jit/0253 */
+ 	if (jitcJumpFwd(pc, target)) {
+ 		uint size = jumpRelSize(target);
+@@ -4097,12 +4440,14 @@ void JITC::coldFlush()
+ 	int n = nCold;
+ 	nCold = 0;
+ 	if (!n) return;
+-	uint32 savePc = pc, saveOpc = current_opc;
+-	bool saveMem = rcMemOp, saveAct = rcActive;
++	uint32 savePc = pc, saveOpc = current_opc, saveCcb = ccbValue;
++	bool saveMem = rcMemOp, saveAct = rcActive, saveTrf = trForeign;
+ 	for (int i = 0; i < n; i++) {
+ 		ColdStub &s = cold[i];
+ 		pc = s.pc;
+ 		current_opc = s.opc;
++		ccbValue = s.ccb;   /* jit/0259: the stub's page */
++		trForeign = s.trf;
+ 		emitAssure(4);
+ 		asmResolveFixup(s.fix);
+ 		jitcFlushFixup(*this, s.fix);
+@@ -4142,6 +4487,8 @@ void JITC::coldFlush()
+ 	rcMemOp = saveMem;
+ 	rcActive = saveAct;
+ 	pc = savePc;
++	ccbValue = saveCcb;   /* jit/0259 */
++	trForeign = saveTrf;
+ 	current_opc = saveOpc;
+ }
+ 
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 5ae5470..975ab6c 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -124,6 +124,29 @@ struct TranslationCacheFragment {
+ #define JITC_CP_LINKS 255
+ #define JITC_RUN_DEAD 0xffff
+ 
++/*
++ * jit/0259: traces (docs/jit_j5.md section 35). A run that ends in a b or
++ * bl to another page mapped the same way (real mode, or the same IBAT)
++ * goes on translating at the target instead of emitting an exit, up to
++ * JITC_TR_PARTS pages and JITC_TR_WORDS words. The code stays in the
++ * first page's fragments (its run, ClientPage::runTr = 1); every other
++ * piece is a foreign reference in its own page's client page
++ * (JitcTrRef, from a pool): the words are marked translated there
++ * (xlated, code[], the line map), so a store, icbi or DMA that changes
++ * one drops the trace's run in its owner page, as its own runs.
++ */
++#define JITC_TR_PARTS 4      /* pages a trace covers, the first included */
++#define JITC_TR_WORDS 256    /* words a trace translates */
++#define JITC_TR_REFS 16384   /* foreign references, all pages */
++struct ClientPage;
++struct JitcTrRef {
++	ClientPage *owner;   /* the page whose run holds the code */
++	uint32 gen;          /* owner->gen when made */
++	uint16 w0, w1;       /* words of this page */
++	uint8 run;           /* the owner's run */
++	uint32 next;         /* next reference of this page (pool index, 0 = none) */
++};
++
+ struct ClientPage {
+ 	NativeAddress entrypoints[1024];
+ 	/* jit/0143: one bit per guest instruction word of the page that some
+@@ -161,6 +184,11 @@ struct ClientPage {
+ #ifdef MACG3_JIT_PROF
+ 	uint32 runExec[JITC_CP_RUNS];   /* jit/0173: entries into each run (profiling builds) */
+ #endif
++	/* jit/0259: traces */
++	uint32 gen;                  /* bumped whenever the page's code goes */
++	uint8 runTr[JITC_CP_RUNS];   /* 1: the run is a trace */
++	uint32 trKey, trBatU, trBatL;   /* the mapping the page's traces were made under (0: none) */
++	uint32 trRefs;               /* foreign references to this page's words (JitcTrRef list) */
+ };
+ 
+ struct NativeRegType {
+@@ -293,6 +321,8 @@ struct JITC {
+ 		void (*emit)(JITC &, ColdStub &);
+ 		uint32 bd, src;
+ 		uint8 aa, xk;
++		uint32 ccb;   /* jit/0259: ccbValue of the stub's page (traces) */
++		bool trf;     /* jit/0259: in a trace's foreign page */
+ 	};
+ 	static constexpr int COLD_MAX = 128;
+ 	ColdStub cold[COLD_MAX];
+@@ -420,6 +450,14 @@ public:
+ 	bool ccbConst;
+ 	uint32 ccbValue;
+ 	uint32 runStartPc;   /* jit/0258: page offset the current run starts at */
++	/* jit/0259: the trace being translated: on (this run may become one),
++	 * in a foreign page now, its mapping key, words so far, its pages
++	 * (part 0 = the run's own page) */
++	bool trOn, trForeign;
++	uint32 trKey, trBatU, trBatL, trWords;
++	int trN;
++	struct { uint32 pa, ea; uint16 w0, w1; } trPart[JITC_TR_PARTS];
++	bool traceJump(uint32 target);   /* jit/0259: b/bl to EA target: go on there (flowTrace) */
+ 	void asmTrProf(uint32 info);   /* jit/0258: JP_TR builds, the jprof_tr call (JITC_TRP_BYTES) */
+ 	/* rd = current_code_base + add (r2, or r3 if rd = r2, may be used) */
+ 	void asmCcbAdd(NativeReg rd, uint32 add);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index c6a9f73..a778986 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -243,6 +243,9 @@ extern uint32 gJpTr[JP_TR_N];
+ extern uint64 gJpTrSum;   /* the sum of trace words */
+ void jprof_tr(uint32 ea, uint32 info);
+ #endif
++/* jit/0259: traces made, foreign parts, refused for want of references, runs killed through a foreign
++ * page, pages whose traces went (another mapping, links unknown), trace jumps run */
++extern uint32 gJpTrace[8];
+ bool jprof_as_sr(int n, uint32 *sr);   /* the n-th context's SRs, false if unused */
+ }
+ #define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_types.h b/src/cpu/cpu_jitc_armv7/jitc_types.h
+index 6b528d6..68b459e 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_types.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_types.h
+@@ -30,6 +30,7 @@ enum JITCFlow {
+ 	flowContinue,
+ 	flowEndBlock,
+ 	flowEndBlockUnreachable,
++	flowTrace,   /* jit/0259: a b/bl went on into its target's page (JITC::traceJump) */
+ };
+ 
+ struct PPC_CPU_State;
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 77d2cb4..6b15169 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -269,6 +269,8 @@ static bool gen_cold_exit(JITC &jitc, A32Cond take, void (*emit)(JITC &, JITC::C
+     s.src = src;
+     s.xk = (uint8)xk;
+     s.nReload = 0;
++    s.ccb = jitc.ccbValue;   /* jit/0259 */
++    s.trf = jitc.trForeign;
+     return true;
+ }
+ 
+@@ -417,6 +419,8 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+         jitc.asmDispatchHash();             /* jit/0127 */
+     } else if (jitc.pc + li < 4096) {
+         jitc.asmJumpRel(jitc.pc + li);      /* jit/0121: same page, linkable */
++    } else if (jitc.ccbConst && jitc.traceJump(jitc.ccbValue + jitc.pc + li)) {
++        return flowTrace;                   /* jit/0259: on in the target's page */
+     } else {
+         jitc.asmDispatchRel(jitc.pc + li);  /* jit/0127: other page, via the hash */
+     }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 575b960..a806ddc 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2449,6 +2449,8 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+         s.info = lsInfo;
+         s.slow = slow;
+         s.emit = NULL;
++        s.ccb = jitc.ccbValue;   /* jit/0259 */
++        s.trf = jitc.trForeign;
+         {
+             uint32 op = jitc.current_opc, pri = op >> 26;
+             uint32 key = (pri << 10) | (pri == 31 ? (op >> 1) & 0x3ff : 0);
+-- 
+2.17.1
+

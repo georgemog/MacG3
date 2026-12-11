@@ -20,6 +20,15 @@ of its own (TEXT + 0x4000 .. TEXT + 0x6fff):
      the taken branches start), its second and third blocks rewritten 24
      times, called with every taken / not-taken pattern
 
+  7. (jit/0259) a routine over three pages joined by b, fetched through
+     IBAT0 (one trace in the JIT: the second and third pages are foreign
+     words of the first page's run), its second- and third-page immediates
+     rewritten 24 times, called from its start and from its second page
+  8. (jit/0259) a routine like it at another offset of the IBAT0 block, with
+     a second copy (other immediates) in another 128 KB block, and IBAT0
+     moved between the two blocks: a trace made under one mapping must not
+     run under the other (a BAT change leaves the JIT's address-space context)
+
 Every rewrite is followed by dcbst / sync / icbi / isync, as Book II asks.
 It prints the REGS lines like the J1-D ELFs (a jd_* case for
 run_jit_diff.sh) and exits with the number of failures (0 = pass).
@@ -39,6 +48,15 @@ PAGE_A = 0x4000     # V (data next to code), F (rewritten), F2 (written, never t
 PAGE_B = 0x5000     # H (halfword / byte patched immediate)
 PAGE_C = 0x6000     # G (first word rewritten by a page-crossing stw)
 PAGE_D = 0x7000     # M (three fall-through blocks, later ones rewritten)
+# cases 7, 8: offsets in the IBAT0 block (EA BAT_EA, PA BAT_PA), images at TEXT + IMG + offset
+PAGE_E, PAGE_F, PAGE_G = 0x1000, 0x2000, 0x3000   # T: a trace over three pages (case 7)
+PAGE_H = 0x8000     # U: case 8 (+ 0x0000, 0x1100, 0x2200)
+BLOCK_B = 0x20000   # case 8: block B's images at TEXT + IMG + BLOCK_B, at PA BAT_PA + BLOCK_B (128 KB aligned)
+BAT_EA, BAT_EB = 0x40000000, 0x50000000
+BAT_PA = 0x01000000   # 16 MB: above the ELF (loaded at 8 MB), below the PROM at the top of RAM
+IMG = 0x8000
+IMAGES_A = ((PAGE_E, 2), (PAGE_F + 0x100, 3), (PAGE_G + 0x200, 2), (PAGE_H, 2), (PAGE_H + 0x1100, 2), (PAGE_H + 0x2200, 2))
+IMAGES_B = ((PAGE_H, 2), (PAGE_H + 0x1100, 2), (PAGE_H + 0x2200, 2))
 OFS_V, OFS_F, OFS_F2 = 0x000, 0x100, 0x200
 BLR = 0x4e800020
 
@@ -50,6 +68,19 @@ def li(rd, imm):
 def b_abs_call(target_ofs, here_ofs):
     """bl to TEXT + target_ofs from TEXT + here_ofs (relative)"""
     return (18 << 26) | ((target_ofs - here_ofs) & 0x03fffffc) | 1
+
+
+def b_rel(target_ofs, here_ofs):
+    """b to TEXT + target_ofs from TEXT + here_ofs"""
+    return (18 << 26) | ((target_ofs - here_ofs) & 0x03fffffc)
+
+
+def mtmsr(rs):
+    return (31 << 26) | (rs << 21) | (146 << 1)
+
+
+def mfmsr(rd):
+    return (31 << 26) | (rd << 21) | (83 << 1)
 
 
 def cmpw(ra, rb):
@@ -165,13 +196,79 @@ def build():
             c.check_eq(28, k)
             c.check_eq(29, (inc if r3 == 0 else 0) + (0x10 if r4 == 0 else 0))
 
+    # 7, 8: routines fetched through IBAT0 (EA BAT_EA -> PA BAT_PA, 128 KB;
+    #    DBAT0 the same for the stores), copied there from images in the text;
+    #    DBAT1 (EA BAT_EB) writes block B (PA BAT_PA + BLOCK_B). The test's own
+    #    text and data stay page-mapped (the loader's MMU setup).
+    def bat_set(spr, u, l):
+        c.add(li32(21, u), mtspr(spr, 21), li32(21, l), mtspr(spr + 1, 21))
+
+    def copy(src_ofs, dst_ea, nwords):
+        """copy nwords from TEXT + src_ofs to dst_ea, then dcbst/icbi every line"""
+        c.add(li32(21, TEXT + src_ofs - 4), li32(22, dst_ea - 4), li(24, nwords), mtspr(9, 24))
+        lp = c.here()
+        c.add(d_form(33, 23, 21, 4), d_form(37, 23, 22, 4))       # lwzu r23,4(r21) ; stwu r23,4(r22)
+        c.add(bc(16, 0, lp - c.here()))                           # bdnz
+        c.add(li32(22, dst_ea), li(24, (nwords + 7) // 8), mtspr(9, 24))
+        lp = c.here()
+        c.add(x_form(0, 0, 22, 54), x_form(0, 0, 0, 598), x_form(0, 0, 22, 982))   # dcbst ; sync ; icbi
+        c.add(d_form(14, 22, 22, 32), bc(16, 0, lp - c.here()))
+        c.add(0x4c00012c)                                         # isync
+
+    def call_ea(ea):
+        c.add(li32(21, ea), mtspr(9, 21), 0x4e800421)            # bctrl
+
+    bat_set(528, BAT_EA | 0x2, BAT_PA | 0x2)                      # IBAT0
+    bat_set(536, BAT_EA | 0x2, BAT_PA | 0x2)                      # DBAT0
+    bat_set(538, BAT_EB | 0x2, (BAT_PA + BLOCK_B) | 0x2)          # DBAT1
+    c.add(0x4c00012c)
+    for ofs, n in IMAGES_A:
+        copy(IMG + ofs, BAT_EA + ofs, n)
+    for ofs, n in IMAGES_B:
+        copy(IMG + BLOCK_B + ofs, BAT_EB + ofs, n)
+
+    # 7. T: E: li r29,0 ; b F+0x100 / F+0x100: nop ; addi r29,r29,K1 ; b G+0x200 /
+    #    G+0x200: addi r29,r29,K2 ; blr (one trace over three pages). Rewrite
+    #    K1 (second page) and / or K2 (third page), call from E (the trace) or
+    #    from F+0x104 (r29 = 0 first)
+    k1, k2 = 1, 0x100
+    for i in range(24):
+        if i % 3 != 1:
+            k1 = 1 + i
+            c.add(li32(22, BAT_EA + PAGE_F + 0x104), li32(23, d_form(14, 29, 29, k1)))
+            c.add(d_form(36, 23, 22, 0), sync_code(22))
+        if i % 3 != 0:
+            k2 = 0x100 + i
+            c.add(li32(22, BAT_EA + PAGE_G + 0x200), li32(23, d_form(14, 29, 29, k2)))
+            c.add(d_form(36, 23, 22, 0), sync_code(22))
+        for start in (PAGE_E, PAGE_F + 0x104, PAGE_E):
+            c.add(li(29, 0))
+            call_ea(BAT_EA + start)
+            c.check_eq(29, k1 + k2)
+
+    # 8. U at BAT_EA + PAGE_H (three pages, one trace): block A has 1 + 2,
+    #    block B 0x10 + 0x20; IBAT0 moved between them (a context change)
+    for i in range(6):
+        blk = i & 1
+        if i:
+            bat_set(528, BAT_EA | 0x2, (BAT_PA + (BLOCK_B if blk else 0)) | 0x2)
+            c.add(0x4c00012c)
+        for _ in range(2):
+            c.add(li(29, 0))
+            call_ea(BAT_EA + PAGE_H)
+            c.check_eq(29, 0x30 if blk else 0x3)
+    for spr in (528, 536, 538):
+        bat_set(spr, 0, 0)
+    c.add(0x4c00012c)
+
     # hexdump_code uses r3, r4, r28-r30: count in r31 and in r2 ("REGS 00")
     c.add(d_form(24, FAIL, 31, 0), d_form(14, 2, FAIL, 0))   # mr r31,r30 ; addi r2,r30,0
     c.add(hexdump_code(len(REGS) + 4))
     c.add(d_form(24, 31, 3, 0), 0x00333304)                   # mr r3,r31 ; exit
     assert c.here() <= PAGE_A, "main code overlaps the routine pages"
+    assert PAGE_D + 0x1000 <= IMG
 
-    text = bytearray(PAGE_D + 0x1000)
+    text = bytearray(IMG + BLOCK_B + PAGE_H + 0x3000)
     text[0:c.here()] = b''.join(struct.pack('>I', w) for w in c.w)
 
     def put(ofs, words):
@@ -186,6 +283,13 @@ def build():
                  d_form(11, 0, 4, 0), bc(4, 2, 8),                # cmpwi r4,0 ; bne +8
                  d_form(14, 29, 29, 0x10),                        # addi r29,r29,0x10
                  li(28, 0xff), BLR])
+    put(IMG + PAGE_E, [li(29, 0), b_rel(PAGE_F + 0x100, PAGE_E + 4)])
+    put(IMG + PAGE_F + 0x100, [0x60000000, d_form(14, 29, 29, 1), b_rel(PAGE_G + 0x200, PAGE_F + 0x108)])
+    put(IMG + PAGE_G + 0x200, [d_form(14, 29, 29, 0x100), BLR])
+    for base, ka, kb in ((IMG + PAGE_H, 1, 2), (IMG + BLOCK_B + PAGE_H, 0x10, 0x20)):   # U (relative b only)
+        put(base, [li(29, 0), b_rel(0x1100, 4)])
+        put(base + 0x1100, [d_form(14, 29, 29, ka), b_rel(0x2200, 0x1104)])
+        put(base + 0x2200, [d_form(14, 29, 29, kb), BLR])
     data = bytearray(0x400)
     data[0:16] = b'0123456789abcdef'
     data[0x100:0x100 + 17] = b'REGS nn ________\n'

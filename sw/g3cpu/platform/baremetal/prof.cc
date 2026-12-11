@@ -234,6 +234,9 @@ void prof_report()
 				fw_printf("[PROF] exit %-7s hit %u slow %u link %u\n", kn[k], gJpExit[k], gJpExit[8 + k], gJpExit[16 + k]);
 	}
 #endif
+	/* jit/0259: traces */
+	fw_printf("[PROF] trace made %u parts %u refused %u killed_foreign %u killed_page %u jumps %u\n", gJpTrace[0],
+		  gJpTrace[1], gJpTrace[2], gJpTrace[3], gJpTrace[4], gJpTrace[5]);
 #ifdef JP_TR
 	/* jit/0258: Phase 5 bounds: direct exits by kind (all / traceable / in a trace / EA not constant),
 	 * the return stack model, traces by pages and words */
@@ -242,6 +245,8 @@ void prof_report()
 		for (int k = 0; k < 4; k++)
 			fw_printf("[PROF] trx %-7s all %u same_map %u in_trace %u var_ea %u\n", tn[k], gJpTr[JP_TR_X + 4 * k],
 				  gJpTr[JP_TR_X + 4 * k + 1], gJpTr[JP_TR_X + 4 * k + 2], gJpTr[JP_TR_X + 4 * k + 3]);
+		fw_printf("[PROF] trx in_trace by mapping real %u ibat %u segment %u\n", gJpTr[JP_TR_K], gJpTr[JP_TR_K + 1],
+			  gJpTr[JP_TR_K + 2]);
 		const uint32 *r = &gJpTr[JP_TR_R];
 		fw_printf("[PROF] trret push_bl %u push_other %u pops %u hit %u miss %u empty %u hit_bl %u cond_pops %u cond_hit %u bctr %u\n",
 			  r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]);

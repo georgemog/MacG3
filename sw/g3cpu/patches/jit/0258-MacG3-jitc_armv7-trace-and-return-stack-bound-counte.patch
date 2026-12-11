@@ -1,4 +1,4 @@
-From 132bf4e20bd72605f3bef09e3683eee29e9c6d78 Mon Sep 17 00:00:00 2001
+From b50d34c21ce8cd482a2c580315fcde057992edc5 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 21:52:23 +0000
 Subject: [PATCH] MacG3: jitc_armv7: trace and return-stack bound counters
@@ -13,14 +13,14 @@ page-end exit continues the trace when the target is mapped like the source:
 real mode, the same IBAT or the same segment; at most 4 pages, 256 words).
 No product or lock-step code changes.
 ---
- src/cpu/cpu_jitc_armv7/jitc.cc     | 125 +++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 130 +++++++++++++++++++++++++++++
  src/cpu/cpu_jitc_armv7/jitc.h      |  13 ++-
- src/cpu/cpu_jitc_armv7/jitc_prof.h |  29 +++++++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  30 +++++++
  src/cpu/cpu_jitc_armv7/ppc_alu.cc  |  14 +++-
- 4 files changed, 176 insertions(+), 5 deletions(-)
+ 4 files changed, 182 insertions(+), 5 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 182ee6b..0092bfd 100644
+index 182ee6b..08689b6 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
 @@ -2279,6 +2279,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
@@ -31,7 +31,7 @@ index 182ee6b..0092bfd 100644
  	jitc.nCold = 0;   /* jit/0210 */
  	jitc.crfEnd = NULL;   /* jit/0212 */
  	jitc.invalidateAll();
-@@ -3174,6 +3175,111 @@ static void jprofExitCount(JITC &j, uint32 k)
+@@ -3174,6 +3175,116 @@ static void jprofExitCount(JITC &j, uint32 k)
  }
  #endif
  
@@ -92,9 +92,14 @@ index 182ee6b..0092bfd 100644
 +		trWords += words;
 +		trPages++;
 +		if (!cst) { c[3]++; trEnd(); return; }
-+		bool same = trMapKind(gCPU->current_code_base + pc) == trMapKind(ea);
++		uint32 mk = trMapKind(ea);
++		bool same = trMapKind(gCPU->current_code_base + pc) == mk;
 +		if (same) c[1]++;
-+		if (same && k != JP_TR_BC && trPages < 4 && trWords < 256) { c[2]++; return; }
++		if (same && k != JP_TR_BC && trPages < 4 && trWords < 256) {
++			c[2]++;
++			gJpTr[JP_TR_K + (mk >> 8) - 1]++;   /* by mapping: real, IBAT, segment */
++			return;
++		}
 +		trEnd();
 +		return;
 +	}
@@ -143,7 +148,7 @@ index 182ee6b..0092bfd 100644
  /* jit/0216: the 2-way probe of the IB hash for EA r0: r12 = the hit
   * entry, r3 clobbered; Z clear on a miss (9 words, the bne included) */
  void JITC::asmIbProbe(NativeAddress *bneMiss)
-@@ -3206,6 +3312,17 @@ void JITC::asmDispatchHash()
+@@ -3206,6 +3317,17 @@ void JITC::asmDispatchHash()
  	emitAssure(asmDispatchHash_size);
  #ifndef MACG3_JIT_LOCKSTEP
  	NativeAddress start = currentPage->tcp;
@@ -161,7 +166,7 @@ index 182ee6b..0092bfd 100644
  	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r11, offsetof(PPC_CPU_State, jit_ib_hash)));
  	emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r0, REG_r0, 3));
  	emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)(pc + 4)));
-@@ -3289,6 +3406,14 @@ void JITC::asmDispatchRel(uint32 ofs)
+@@ -3289,6 +3411,14 @@ void JITC::asmDispatchRel(uint32 ofs)
  #else
  	uint32 kind = exitKind;
  	exitKind = JITC_EXIT_OTHER;
@@ -222,10 +227,10 @@ index 00c6a98..5ae5470 100644
  	static constexpr uint asmDispatchRel_size = 38 * 4 + asmCALL_cpu_size + 3 * 4;   /* jit/0188: + the link cache, jit/0216: -4 */
  #endif
 diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
-index 8946d52..60821c0 100644
+index 8946d52..c6a9f73 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
-@@ -213,6 +213,35 @@ extern uint32 gOpcntActive;
+@@ -213,6 +213,36 @@ extern uint32 gOpcntActive;
  void jitcOpcntWord(uint32 insn, uint32 opc);
  void jitcOpcntMapped(uint32 ofs, bool st, uint32 opc);
  #endif
@@ -253,7 +258,8 @@ index 8946d52..60821c0 100644
 +#define JP_TR_P 32
 +#define JP_TR_W 36
 +#define JP_TR_S 42
-+#define JP_TR_N 44
++#define JP_TR_K 44   /* in-trace jumps by mapping: real mode, IBAT, segment */
++#define JP_TR_N 48
 +extern uint32 gJpTr[JP_TR_N];
 +extern uint64 gJpTrSum;   /* the sum of trace words */
 +void jprof_tr(uint32 ea, uint32 info);

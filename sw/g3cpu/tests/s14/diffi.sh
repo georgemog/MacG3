@@ -9,5 +9,6 @@ for cfg in $D/jd_*.cfg $D/jm_*.cfg $D/jl_*.cfg; do n=$(basename $cfg .cfg)
   ig=$(grep -a 'guest instructions' $D/$n.gen.log | awk '{print $2}'); ij=$(grep -a 'guest instructions' $O/$n.log | awk '{print $2}')
   if [ $r = 0 ] && cmp -s $D/$n.gen.regs $O/$n.regs && [ "$ig" = "$ij" ]; then p=$((p+1)); else f=$((f+1)); echo "$n FAIL rc=$r count $ig/$ij" >> $O/fails.txt; fi
 done
-cd /media/fat/macg3/main/jr/smc; MACG3_JIT_HEAT=$1 timeout 120 $J --headless test/test_smc.cfg > $O/smc.log 2>&1; s="$? $(grep -a "REGS 00" $O/smc.log)"
+# jit-speed14: SMCD (default s14/smc: test_smc.elf with the trace cases 7 and 8, tests/gen_smc_elf.py; was main/jr/smc)
+cd ${SMCD:-/media/fat/macg3/s14/smc}; MACG3_JIT_HEAT=$1 timeout 120 $J --headless test/test_smc.cfg > $O/smc.log 2>&1; s="$? $(grep -a "REGS 00" $O/smc.log)"
 echo "$(date +%T) diffi $B $1: $p passed, $f failed; smc rc=$s" | tee -a /media/fat/macg3/s14/chain.log
