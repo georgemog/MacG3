@@ -269,6 +269,19 @@ Open, in order:
    `sw/g3cpu/tests/ati86/kit_ati_update.sh` (backup `<img>.pre_ati`, md5-checked; `PRISTINE=1` also does the
    `.pristine`). **Applied 2026-12-11** to MiSTer2 `macos86_scsi.img` + `.pristine` (backups `.pre_ati`); kit 8.6 Color QD now 2.30, Finder 48 s (docs/ati_86.md §7).
 
+7. **JIT speed round 13: the redesign items** (2026-12-11, user reopened the campaign for them,
+   `docs/jit_speed_redesign_prompt.md`; branch `claude/jit-speed13-621c6d`, **not merged / installed / pushed**;
+   `docs/jit_j5.md` §34). Candidate **i7 = kit + jit/0256** (op-specialised interpret-first loop), jitrom
+   `fc867422`, lock-step `6686803d`, prof `c53681e6` (box `~/w/s13/i7/fw`, boards `/media/fat/macg3/s13/fw/*_i7.bin`):
+   9.2.2 FINDER2 −1.25 % (94.18 → 93.00 s), 8.6 −2.1 % (44.98 → 44.03 s), OS X within the kit's range; all six gates
+   pass (check_series 81 warnings, diffi 60/60 + SMC, lock-step 100 M clean 9.2.2 + 8.6, IFCHECK/IFTEST 0 mismatches).
+   Also in the series, prof only: jit/0253 (operand-traffic counters, `tools/opcnt.py`), jit/0254 (interpret-first
+   ticks), jit/0257 (lazy-CR bound). Dropped: jit/0255 r3-for-XER (flat, `patches/jit-pending/`), register allocator
+   (bound ~0.3–1 %), lazy CR (0.1 % of CR writes dead). Phase 5 (traces) is a proposal in §34 (est. 2–4 %), measure
+   first. Install (on OK): `main/jitrom.bin` ← `s13/fw/jitrom_i7.bin`, `main/jitromls_i7.bin`, `jr/boot_lockstep.sh`
+   default → it (as v7kit did). Note: §33's dropped OS X changes were also called "jit/0253–0255" in item 3 above;
+   they never entered the series, the numbers in `patches/jit/` are this round's.
+
 Done since the 2026-12-10 morning list: OS X boot-speed-2 merged (849fc73, docs + osxprof rc-hook tools); merged
 worktrees/branches removed, old note branches tagged `archive/*`; 7 finished sessions archived; release repo pushed
 with JIT v7.

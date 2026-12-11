@@ -34,6 +34,24 @@ Gains are estimates from `jit_j5.md` unless marked as measured. "8.6" and "9.2.2
 | 7 | **Shared IB-hash / soft-TLB entries across contexts** with the same segment register (kernel, shared libraries) | n/a (one address space) | OS X process creation only; not a boot item | Structural | §33 |
 | 8 | Fewer context resolves per fork (resolve the 16 `mtsr` on return to user once per batch) | n/a | OS X fork/exec | Medium | §33 |
 
+### Measured in round 13 (2026-12-11, `jit_j5.md` §34)
+
+The user reopened the campaign for items 1, 3, 3a, 4 and 5 (`docs/jit_speed_redesign_prompt.md`). Measured
+results replace the estimates above for those items; K = kit v7 `b020ecd6`, paired chains, 4 boots a side.
+
+| # | Item | Result | 9.2.2 | 8.6 |
+|---|---|---|---|---|
+| 3 (step 1) | Operand-traffic profile (jit/0253, prof only) | top unmapped: LR 9.8 / r3 9.5 / r27 8.6 % (9.2.2), r3 11.2 / LR 8.6 / r5 7.6 % (8.6) of the remaining r11 traffic; top 6 ≈ 44–46 %; 13.2 M / 8.0 M exits to C per boot | | |
+| 3a | r3 instead of XER in r4 (jit/0255) | **tried, flat** (XER's uses 10.7 % ≈ r3's 9.5–11.2 %); in `jit-pending` | −0.71 %, overlap | 0.0 % |
+| 1 | Op-specialised interpret-first loop (jit/0256) | **accepted.** The decode table of the first try was no faster and cost cache; the time was 2.8 M per-boot MMU walks for unaligned longwords. Interpret-first time −10 %, not halved | **−1.25 %** (94.18 → 93.00 s) | **−2.1 %** (44.98 → 44.03 s) |
+| 3 | Register allocator across blocks | **not started**: at §31's measured slope one more mapped register is worth ~0.3–0.4 %, four ~1 % before the cost of freeing host registers (r8, r10 are on the hottest paths) | | |
+| 4 | Lazy CR | **measured, dropped**: 0.1 % of CR field writes are overwritten before a read (0.01 % of instructions) | | |
+| 5 | Longer translation units | **proposal** in §34: est. 2–4 % 9.2.2, 1–3 % 8.6; measure the return-prediction hit rate first | | |
+
+The candidate i7 (kit + jit/0256, jitrom `fc867422`, lock-step `6686803d`) passed all gates (check_series 81
+warnings, diffi 60/60 + SMC, lock-step 100 M clean on 9.2.2 and 8.6, OS X within the kit's range). Cumulative:
+9.2.2 −1.25 %, 8.6 −2.1 %, short of the 5 % hoped for.
+
 ### Small local items (each ≤1 %, dropped at their bounds)
 
 - Line-map check in the inline store template, so stores into code pages that hit untranslated lines stay inline:

@@ -1,0 +1,110 @@
+From bfedc63d722a0fcc9d1b829062b82a606e1c0c24 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:55:07 +0000
+Subject: [PATCH 254/255] MacG3: jitc_armv7: interpret-first time and opcode
+ counters (prof)
+
+jit/0254, docs/jit_j5.md section 34. Profiling builds: global-timer ticks
+in the dispatcher (ppc_new_pc_common) and in ppc_jitc_interp_block, its
+block count, and the interpreted-first instructions by opcode, for the
+op-specialised interpret-first interpreter (redesign item 1).
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     |  2 ++
+ src/cpu/cpu_jitc_armv7/jitc_prof.h | 19 +++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc  | 16 ++++++++++++++++
+ 3 files changed, 37 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index ad83055..a15db9c 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2495,6 +2495,8 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 	memset(gJitProfOps, 0, JP_OPS_KEYS * 4);
+ 	gJitProfDisp = (uint32 *)jitcAlloc(JP_DISP_SLOTS * 8);
+ 	memset(gJitProfDisp, 0, JP_DISP_SLOTS * 8);
++	gJpIfOps = (uint32 *)jitcAlloc(JP_OPS_KEYS * 4);   /* jit/0254 */
++	memset(gJpIfOps, 0, JP_OPS_KEYS * 4);
+ 	gJitProfDropped = (byte *)jitcAlloc(maxPages);   /* jit/0165 */
+ 	memset(gJitProfDropped, 0, maxPages);
+ #ifdef JP_OPCNT
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 97e7773..8946d52 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -114,6 +114,25 @@ extern uint32 gJpRecur[6];
+ /* jit/0174: blocks interpreted first, their instructions (ppc_cpu.cc) */
+ #define JP_INTERP_FIRST 1
+ extern uint32 gJpInterp[4];
++/* jit/0254: interpret-first cost (bare metal: A9 global timer ticks, 200 MHz):
++ * gJpIfT[0] ticks in ppc_new_pc_common (the whole dispatcher, interpreted
++ * blocks included), [1] ticks in ppc_jitc_interp_block, [2] its blocks;
++ * gJpIfOps[key] interpreted-first instructions by primary << 10 | XO */
++#define JP_IFT 1
++extern uint64 gJpIfT[4];
++extern uint32 *gJpIfOps;
++#ifdef MACG3_BAREMETAL
++static inline uint32 jprof_gt()
++{
++	uint32 v = *(volatile uint32 *)0xFFFEC200u;   /* A9_GT_CNT_LO, little-endian device */
++#ifdef __ARMEB__
++	v = __builtin_bswap32(v);
++#endif
++	return v;
++}
++#else
++static inline uint32 jprof_gt() { return 0; }
++#endif
+ /* jit/0177: context table resets from the fill log / of the whole table: IB hash, soft-TLB (jitc.cc) */
+ #define JP_AS_LOG 1
+ extern uint32 gJpAsLog[4];
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 51a90cb..0cbb045 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -564,6 +564,8 @@ static inline bool ppc_interp_ends(uint32 opc)
+ 
+ #ifdef MACG3_JIT_PROF
+ extern "C" uint32 gJpInterp[4];
++extern "C" { uint64 gJpIfT[4]; uint32 *gJpIfOps; }   /* jit/0254 */
++struct JprofGt { uint32 t0; uint64 *acc; JprofGt(uint64 *a) : t0(jprof_gt()), acc(a) {} ~JprofGt() { *acc += jprof_gt() - t0; } };
+ #endif
+ 
+ /* jit/0221: instructions interpreted since the dispatcher last polled */
+@@ -579,6 +581,10 @@ static uint32 gJitcInterpSincePoll = 0;
+  */
+ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool *same)
+ {
++#ifdef MACG3_JIT_PROF
++	JprofGt tm(&gJpIfT[1]);   /* jit/0254 */
++	gJpIfT[2]++;
++#endif
+ 	const byte *page = gMemory + (pa & 0xfffff000);
+ 	uint32 msr = c.msr, n = 0, opc;
+ 	c.current_code_base = ea & 0xfffff000;
+@@ -593,6 +599,13 @@ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool
+ 			ppc_jitc_retire_n(n);
+ 			n = 0;
+ 		}
++#ifdef MACG3_JIT_PROF
++		{
++			uint32 pri = opc >> 26, k = pri << 10;
++			if (pri == 19 || pri == 31 || pri == 59 || pri == 63) k |= (opc >> 1) & 0x3ff;
++			if (gJpIfOps) gJpIfOps[k]++;   /* jit/0254 */
++		}
++#endif
+ 		ppc_exec_opc(c);
+ 		n++;
+ 		if (c.npc != ea + 4 || c.msr != msr) { ea = c.npc; break; }
+@@ -619,6 +632,9 @@ static uint32 ppc_jitc_interp_block(PPC_CPU_State &c, uint32 ea, uint32 pa, bool
+ static NativeAddress ppc_new_pc_common(uint32 ea, bool segment, const uint32 *slot)
+ {
+ 	PPC_CPU_State &c = *gCPU;
++#if defined(MACG3_JIT_PROF) && !defined(MACG3_JIT_LOCKSTEP)
++	JprofGt tm(&gJpIfT[0]);   /* jit/0254 */
++#endif
+ 	ea &= ~3u;
+ 	/* jit/0115/0116: count, then check the block that just ended,
+ 	 * before any interrupt */
+-- 
+2.54.0 (Apple Git-157)
+

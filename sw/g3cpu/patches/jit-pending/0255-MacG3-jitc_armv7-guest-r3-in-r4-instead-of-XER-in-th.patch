@@ -1,0 +1,95 @@
+From c2d7cdaf663e0b9aaef75d8f3c4e4363dc4a9e95 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:19:20 +0000
+Subject: [PATCH 255/255] MacG3: jitc_armv7: guest r3 in r4 instead of XER in
+ the static map
+
+jit/0255, docs/jit_j5.md section 34. The jit/0238 map pinned XER, guest
+r29, r24, r4 and CR. The operand-traffic counters (jit/0253) put guest r3
+first among the unmapped words (9.5 % of the remaining r11 traffic on
+9.2.2, 11.2 % on 8.6); XER is read by every compare and Rc = 1 op for SO.
+r4 now holds gpr[3] (JITC_MAP_GD); MACG3_JIT_MAP_XER keeps XER there.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    |  4 ++++
+ src/cpu/cpu_jitc_armv7/jitc_map.h | 11 ++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc_mmu.S |  8 ++++++++
+ 3 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index a15db9c..8e77a56 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2760,7 +2760,11 @@ static_assert(offsetof(PPC_CPU_State, gpr) == JITC_OFS_GPR0 && offsetof(PPC_CPU_
+ static inline int jitcMapReg(uint32 ofs)
+ {
+ 	switch (ofs) {
++#ifdef JITC_MAP_GD
++	case RC_GPR0 + 4 * JITC_MAP_GD: return REG_r4;   /* jit/0255 */
++#else
+ 	case offsetof(PPC_CPU_State, xer): return REG_r4;
++#endif
+ 	case RC_GPR0 + 4 * JITC_MAP_GA: return REG_r5;
+ 	case RC_GPR0 + 4 * JITC_MAP_GB: return REG_r6;
+ 	case RC_GPR0 + 4 * JITC_MAP_GC: return REG_r7;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_map.h b/src/cpu/cpu_jitc_armv7/jitc_map.h
+index 7f22187..dadf294 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_map.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_map.h
+@@ -11,9 +11,13 @@
+  * link-cache exits and IB-hash exits between blocks translated at
+  * different times agree where they are:
+  *
+- *   r4 = XER, r5 = gpr[JITC_MAP_GA], r6 = gpr[JITC_MAP_GB],
++ *   r4 = gpr[JITC_MAP_GD], r5 = gpr[JITC_MAP_GA], r6 = gpr[JITC_MAP_GB],
+  *   r7 = gpr[JITC_MAP_GC], r9 = CR
+  *
++ * jit/0255: r4 held XER until here (jit/0238); guest r3 (the argument and
++ * result register of every call) carries more of the remaining traffic
++ * (docs/jit_j5.md section 34). MACG3_JIT_MAP_XER: XER in r4 as before.
++ *
+  * The set is the most used by operand loads and stores off r11 in the
+  * Mac OS 8.6 and 9.2.2 boots (docs/jit_j5.md section 31): CR, XER and the
+  * 68k emulator's r29, r24 and r4. JITC::asmLDRw_cpu / asmSTRw_cpu turn
+@@ -39,6 +43,11 @@
+ #ifndef JITC_MAP_GC
+ #define JITC_MAP_GC 4
+ #endif
++#ifndef MACG3_JIT_MAP_XER
++#ifndef JITC_MAP_GD
++#define JITC_MAP_GD 3
++#endif
++#endif
+ #ifndef MACG3_JIT_NO_RC
+ #define MACG3_JIT_NO_RC
+ #endif
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index 998f073..44e0e5b 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -37,7 +37,11 @@
+ /* jit/0238: the guest words pinned in host registers (jitc_map.h) */
+ 	.macro map_store
+ #ifdef JITC_MAP
++#ifdef JITC_MAP_GD
++	str	r4, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GD)]	@ jit/0255
++#else
+ 	str	r4, [r11, #JITC_OFS_XER]
++#endif
+ 	str	r5, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GA)]
+ 	str	r6, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GB)]
+ 	str	r7, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GC)]
+@@ -46,7 +50,11 @@
+ 	.endm
+ 	.macro map_load
+ #ifdef JITC_MAP
++#ifdef JITC_MAP_GD
++	ldr	r4, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GD)]	@ jit/0255
++#else
+ 	ldr	r4, [r11, #JITC_OFS_XER]
++#endif
+ 	ldr	r5, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GA)]
+ 	ldr	r6, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GB)]
+ 	ldr	r7, [r11, #(JITC_OFS_GPR0 + 4 * JITC_MAP_GC)]
+-- 
+2.54.0 (Apple Git-157)
+
