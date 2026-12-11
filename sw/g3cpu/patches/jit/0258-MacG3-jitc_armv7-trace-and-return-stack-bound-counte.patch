@@ -1,0 +1,302 @@
+From 132bf4e20bd72605f3bef09e3683eee29e9c6d78 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:52:23 +0000
+Subject: [PATCH] MacG3: jitc_armv7: trace and return-stack bound counters
+ (prof, MACG3_JIT_TRPROF)
+
+jit/0258, docs/jit_j5.md section 35 (round 14, Phase 5 measure first). In
+profiling builds with -DMACG3_JIT_TRPROF every hash exit, every direct exit
+out of the page and every call (bl, taken bcl) calls jprof_tr, which models
+a 16-entry return stack (push at calls, pop at blr: hit when the popped EA
+is the target) and the traces a trace builder would make (a direct b/bl or
+page-end exit continues the trace when the target is mapped like the source:
+real mode, the same IBAT or the same segment; at most 4 pages, 256 words).
+No product or lock-step code changes.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 125 +++++++++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/jitc.h      |  13 ++-
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  29 +++++++
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc  |  14 +++-
+ 4 files changed, 176 insertions(+), 5 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 182ee6b..0092bfd 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2279,6 +2279,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 	gOpcntSawExit = 0;
+ #endif
+ 	jitc.pc = ofs;
++	jitc.runStartPc = ofs;   /* jit/0258 */
+ 	jitc.nCold = 0;   /* jit/0210 */
+ 	jitc.crfEnd = NULL;   /* jit/0212 */
+ 	jitc.invalidateAll();
+@@ -3174,6 +3175,111 @@ static void jprofExitCount(JITC &j, uint32 k)
+ }
+ #endif
+ 
++#ifdef JP_TR
++/*
++ * jit/0258: the Phase 5 bounds (jitc_prof.h JP_TR). A model of what a
++ * 16-entry return stack would predict and of the traces a trace builder
++ * would make, from the exits as they run.
++ */
++extern "C" { uint32 gJpTr[JP_TR_N]; uint64 gJpTrSum; }
++static uint32 trStack[16], trStackBl[16], trTop, trDepth;
++static uint32 trWords, trPages;
++
++/* how the instruction fetch at ea is mapped: real mode, IBAT n, or segment n */
++static uint32 trMapKind(uint32 ea)
++{
++	if (!(gCPU->msr & MSR_IR)) return 0x100;
++	if (gCPU->bat_segs & (1u << (16 + (ea >> 28))))
++		for (int i = 0; i < 4; i++)
++			if ((ea & gCPU->ibat_bl[i]) == gCPU->ibat_bepi[i] &&
++			    (((gCPU->ibatu[i] & BATU_Vs) && !(gCPU->msr & MSR_PR)) ||
++			     ((gCPU->ibatu[i] & BATU_Vp) && (gCPU->msr & MSR_PR))))
++				return 0x200 + i;
++	return 0x300 + (ea >> 28);
++}
++
++static void trEnd()
++{
++	if (trPages) {
++		gJpTr[JP_TR_P + (trPages > 4 ? 3 : trPages - 1)]++;
++		uint32 b = trWords <= 16 ? 0 : trWords <= 32 ? 1 : trWords <= 64 ? 2 : trWords <= 128 ? 3 : trWords <= 256 ? 4 : 5;
++		gJpTr[JP_TR_W + b]++;
++		gJpTrSum += trWords;
++		gJpTr[JP_TR_S + 1]++;
++	}
++	trPages = trWords = 0;
++}
++
++static void trPush(uint32 lr, uint32 bl)
++{
++	gJpTr[JP_TR_R + (bl ? 0 : 1)]++;
++	trStack[trTop & 15] = lr & ~3u;
++	trStackBl[trTop & 15] = bl;
++	trTop++;
++	if (trDepth < 16) trDepth++;
++}
++
++extern "C" void jprof_tr(uint32 ea, uint32 info)
++{
++	uint32 k = info & 15;
++	bool cst = info & 16, lk = info & 32;
++	uint32 pc = ((info >> 6) & 0x3ff) << 2, words = info >> 16;
++	ea &= ~3u;
++	if (k == JP_TR_CALL) { trPush(gCPU->lr, lk); return; }
++	if (k <= JP_TR_PEND) {
++		uint32 *c = &gJpTr[JP_TR_X + k * 4];
++		c[0]++;
++		trWords += words;
++		trPages++;
++		if (!cst) { c[3]++; trEnd(); return; }
++		bool same = trMapKind(gCPU->current_code_base + pc) == trMapKind(ea);
++		if (same) c[1]++;
++		if (same && k != JP_TR_BC && trPages < 4 && trWords < 256) { c[2]++; return; }
++		trEnd();
++		return;
++	}
++	if (words) { trWords += words; if (!trPages) trPages = 1; }
++	trEnd();
++	if (k == JP_TR_BLR || k == JP_TR_BCLR) {
++		gJpTr[JP_TR_R + 2]++;
++		if (k == JP_TR_BCLR) gJpTr[JP_TR_R + 7]++;
++		if (!trDepth) gJpTr[JP_TR_R + 5]++;
++		else {
++			trTop--; trDepth--;
++			if (trStack[trTop & 15] == ea) {
++				gJpTr[JP_TR_R + 3]++;
++				if (trStackBl[trTop & 15]) gJpTr[JP_TR_R + 6]++;
++				if (k == JP_TR_BCLR) gJpTr[JP_TR_R + 8]++;
++			} else gJpTr[JP_TR_R + 4]++;
++		}
++	} else if (k == JP_TR_BCTR) gJpTr[JP_TR_R + 9]++;
++	if (lk && (k == JP_TR_BLR || k == JP_TR_BCTR)) trPush(gCPU->lr, 0);   /* blrl, bctrl: after the pop */
++}
++
++/* push {r0-r3, r12, lr} ; movw/movt r1, #info ; movw/movt r12, #jprof_tr ; blx r12 ; pop (7 words) */
++void JITC::asmTrProf(uint32 info)
++{
++	uint32 f = (uint32)(uintptr_t)&jprof_tr;
++	emitAssure(JITC_TRP_BYTES);
++	emit32(arm_push(ARM_CC_AL, 0x500f));
++	emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)info));
++	emit32(arm_movt(ARM_CC_AL, REG_r1, (uint16)(info >> 16)));
++	emit32(arm_movw(ARM_CC_AL, REG_r12, (uint16)f));
++	emit32(arm_movt(ARM_CC_AL, REG_r12, (uint16)(f >> 16)));
++	emit32(arm_blx_reg(ARM_CC_AL, REG_r12));
++	emit32(arm_pop(ARM_CC_AL, 0x500f));
++}
++
++/* the info word for the exit at pc (kind k) */
++static uint32 trInfo(JITC &j, uint32 k, bool lk)
++{
++	uint32 words = j.pc >= j.runStartPc ? ((j.pc - j.runStartPc) >> 2) + 1 : 0;
++	return k | (j.ccbConst ? 16 : 0) | (lk ? 32 : 0) | ((j.pc >> 2) << 6) | (words << 16);
++}
++#else
++void JITC::asmTrProf(uint32) {}
++#endif
++
+ /* jit/0216: the 2-way probe of the IB hash for EA r0: r12 = the hit
+  * entry, r3 clobbered; Z clear on a miss (9 words, the bne included) */
+ void JITC::asmIbProbe(NativeAddress *bneMiss)
+@@ -3206,6 +3312,17 @@ void JITC::asmDispatchHash()
+ 	emitAssure(asmDispatchHash_size);
+ #ifndef MACG3_JIT_LOCKSTEP
+ 	NativeAddress start = currentPage->tcp;
++#ifdef JP_TR
++	{   /* jit/0258: r0 = the target EA */
++		uint32 k = JP_TR_OTHER;
++		bool lk = false;
++		if (exitKind == JITC_EXIT_BLR || exitKind == JITC_EXIT_BCTR) {
++			lk = current_opc & PPC_OPC_LK;
++			k = exitKind == JITC_EXIT_BCTR ? JP_TR_BCTR : ((current_opc >> 21) & 0x14) == 0x14 ? JP_TR_BLR : JP_TR_BCLR;
++		}
++		asmTrProf(trInfo(*this, k, lk));
++	}
++#endif
+ 	emit32(arm_ldr_imm(ARM_CC_AL, REG_r12, REG_r11, offsetof(PPC_CPU_State, jit_ib_hash)));
+ 	emit32(arm_bic_imm(ARM_CC_AL, 0, REG_r0, REG_r0, 3));
+ 	emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)(pc + 4)));
+@@ -3289,6 +3406,14 @@ void JITC::asmDispatchRel(uint32 ofs)
+ #else
+ 	uint32 kind = exitKind;
+ 	exitKind = JITC_EXIT_OTHER;
++#ifdef JP_TR
++	{   /* jit/0258: r0 = the target EA */
++		uint32 op = current_opc >> 26;
++		uint32 k = ofs == 4096 ? JP_TR_PEND : op == 18 ? ((current_opc & PPC_OPC_LK) ? JP_TR_BL : JP_TR_B) :
++			   op == 16 ? JP_TR_BC : JP_TR_OTHER;
++		asmTrProf(trInfo(*this, k, false));
++	}
++#endif
+ 	const uint32 tag = offsetof(PPC_CPU_State, jit_ib_tag);
+ 	emit32(arm_movw(ARM_CC_AL, REG_r1, (uint16)(pc + 4)));
+ 	emit32(arm_sub_reg(ARM_CC_AL, 1, REG_r2, REG_r8, REG_r1, ARM_SHIFT_LSL, 0));   /* subs (jit/0216) */
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 00c6a98..5ae5470 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -99,6 +99,13 @@ typedef int JitcVectorReg;
+  * is rarely the adjacent fragment: a direct exit assures 176 bytes, so about
+  * a third of them started a far fragment, and the B on the hot path into a
+  * cold line was the hottest word of the exits (docs/jit_j5.md 26, 28). */
++/* jit/0258: the jprof_tr call (jitc_prof.h JP_TR) in the exit sequences, bytes */
++#if defined(MACG3_JIT_PROF) && defined(MACG3_JIT_TRPROF) && !defined(MACG3_JIT_LOCKSTEP)
++#define JITC_TRP_BYTES (7 * 4)
++#else
++#define JITC_TRP_BYTES 0
++#endif
++
+ #ifndef FRAGMENT_SIZE
+ #define FRAGMENT_SIZE 4096
+ #endif
+@@ -412,6 +419,8 @@ public:
+ 	 * EA and translates it with loads of current_code_base from then on) */
+ 	bool ccbConst;
+ 	uint32 ccbValue;
++	uint32 runStartPc;   /* jit/0258: page offset the current run starts at */
++	void asmTrProf(uint32 info);   /* jit/0258: JP_TR builds, the jprof_tr call (JITC_TRP_BYTES) */
+ 	/* rd = current_code_base + add (r2, or r3 if rd = r2, may be used) */
+ 	void asmCcbAdd(NativeReg rd, uint32 add);
+ 	/* jit/0229: a constant EA also drops the cache's EA compare (lockstep: only the movw/movt) */
+@@ -423,7 +432,7 @@ public:
+ #ifdef MACG3_JIT_LOCKSTEP
+ 	static constexpr uint asmDispatchHash_size = asmCALL_cpu_size;
+ #elif defined(MACG3_JIT_PROF)
+-	static constexpr uint asmDispatchHash_size = (19 + 10) * 4 + asmCALL_cpu_size;   /* jit/0216 */
++	static constexpr uint asmDispatchHash_size = (19 + 10) * 4 + asmCALL_cpu_size + JITC_TRP_BYTES;   /* jit/0216, jit/0258 */
+ #else
+ 	static constexpr uint asmDispatchHash_size = 19 * 4 + asmCALL_cpu_size;   /* jit/0186: 2-way +2, jit/0187: budget -2, jit/0216: -4 */
+ #endif
+@@ -432,7 +441,7 @@ public:
+ #ifdef MACG3_JIT_LOCKSTEP
+ 	static constexpr uint asmDispatchRel_size = 4 * 4 + asmDispatchHash_size;
+ #elif defined(MACG3_JIT_PROF)
+-	static constexpr uint asmDispatchRel_size = (38 + 15) * 4 + asmCALL_cpu_size + 3 * 4;   /* jit/0188, jit/0216 */
++	static constexpr uint asmDispatchRel_size = (38 + 15) * 4 + asmCALL_cpu_size + 3 * 4 + JITC_TRP_BYTES;   /* jit/0188, jit/0216, jit/0258 */
+ #else
+ 	static constexpr uint asmDispatchRel_size = 38 * 4 + asmCALL_cpu_size + 3 * 4;   /* jit/0188: + the link cache, jit/0216: -4 */
+ #endif
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 8946d52..60821c0 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -213,6 +213,35 @@ extern uint32 gOpcntActive;
+ void jitcOpcntWord(uint32 insn, uint32 opc);
+ void jitcOpcntMapped(uint32 ofs, bool st, uint32 opc);
+ #endif
++/*
++ * jit/0258: the Phase 5 bounds (docs/jit_j5.md §34-35), -DMACG3_JIT_TRPROF profiling builds, not lock-step:
++ * a call to jprof_tr (C, all of r0-r3, r12, lr saved; flags clobbered) at every hash exit (asmDispatchHash),
++ * every direct exit out of the page (asmDispatchRel) and after the LR store of every call (bl, taken bcl).
++ * r0 = the exit's target EA, r1 = info: JP_TR_* kind | ccbConst << 4 | LK << 5 | (exit pc >> 2) << 6 |
++ * (words of the run before the exit) << 16. jprof_tr models a 16-entry return stack (push at calls, pop at
++ * blr: hit = the popped EA is the target) and a trace builder (a run's direct b/bl/page-end exit continues
++ * the trace when the target is mapped like the source: real mode, the same IBAT, or the same segment; at most
++ * 4 pages / 256 words a trace).
++ * gJpTr: [JP_TR_X + k * 4 + c] direct exits of kind k (b, bl, bc taken, page end): c = 0 all, 1 traceable
++ * (constant EA, same mapping), 2 also inside the caps (an in-trace jump), 3 not a constant EA;
++ * [JP_TR_R + ...] return stack: pushes by bl / other call, blr pops, hits, misses, empty, hits whose push was a
++ * bl, conditional blr pops / hits, bctr exits; [JP_TR_P + n] traces ended with n + 1 pages (n < 4),
++ * [JP_TR_W + b] with words in bucket b (<= 16, 32, 64, 128, 256, more), [JP_TR_S + 1] traces (gJpTrSum:
++ * their words).
++ */
++#if defined(MACG3_JIT_TRPROF) && !defined(MACG3_JIT_LOCKSTEP)
++#define JP_TR 1
++enum { JP_TR_B, JP_TR_BL, JP_TR_BC, JP_TR_PEND, JP_TR_BLR, JP_TR_BCLR, JP_TR_BCTR, JP_TR_CALL, JP_TR_OTHER };
++#define JP_TR_X 0
++#define JP_TR_R 16
++#define JP_TR_P 32
++#define JP_TR_W 36
++#define JP_TR_S 42
++#define JP_TR_N 44
++extern uint32 gJpTr[JP_TR_N];
++extern uint64 gJpTrSum;   /* the sum of trace words */
++void jprof_tr(uint32 ea, uint32 info);
++#endif
+ bool jprof_as_sr(int n, uint32 *sr);   /* the n-th context's SRs, false if unused */
+ }
+ #define JPROF_LSOUT(o, pa) (gJpLsOut = (o), gJpLsPa = (pa))
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 8150a14..77d2cb4 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -406,6 +406,9 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+     if (lk) {
+         jitc.asmCcbAdd(W16, jitc.pc + 4);   /* jit/0223 */
+         jitc.asmSTRw_cpu(W16, offsetof(PPC_CPU_State, lr));
++#ifdef JP_TR
++        jitc.asmTrProf(JP_TR_CALL | 32);   /* jit/0258: a bl pushes */
++#endif
+     }
+ 
+     if (aa) {
+@@ -423,13 +426,18 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+ /* jit/0121: size and emission of a bc target dispatch */
+ static uint gen_bc_target_size(JITC &jitc, bool aa, uint32 BD)
+ {
+-    if (!aa && jitc.pc + BD < 4096) return jitc.jumpRelSize(jitc.pc + BD);   /* jit/0228 */
+-    if (!aa) return jitc.dispatchRelSize();                     /* jit/0127, jit/0223 */
+-    return a64_movw_size(BD) + JITC::asmDispatchHash_size;
++    /* jit/0258: + the push of a taken bcl */
++    uint t = (jitc.current_opc & PPC_OPC_LK) ? JITC_TRP_BYTES : 0;
++    if (!aa && jitc.pc + BD < 4096) return t + jitc.jumpRelSize(jitc.pc + BD);   /* jit/0228 */
++    if (!aa) return t + jitc.dispatchRelSize();                     /* jit/0127, jit/0223 */
++    return t + a64_movw_size(BD) + JITC::asmDispatchHash_size;
+ }
+ 
+ static void gen_bc_target(JITC &jitc, bool aa, uint32 BD)
+ {
++#ifdef JP_TR
++    if (jitc.current_opc & PPC_OPC_LK) jitc.asmTrProf(JP_TR_CALL);   /* jit/0258: a taken bcl pushes */
++#endif
+     if (aa) {
+         jitc.asmMOV(W0, (uint32)BD);
+         jitc.exitKind = JITC_EXIT_ABS;      /* jit/0179 */
+-- 
+2.17.1
+

@@ -234,6 +234,23 @@ void prof_report()
 				fw_printf("[PROF] exit %-7s hit %u slow %u link %u\n", kn[k], gJpExit[k], gJpExit[8 + k], gJpExit[16 + k]);
 	}
 #endif
+#ifdef JP_TR
+	/* jit/0258: Phase 5 bounds: direct exits by kind (all / traceable / in a trace / EA not constant),
+	 * the return stack model, traces by pages and words */
+	{
+		static const char *const tn[4] = { "b", "bl", "bc", "pageend" };
+		for (int k = 0; k < 4; k++)
+			fw_printf("[PROF] trx %-7s all %u same_map %u in_trace %u var_ea %u\n", tn[k], gJpTr[JP_TR_X + 4 * k],
+				  gJpTr[JP_TR_X + 4 * k + 1], gJpTr[JP_TR_X + 4 * k + 2], gJpTr[JP_TR_X + 4 * k + 3]);
+		const uint32 *r = &gJpTr[JP_TR_R];
+		fw_printf("[PROF] trret push_bl %u push_other %u pops %u hit %u miss %u empty %u hit_bl %u cond_pops %u cond_hit %u bctr %u\n",
+			  r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]);
+		fw_printf("[PROF] trlen pages %u %u %u %u words %u %u %u %u %u %u sum %llu traces %u\n", gJpTr[JP_TR_P],
+			  gJpTr[JP_TR_P + 1], gJpTr[JP_TR_P + 2], gJpTr[JP_TR_P + 3], gJpTr[JP_TR_W], gJpTr[JP_TR_W + 1],
+			  gJpTr[JP_TR_W + 2], gJpTr[JP_TR_W + 3], gJpTr[JP_TR_W + 4], gJpTr[JP_TR_W + 5], (unsigned long long)gJpTrSum,
+			  gJpTr[JP_TR_S + 1]);
+	}
+#endif
 #ifdef JP_CBL
 	/* jit/0230: conditional bclr (0) / bcctr (1) sites: executions by taken-ratio tenth (weighted by
 	 * executions), taken totals, and the 8 busiest sites */
