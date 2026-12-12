@@ -1,0 +1,196 @@
+From 33a530062fe51e5c4440872d4903cd52e84c4ac4 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 08:57:30 +0000
+Subject: [PATCH 267/268] MacG3: jitc_armv7: counters of the direct exits
+ traces leave, by reason (prof)
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 49 +++++++++++++++++++++---------
+ src/cpu/cpu_jitc_armv7/jitc.h      |  1 +
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  1 +
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc  |  7 +++++
+ 4 files changed, 43 insertions(+), 15 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index ef31e48..b9be750 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1636,7 +1636,8 @@ static JitcTrRef *gJitcTrRef = NULL;   /* [JITC_TR_REFS], index 0 unused */
+ static uint32 gJitcTrFree = 0;         /* free list (next) */
+ static uint32 gJitcTrNFree = 0;        /* how many are free */
+ #ifdef MACG3_JIT_PROF
+-extern "C" { uint32 gJpTrace[16]; }   /* traces made, foreign parts, refused (no ref, no room), killed via a foreign page, key kills, jumps run */
++extern "C" { uint32 gJpTrace[16]; uint32 gJpTrWhy[16]; }   /* jit/0267: direct exits left, by reason (JITC::trWhy) */
++/* traces made, foreign parts, refused (no ref, no room), killed via a foreign page, key kills, jumps run */
+ #define JP_TRC(i) (gJpTrace[(i)]++)
+ #else
+ #define JP_TRC(i) ((void)0)
+@@ -2620,6 +2621,7 @@ static void jprofCount(JITC &j, uint32 *p)
+ 	j.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r2, REG_r2, 1));
+ 	j.emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
+ }
++void jprofCountExt(JITC &j, uint32 *p) { jprofCount(j, p); }   /* jit/0267: for ppc_alu.cc */
+ #endif
+ /* jit/0263: a segment-mapped trace jump's guard failed: the direct exit
+  * the b/bl had without the trace (r8 untouched yet) */
+@@ -2665,40 +2667,47 @@ static bool jitcTrLoopAhead(const byte *page, uint32 w)
+ 
+ bool JITC::traceJump(uint32 target)
+ {
++/* jit/0267: why not (prof: the exits left, by reason) */
++#define TRNO(r) do { trWhy = (r); return false; } while (0)
+ /* jit/0262: MACG3_JIT_LS_TRACE lock-step builds trace too, so lock-step
+  * replays each trace (entry to exit, across its pages) in the interpreter */
+ #if defined(MACG3_JIT_LOCKSTEP) && !defined(MACG3_JIT_LS_TRACE)
+ 	(void)target;
+ 	return false;
+ #else
+-	if (!trOn || trBarrier || trN >= JITC_TR_PARTS || trWords >= JITC_TR_WORDS) return false;
++	if (!trOn) TRNO(0);
++	if (trBarrier) TRNO(1);
++	if (trN >= JITC_TR_PARTS) TRNO(2);
++	if (trWords >= JITC_TR_WORDS) TRNO(3);
+ 	uint32 tpg = target & 0xfffff000;
+ 	/* jit/0266: in a trace's other pages a same-page b goes on at its
+ 	 * target too (there it would be a direct exit, not a patched link) */
+-	if (tpg == ccbValue && !trForeign) return false;
++	if (tpg == ccbValue && !trForeign) TRNO(11);
+ 	uint32 u, l, k = jitcTrMapKey(target, &u, &l);
+-	if (k != trKey || u != trBatU || l != trBatL) return false;
++	if (k != trKey || u != trBatU || l != trBatL) TRNO(4);
+ 	uint32 pa, seg = target >> 28, segv = 0;
+ 	if (k == 2) {   /* jit/0263: through the page table, behind a guard */
+ 		jitcTrSrSync();
+ 		segv = ((const uint32 *)(uintptr_t)gCPU->jit_trsr)[seg];
+-		if (segv != (gCPU->sr[seg] | ((gCPU->msr & MSR_PR) ? SR_T : 0))) return false;   /* T, N, or an SR write that bypassed jitcSrChanged */
+-		if (jitcTrSegBatSeen(target)) return false;   /* inside an IBAT block seen before (jitcTrSegBats) */
+-		if (segv == ~0u || !gJitcTrSeg || nCold >= COLD_MAX || !jitcTrSegRoom((tpg >> 12) & 63)) return false;
+-		if (!jitcTrSegPa(target, &pa)) return false;
++		if (segv != (gCPU->sr[seg] | ((gCPU->msr & MSR_PR) ? SR_T : 0))) TRNO(8);   /* T, N, or an SR write that bypassed jitcSrChanged */
++		if (jitcTrSegBatSeen(target)) TRNO(4);   /* inside an IBAT block seen before (jitcTrSegBats) */
++		if (segv == ~0u || !gJitcTrSeg) TRNO(8);
++		if (nCold >= COLD_MAX) TRNO(15);
++		if (!jitcTrSegRoom((tpg >> 12) & 63)) TRNO(12);
++		if (!jitcTrSegPa(target, &pa)) TRNO(9);
+ 	} else {
+ 		pa = k == 1 ? target : (target & gCPU->ibat_nbl[k - 0x10]) | gCPU->ibat_brpn[k - 0x10];
+ 	}
+ 	uint32 ppg = pa & 0xfffff000, w = (target & 0xfff) >> 2;
+-	if (!jitcCodePA(pa)) return false;
+-	if (ppg < gMemorySize && (gJitcSmcPage[ppg >> 12] || gJitcInterpAll)) return false;   /* rewritten code: not in traces */
++	if (!jitcCodePA(pa)) TRNO(5);
++	if (ppg < gMemorySize && (gJitcSmcPage[ppg >> 12] || gJitcInterpAll)) TRNO(5);   /* rewritten code: not in traces */
+ 	for (int i = 0; i < trN; i++)   /* a word the trace has: a loop, not a trace */
+-		if (trPart[i].pa == ppg && w >= trPart[i].w0 && w <= (i == trN - 1 ? (pc >> 2) : trPart[i].w1)) return false;
++		if (trPart[i].pa == ppg && w >= trPart[i].w0 && w <= (i == trN - 1 ? (pc >> 2) : trPart[i].w1)) TRNO(6);
+ #ifndef MACG3_JIT_TR_LOOPS
+ 	{   /* jit/0265: a loop ahead in the target page runs better in its own code */
+ 		byte *tp;
+ 		ppc_direct_physical_memory_handle(ppg, tp);
+-		if (jitcTrLoopAhead(tp, w)) { JP_TRC(7); return false; }
++		if (jitcTrLoopAhead(tp, w)) TRNO(7);
+ 	}
+ #endif
+ 	if (gJitcTrNFree < 2 * JITC_TR_PARTS) {
+@@ -2706,15 +2715,15 @@ bool JITC::traceJump(uint32 target)
+ 		 * the next 1024 attempts are refused without one (a full pool made
+ 		 * traceJump 6.7 % of core #1 in a 9.2.2 boot) */
+ 		static uint32 gcSkip = 0;
+-		if (gcSkip) { gcSkip--; JP_TRC(2); return false; }
++		if (gcSkip) { gcSkip--; JP_TRC(2); TRNO(10); }
+ 		jitcTrRefGc(*this);
+ 		if (gJitcTrNFree < JITC_TR_REFS / 16) gcSkip = 1024;
+-		if (gJitcTrNFree < 2 * JITC_TR_PARTS) { JP_TRC(2); return false; }
++		if (gJitcTrNFree < 2 * JITC_TR_PARTS) { JP_TRC(2); TRNO(10); }
+ 	}
+ 	/* the jump */
+ 	uint32 tofs = target & 0xfff;
+ 	sint32 delta = (sint32)tofs - (sint32)(pc + 4);
+-	emitAssure(13 * 4 + 20);
++	emitAssure(13 * 4 + 40);
+ 	bool same = tpg == ccbValue;   /* jit/0266: the page it runs in: no guard, no new current_code_base */
+ 	if (k == 2 && !same) {
+ 		/* jit/0263: the guard, before r8 moves:
+@@ -2753,6 +2762,10 @@ bool JITC::traceJump(uint32 target)
+ 	}
+ #ifdef MACG3_JIT_PROF
+ 	jprofCount(*this, &gJpTrace[5]);   /* trace jumps run (r1, r2) */
++#endif
++#ifdef MACG3_JIT_PROF
++	if (k == 2 && !same) jprofCount(*this, &gJpTrace[6]);   /* jit/0267: segment-mapped ones */
++	else if (same) jprofCount(*this, &gJpTrace[7]);         /* jit/0267: same-page ones (jit/0266) */
+ #endif
+ 	trPart[trN - 1].w1 = (uint16)(pc >> 2);
+ 	trPart[trN].pa = ppg;
+@@ -2770,6 +2783,8 @@ bool JITC::traceJump(uint32 target)
+ #endif
+ }
+ 
++#undef TRNO
++
+ /* the trace in run `run` of cp is translated: its foreign references */
+ static void jitcTraceFinish(JITC &jitc, ClientPage *cp, uint32 run)
+ {
+@@ -2958,6 +2973,10 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+ 			jitc.checkedRounding = false;
+ 			jitc.checkedVector = false;
+ 			if (jitc.trForeign) {   /* jit/0259: no entry points in a trace's other pages: leave */
++#ifdef MACG3_JIT_PROF
++				jitc.emitAssure(20);
++				jprofCount(jitc, &gJpTrWhy[13]);   /* jit/0267 */
++#endif
+ 				jitc.asmDispatchRel(ofs + 4);
+ 				break;
+ 			}
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 9e45d91..df215e3 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -459,6 +459,7 @@ public:
+ 	struct { uint32 pa, ea, sr; uint16 w0, w1; } trPart[JITC_TR_PARTS];   /* jit/0263: sr = the segment's SR (segment-mapped parts) */
+ 	bool trBarrier;   /* jit/0263: the run has a tlbie, tlbia, mtsr(in), mtmsr or SDR1/BAT mtspr: no more trace jumps */
+ 	bool traceJump(uint32 target);   /* jit/0259: b/bl to EA target: go on there (flowTrace) */
++	uint8 trWhy;   /* jit/0267: why the last traceJump said no (prof counters) */
+ 	void asmTrProf(uint32 info);   /* jit/0258: JP_TR builds, the jprof_tr call (JITC_TRP_BYTES) */
+ 	/* rd = current_code_base + add (r2, or r3 if rd = r2, may be used) */
+ 	void asmCcbAdd(NativeReg rd, uint32 add);
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index 9d86e87..10c4dd6 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -245,6 +245,7 @@ void jprof_tr(uint32 ea, uint32 info);
+ #endif
+ /* jit/0259: traces made, foreign parts, refused for want of references, runs killed through a foreign
+  * page, pages whose traces went (another mapping, links unknown), trace jumps run */
++extern uint32 gJpTrWhy[16];   /* jit/0267 */
+ extern uint32 gJpTrace[16];   /* jit/0263: [8..] segment-mapped traces */
+ bool jprof_as_sr(int n, uint32 *sr);   /* the n-th context's SRs, false if unused */
+ }
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index fbc49eb..566d62e 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -244,6 +244,9 @@ static uint32 jprof_cbl_site(JITC &jitc, bool ctr)
+     return k;
+ }
+ #endif
++#ifdef MACG3_JIT_PROF
++void jprofCountExt(JITC &j, uint32 *p);   /* jit/0267 */
++#endif
+ static void cold_hash_exit(JITC &jitc, JITC::ColdStub &s)
+ {
+ #ifdef MACG3_JIT_PROF
+@@ -424,6 +427,10 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+     } else if (jitc.ccbConst && jitc.traceJump(jitc.ccbValue + jitc.pc + li)) {
+         return flowTrace;                   /* jit/0259: on in the target's page */
+     } else {
++#ifdef MACG3_JIT_PROF
++        jitc.emitAssure(20);
++        jprofCountExt(jitc, &gJpTrWhy[jitc.ccbConst ? jitc.trWhy : 14]);   /* jit/0267 */
++#endif
+         jitc.asmDispatchRel(jitc.pc + li);  /* jit/0127: other page, via the hash */
+     }
+     return flowEndBlockUnreachable;
+-- 
+2.54.0 (Apple Git-157)
+

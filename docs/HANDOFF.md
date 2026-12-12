@@ -292,6 +292,15 @@ Open, in order:
    (`tests/gen_smc_elf.py`; on MiSTer2 in `/media/fat/macg3/s14/smc/`). Install (on OK): `main/jitrom.bin` ←
    `s14/fw/jitrom_x1.bin` (backup `jitrom_fc867422.bin`), `main/jitromls_x1.bin`, `jr/boot_lockstep.sh` default → it;
    also copy the new `test_smc.elf` to `main/jr/smc/test/`.
+9. **JIT speed round 15: segment-mapped traces, link exits, KWhetstones** (2026-12-12, branch
+   `claude/jit-speed15-8a62a9`, not merged; `docs/jit_j5.md` §36). **No product change**; kit stays x1 `6586c653`.
+   Kept: jit/0262 (`-DMACG3_JIT_LS_TRACE` lock-step builds trace, `-DMACG3_JIT_LS_SKIP=n` checks from n instructions;
+   tooling only). Rejected/parked in `patches/jit-pending/0263-0268` (+ `0263-0268-platform-prof.cc.diff`):
+   segment-mapped traces 0263 (correct under LS-trace, diffi, boots, but 9.2.2 3–5 s slower from translation volume:
+   86 k traces vs 10 k), same-page trace jumps 0266 (flat), loop look-ahead 0265 (flat, no KWhetstones effect), prof
+   counters 0264/0267. Round 14's x5 fault localized to 0260/0261 (LS-trace: 3,560 instructions in one block, no budget
+   check). Open: x1's KWhetstones loss (cause not found; profile it). MiSTer1 hung once during a kit boot (cause
+   unknown); the "frozen screen" afterwards was the KVM.
 
 Done since the 2026-12-10 morning list: OS X boot-speed-2 merged (849fc73, docs + osxprof rc-hook tools); merged
 worktrees/branches removed, old note branches tagged `archive/*`; 7 finished sessions archived; release repo pushed

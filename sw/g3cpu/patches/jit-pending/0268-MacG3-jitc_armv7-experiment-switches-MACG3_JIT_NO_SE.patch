@@ -1,0 +1,42 @@
+From a81d9cff9084d690a51a3806e5ec5b6e2f811a5f Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 10:00:19 +0000
+Subject: [PATCH 268/268] MacG3: jitc_armv7: experiment switches
+ MACG3_JIT_NO_SEGTRACE, MACG3_JIT_NO_SAMEPG
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index b9be750..96f8c80 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2419,7 +2419,12 @@ static uint32 jitcTrMapKey(uint32 ea, uint32 *u, uint32 *l)
+ 				*l = c.ibatl[i];
+ 				return 0x10 + i;
+ 			}
++#ifdef MACG3_JIT_NO_SEGTRACE
++	(void)ea;
++	return 0;   /* experiment switch: jit/0263 off */
++#else
+ 	return (c.sr[ea >> 28] & (SR_T | SR_N)) ? 0 : 2;   /* jit/0263 */
++#endif
+ }
+ 
+ /*
+@@ -2682,7 +2687,11 @@ bool JITC::traceJump(uint32 target)
+ 	uint32 tpg = target & 0xfffff000;
+ 	/* jit/0266: in a trace's other pages a same-page b goes on at its
+ 	 * target too (there it would be a direct exit, not a patched link) */
++#ifdef MACG3_JIT_NO_SAMEPG
++	if (tpg == ccbValue) TRNO(11);   /* experiment switch: jit/0266 off */
++#else
+ 	if (tpg == ccbValue && !trForeign) TRNO(11);
++#endif
+ 	uint32 u, l, k = jitcTrMapKey(target, &u, &l);
+ 	if (k != trKey || u != trBatU || l != trBatL) TRNO(4);
+ 	uint32 pa, seg = target >> 28, segv = 0;
+-- 
+2.54.0 (Apple Git-157)
+

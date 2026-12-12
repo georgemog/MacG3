@@ -1,0 +1,72 @@
+From 489d0a4616b3d1d4ba750361c84124a9855a8b98 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 08:10:12 +0000
+Subject: [PATCH] MacG3: jitc_armv7: lock-step builds may trace
+ (MACG3_JIT_LS_TRACE)
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc          |  4 +++-
+ src/cpu/cpu_jitc_armv7/jitc_lockstep.cc | 19 ++++++++++++++++++-
+ 2 files changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index a1af554..4b7e41b 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2424,7 +2424,9 @@ static void jprofCount(JITC &j, uint32 *p)
+ #endif
+ bool JITC::traceJump(uint32 target)
+ {
+-#ifdef MACG3_JIT_LOCKSTEP
++/* jit/0262: MACG3_JIT_LS_TRACE lock-step builds trace too, so lock-step
++ * replays each trace (entry to exit, across its pages) in the interpreter */
++#if defined(MACG3_JIT_LOCKSTEP) && !defined(MACG3_JIT_LS_TRACE)
+ 	(void)target;
+ 	return false;
+ #else
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+index 140ae47..9b55747 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+@@ -46,7 +46,7 @@ extern "C" void jitcSrCheck();   /* jit/0159 */
+ bool gJitcLsLogWrites = false;
+ bool gJitcLsSideEffect = false;
+ 
+-#define LS_MAX_STEPS	1100	/* a block is at most one page (1024 insns) */
++#define LS_MAX_STEPS	1400	/* a block is at most one page (1024 insns); jit/0262: a trace adds < 256 + a page end */
+ #define LS_MAX_WRITES	4096
+ #define LS_EXIT_CODE	97
+ 
+@@ -123,12 +123,29 @@ void jitcLockstepLogWrite(uint32 pa, int size)
+ 	memcpy(w.old, gMemory + pa, size);
+ }
+ 
++#ifdef MACG3_JIT_LS_SKIP
++/* jit/0262: check only from MACG3_JIT_LS_SKIP retired instructions on, so
++ * lock-step reaches code (the 68k emulator, apps) and traces that the
++ * first 100 M instructions of a boot never run */
++extern uint64 gCpuOps;
++static bool gLsSkipDone = false;
++#endif
+ void jitcLockstepBlockBegin(byte *native)
+ {
+ 	if (!gLsEnabled || !native) {
+ 		gLsValid = false;
+ 		return;
+ 	}
++#ifdef MACG3_JIT_LS_SKIP
++	if (!gLsSkipDone) {
++		if (gCpuOps < (uint64)(MACG3_JIT_LS_SKIP)) {
++			gLsValid = false;
++			return;
++		}
++		gLsSkipDone = true;
++		lsLog("[LOCKSTEP] checking from %llu retired instructions on\n", (unsigned long long)gCpuOps);
++	}
++#endif
+ 	gLsPre = *gCPU;
+ 	gLsNative = native;
+ 	gLsJitLog.n = 0;
+-- 
+2.54.0 (Apple Git-157)
+
