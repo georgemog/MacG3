@@ -170,3 +170,37 @@ CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs to
   (`config/MacG3.sN`), so the launcher should then ignore that slot. Worth one line in the docs next to the Auto rule.
 - **Area:** OSD/docs: add the hint to the Disks section of `docs/osd_menu.md` (§1) and to the release README.
   Could ride along with the UT-1 or UT-3 fix session.
+
+### UT-5 — Mac OS 8.6: TCP/IP shows no Ethernet, only "AppleTalk (MacIP)"
+
+- **Date:** 2026-12-12 ~17:00
+- **Board / OS:** MiSTer2, Mac OS 8.6, disk `macos86_full_speedo.img` on SCSI 0 (session 16:46:55, Finder at 63 s)
+- **Steps:** Control Panels -> TCP/IP -> "Connect via" pop-up (user followed a standard 8.6 DHCP how-to: Connect via
+  Ethernet, Configure Using DHCP Server).
+- **Expected:** "Ethernet" (built-in) in Connect via, DHCP lease from the router (as 9.2.2 and OS X get).
+- **Actual:** only "AppleTalk (MacIP)" offered; no Ethernet.
+- **Severity:** wrong behaviour (no networking on 8.6).
+- **Status:** confirmed (board log); partly known: 8.6 networking was never tested. Every 8.6 run so far logged
+  "8.6 sends no frames (OT not on Ethernet)" (`docs/phase2.md:649,653`, `docs/boards.md:552`,
+  `docs/coordinator_handover.md:110`), read then as a setting, not a missing port.
+
+**Evidence (MiSTer2, read-only, ~17:00):**
+- Session log: `net: macg3_net bridging the BMac to eth0 (eth0 link up <-> guest 00:05:02:2b:47:6c)`, OS path 8/9
+  (`bye`), `nvram_macos86_full_speedo.bin`.
+- `net.log` at 780 s: `tx 0 (err 0, core drop 0) rx 0 (filtered 9338, ...)`: the guest never sent a frame and
+  never took one in, so Open Transport has no Ethernet port open. Hardware/bridge path works for 9.2.2 (MiSTer1 DHCP +
+  ping, 2026-12-02) and OS X 10.1 (lease, ping) on the same core and daemon.
+- The 8.6 "full" disk was installed under QEMU mac99 (`docs/disk_86_full.md`): the Recommended install chose the
+  iMac-flavoured set for that host. Open Transport (AppleTalk, TCP/IP, Remote Access, Modem) is installed; whether the
+  Beige G3 built-in Ethernet pieces are there (OT's "Apple Enet" DLPI extension / the BMac ndrv match) was not checked.
+  Not checked yet either: the kit 8.6 disk `macos86_scsi.img`, or the AppleTalk control panel's port list.
+
+**Area guess:** network, two candidates:
+1. Guest software (more likely): 8.6 disk lacks the Ethernet driver set for the Beige G3 BMac (mac99 install), so
+   OT lists no Ethernet port. Check: list the disk's Extensions folder (e.g. "Apple Enet", "Apple Enet DLPI Support",
+   "EtherTalk Phase 2"), compare with 9.2.2's; fix by installing the Ethernet pieces (Mac OS 8.6 installer "Custom"
+   -> Open Transport / Network Software for the Beige G3) on a copy, or copying them from the 8.6 CD.
+2. Device tree / BMac model: 8.6's driver matches the `bmac` node differently from 9.2.2 (`name`/`compatible`
+   `bmac+`, the ROM's `driver,AAPL,MacOS,PowerPC` ndrv), so no port is registered. Files: OF device tree setup and
+   BMac RTL (`rtl/` bmac, `sw/g3cpu` OF/NVRAM), `docs/phase2.md` BMac sections.
+One fix session: check 1 first (cheap, disk copy + QEMU or board), then 2 if the drivers are present.
