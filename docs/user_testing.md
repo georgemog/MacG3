@@ -117,3 +117,39 @@ core path (boot after the `MacG3.txt` maxcpus=1 reboot).
 - **Area guess:** OSD/launcher + input (ADB power key / Return timing): `run_main.sh` TERM trap and
   `macg3_launch.sh shutdown`/`power`; 9.2.2-specific (OSD follow-ups showed clean Shut Downs on 8.6 and OS X).
 
+
+### UT-3 — MiSTer2 reboot loop: 8.6 disk on IDE 0 boots as OS X, restarts forever
+
+- **Date:** 2026-12-12 ~14:16–14:30 (user report via the coordinator session; diagnosis by the coordinator, read-only,
+  plus a check here)
+- **Board / OS:** MiSTer2, Mac OS 8.6 images
+- **User report:** "MiSTer2 is in a reboot loop — the Mac starts and reboots after the happy Mac".
+- **Steps:** OSD Disks page: mount an 8.6 image on the **IDE 0** line (three tries: `macos86_full.img`,
+  `macos86_full_speedo.img`, `macos86_hires.img`); CD `puma101.iso` on the CD-ROM line (SCSI ID 3); System page
+  Mac OS = Auto; start Mac OS.
+- **Expected:** Mac OS 8.6 boots, or the launcher says the disk/OS choice can't boot and stops.
+- **Actual:** OF `0 bootr` (OS X path, `nvram_osx.bin`), OF prints "no bootable HFS partition" repeatedly, Cuda
+  RESTART_SYSTEM ~23 s after `0 bootr`, run_main.sh boots again every ~32 s; `MAXBOOTS=1000`, so it never stops.
+- **Severity:** **crash/hang** (endless loop), high: easy to reach from the OSD.
+- **Status:** confirmed (logs). Known limitation in part: `docs/osd_menu.md` §1 says "A Mac OS 8/9 disk on IDE 0 is
+  not supported by the launcher", but nothing in the OSD or launcher stops or warns about it.
+
+**Evidence (MiSTer2 `/media/fat/macg3/main/logs/session_20261212_141619/142359/142728.log`, tty.N.log, dmesg):**
+- Each session: `export OS='osx'`, `core MacG3 seam 0x0003000C OS osx`, `g3disk: .../macos86_*.img on IDE0,
+  .../puma101.iso on CD-ROM ID 3`, `boot 1: OF ok ... (NVRAM nvram_osx.bin, RAM 256 MB, boot hard disk, CD-ROM on
+  scsi)`, `0 bootr sent`, then `boot 2` ~29 s later, and so on.
+- `config/MacG3.CFG` = `50 00 ...` -> bits [10:9] = 0 = **Mac OS Auto** (bit 4 Monitor, bit 6 RAM 256 MB). The
+  coordinator's note said "System page set to OS X"; it is Auto. Auto picks the OS from the slot mounted last:
+  `MacG3.s1` (IDE 0) written 14:27:15, `MacG3.s0` (SCSI 0, `macos86_scsi.img`) 12:43 -> IDE 0 -> OS X.
+- The CD on SCSI ID 3 means the OS X CD boot path is off too (needs `CDBUS=ide1`), so nothing bootable for `0 bootr`.
+
+**Launcher bugs (coordinator):**
+1. No check that the disk matches the OS choice (e.g. look for an Apple_HFS partition with BootX /
+   `System/Library/CoreServices` before `0 bootr`, or a blessed 8/9 System Folder before `bye`). With Auto, it could
+   pick 8/9 when the IDE 0 disk has no OS X, or boot the 8.6 image from IDE 0 via the ROM if that works.
+2. No limit on restarts in a row: a boot that fails at once loops forever with `MAXBOOTS=1000`. Should stop after ~3
+   restarts within ~60 s each and say why (OSD/screen message, launcher log).
+- UX side: the Disks page lets a Mac OS 8/9 image go on IDE 0 with no hint. Maybe say "IDE 0: Mac OS X" in the label.
+
+**Area:** OSD/launcher: `macg3_launch.sh` (OS = Auto choice, disk check), `run_main.sh` (restart loop, MAXBOOTS),
+CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs together).
