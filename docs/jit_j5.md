@@ -3576,3 +3576,20 @@ interpreted blocks (the C IB probe, `jitcInterpFirst`, the poll) is now about ha
    poll run every N blocks, not every block: ~5 s of dispatcher per 8.6 prof boot is the bucket; maybe 1–2 % on 8.6.
 3. Cheaper first-pass translator (options item 2), unchanged: ~1 % 8.6.
 4. Register allocator, lazy CR: dropped at their bounds (above); r3/XER swap flat.
+
+## 35. Round 14: Phase 5 traces across b/bl (2026-12-11)
+
+On the user's ask "do the long-trace proposal (Phase 5)" (§34's proposal; campaign stop rule waived as for round 13).
+Branch `claude/jit-speed14-ed9e48` (from main f43ea54), box tree `~/Development/MacG3-s14`, builds `~/w/s14/<v>`
+(`build_s14.sh`), patch git `~/w/s14/pp` (branch `s14`), board folders `/media/fat/macg3/s14` on both boards,
+scripts `sw/g3cpu/tests/s14` (`take.sh` stops the idle launcher guest, `restore.sh` reloads the kit core).
+**K = the installed kit i7 `fc867422`** (round 13, lock-step `6686803d`) on both boards, core `4a08388b`.
+
+### Changes
+
+| patch | what | product code |
+|---|---|---|
+| jit/0258 | Phase 5 bound counters (`-DMACG3_JIT_TRPROF` prof builds): a C call (`jprof_tr`) at every hash exit, direct exit and call, modelling a 16-entry return stack and a trace builder; `[PROF] trx`, `trret`, `trlen` | none |
+| jit/0259 | **traces across `b`/`bl`** where source and target are fetched the same way (real mode, or the same IBAT): the run goes on translating in the target page; foreign references per page; invalidation; key check | yes |
+| jit/0260 | same-page jumps in a trace's other pages as direct branches (STAGE-C-RESULT) | yes |
+| jit/0261 | traces go on after block-ending instructions in other pages, stop after MSR/BAT/SR changes, cross page ends (STAGE-C-RESULT) | yes |
