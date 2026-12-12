@@ -27,13 +27,13 @@ Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confi
 ### UT-1 — OSD Disks page shows "-" instead of the mounted disk name
 
 - **Date:** 2026-12-12 (reported ~14:10)
-- **Board / OS:** not stated yet (needs-info: MiSTer1, MiSTer2 or both)
+- **Board / OS:** MiSTer2, Mac OS 8.6 (user, 14:25)
 - **Steps:** load MacG3 from the MiSTer menu, open the OSD, go to the Disks page.
 - **Expected:** each line shows the label and file, e.g. `SCSI 0: macos922.img` (`docs/osd_menu.md` §1 and §3).
 - **Actual:** the disk line shows only `-`.
 - **Severity:** cosmetic (the launcher still boots the right disk: g3disk on MiSTer1 has `macos922.img`, on MiSTer2
   `macos86_scsi.img`, both taken from the slot files).
-- **Status:** needs-info (not in any doc; new).
+- **Status:** new (not in any doc). Cause not yet proven.
 
 **Evidence (read-only, 14:08–14:20):**
 - Slot files are fine on both boards: `config/MacG3.s0`–`s3` hold absolute paths (`/media/usb0/games/MacG3/...`).
@@ -49,8 +49,16 @@ Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confi
   14:05) runs `MiSTer_MacG3 ""` with an empty core path and an empty `/tmp/RBFNAME` (`/tmp/CORENAME` = MacG3).
   If Main_MiSTer did not get the core path, the slot remount may be skipped or use a different name. Strong
   suspect if the user saw this on MiSTer2.
-- MiSTer2 `MiSTer.ini` starts with `[BigMig]` at line 1 (no `[MiSTer]` section header seen in the first lines);
-  not checked further.
+- MiSTer2 `MiSTer.ini` is only 6 lines (103 bytes): `[BigMig]`, `[NeXT-Color]`, `[MacG3]` `main=` entries, no
+  `[MiSTer]` section, so all Main defaults. MiSTer1 has a full ini (`bootcore` commented out).
+- MiSTer2 was rebooted at ~14:05 (kernel cmdline `maxcpus=1`), i.e. this MacG3 load came through the `MacG3.txt`
+  maxcpus=1 reboot; MiSTer1 has been up since ~10:25 with no reboot since, and its Main got the core path. Main
+  enters `user_io_init(argc > 1 ? argv[1] : "")` (`main.cpp:73`); with an empty path it still reads CONF_STR and
+  the core name, and `parse_config()` (`user_io.cpp:1403`) should still run the `SC` remount, so the empty path
+  alone does not explain it. Unproven: the remount may run but `user_io_file_mount` fail, or the post-reboot
+  start may skip it. Main's stdout is not logged on the board, so no direct evidence.
+- Cheap check for the fix session (or the user, with no risk): on MiSTer2, load MacG3 again from the menu without a
+  reboot and see if the names appear; and mount a disk from the Disks page and see if that line then shows the name.
 
 **Area guess:** OSD/launcher — Main_MiSTer remount of saved slots under MiSTer_MacG3 (`user_io.cpp` `user_io_init`
 SC branch, `support/macg3/macg3.cpp` exec/start path, `menu.cpp:2361`), or how MiSTer2 got to MacG3 with no
