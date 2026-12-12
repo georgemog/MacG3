@@ -1,7 +1,7 @@
-From d7520567c81c88f0c559a17f602190763f55232a Mon Sep 17 00:00:00 2001
+From 26815312b2fe95e21e6465cb35964935e7af57a4 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 08:15:25 +0000
-Subject: [PATCH 264/267] MacG3: jitc_armv7: counters of the same-page exits in
+Subject: [PATCH 264/268] MacG3: jitc_armv7: counters of the same-page exits in
  traces' other pages (prof)
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH 264/267] MacG3: jitc_armv7: counters of the same-page exits in
  1 file changed, 13 insertions(+), 1 deletion(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 6589816..c397098 100644
+index 01f56be..9b24a72 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -3684,7 +3684,11 @@ static inline bool jitcJumpFwd(uint32 pc, uint32 target)
+@@ -3701,7 +3701,11 @@ static inline bool jitcJumpFwd(uint32 pc, uint32 target)
  
  uint JITC::jumpRelSize(uint32 target) const
  {
@@ -24,7 +24,7 @@ index 6589816..c397098 100644
  	if (!jitcJumpFwd(pc, target)) return asmJumpRel_size;
  	uint32 delta = target - (pc + 4);
  	return (delta == 0 ? 0 : delta <= 1020 ? 4 : 8) + 5 * 4;
-@@ -3695,7 +3699,15 @@ void JITC::asmJumpRel(uint32 target)
+@@ -3712,7 +3716,15 @@ void JITC::asmJumpRel(uint32 target)
  	/* jit/0259: a same-page jump in a trace's other page: no patched link
  	 * (its slot would sit in the owner's code, where the target page's
  	 * drops cannot find it), the direct exit with its link cache */
@@ -42,5 +42,5 @@ index 6589816..c397098 100644
  	if (jitcJumpFwd(pc, target)) {
  		uint size = jumpRelSize(target);
 -- 
-2.17.1
+2.54.0 (Apple Git-157)
 

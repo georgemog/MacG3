@@ -1,7 +1,7 @@
-From 2296ceea701f9d593d543bed61f975b885edd064 Mon Sep 17 00:00:00 2001
+From 33a530062fe51e5c4440872d4903cd52e84c4ac4 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 08:57:30 +0000
-Subject: [PATCH 267/267] MacG3: jitc_armv7: counters of the direct exits
+Subject: [PATCH 267/268] MacG3: jitc_armv7: counters of the direct exits
  traces leave, by reason (prof)
 
 ---
@@ -12,10 +12,10 @@ Subject: [PATCH 267/267] MacG3: jitc_armv7: counters of the direct exits
  4 files changed, 43 insertions(+), 15 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index a6e8cb3..a37e172 100644
+index ef31e48..b9be750 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -1631,7 +1631,8 @@ static JitcTrRef *gJitcTrRef = NULL;   /* [JITC_TR_REFS], index 0 unused */
+@@ -1636,7 +1636,8 @@ static JitcTrRef *gJitcTrRef = NULL;   /* [JITC_TR_REFS], index 0 unused */
  static uint32 gJitcTrFree = 0;         /* free list (next) */
  static uint32 gJitcTrNFree = 0;        /* how many are free */
  #ifdef MACG3_JIT_PROF
@@ -25,7 +25,7 @@ index a6e8cb3..a37e172 100644
  #define JP_TRC(i) (gJpTrace[(i)]++)
  #else
  #define JP_TRC(i) ((void)0)
-@@ -2600,6 +2601,7 @@ static void jprofCount(JITC &j, uint32 *p)
+@@ -2620,6 +2621,7 @@ static void jprofCount(JITC &j, uint32 *p)
  	j.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r2, REG_r2, 1));
  	j.emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
  }
@@ -33,7 +33,7 @@ index a6e8cb3..a37e172 100644
  #endif
  /* jit/0263: a segment-mapped trace jump's guard failed: the direct exit
   * the b/bl had without the trace (r8 untouched yet) */
-@@ -2645,41 +2647,48 @@ static bool jitcTrLoopAhead(const byte *page, uint32 w)
+@@ -2665,40 +2667,47 @@ static bool jitcTrLoopAhead(const byte *page, uint32 w)
  
  bool JITC::traceJump(uint32 target)
  {
@@ -61,14 +61,13 @@ index a6e8cb3..a37e172 100644
  	uint32 pa, seg = target >> 28, segv = 0;
  	if (k == 2) {   /* jit/0263: through the page table, behind a guard */
  		jitcTrSrSync();
- 		segv = gCPU->jit_trsr[seg];
--		if (segv != gCPU->sr[seg]) return false;   /* T, N, or an SR write that bypassed jitcSrChanged */
-+		if (segv != gCPU->sr[seg]) TRNO(8);   /* T, N, or an SR write that bypassed jitcSrChanged */
- 		for (int b = 0; b < 4; b++)   /* no IBAT may match it, in either mode */
--			if ((gCPU->ibatu[b] & (BATU_Vs | BATU_Vp)) && (target & gCPU->ibat_bl[b]) == gCPU->ibat_bepi[b]) return false;
+ 		segv = ((const uint32 *)(uintptr_t)gCPU->jit_trsr)[seg];
+-		if (segv != (gCPU->sr[seg] | ((gCPU->msr & MSR_PR) ? SR_T : 0))) return false;   /* T, N, or an SR write that bypassed jitcSrChanged */
+-		if (jitcTrSegBatSeen(target)) return false;   /* inside an IBAT block seen before (jitcTrSegBats) */
 -		if (segv == ~0u || !gJitcTrSeg || nCold >= COLD_MAX || !jitcTrSegRoom((tpg >> 12) & 63)) return false;
 -		if (!jitcTrSegPa(target, &pa)) return false;
-+			if ((gCPU->ibatu[b] & (BATU_Vs | BATU_Vp)) && (target & gCPU->ibat_bl[b]) == gCPU->ibat_bepi[b]) TRNO(4);
++		if (segv != (gCPU->sr[seg] | ((gCPU->msr & MSR_PR) ? SR_T : 0))) TRNO(8);   /* T, N, or an SR write that bypassed jitcSrChanged */
++		if (jitcTrSegBatSeen(target)) TRNO(4);   /* inside an IBAT block seen before (jitcTrSegBats) */
 +		if (segv == ~0u || !gJitcTrSeg) TRNO(8);
 +		if (nCold >= COLD_MAX) TRNO(15);
 +		if (!jitcTrSegRoom((tpg >> 12) & 63)) TRNO(12);
@@ -93,7 +92,7 @@ index a6e8cb3..a37e172 100644
  	}
  #endif
  	if (gJitcTrNFree < 2 * JITC_TR_PARTS) {
-@@ -2687,15 +2696,15 @@ bool JITC::traceJump(uint32 target)
+@@ -2706,15 +2715,15 @@ bool JITC::traceJump(uint32 target)
  		 * the next 1024 attempts are refused without one (a full pool made
  		 * traceJump 6.7 % of core #1 in a 9.2.2 boot) */
  		static uint32 gcSkip = 0;
@@ -112,7 +111,7 @@ index a6e8cb3..a37e172 100644
  	bool same = tpg == ccbValue;   /* jit/0266: the page it runs in: no guard, no new current_code_base */
  	if (k == 2 && !same) {
  		/* jit/0263: the guard, before r8 moves:
-@@ -2733,6 +2742,10 @@ bool JITC::traceJump(uint32 target)
+@@ -2753,6 +2762,10 @@ bool JITC::traceJump(uint32 target)
  	}
  #ifdef MACG3_JIT_PROF
  	jprofCount(*this, &gJpTrace[5]);   /* trace jumps run (r1, r2) */
@@ -123,7 +122,7 @@ index a6e8cb3..a37e172 100644
  #endif
  	trPart[trN - 1].w1 = (uint16)(pc >> 2);
  	trPart[trN].pa = ppg;
-@@ -2750,6 +2763,8 @@ bool JITC::traceJump(uint32 target)
+@@ -2770,6 +2783,8 @@ bool JITC::traceJump(uint32 target)
  #endif
  }
  
@@ -132,7 +131,7 @@ index a6e8cb3..a37e172 100644
  /* the trace in run `run` of cp is translated: its foreign references */
  static void jitcTraceFinish(JITC &jitc, ClientPage *cp, uint32 run)
  {
-@@ -2941,6 +2956,10 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+@@ -2958,6 +2973,10 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
  			jitc.checkedRounding = false;
  			jitc.checkedVector = false;
  			if (jitc.trForeign) {   /* jit/0259: no entry points in a trace's other pages: leave */
@@ -193,5 +192,5 @@ index fbc49eb..566d62e 100644
      }
      return flowEndBlockUnreachable;
 -- 
-2.17.1
+2.54.0 (Apple Git-157)
 

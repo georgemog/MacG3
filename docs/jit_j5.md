@@ -3698,3 +3698,153 @@ is the same-page jumps inside traced callees (Next 1), unmeasured.
    pages and the SR value in the key. ~0.5–1 %.
 3. Interpreted blocks without the dispatcher round trip (§34 Next 2): 1–2 % on 8.6.
 4. Return stack: dropped at its bound unless the 68k emulator's dispatch is handled another way.
+
+## 36. Round 15: segment-mapped traces, the link exits traces leave, KWhetstones (2026-12-12)
+
+On the coordinator's ask (round 15: §35 Next 1 and 2, plus the Speedometer KWhetstones loss of §35). Branch
+`claude/jit-speed15-8a62a9` (from main 6d43787), box tree `~/Development/MacG3-s15`, builds `~/w/s15/<v>`
+(`build_s15.sh`), patch git `~/w/s15/pp` (branch `s15`), board folders `/media/fat/macg3/s15` on both boards, scripts
+`sw/g3cpu/tests/s15` (`sync.sh` exports the patches and updates the box tree, `ls2.sh` lock-step with `STOPAT`/`LST`).
+**K = the installed kit x1 `6586c653`** on both boards, core `4a08388b`.
+
+### Changes
+
+| patch | what | product code | outcome |
+|---|---|---|---|
+| jit/0262 | `-DMACG3_JIT_LS_TRACE`: lock-step builds trace too, so lock-step replays every trace (entry to exit, across its pages) in the interpreter; `-DMACG3_JIT_LS_SKIP=n`: check only from n retired instructions on | none (lock-step builds only) | **kept** (test tooling) |
+| jit/0263 | traces across `b`/`bl` in **segment-mapped** code (below) | yes | **rejected**: 9.2.2 3–5 s slower, 8.6 flat |
+| jit/0264 | prof counters: same-page exits run in a trace's other pages, by `b`/`bc` and direction | none | measurement only |
+| jit/0265 | no trace jump into code that loops back inside its page before it leaves (64-word look-ahead) | yes | boots flat; KWhetstones see Speedometer below |
+| jit/0266 | a same-page `b` in a trace's other page goes on at its target (round 14's x5 redone on x1) | yes | flat, not kept |
+| jit/0267 | prof counters: every direct exit at a `b` a trace did not take, by the reason `traceJump` said no | none | measurement only |
+
+The experimental series (0263–0267 and the switches `MACG3_JIT_NO_SEGTRACE` / `MACG3_JIT_NO_SAMEPG`) is kept in
+`patches/jit-pending/` for whoever comes back to it.
+
+### jit/0263: how segment-mapped traces stay correct
+
+A trace that jumps into a page fetched through the page table bakes the target EA page's PA into the code. It is
+valid only while the target EA still translates to that PA, in the mode the trace was made in:
+
+- **Guard at every segment-mapped trace jump** (5 words + a cold exit): `ldr r1, [r11, #jit_trsr]; ldr r1, [r1,
+  #4*seg]; movw/movt r2, #value; cmp; bne cold`. `gCPU->jit_trsr` points at one of three 16-word tables: MSR[IR] off
+  (all ~0), IR on with PR 0 (the SRs), PR 1 (the SRs | 0x80000000, the T bit, never set in a traced value); ~0 for a
+  T or N segment. The tables change only with the SRs (`jitcSrChanged`, `jitcSrCheck`, `jitcTlbFlush`, state loads),
+  the pointer with MSR[IR|PR] (one store per exception or `rfi`). A failed guard takes the direct exit the `b`/`bl`
+  had without the trace.
+- **`tlbie`**: segment-mapped parts are listed by congruence class (EA bits 12–17), 512 per class; a `tlbie` drops
+  the parts of its own EA page and re-walks the others of the class with their SR (as jit/0199 does for the IB hash),
+  dropping those whose PA changed. **`tlbia`/SDR1** (`jitcTlbFlush`) drop them all.
+- **IBATs**: no part is made where an IBAT matches, or inside an IBAT block seen before; a new IBAT block makes the
+  parts it covers go (`jitcTrSegBats`, scanned only for a block not seen before: the 9.2.2 NanoKernel toggles IBAT0/1
+  ~16 times a second).
+- **In the run itself**: no trace jump after a `tlbie`, `tlbia`, `mtsr`, `mtsrin`, `mtmsr` or SDR1/BAT `mtspr` in the
+  same run (`trBarrier`), as the run's later code would carry the old mapping.
+- **SMC**: unchanged from jit/0259 (foreign references mark the words translated in their own page).
+- **Protection**: the target's PTE is checked with the current key (the guard holds MSR[PR]); R is set as a fetch
+  would.
+
+Problems found and fixed on the way (each a regression in a single-boot check, debugged from prof samples):
+the 16 K trace-reference pool ran dry (a full GC per `traceJump`, 6.7 % of samples; now 64 K and a GC cooldown);
+`jit_trsr` recomputed at every exception (0.65 %; now the table pointer); class lists of 64 full (21 M refusals on
+8.6; now 512); an MSR-free guard could not accept the PP=00 (supervisor-only) PTEs Mac OS uses (23–28 M refusals;
+now the three tables).
+
+### Correctness
+
+| gate | result |
+|---|---|
+| 1 `check_series.sh last` (0262–0266, cs1) | 11/11, test_bcl / test_div / test_smc pass, J1-U 364, **81 warnings (= kit)** |
+| 2 diffi2 (MiSTer2, testelf y4 = 0262–0266) | **60/60 + SMC at heat 0 and 0x80000009** (the test ELFs run page-mapped, so segment traces ran in them) |
+| 3 boots | every chain boot of every build reached FINDER2 with a clean Shut Down (MiSTer1 incident below) |
+| 4 FPU | fpu_ieee 60000 vectors, 0 failures (cs1) |
+| 5 lock-step | LS-trace without skip (y1t, y3t): 100 M clean on both OSes, but the first 100 M instructions are ROM start-up (same 32.29 M blocks as without traces). With `LS_SKIP` = 2 G (y4s, 0262–0266): **9.2.2 100 M checked, 19.34 M blocks, clean** |
+| 6 OS X | not run: no candidate was faster on 9.2.2/8.6 |
+
+**MiSTer1 incident.** In chain q10 the board's Linux became nearly unreachable during the 5th boot (a K boot, the
+kit firmware); after power cycles the display kept a frozen "Starting Up" frame, which turned out to be the KVM
+(fixed by rebooting it). The kit was reloaded (md5 checked), 9.2.2 ran Disk First Aid and reached the Finder. Cause
+of the hang unknown (no log survived); it happened under the kit firmware.
+
+### Round 14's x5 fault: localized
+
+x5 (round 14: x4 = 0258–0261 plus "a same-page `b` in a foreign page is a trace jump") as an LS-trace lock-step build
+stops at block #935,597 in the 8.6 ROM start-up (entry `fff03050`): the JIT ran **3,560 instructions without the
+dispatcher**, more than any acyclic trace can hold, so a native loop with no budget check. The same window with jit/0266
+on the x1 base (no 0260/0261) runs clean for 100 M instructions. The fault needs x4's in-trace direct branches and
+forward fix-ups (0260/0261), whose word→host map lets a jump reach code emitted earlier in the trace; trace jumps
+alone only ever continue emission forward (§35's budget argument).
+
+### What the link exits are (jit/0264, jit/0267)
+
+Round 14 took the 50–80 M direct exits left as same-page jumps inside traces' other pages. Counted, they are not:
+
+| per boot to the Finder, prof | 9.2.2 | 8.6 |
+|---|---:|---:|
+| same-page exits in traces' other pages: `b` / `bc` | 0.2 M / 8.9–10.2 M | 0.14 M / 4.0–5.1 M |
+| `b` exits refused, x1 rules (`py9n` with segment traces, no loop rule): run not traceable / other mapping / not code | 11.5 / 0.7 / 1.1 M | 8.4 / 1.3 / 0.4 M |
+| … page-mapped targets (before jit/0263) | 23–28 M | 21–24 M |
+
+### Results
+
+| build (single boots, not paired) | 9.2.2 FINDER2 | 8.6 FINDER2 | traces made / link exits (9.2.2 prof) |
+|---|---|---|---|
+| K (x1) | 87.3–87.7 | 41.9–42.6 | 10.4 k / 77.7 M |
+| y9 (0263 + 0265 + 0266) | 90.3 | 42.3 | 62.8 k / 68.2 M |
+| y9n (0263 + 0266, no loop rule) | 92.2 / 92.1 | 42.7 / 42.1 | 86.4 k / 51.8 M |
+| yB (0266 only) | 87.2 | 41.9 / 42.1 | – |
+
+Segment traces cut 9.2.2's direct exits by a third (77.7 → 51.8 M, trace jumps 152.5 → 184.7 M) and still made the
+boot slower: prof seconds px1 → py9n, translator +~3.9 s (`asmMOV`, icache sync, `gen_ls`, `traceJump`, emit…: 86 k
+traces made instead of 10 k, 24.6 k killed through a foreign page instead of 1.1 k, as page-mapped system and
+extension code is loaded and rewritten during the boot), JIT code +0.9 s. Two implementations slower on 9.2.2 and flat
+on 8.6: **jit/0263 rejected** (item rule). jit/0266 alone is flat: not kept.
+
+| chain c2 `K yC yC K yC K K yC` (yC = kit traces + jit/0265) | K | yC | mean |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 87.1 / 87.8 / 87.3 / 87.2 | 86.9 / 87.2 / 87.1 / 87.0 | 87.35 → 87.05 s (−0.30 s, −0.34 %), overlap: **flat** |
+| 8.6 (MiSTer2) | 43.8 / 42.2 / 41.6 / 42.2 | 42.6 / 41.8 / 42.5 / 41.7 | 42.45 → 42.15 s, overlap: **flat** |
+
+16/16 clean Shut Down (+ 2 prof boots).
+
+### Speedometer 4.02 (KWhetstones)
+
+`K yC yC K` per board, one Run All Tests per boot (`sw/g3cpu/tests/speedo/session15.sh`, same driving as
+`docs/speedometer.md` §8), all eight sessions ended in a clean guest Shut Down.
+
+| | KWhetstones/s K | yC | Benchmark Mix K | yC | FPU K | yC |
+|---|---|---|---|---|---|---|
+| 9.2.2 (MiSTer1) | 15,911 / 15,475 | 14,834 / 16,058 | 11.951 / 11.804 | 11.548 / 11.944 | 3.011 / 3.020 | 2.909 / 2.984 |
+| 8.6 (MiSTer2) | 16,119 / 15,421 | 15,573 / 16,231 | 12.132 / 11.887 | 11.918 / 12.135 | 3.054 / 2.991 | 3.044 / 3.043 |
+
+jit/0265 does not change KWhetstones: the two sides overlap on both OSes. One run of the same build varies by up to
+8 % here (8.6 K 16,119 vs 15,421; 9.2.2 yC 14,834 vs 16,058), so two runs a side cannot resolve a 5 % effect. The
+round 13 kit's 16,926 / 16,909 (§35, 9.2.2) are still above every x1 run (14,834–16,058), so the x1 loss looks real,
+but its cause is **not found**: the loop look-ahead (the cheap fix §35 suggested) is not it. **jit/0265 not kept**
+(boots flat, no Speedometer effect).
+
+### Round result
+
+No product change: the final series adds only jit/0262 (lock-step tooling, product code unchanged; `check_series` cs2
+over 0253–0262: 11/11, bcl/div/smc, fpu 60000/0, 81 warnings = kit). The kit stays x1 `6586c653`. Both boards are
+back on the kit (core `4a08388b`, jitrom `6586c653`, md5 checked) and idle at the Finder.
+
+| item | status | 9.2.2 | 8.6 |
+|---|---|---|---|
+| segment-mapped traces (jit/0263) | measured, **rejected** (two attempts slower) | +3–5 s (single boots) | flat |
+| link exits left (x5 → jit/0266) | x5 fault localized to 0260/0261; 0266 flat, not kept | 87.2 vs 87.3 | 41.9 / 42.1 vs 42.0 |
+| loop look-ahead (jit/0265) | flat on boots, no KWhetstones effect, not kept | −0.34 %, overlap | overlap |
+| KWhetstones loss of x1 | **cause not found** | | |
+| LS-trace lock-step (jit/0262) | kept (tooling) | | |
+
+### Next (re-ranked)
+
+1. **KWhetstones under the profiler**: a prof-build Speedometer session (`session15.sh` with a `jitromprof`, profdrain
+   over the Benchmark Mix) on x1 and i7, to see where the loop's time goes. Take 4+ runs a side (8 % per-run spread).
+2. **Translation volume is the cost of longer traces.** Any further trace work (segment-mapped or longer) has to
+   bound duplication and re-translation: e.g. trace only into pages translated N times without a drop, or share a
+   callee's translation instead of copying it into each caller. Without that, the segment-mapped design above (correct
+   under lock-step, diffi and boots) costs more than the exits it saves on 9.2.2.
+3. The direct exits left (9.2.2 ~78 M, 8.6 ~49 M) split as above: non-traceable runs 8–12 M, conditional same-page
+   exits in foreign pages 4–10 M, page-mapped targets 21–28 M (needs item 2).
+4. Interpreted blocks without the dispatcher round trip (§34 Next 2): 1–2 % on 8.6.

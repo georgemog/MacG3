@@ -1,7 +1,7 @@
-From 0a2f7b4e52ea612bf03fedfe0e6719ddd7001539 Mon Sep 17 00:00:00 2001
+From 489d0a4616b3d1d4ba750361c84124a9855a8b98 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 08:10:12 +0000
-Subject: [PATCH 262/267] MacG3: jitc_armv7: lock-step builds may trace
+Subject: [PATCH] MacG3: jitc_armv7: lock-step builds may trace
  (MACG3_JIT_LS_TRACE)
 
 ---
@@ -68,5 +68,5 @@ index 140ae47..9b55747 100644
  	gLsNative = native;
  	gLsJitLog.n = 0;
 -- 
-2.17.1
+2.54.0 (Apple Git-157)
 

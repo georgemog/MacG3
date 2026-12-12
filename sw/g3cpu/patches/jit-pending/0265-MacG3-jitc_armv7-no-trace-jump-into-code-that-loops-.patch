@@ -1,7 +1,7 @@
-From 7d7717a9ef6c449142bc0856bff967721c3a61e6 Mon Sep 17 00:00:00 2001
+From 90c80f70ddcc1cd5871d92f5f78a68d8f8087089 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 08:15:25 +0000
-Subject: [PATCH 265/267] MacG3: jitc_armv7: no trace jump into code that loops
+Subject: [PATCH 265/268] MacG3: jitc_armv7: no trace jump into code that loops
  back in its page
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH 265/267] MacG3: jitc_armv7: no trace jump into code that loops
  1 file changed, 38 insertions(+)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index c397098..6ef09a6 100644
+index 9b24a72..0581c61 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -2612,6 +2612,37 @@ static void jitcTrGuardExit(JITC &jitc, JITC::ColdStub &s)
+@@ -2632,6 +2632,37 @@ static void jitcTrGuardExit(JITC &jitc, JITC::ColdStub &s)
  	jitc.asmDispatchRel(s.bd);
  }
  
@@ -50,7 +50,7 @@ index c397098..6ef09a6 100644
  bool JITC::traceJump(uint32 target)
  {
  /* jit/0262: MACG3_JIT_LS_TRACE lock-step builds trace too, so lock-step
-@@ -2642,6 +2673,13 @@ bool JITC::traceJump(uint32 target)
+@@ -2661,6 +2692,13 @@ bool JITC::traceJump(uint32 target)
  	if (ppg < gMemorySize && (gJitcSmcPage[ppg >> 12] || gJitcInterpAll)) return false;   /* rewritten code: not in traces */
  	for (int i = 0; i < trN; i++)   /* a word the trace has: a loop, not a trace */
  		if (trPart[i].pa == ppg && w >= trPart[i].w0 && w <= (i == trN - 1 ? (pc >> 2) : trPart[i].w1)) return false;
@@ -65,5 +65,5 @@ index c397098..6ef09a6 100644
  		/* jit/0263: the GC walks every page's list; when it frees little,
  		 * the next 1024 attempts are refused without one (a full pool made
 -- 
-2.17.1
+2.54.0 (Apple Git-157)
 
