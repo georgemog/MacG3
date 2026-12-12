@@ -193,7 +193,9 @@ CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs to
 - The 8.6 "full" disk was installed under QEMU mac99 (`docs/disk_86_full.md`): the Recommended install chose the
   iMac-flavoured set for that host. Open Transport (AppleTalk, TCP/IP, Remote Access, Modem) is installed; whether the
   Beige G3 built-in Ethernet pieces are there (OT's "Apple Enet" DLPI extension / the BMac ndrv match) was not checked.
-  Not checked yet either: the kit 8.6 disk `macos86_scsi.img`, or the AppleTalk control panel's port list.
+  Not checked yet: the kit 8.6 disk `macos86_scsi.img`.
+- **User, ~17:10:** the AppleTalk control panel's "Connect via" has no Ethernet either. So Open Transport has no
+  Ethernet port at all (not a TCP/IP setting): either the driver is missing or it didn't match the hardware.
 
 **Area guess:** network, two candidates:
 1. Guest software (more likely): 8.6 disk lacks the Ethernet driver set for the Beige G3 BMac (mac99 install), so
