@@ -1,0 +1,67 @@
+From 111ff473f65fbb10ba575df6847a44a274e0ccfa Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 08:15:37 +0000
+Subject: [PATCH 266/266] MacG3: jitc_armv7: same-page b in a trace's other
+ pages goes on at its target
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 15 ++++++++++-----
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc |  2 ++
+ 2 files changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index e895331..3dd1906 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2609,7 +2609,9 @@ bool JITC::traceJump(uint32 target)
+ #else
+ 	if (!trOn || trBarrier || trN >= JITC_TR_PARTS || trWords >= JITC_TR_WORDS) return false;
+ 	uint32 tpg = target & 0xfffff000;
+-	if (tpg == ccbValue) return false;
++	/* jit/0266: in a trace's other pages a same-page b goes on at its
++	 * target too (there it would be a direct exit, not a patched link) */
++	if (tpg == ccbValue && !trForeign) return false;
+ 	uint32 u, l, k = jitcTrMapKey(target, &u, &l);
+ 	if (k != trKey || u != trBatU || l != trBatL) return false;
+ 	uint32 pa, seg = target >> 28, segv = 0;
+@@ -2640,7 +2642,8 @@ bool JITC::traceJump(uint32 target)
+ 	uint32 tofs = target & 0xfff;
+ 	sint32 delta = (sint32)tofs - (sint32)(pc + 4);
+ 	emitAssure(13 * 4 + 20);
+-	if (k == 2) {
++	bool same = tpg == ccbValue;   /* jit/0266: the page it runs in: no guard, no new current_code_base */
++	if (k == 2 && !same) {
+ 		/* jit/0263: the guard, before r8 moves:
+ 		 *   ldr r1, [r11, #jit_trsr[seg]] ; movw/movt r2, #segv ; cmp r1, r2 ; bne cold (the direct exit) */
+ 		emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, jit_trsr) + 4 * seg));
+@@ -2669,9 +2672,11 @@ bool JITC::traceJump(uint32 target)
+ 		emit32(arm_movt(ARM_CC_AL, REG_r1, (uint16)((uint32)delta >> 16)));
+ 		emit32(arm_add_reg(ARM_CC_AL, 0, REG_r8, REG_r8, REG_r1, ARM_SHIFT_LSL, 0));
+ 	}
+-	emit32(arm_movw(ARM_CC_AL, REG_r3, (uint16)tpg));
+-	emit32(arm_movt(ARM_CC_AL, REG_r3, (uint16)(tpg >> 16)));
+-	emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r11, offsetof(PPC_CPU_State, current_code_base)));
++	if (!same) {
++		emit32(arm_movw(ARM_CC_AL, REG_r3, (uint16)tpg));
++		emit32(arm_movt(ARM_CC_AL, REG_r3, (uint16)(tpg >> 16)));
++		emit32(arm_str_imm(ARM_CC_AL, REG_r3, REG_r11, offsetof(PPC_CPU_State, current_code_base)));
++	}
+ #ifdef MACG3_JIT_PROF
+ 	jprofCount(*this, &gJpTrace[5]);   /* trace jumps run (r1, r2) */
+ #endif
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 6b15169..fbc49eb 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -417,6 +417,8 @@ JITCFlow ppc_opc_gen_bx(JITC &jitc)
+         jitc.asmMOV(W0, (uint32)li);
+         jitc.exitKind = JITC_EXIT_ABS;      /* jit/0179 */
+         jitc.asmDispatchHash();             /* jit/0127 */
++    } else if (jitc.pc + li < 4096 && jitc.trForeign && jitc.traceJump(jitc.ccbValue + jitc.pc + li)) {
++        return flowTrace;                   /* jit/0266: same page in a trace's other page: on at the target */
+     } else if (jitc.pc + li < 4096) {
+         jitc.asmJumpRel(jitc.pc + li);      /* jit/0121: same page, linkable */
+     } else if (jitc.ccbConst && jitc.traceJump(jitc.ccbValue + jitc.pc + li)) {
+-- 
+2.17.1
+

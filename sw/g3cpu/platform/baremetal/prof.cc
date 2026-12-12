@@ -235,8 +235,12 @@ void prof_report()
 	}
 #endif
 	/* jit/0259: traces */
-	fw_printf("[PROF] trace made %u parts %u refused %u killed_foreign %u killed_page %u jumps %u in_page_direct %u fwd_resolved %u\n",
+	fw_printf("[PROF] trace made %u parts %u refused %u killed_foreign %u killed_page %u jumps %u unused %u loop_refused %u\n",
 		  gJpTrace[0], gJpTrace[1], gJpTrace[2], gJpTrace[3], gJpTrace[4], gJpTrace[5], gJpTrace[6], gJpTrace[7]);   /* jit/0260: static */
+	/* jit/0263: segment-mapped trace jumps made, tlbie kills, tlbia/SDR1 kills, guard exits run */
+	fw_printf("[PROF] trseg made %u tlbie_kill %u flush_kill %u guard_exit %u\n", gJpTrace[8], gJpTrace[9], gJpTrace[10], gJpTrace[11]);
+	/* jit/0264: same-page exits run in a trace's other pages: b forward / backward, bc forward / backward */
+	fw_printf("[PROF] trforeign b_fwd %u b_back %u bc_fwd %u bc_back %u\n", gJpTrace[12], gJpTrace[13], gJpTrace[14], gJpTrace[15]);
 #ifdef JP_TR
 	/* jit/0258: Phase 5 bounds: direct exits by kind (all / traceable / in a trace / EA not constant),
 	 * the return stack model, traces by pages and words */

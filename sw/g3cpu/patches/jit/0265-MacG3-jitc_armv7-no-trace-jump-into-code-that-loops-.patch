@@ -1,0 +1,69 @@
+From 81ceb66faeb19d7a5aab8f7c2bc808d756a88a33 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 08:15:25 +0000
+Subject: [PATCH 265/266] MacG3: jitc_armv7: no trace jump into code that loops
+ back in its page
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 38 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index a96bf08..e895331 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -2568,6 +2568,37 @@ static void jitcTrGuardExit(JITC &jitc, JITC::ColdStub &s)
+ 	jitc.asmDispatchRel(s.bd);
+ }
+ 
++/*
++ * jit/0265: does the code at word w of a page loop back inside the page
++ * before it leaves? A trace's other pages have no patched links: a
++ * same-page branch there is a direct exit (~27 cycles) on every pass,
++ * where the page's own code would run it as a patched link (KWhetstones
++ * in Speedometer: -5 to -8 % with jit/0259). Looks ahead up to 64 words,
++ * past conditional branches, to the first unconditional b, blr/bctr,
++ * rfi or sc.
++ */
++static bool jitcTrLoopAhead(const byte *page, uint32 w)
++{
++	for (uint32 n = 0; n < 64 && w < 1024; n++, w++) {
++		uint32 op = ppc_word_from_BE(*(const uint32 *)&page[4 * w]), po = op >> 26;
++		if (po == 16) {   /* bc */
++			sint32 bd = (sint32)(sint16)(op & 0xfffc);
++			if (!(op & 2) && bd <= 0 && (sint32)(4 * w) + bd >= 0) return true;
++		} else if (po == 18) {   /* b */
++			sint32 li = (sint32)(op << 6) >> 6 & ~3;
++			if (!(op & 2) && li <= 0 && (sint32)(4 * w) + li >= 0) return true;
++			if (!(op & 1)) return false;   /* b: leaves; bl: comes back after */
++		} else if (po == 19) {
++			uint32 xo = (op >> 1) & 0x3ff, bo = (op >> 21) & 0x1f;
++			if ((xo == 16 || xo == 528) && (bo & 0x14) == 0x14 && !(op & 1)) return false;   /* blr, bctr */
++			if (xo == 50) return false;   /* rfi */
++		} else if (po == 17) {
++			return false;   /* sc */
++		}
++	}
++	return false;
++}
++
+ bool JITC::traceJump(uint32 target)
+ {
+ /* jit/0262: MACG3_JIT_LS_TRACE lock-step builds trace too, so lock-step
+@@ -2594,6 +2625,13 @@ bool JITC::traceJump(uint32 target)
+ 	if (ppg < gMemorySize && (gJitcSmcPage[ppg >> 12] || gJitcInterpAll)) return false;   /* rewritten code: not in traces */
+ 	for (int i = 0; i < trN; i++)   /* a word the trace has: a loop, not a trace */
+ 		if (trPart[i].pa == ppg && w >= trPart[i].w0 && w <= (i == trN - 1 ? (pc >> 2) : trPart[i].w1)) return false;
++#ifndef MACG3_JIT_TR_LOOPS
++	{   /* jit/0265: a loop ahead in the target page runs better in its own code */
++		byte *tp;
++		ppc_direct_physical_memory_handle(ppg, tp);
++		if (jitcTrLoopAhead(tp, w)) { JP_TRC(7); return false; }
++	}
++#endif
+ 	if (gJitcTrNFree < 2 * JITC_TR_PARTS) {
+ 		jitcTrRefGc(*this);
+ 		if (gJitcTrNFree < 2 * JITC_TR_PARTS) { JP_TRC(2); return false; }
+-- 
+2.17.1
+
