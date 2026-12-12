@@ -27,13 +27,14 @@ Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confi
 ### UT-1 — OSD Disks page shows "-" instead of the mounted disk name
 
 - **Date:** 2026-12-12 (reported ~14:10)
-- **Board / OS:** MiSTer2, Mac OS 8.6 (user, 14:25)
-- **Steps:** load MacG3 from the MiSTer menu, open the OSD, go to the Disks page.
+- **Board / OS:** MiSTer2, Mac OS 8.6 (user, 14:25); reproduced on MiSTer1 9.2.2 (14:26)
+- **Steps:** load MacG3 from the MiSTer menu (Computer -> MacG3, i.e. the `MacG3.txt` maxcpus=1 reboot), open the
+  OSD, go to the Disks page.
 - **Expected:** each line shows the label and file, e.g. `SCSI 0: macos922.img` (`docs/osd_menu.md` §1 and §3).
 - **Actual:** the disk line shows only `-`.
 - **Severity:** cosmetic (the launcher still boots the right disk: g3disk on MiSTer1 has `macos922.img`, on MiSTer2
   `macos86_scsi.img`, both taken from the slot files).
-- **Status:** confirmed (MiSTer2 Main_MiSTer has no disk open; MiSTer1 has all four). Root cause not yet proven.
+- **Status:** confirmed, root cause found (USB disk not mounted yet when Main_MiSTer remounts the slots; see below).
 
 **Evidence (read-only, 14:08–14:20):**
 - Slot files are fine on both boards: `config/MacG3.s0`–`s3` hold absolute paths (`/media/usb0/games/MacG3/...`).
@@ -65,6 +66,54 @@ Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confi
 - Cheap check for the fix session (or the user, with no risk): on MiSTer2, load MacG3 again from the menu without a
   reboot and see if the names appear; and mount a disk from the Disks page and see if that line then shows the name.
 
-**Area guess:** OSD/launcher — Main_MiSTer remount of saved slots under MiSTer_MacG3 (`user_io.cpp` `user_io_init`
+**Reproduced on MiSTer1 (14:16–14:27, user OK to reboot):** launcher `shutdown` (see UT-2), `reboot` (lands in
+the menu core), user picked Computer -> MacG3 in the OSD. Result: kernel cmdline `maxcpus=1`, `MiSTer_MacG3` pid
+596 started with an empty core path, **no** image open (0 fds on usb0), while g3disk/run_main run Mac OS fine.
+MiSTer1 has no `config/MacG3.CFG`, so a saved OSD config is not needed for the bug (user's first impression was
+"when the OSD loads a saved config"; the common factor is the boot-time start after the reboot).
+
+**Root cause:** `MiSTer_MacG3` pid 596 started 2.77 s after boot (`/proc/596/stat` starttime 277 ticks). The USB
+disk holding `/media/usb0` (MiSTer1 `/dev/sdb2`, exFAT) was detected at 3.0 s (`usb-storage 1-1.6`) and its SCSI
+disks came up from 4.07 s. `user_io_init` -> `parse_config` (`user_io.cpp:750`) reads `config/MacG3.sN` and calls
+`user_io_file_mount("/media/usb0/...")`, whose `FileOpenEx` fails because the mount isn't there yet. The failure
+is silent and Main never retries, so `sd_image[n].size` stays 0 and the line shows "-". The launcher starts ~3 s
+later, after usb0 is mounted, which is why Mac OS still boots. Before, MiSTer1 showed the names only because MacG3
+had been loaded with `load_core` long after boot.
+
+Neither board sets `waitmount=` in MiSTer.ini. Main_MiSTer already has it: `user_io.cpp` after `cfg_parse()`
+loops `while (cfg.waitmount[0] && !is_menu())` until `mount | grep <waitmount>` matches.
+
+**Fix options (for the fix session):**
+1. Config only: add `waitmount=/media/usb0` under `[MacG3]` in MiSTer.ini (kit install + `docs/osd_menu.md` §4).
+   Check that a per-core section applies before `parse_config()` (the order in `user_io_init`: `cfg_parse()` +
+   waitmount loop, then the `main=` exec, then `parse_config()` in MiSTer_MacG3). Cost: a second or two of extra
+   start-up. Kit disks on the SD card (`/media/fat/games/...`) would not need it.
+2. Code: in MiSTer_MacG3 (`support/macg3/macg3.cpp`), remount the `SC` slots once usb0 appears (e.g. in
+   `macg3_poll`, or before `macg3_launch.sh start`), so the OSD and Main's own state catch up.
+Option 1 first (no code), verify by the user's steps on both boards.
+
+**Area:** OSD/launcher — Main_MiSTer start-up order vs USB mount (`user_io.cpp` `user_io_init`/`parse_config`,
+MiSTer.ini `[MacG3]`, `support/macg3/macg3.cpp`). One small fix session.
+
+**Earlier area guess:** OSD/launcher — Main_MiSTer remount of saved slots under MiSTer_MacG3 (`user_io.cpp` `user_io_init`
 SC branch, `support/macg3/macg3.cpp` exec/start path, `menu.cpp:2361`), or how MiSTer2 got to MacG3 with no
 core path (boot after the `MacG3.txt` maxcpus=1 reboot).
+
+### UT-2 — Launcher "shutdown" cannot shut Mac OS 9.2.2 down (seen while checking UT-1)
+
+- **Date:** 2026-12-12 14:13 (found by Claude, not by the user's hand-testing)
+- **Board / OS:** MiSTer1, Mac OS 9.2.2 (kit, session up ~88 min, at the Finder as far as known)
+- **Steps:** `sh /media/fat/macg3/main/macg3_launch.sh shutdown` over ssh (run_main.sh TERM trap: mouse wiggle, ADB
+  power key, Return; then wait for Cuda POWER_DOWN).
+- **Expected:** Mac OS Shut Down dialog, Return = Shut Down, power off, `shutdown: guest Shut Down`.
+- **Actual:** session log: `5346s shutdown: OS 922 guest, mouse wiggle, ADB power key + Return`, then
+  `5528s shutdown failed: powerwatch exit 0 after 182s, g3core stop (unclean)`. The core was stopped hard; the next
+  9.2.2 boot will see an unclean disk (Disk First Aid).
+- **Severity:** wrong behaviour (same path as the OSD **Power key** and as stopping the session before another core
+  loads, so an unclean 9.2.2 disk is likely whenever it misfires).
+- **Status:** new, needs-info (screen not seen: dialog may have not appeared, or appeared and Return went
+  elsewhere, e.g. a Finder window or a CD window had the keys — `docs/speedometer.md` notes the 9.2.2 CD window
+  taking keys). A user test of OSD **Power key** on 9.2.2 would tell.
+- **Area guess:** OSD/launcher + input (ADB power key / Return timing): `run_main.sh` TERM trap and
+  `macg3_launch.sh shutdown`/`power`; 9.2.2-specific (OSD follow-ups showed clean Shut Downs on 8.6 and OS X).
+
