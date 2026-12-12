@@ -9,4 +9,4 @@ rm -f sw/g3cpu/patches/jit/026[2-9]-*.patch sw/g3cpu/patches/jit/027?-*.patch
 scp -q "$B:/tmp/s15pp/*.patch" sw/g3cpu/patches/jit/
 ls sw/g3cpu/patches/jit | tail -4
 ssh $B 'mkdir -p ~/Development/MacG3-s15/sw'
-rsync -a --delete --exclude tests --exclude pearpc sw/g3cpu/ $B:Development/MacG3-s15/sw/g3cpu/
+rsync -a --delete --exclude pearpc sw/g3cpu/ $B:Development/MacG3-s15/sw/g3cpu/

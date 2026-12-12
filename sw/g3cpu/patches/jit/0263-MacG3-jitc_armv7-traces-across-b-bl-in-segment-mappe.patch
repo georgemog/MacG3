@@ -1,53 +1,60 @@
-From 9d4aa48378f1c915c39af39676f0b7500d560df2 Mon Sep 17 00:00:00 2001
+From 85c7afafeb673e10c7ebd1ec74f58ca67cd5f3ce Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 08:13:39 +0000
-Subject: [PATCH 263/266] MacG3: jitc_armv7: traces across b/bl in
+Subject: [PATCH 263/267] MacG3: jitc_armv7: traces across b/bl in
  segment-mapped code
 
 ---
- src/cpu/cpu_jitc_armv7/jitc.cc     | 208 ++++++++++++++++++++++++++++-
- src/cpu/cpu_jitc_armv7/jitc.h      |   4 +-
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 265 ++++++++++++++++++++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc.h      |   8 +-
  src/cpu/cpu_jitc_armv7/jitc_prof.h |   2 +-
  src/cpu/cpu_jitc_armv7/ppc_cpu.h   |   4 +
  src/cpu/cpu_jitc_armv7/ppc_mmu.cc  |   1 +
- 5 files changed, 210 insertions(+), 9 deletions(-)
+ 5 files changed, 270 insertions(+), 10 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 4b7e41b..5f6411a 100644
+index 4b7e41b..6589816 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -764,6 +764,30 @@ static void jitcAsResolve()
+@@ -764,6 +764,37 @@ static void jitcAsResolve()
  	gJitcAsCur = a;
  }
  
 +/*
 + * jit/0263: segment-mapped traces. A trace jump into a page fetched
 + * through the page table compares gCPU->jit_trsr[segment] with the value
-+ * it had when the trace was made: the SR (VSID, Ks/Kp, N), MSR[PR] in the
-+ * T bit's place, or ~0 while MSR[IR] is off, an IBAT can match in the
-+ * segment or the SR is T or N (never a traced value). So the jump is taken
-+ * only while the target EA still goes through the same VSID's page table
-+ * entry with the same protection key; a changed PTE is caught by tlbie
-+ * (jitcTrSegTlbie) and tlbia/SDR1 (jitcTlbFlush). Updated wherever SR,
-+ * MSR[IR|PR] or the BATs change: jitcAsSelect (MSR key, context
-+ * changes), jitcSrChanged, ppc_bat_segs_update, jitcSrCheck.
++ * it had when the trace was made: the SR (VSID, Ks, Kp, N), ~0 for a T or
++ * N segment (never a traced value). So the jump is taken only while the
++ * target EA still goes through the same VSID's page table entry; a changed
++ * PTE is caught by tlbie (jitcTrSegTlbie) and tlbia/SDR1 (jitcTlbFlush),
++ * an IBAT that comes to cover a traced EA by jitcTrSegBats (a segment with
++ * an IBAT block somewhere in it is still traced outside the block: 9.2.2
++ * and 8.6 map 68000000 by IBAT and run much page-mapped code at
++ * 69xxxxxx). MSR is not in it (every exception and rfi changes IR and PR):
++ * a traced target's PTE must allow reads under both keys (PP != 00), no
++ * IBAT may match it in either mode, and the owner page's real-mode IB
++ * entries go when it gets a segment-mapped trace, so the page's code is
++ * entered with IR off only through jitcNewPC, which drops its traces
++ * (cp->trKey). Updated wherever an SR may change: jitcSrChanged,
++ * jitcSrCheck, jitcTlbFlush, ppc_bat_segs_update (state loads).
 + */
++static uint32 gJitcTrSrGen = 1, gJitcTrSrKey = 0;   /* bumped by SR changes; the gen of the last sync */
++extern "C" void jitcTrSrDirty() { gJitcTrSrGen++; }
 +extern "C" void jitcTrSrSync()
 +{
-+	if (!gCPU) return;
++	if (!gCPU || gJitcTrSrKey == gJitcTrSrGen) return;
 +	PPC_CPU_State &c = *gCPU;
-+	uint32 pr = (c.msr & MSR_PR) ? SR_T : 0;
-+	bool ir = (c.msr & MSR_IR) != 0;
++	gJitcTrSrKey = gJitcTrSrGen;
 +	for (int s = 0; s < 16; s++) {
 +		uint32 v = c.sr[s];
-+		c.jit_trsr[s] = (!ir || (v & (SR_T | SR_N)) || (c.bat_segs & (1u << (16 + s)))) ? ~0u : (v | pr);
++		c.jit_trsr[s] = (v & (SR_T | SR_N)) ? ~0u : v;
 +	}
 +}
 +
  static void jitcAsSelect(uint32 msr)
  {
  	JitcAs *a = gJitcAsCur;
-@@ -772,6 +796,7 @@ static void jitcAsSelect(uint32 msr)
+@@ -772,6 +803,7 @@ static void jitcAsSelect(uint32 msr)
  	if (gCPU) gCPU->jit_ib_hash = (uint32)(uintptr_t)gJitcIbHash;   /* jit/0216 */
  	gJitcItlb = a ? a->itlb : gJitcItlbNull;
  	jitcIbTagSync();   /* jit/0188 */
@@ -55,23 +62,25 @@ index 4b7e41b..5f6411a 100644
  }
  
  extern "C" void jitcMmuContext(uint32 msr)
-@@ -795,6 +820,7 @@ static void jitcAsLeave();   /* jit/0192 */
+@@ -795,6 +827,8 @@ static void jitcAsLeave();   /* jit/0192 */
  extern "C" void jitcSrChanged()
  {
  	JPROF(JP_SR_CHANGE);
-+	jitcTrSrSync();   /* jit/0263 */
++	jitcTrSrDirty();   /* jit/0263 */
++	jitcTrSrSync();
  	jitcAsLeave();
  }
  
-@@ -811,6 +837,7 @@ static void jitcAsLeave()
+@@ -811,6 +845,8 @@ static void jitcAsLeave()
   * longer match it */
  extern "C" void jitcSrCheck()
  {
-+	jitcTrSrSync();   /* jit/0263 */
++	jitcTrSrDirty();   /* jit/0263: SRs and BATs may have been loaded */
++	jitcTrSrSync();
  	if (!gJitcAsCur) return;
  	uint32 k[JITC_AS_KEY];   /* jit/0192: and the BATs */
  	jitcAsKey(k);
-@@ -1104,10 +1131,14 @@ static inline bool jitcPteSame(uint32 sr, uint32 pg, const JitcIbcl &l)
+@@ -1104,10 +1140,14 @@ static inline bool jitcPteSame(uint32 sr, uint32 pg, const JitcIbcl &l)
   * 12-27) stay while the page table still maps them to the same PA. The
   * list replaces jit/0191-0198's filter + group scan, and the IB tag
   * moves only when entries were dropped. */
@@ -86,15 +95,16 @@ index 4b7e41b..5f6411a 100644
  	uint32 cl = (ea >> 12) & 63, epg = ea & 0xfffff000;
  	/* page-table walks of this tlbie, shared by the contexts (Mac OS X:
  	 * the kernel's segments are in every kernel context) */
-@@ -1227,6 +1258,7 @@ extern "C" void jitcIbatChanged(uint32 oldu, uint32 newu)
+@@ -1227,6 +1267,8 @@ extern "C" void jitcIbatChanged(uint32 oldu, uint32 newu)
  extern "C" void jitcTlbFlush()
  {
  	if (!gJitcIbReal) return;
 +	jitcTrSegKillAll();   /* jit/0263: every segment-mapped trace */
++	jitcTrSrDirty();
  	for (int n = 0; n < JITC_AS_N; n++) gJitcAs[n].used = 0;
  	gJitcAsCur = NULL;
  	gJitcCtxKey = ~0u;
-@@ -1589,7 +1621,7 @@ static JitcTrRef *gJitcTrRef = NULL;   /* [JITC_TR_REFS], index 0 unused */
+@@ -1589,7 +1631,7 @@ static JitcTrRef *gJitcTrRef = NULL;   /* [JITC_TR_REFS], index 0 unused */
  static uint32 gJitcTrFree = 0;         /* free list (next) */
  static uint32 gJitcTrNFree = 0;        /* how many are free */
  #ifdef MACG3_JIT_PROF
@@ -103,7 +113,7 @@ index 4b7e41b..5f6411a 100644
  #define JP_TRC(i) (gJpTrace[(i)]++)
  #else
  #define JP_TRC(i) ((void)0)
-@@ -2357,7 +2389,8 @@ static inline void jitcOpcntInsn(uint32 opc)
+@@ -2357,7 +2399,8 @@ static inline void jitcOpcntInsn(uint32 opc)
   * -------------------------------------------------------------------------- */
  
  /* how code at EA ea is fetched now: 1 = real mode, 0x10 + n = IBAT n (its
@@ -113,7 +123,7 @@ index 4b7e41b..5f6411a 100644
  static uint32 jitcTrMapKey(uint32 ea, uint32 *u, uint32 *l)
  {
  	const PPC_CPU_State &c = *gCPU;
-@@ -2370,9 +2403,111 @@ static uint32 jitcTrMapKey(uint32 ea, uint32 *u, uint32 *l)
+@@ -2370,9 +2413,145 @@ static uint32 jitcTrMapKey(uint32 ea, uint32 *u, uint32 *l)
  				*l = c.ibatl[i];
  				return 0x10 + i;
  			}
@@ -132,9 +142,9 @@ index 4b7e41b..5f6411a 100644
 +	uint32 gen, ea, sr, pa;
 +	uint32 run;
 +};
-+#define JITC_TRSEG_N 64
++#define JITC_TRSEG_N 512   /* per class (64 ran full in 8.6: 21 M exits refused; 256: 4 M) */
 +static JitcTrSegE (*gJitcTrSeg)[JITC_TRSEG_N] = NULL;   /* [64] */
-+static uint8 gJitcTrSegN[64];
++static uint16 gJitcTrSegN[64];
 +
 +static void jitcKillRun(ClientPage *o, uint32 r);
 +
@@ -142,8 +152,8 @@ index 4b7e41b..5f6411a 100644
 +{
 +	const ClientPage *o = e.owner;
 +	return o->gen == e.gen && o->runStart[e.run] != JITC_RUN_DEAD && o->runTr[e.run];
- }
- 
++}
++
 +static void jitcTrSegTlbie(uint32 ea)
 +{
 +	if (!gJitcTrSeg) return;
@@ -160,7 +170,7 @@ index 4b7e41b..5f6411a 100644
 +		}
 +		l[j++] = e;
 +	}
-+	gJitcTrSegN[cl] = (uint8)j;
++	gJitcTrSegN[cl] = (uint16)j;
 +}
 +
 +static void jitcTrSegKillAll()
@@ -178,6 +188,42 @@ index 4b7e41b..5f6411a 100644
 +	}
 +}
 +
++/* the IBATs changed (ppc_bat_segs_update, after the derived words): the
++ * segment-mapped parts a valid IBAT now covers go, as their code would no
++ * longer be fetched through the page table. Each IBAT block is scanned once
++ * until it changes or new parts are listed (the 9.2.2 NanoKernel turns
++ * IBAT0/1 off and on to the same values ~16 times a second). */
++static uint32 gJitcTrSegAdds = 0;   /* parts listed so far */
++extern "C" void jitcTrSegBats()
++{
++	if (!gJitcTrSeg || !gCPU) return;
++	const PPC_CPU_State &c = *gCPU;
++	static uint32 seen[4][3];   /* bepi, bl, gJitcTrSegAdds when scanned */
++	for (int b = 0; b < 4; b++) {
++		if (!(c.ibatu[b] & (BATU_Vs | BATU_Vp))) continue;
++		uint32 bepi = c.ibat_bepi[b], bl = c.ibat_bl[b];
++		if (seen[b][0] == bepi && seen[b][1] == bl && seen[b][2] == gJitcTrSegAdds) continue;
++		seen[b][0] = bepi;
++		seen[b][1] = bl;
++		seen[b][2] = gJitcTrSegAdds;
++		for (uint32 cl = 0; cl < 64; cl++) {
++			uint32 n = gJitcTrSegN[cl], j = 0;
++			JitcTrSegE *l = gJitcTrSeg[cl];
++			for (uint32 i = 0; i < n; i++) {
++				JitcTrSegE e = l[i];
++				if (!jitcTrSegLive(e)) continue;
++				if ((e.ea & bl) == bepi) {
++					JP_TRC(10);
++					jitcKillRun(e.owner, e.run);
++					continue;
++				}
++				l[j++] = e;
++			}
++			gJitcTrSegN[cl] = (uint16)j;
++		}
++	}
++}
++
 +/* room for a trace's parts in class cl (the dead ones go first) */
 +static bool jitcTrSegRoom(uint32 cl)
 +{
@@ -186,15 +232,15 @@ index 4b7e41b..5f6411a 100644
 +	JitcTrSegE *l = gJitcTrSeg[cl];
 +	for (uint32 i = 0; i < n; i++)
 +		if (jitcTrSegLive(l[i])) l[j++] = l[i];
-+	gJitcTrSegN[cl] = (uint8)j;
++	gJitcTrSegN[cl] = (uint16)j;
 +	return j + JITC_TR_PARTS <= JITC_TRSEG_N;
-+}
-+
+ }
+ 
 +/*
 + * jit/0263: the PA a code fetch of ea finds in the page table now (as
 + * ppc_effective_to_physical: primary then secondary PTEG, the first
-+ * match; the protection key of MSR[PR]), setting R as a fetch would.
-+ * false: no PTE, no access, a T or N segment.
++ * match), setting R as a fetch would. false: no PTE, PP = 00 (no access
++ * for key 1), a T or N segment.
 + */
 +static bool jitcTrSegPa(uint32 ea, uint32 *pa)
 +{
@@ -203,8 +249,6 @@ index 4b7e41b..5f6411a 100644
 +	if (sr & (SR_T | SR_N)) return false;
 +	uint32 vsid = SR_VSID(sr), pg = ea & 0xfffff000, h = vsid ^ EA_PageIndex(pg);
 +	uint32 w0 = PTE1_V | (vsid << 7) | EA_API(pg);
-+	uint32 key = ((c.msr & MSR_PR) ? (sr & SR_Kp) : (sr & SR_Ks)) ? 4 : 0;
-+	static const uint8 rd[8] = { 1, 1, 1, 1, 0, 1, 1, 1 };   /* ppc_mmu.cc ppc_pte_protection, reads */
 +	for (uint32 k = 0; k < 2; k++, h = ~h, w0 |= PTE1_H) {
 +		uint32 a = ((h & c.pagetable_hashmask) << 6) | c.pagetable_base;
 +		if (a >= gMemorySize || gMemorySize - a < 64) return false;
@@ -212,7 +256,7 @@ index 4b7e41b..5f6411a 100644
 +		for (int i = 0; i < 8; i++) {
 +			if (ppc_word_from_BE(w[2 * i]) != w0) continue;
 +			uint32 pte = ppc_word_from_BE(w[2 * i + 1]);
-+			if (!rd[key + PTE2_PP(pte)]) return false;
++			if (PTE2_PP(pte) == 0) return false;   /* readable under both keys only (MSR[PR] is not in the guard) */
 +			if (!(pte & PTE2_R)) w[2 * i + 1] = ppc_word_to_BE(pte | PTE2_R);
 +			*pa = PTE2_RPN(pte) | (ea & 0xfff);
 +			return true;
@@ -226,7 +270,7 @@ index 4b7e41b..5f6411a 100644
  static void jitcTrKillAll(ClientPage *cp)
  {
  	uint32 kill[(JITC_CP_RUNS + 31) / 32];
-@@ -2422,6 +2557,17 @@ static void jprofCount(JITC &j, uint32 *p)
+@@ -2422,6 +2601,17 @@ static void jprofCount(JITC &j, uint32 *p)
  	j.emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
  }
  #endif
@@ -244,7 +288,7 @@ index 4b7e41b..5f6411a 100644
  bool JITC::traceJump(uint32 target)
  {
  /* jit/0262: MACG3_JIT_LS_TRACE lock-step builds trace too, so lock-step
-@@ -2430,12 +2576,19 @@ bool JITC::traceJump(uint32 target)
+@@ -2430,25 +2620,61 @@ bool JITC::traceJump(uint32 target)
  	(void)target;
  	return false;
  #else
@@ -257,7 +301,11 @@ index 4b7e41b..5f6411a 100644
 -	uint32 pa = k == 1 ? target : (target & gCPU->ibat_nbl[k - 0x10]) | gCPU->ibat_brpn[k - 0x10];
 +	uint32 pa, seg = target >> 28, segv = 0;
 +	if (k == 2) {   /* jit/0263: through the page table, behind a guard */
++		jitcTrSrSync();
 +		segv = gCPU->jit_trsr[seg];
++		if (segv != gCPU->sr[seg]) return false;   /* T, N, or an SR write that bypassed jitcSrChanged */
++		for (int b = 0; b < 4; b++)   /* no IBAT may match it, in either mode */
++			if ((gCPU->ibatu[b] & (BATU_Vs | BATU_Vp)) && (target & gCPU->ibat_bl[b]) == gCPU->ibat_bepi[b]) return false;
 +		if (segv == ~0u || !gJitcTrSeg || nCold >= COLD_MAX || !jitcTrSegRoom((tpg >> 12) & 63)) return false;
 +		if (!jitcTrSegPa(target, &pa)) return false;
 +	} else {
@@ -266,7 +314,18 @@ index 4b7e41b..5f6411a 100644
  	uint32 ppg = pa & 0xfffff000, w = (target & 0xfff) >> 2;
  	if (!jitcCodePA(pa)) return false;
  	if (ppg < gMemorySize && (gJitcSmcPage[ppg >> 12] || gJitcInterpAll)) return false;   /* rewritten code: not in traces */
-@@ -2448,7 +2601,26 @@ bool JITC::traceJump(uint32 target)
+ 	for (int i = 0; i < trN; i++)   /* a word the trace has: a loop, not a trace */
+ 		if (trPart[i].pa == ppg && w >= trPart[i].w0 && w <= (i == trN - 1 ? (pc >> 2) : trPart[i].w1)) return false;
+ 	if (gJitcTrNFree < 2 * JITC_TR_PARTS) {
++		/* jit/0263: the GC walks every page's list; when it frees little,
++		 * the next 1024 attempts are refused without one (a full pool made
++		 * traceJump 6.7 % of core #1 in a 9.2.2 boot) */
++		static uint32 gcSkip = 0;
++		if (gcSkip) { gcSkip--; JP_TRC(2); return false; }
+ 		jitcTrRefGc(*this);
++		if (gJitcTrNFree < JITC_TR_REFS / 16) gcSkip = 1024;
+ 		if (gJitcTrNFree < 2 * JITC_TR_PARTS) { JP_TRC(2); return false; }
+ 	}
  	/* the jump */
  	uint32 tofs = target & 0xfff;
  	sint32 delta = (sint32)tofs - (sint32)(pc + 4);
@@ -294,7 +353,7 @@ index 4b7e41b..5f6411a 100644
  	uint32 enc;
  	if (delta > 0 && arm_try_encode_imm12((uint32)delta, &enc)) {
  		emit32(arm_add_imm(ARM_CC_AL, 0, REG_r8, REG_r8, enc));
-@@ -2468,6 +2640,7 @@ bool JITC::traceJump(uint32 target)
+@@ -2468,6 +2694,7 @@ bool JITC::traceJump(uint32 target)
  	trPart[trN - 1].w1 = (uint16)(pc >> 2);
  	trPart[trN].pa = ppg;
  	trPart[trN].ea = tpg;
@@ -302,13 +361,23 @@ index 4b7e41b..5f6411a 100644
  	trPart[trN].w0 = trPart[trN].w1 = (uint16)w;
  	trN++;
  	trForeign = true;
-@@ -2508,6 +2681,16 @@ static void jitcTraceFinish(JITC &jitc, ClientPage *cp, uint32 run)
+@@ -2485,6 +2712,8 @@ static void jitcTraceFinish(JITC &jitc, ClientPage *cp, uint32 run)
+ {
+ 	uint32 gen = cp->gen;
+ 	cp->runTr[run] = 1;
++	if (jitc.trKey == 2 && cp->trKey != 2 && (cp->ibctx & (1u << JITC_AS_N)))
++		jitcIbDropGroup(gJitcIbReal, cp->baseaddress);   /* jit/0263: IR-off entries go through jitcNewPC from now on */
+ 	cp->trKey = jitc.trKey;
+ 	cp->trBatU = jitc.trBatU;
+ 	cp->trBatL = jitc.trBatL;
+@@ -2508,6 +2737,17 @@ static void jitcTraceFinish(JITC &jitc, ClientPage *cp, uint32 run)
  		q->trRefs = k;
  		byte *pp;
  		ppc_direct_physical_memory_handle(pa, pp);
 +		if (jitc.trKey == 2) {   /* jit/0263: for tlbie (room checked by traceJump) */
 +			uint32 cl = (jitc.trPart[i].ea >> 12) & 63;
 +			JitcTrSegE &e = gJitcTrSeg[cl][gJitcTrSegN[cl]++];
++			gJitcTrSegAdds++;
 +			e.owner = cp;
 +			e.gen = gen;
 +			e.run = run;
@@ -319,7 +388,7 @@ index 4b7e41b..5f6411a 100644
  		for (uint32 w = w0; w <= w1; w++) {
  			uint32 bit = 1u << (w & 31);
  			if (q->xlated[w >> 5] & bit) continue;
-@@ -2574,7 +2757,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+@@ -2574,7 +2814,7 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
  	jitc.pc = ofs;
  	jitc.runStartPc = ofs;   /* jit/0258 */
  	/* jit/0259: this run may become a trace */
@@ -328,7 +397,7 @@ index 4b7e41b..5f6411a 100644
  	jitc.trN = 0;
  	jitc.trWords = 0;
  #ifndef MACG3_JIT_NO_TRACE
-@@ -2618,6 +2801,14 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
+@@ -2618,6 +2858,14 @@ static NativeAddress jitcNewEntrypoint(JITC &jitc, ClientPage *cp,
  #endif
  		jitc.current_opc = ppc_word_from_BE(raw);
  		if (gJitcDebugLog) jitcDebugLogNewInstruction(jitc);   /* jit/0172: was a call per instruction */
@@ -343,7 +412,7 @@ index 4b7e41b..5f6411a 100644
  #ifdef JP_OPCNT
  		/* jit/0253: a block start, or the instruction after one that can
  		 * leave the block (jit/0230's in-line conditional returns go on
-@@ -2878,6 +3069,9 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+@@ -2878,6 +3126,9 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
  	}
  	freeFragmentsList = &frags[0];
  
@@ -354,9 +423,18 @@ index 4b7e41b..5f6411a 100644
  	gJitcTrRef = (JitcTrRef *)jitcAlloc(JITC_TR_REFS * sizeof(JitcTrRef));
  	memset(gJitcTrRef, 0, JITC_TR_REFS * sizeof(JitcTrRef));
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
-index 975ab6c..692ed11 100644
+index 975ab6c..9e45d91 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -137,7 +137,7 @@ struct TranslationCacheFragment {
+  */
+ #define JITC_TR_PARTS 4      /* pages a trace covers, the first included */
+ #define JITC_TR_WORDS 256    /* words a trace translates */
+-#define JITC_TR_REFS 16384   /* foreign references, all pages */
++#define JITC_TR_REFS 65536   /* foreign references, all pages (jit/0263: was 16384; segment-mapped traces ran it dry) */
+ struct ClientPage;
+ struct JitcTrRef {
+ 	ClientPage *owner;   /* the page whose run holds the code */
 @@ -456,7 +456,8 @@ public:
  	bool trOn, trForeign;
  	uint32 trKey, trBatU, trBatL, trWords;
@@ -367,11 +445,13 @@ index 975ab6c..692ed11 100644
  	bool traceJump(uint32 target);   /* jit/0259: b/bl to EA target: go on there (flowTrace) */
  	void asmTrProf(uint32 info);   /* jit/0258: JP_TR builds, the jprof_tr call (JITC_TRP_BYTES) */
  	/* rd = current_code_base + add (r2, or r3 if rd = r2, may be used) */
-@@ -692,6 +693,7 @@ extern "C" void jitcTlbFlush();
+@@ -692,6 +693,9 @@ extern "C" void jitcTlbFlush();
  /* jit/0185, 0189: a BAT changed. jit/0192: the BATs are part of a
   * context's key, so this leaves the context like mtsr (jitcSrChanged) */
  extern "C" void jitcBatChanged(bool dbat);
 +extern "C" void jitcTrSrSync();   /* jit/0263: gCPU->jit_trsr from SR, MSR, BATs */
++extern "C" void jitcTrSrDirty();  /* jit/0263: an SR or BAT changed (then jitcTrSrSync) */
++extern "C" void jitcTrSegBats();  /* jit/0263: segment-mapped trace parts an IBAT now covers go */
  extern "C" void jitcIbatChanged(uint32 oldu, uint32 newu);
  /* jit/0146: select the soft-TLB and IB hash of this MSR's context */
  extern "C" void jitcMmuContext(uint32 msr);
@@ -404,14 +484,14 @@ index e805b2e..6e88c02 100644
      uint32 tlb_code_eff[TLB_ENTRIES];
      uint32 tlb_data_read_eff[TLB_ENTRIES];
 diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
-index a806ddc..6812a71 100644
+index a806ddc..6f835d2 100644
 --- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
 +++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
 @@ -395,6 +395,7 @@ void ppc_bat_segs_update(PPC_CPU_State &aCPU)
          }
      }
      aCPU.bat_segs = m;
-+    if (&aCPU == gCPU) jitcTrSrSync();   /* jit/0263 */
++    if (&aCPU == gCPU) { jitcTrSrDirty(); jitcTrSrSync(); jitcTrSegBats(); }   /* jit/0263 */
  }
  
  int FASTCALL ppc_effective_to_physical(PPC_CPU_State &aCPU, uint32 addr, int flags, uint32 &result)

@@ -1,13 +1,13 @@
-From 47bedc51dfd57e144a7c1c66152f26c01df53f9e Mon Sep 17 00:00:00 2001
+From 0a2f7b4e52ea612bf03fedfe0e6719ddd7001539 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 08:10:12 +0000
-Subject: [PATCH 262/266] MacG3: jitc_armv7: lock-step builds may trace
+Subject: [PATCH 262/267] MacG3: jitc_armv7: lock-step builds may trace
  (MACG3_JIT_LS_TRACE)
 
 ---
- src/cpu/cpu_jitc_armv7/jitc.cc          | 4 +++-
- src/cpu/cpu_jitc_armv7/jitc_lockstep.cc | 2 +-
- 2 files changed, 4 insertions(+), 2 deletions(-)
+ src/cpu/cpu_jitc_armv7/jitc.cc          |  4 +++-
+ src/cpu/cpu_jitc_armv7/jitc_lockstep.cc | 19 ++++++++++++++++++-
+ 2 files changed, 21 insertions(+), 2 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
 index a1af554..4b7e41b 100644
@@ -25,7 +25,7 @@ index a1af554..4b7e41b 100644
  	return false;
  #else
 diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
-index 140ae47..aa948aa 100644
+index 140ae47..9b55747 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
 @@ -46,7 +46,7 @@ extern "C" void jitcSrCheck();   /* jit/0159 */
@@ -37,6 +37,36 @@ index 140ae47..aa948aa 100644
  #define LS_MAX_WRITES	4096
  #define LS_EXIT_CODE	97
  
+@@ -123,12 +123,29 @@ void jitcLockstepLogWrite(uint32 pa, int size)
+ 	memcpy(w.old, gMemory + pa, size);
+ }
+ 
++#ifdef MACG3_JIT_LS_SKIP
++/* jit/0262: check only from MACG3_JIT_LS_SKIP retired instructions on, so
++ * lock-step reaches code (the 68k emulator, apps) and traces that the
++ * first 100 M instructions of a boot never run */
++extern uint64 gCpuOps;
++static bool gLsSkipDone = false;
++#endif
+ void jitcLockstepBlockBegin(byte *native)
+ {
+ 	if (!gLsEnabled || !native) {
+ 		gLsValid = false;
+ 		return;
+ 	}
++#ifdef MACG3_JIT_LS_SKIP
++	if (!gLsSkipDone) {
++		if (gCpuOps < (uint64)(MACG3_JIT_LS_SKIP)) {
++			gLsValid = false;
++			return;
++		}
++		gLsSkipDone = true;
++		lsLog("[LOCKSTEP] checking from %llu retired instructions on\n", (unsigned long long)gCpuOps);
++	}
++#endif
+ 	gLsPre = *gCPU;
+ 	gLsNative = native;
+ 	gLsJitLog.n = 0;
 -- 
 2.17.1
 

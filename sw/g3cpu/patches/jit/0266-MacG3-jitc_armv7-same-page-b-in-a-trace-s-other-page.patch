@@ -1,7 +1,7 @@
-From 111ff473f65fbb10ba575df6847a44a274e0ccfa Mon Sep 17 00:00:00 2001
+From 0410248d6b3a2c39434d4365fb5ca824311c16dc Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 08:15:37 +0000
-Subject: [PATCH 266/266] MacG3: jitc_armv7: same-page b in a trace's other
+Subject: [PATCH 266/267] MacG3: jitc_armv7: same-page b in a trace's other
  pages goes on at its target
 
 ---
@@ -10,10 +10,10 @@ Subject: [PATCH 266/266] MacG3: jitc_armv7: same-page b in a trace's other
  2 files changed, 12 insertions(+), 5 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index e895331..3dd1906 100644
+index 6ef09a6..a6e8cb3 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
-@@ -2609,7 +2609,9 @@ bool JITC::traceJump(uint32 target)
+@@ -2653,7 +2653,9 @@ bool JITC::traceJump(uint32 target)
  #else
  	if (!trOn || trBarrier || trN >= JITC_TR_PARTS || trWords >= JITC_TR_WORDS) return false;
  	uint32 tpg = target & 0xfffff000;
@@ -24,7 +24,7 @@ index e895331..3dd1906 100644
  	uint32 u, l, k = jitcTrMapKey(target, &u, &l);
  	if (k != trKey || u != trBatU || l != trBatL) return false;
  	uint32 pa, seg = target >> 28, segv = 0;
-@@ -2640,7 +2642,8 @@ bool JITC::traceJump(uint32 target)
+@@ -2694,7 +2696,8 @@ bool JITC::traceJump(uint32 target)
  	uint32 tofs = target & 0xfff;
  	sint32 delta = (sint32)tofs - (sint32)(pc + 4);
  	emitAssure(13 * 4 + 20);
@@ -34,7 +34,7 @@ index e895331..3dd1906 100644
  		/* jit/0263: the guard, before r8 moves:
  		 *   ldr r1, [r11, #jit_trsr[seg]] ; movw/movt r2, #segv ; cmp r1, r2 ; bne cold (the direct exit) */
  		emit32(arm_ldr_imm(ARM_CC_AL, REG_r1, REG_r11, offsetof(PPC_CPU_State, jit_trsr) + 4 * seg));
-@@ -2669,9 +2672,11 @@ bool JITC::traceJump(uint32 target)
+@@ -2723,9 +2726,11 @@ bool JITC::traceJump(uint32 target)
  		emit32(arm_movt(ARM_CC_AL, REG_r1, (uint16)((uint32)delta >> 16)));
  		emit32(arm_add_reg(ARM_CC_AL, 0, REG_r8, REG_r8, REG_r1, ARM_SHIFT_LSL, 0));
  	}
