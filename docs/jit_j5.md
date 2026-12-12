@@ -3576,3 +3576,117 @@ interpreted blocks (the C IB probe, `jitcInterpFirst`, the poll) is now about ha
    poll run every N blocks, not every block: ~5 s of dispatcher per 8.6 prof boot is the bucket; maybe 1–2 % on 8.6.
 3. Cheaper first-pass translator (options item 2), unchanged: ~1 % 8.6.
 4. Register allocator, lazy CR: dropped at their bounds (above); r3/XER swap flat.
+
+## 35. Round 14: Phase 5 traces across b/bl (2026-12-11)
+
+On the user's ask "do the long-trace proposal (Phase 5)" (§34's proposal; campaign stop rule waived as for round 13).
+Branch `claude/jit-speed14-ed9e48` (from main f43ea54), box tree `~/Development/MacG3-s14`, builds `~/w/s14/<v>`
+(`build_s14.sh`), patch git `~/w/s14/pp` (branch `s14`), board folders `/media/fat/macg3/s14` on both boards,
+scripts `sw/g3cpu/tests/s14` (`take.sh` stops the idle launcher guest, `restore.sh` reloads the kit core).
+**K = the installed kit i7 `fc867422`** (round 13, lock-step `6686803d`) on both boards, core `4a08388b`.
+
+### Changes
+
+| patch | what | product code |
+|---|---|---|
+| jit/0258 | Phase 5 bound counters (`-DMACG3_JIT_TRPROF` prof builds): a C call (`jprof_tr`) at every hash exit, direct exit and call, modelling a 16-entry return stack and a trace builder; `[PROF] trx`, `trret`, `trlen` | none |
+| jit/0259 | **traces across `b`/`bl`** where source and target are fetched the same way (real mode, or the same IBAT): the run goes on translating in the target page; foreign references per page; invalidation; key check | yes |
+| jit/0260 | same-page jumps in a trace's other pages as direct branches — **measured, dropped**, in `patches/jit-pending/` | (not in the series) |
+| jit/0261 | traces go on after block-ending instructions in other pages and across page ends — **measured, dropped**, in `patches/jit-pending/` | (not in the series) |
+
+### Step 1: measured first (jit/0258, t0/t1 prof boots to the Finder)
+
+| | 9.2.2 | 8.6 |
+|---|---:|---:|
+| direct exits out of the page: `b` / `bl` / `bc` taken / page end | 144.3 / 21.9 / 7.9 / 1.2 M | 66.7 / 16.1 / 3.5 / 0.7 M |
+| … of them in a trace (same mapping, inside 4 pages / 256 words) | **166.6 M of 175.3 M (95 %)** | **82.1 M of 87.0 M (94 %)** |
+| … by mapping: real mode / IBAT / segment | 6.4 / 137.8 / 23.0 M | 0.5 / 65.7 / 15.8 M |
+| `blr` pops of a 16-entry return stack: empty / hit / miss | 132.6 / 24.4 / 7.7 M | 62.4 / 16.6 / 2.7 M |
+| trace length (model) | 8.7 words | 8.5 words |
+
+The return stack predicts few `blr`s: most are the 68k emulator's conditional `bclr` dispatch (131.7 M / 61.1 M, LR
+from `mtlr`, never pushed). At ~14 ns saved per hit that is 0.34 s (0.37 %) on 9.2.2 and 0.23 s (0.53 %) on 8.6:
+**stage a (return stack) measured, dropped** (bound < 1 % on both). Traces: at §29's ~34 ns per direct exit and
+half to three quarters of it saved, 2.8–4.2 s (3.0–4.5 %) on 9.2.2 and 1.4–2.1 s (3.2–4.8 %) on 8.6. Real mode and
+IBAT carry 86 % / 81 % of the in-trace jumps, so the first version traces only there: a BAT or MSR[IR] change already
+leaves the JIT's address-space context (jit/0192), so no `tlbie` or `mtsr` invalidation is needed.
+
+### Stage b: jit/0259
+
+- **Translation.** A run whose page has a constant EA (jit/0223) and is fetched through real mode or an IBAT may
+  become a trace: at an unconditional `b`/`bl` to another page fetched the same way (same BAT words), RAM or ROM, not
+  an SMC-hit page, not a word the trace already has, with fewer than 4 pages and 256 words, `JITC::traceJump` emits
+  the jump and the loop goes on at the target (`flowTrace`). The jump is 4–6 words, no load and no branch:
+  `add|sub r8, r8, #(target − pc − 4)` (the budget segment moves, as jit/0228's forward jumps; a trace runs forward,
+  every loop passes a checked jump or an exit), `movw/movt r3, #page ; str r3, [r11, #current_code_base]`.
+  `bl` stores LR as before. In the other pages: no entry points, same-page jumps are direct exits with their link
+  cache (a patched link's slot would sit in the owner's code), a block-ending instruction ends the trace with an exit.
+  Cold stubs keep their page's EA (`ColdStub::ccb`). Lock-step builds never trace.
+- **Foreign references.** Each other page gets a `JitcTrRef {owner, owner gen, run, words}` (pool of 16 K, lists per
+  page) and its words are marked translated there (`xlated`, `code[]`, the jit/0217 line map), so stores, `icbi` and
+  DMA see them as before.
+- **Invalidation.** A changed word under a live reference drops the owner's run (`jitcKillRun`, the partial-drop
+  path refactored into `jitcKillRuns`); destroying or evicting a page drops every trace with words in it and bumps
+  its `gen` (its own traces' references die); `jitcNewPC` drops a page's traces when the page is entered under another
+  mapping (`trKey`, BAT words); a page whose links would overflow drops its traces first (a trace must be droppable
+  with every link into it).
+- **Profiling** (`[PROF] trace`): 9.2.2 10.6 k traces, 152.6 M trace jumps per boot, 1,114 runs killed through a
+  foreign page, 4 key kills, no refusals; 8.6 9.2 k, 69.7 M, 666, 6.
+
+### Stage c: jit/0260, jit/0261 (measured, dropped)
+
+With traces, 50–80 M direct exits per boot remain where the page's own code had patched links (same-page jumps inside
+a trace's other pages). jit/0260 made them direct branches when the target word is in the trace (budget-checked) or
+comes later (forward fix-up); jit/0261 went on after block-ending instructions and across page ends. Measured (px4):
+0.25 M / 2.75 M direct branches run, 0 forward fix-ups resolved, link exits unchanged: bound < 0.1 %, dropped. Two
+findings for whoever goes on: (1) **x2's forward fix-ups could resolve to code of an earlier piece of the trace**,
+which together with trace jumps closes a loop with no budget check: a 9.2.2 prof boot hung (guest running, never
+interrupted); fixed by resolving only to code made after the jump. (2) Treating a same-page `b` in a foreign page as
+a trace jump (x5) made both OSes jump to garbage (`code outside RAM and ROM: ea 6db6db6c`); not debugged.
+
+### Correctness of the final candidate x1 (= kit + jit/0258 + jit/0259; jitrom `6586c653`, ls `be1d710b`, prof `3d98fa5e`)
+
+| gate | result |
+|---|---|
+| 1 `check_series.sh last` (0253–0259; cs1, cs3 with the new SMC ELF) | 11/11, test_bcl / test_div / test_smc pass, J1-U 364, **81 warnings (= kit)** |
+| 2 diffi2 (MiSTer2, testelf ppc-x1) | **60/60 + SMC at heat 0 and 0x80000009** |
+| new SMC ELF (`gen_smc_elf.py` cases 7–9: a 3-page trace through IBAT0 with its 2nd/3rd-page words rewritten; IBAT0 moved between two copies = context change; a loop and a forward branch in a trace's 2nd page) | REGS 00 on kit i7, x1, x4 testelfs at both heats and on the generic core (check_series); a mutant x1 (foreign words not marked) fails case 7 three times at heat 0, so the case reaches traces |
+| 3 gate boots | 9.2.2 FINDER2 87.4 s, 8.6 41.8 s, clean Shut Down |
+| 4 FPU | fpu_ieee 60000 vectors, 0 failures |
+| 5 lock-step (`s14/ls.sh`, `be1d710b`; no traces in lock-step builds) | **9.2.2 100 M instructions, 32.30 M blocks, clean; 8.6 100 M, 32.30 M blocks, clean** |
+| 6 OS X 10.1 (MiSTer2, chain o1 `K x1 x1 K`, S = 240) | menu bar first shot in all four (K 156 / 156, x1 154 / 155 s); Dock K 156 / 156, x1 168 / 155 s (one shot later in one boot; shots every ~15 s; round 13's K was 157–172); guest Shut Down 31 s in all four, AXI 0 |
+
+The test ELFs of the diff set run page-mapped (the PROM loader), so traces reach them only through cases 7–9.
+Return-prediction debug mode: not built (stage a dropped before implementation).
+
+### Results (product fw, same folder/script/core both sides, one board.lock per boot, DISK=ddr, NET=0, MMIDLE=20)
+
+| chain c1 `K x1 x1 K x1 K K x1` | K | x1 | mean |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 92.4 / 92.3 / 92.6 / 92.5 | 87.6 / 87.7 / 87.5 / 87.4 | **92.45 → 87.55 s (−4.90 s, −5.3 %), disjoint** |
+| 8.6 (MiSTer2) | 43.8 / 43.7 / 43.8 / 43.8 | 41.8 / 41.9 / 41.7 / 42.6 | **43.78 → 42.00 s (−1.78 s, −4.1 %), disjoint** |
+
+16/16 clean Shut Down (POWER_DOWN, AXI 0). With one product patch there is nothing to attribute between patches.
+
+| item | status | 9.2.2 | 8.6 |
+|---|---|---|---|
+| bound counters (jit/0258) | done (prof only) | 95 % of direct exits traceable | 94 % |
+| stage a: return stack at `blr` | measured, dropped | bound 0.37 % | 0.53 % |
+| stage b: traces across `b`/`bl` (jit/0259) | **accepted** | **−5.3 %** | **−4.1 %** |
+| stage c: in-trace branches (jit/0260/0261) | measured, dropped; jit-pending | < 0.1 % | < 0.1 % |
+
+### Profile after (x1 prof)
+
+9.2.2 prof FINDER2 117.9 s (kit prof 122.5 s in §34): trace jumps 152.6 M, direct link exits 77.6 M (t0: 172.7 M),
+`blr` hash exits 187.4 M, `bctr` 22.4 M. 8.6 prof 54.6 s (kit 56.5 s): 69.7 M trace jumps, 49.7 M link exits.
+
+### Next (re-ranked, estimates)
+
+1. **The link exits traces left** (50–80 M per boot, ~1.5 s on 9.2.2 at ~27 cycles each): same-page jumps in a
+   trace's other pages. A same-page `b` there as a trace jump (x5) faulted; find why (a lock-step-like check of trace
+   pieces against the interpreter would catch it), or patch such jumps to the page's own code with the slot
+   registered in the target page and unlinked when the owner run dies. Maybe 1–1.5 % on 9.2.2.
+2. **Segment-mapped traces** (14 % / 19 % of the in-trace jumps, more on OS X): need `tlbie` class drops of foreign
+   pages and the SR value in the key. ~0.5–1 %.
+3. Interpreted blocks without the dispatcher round trip (§34 Next 2): 1–2 % on 8.6.
+4. Return stack: dropped at its bound unless the 68k emulator's dispatch is handled another way.

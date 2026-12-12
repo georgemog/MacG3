@@ -46,11 +46,25 @@ results replace the estimates above for those items; K = kit v7 `b020ecd6`, pair
 | 1 | Op-specialised interpret-first loop (jit/0256) | **accepted.** The decode table of the first try was no faster and cost cache; the time was 2.8 M per-boot MMU walks for unaligned longwords. Interpret-first time −10 %, not halved | **−1.25 %** (94.18 → 93.00 s) | **−2.1 %** (44.98 → 44.03 s) |
 | 3 | Register allocator across blocks | **not started**: at §31's measured slope one more mapped register is worth ~0.3–0.4 %, four ~1 % before the cost of freeing host registers (r8, r10 are on the hottest paths) | | |
 | 4 | Lazy CR | **measured, dropped**: 0.1 % of CR field writes are overwritten before a read (0.01 % of instructions) | | |
-| 5 | Longer translation units | **proposal** in §34: est. 2–4 % 9.2.2, 1–3 % 8.6; measure the return-prediction hit rate first | | |
+| 5 | Longer translation units | **proposal** in §34: est. 2–4 % 9.2.2, 1–3 % 8.6 (done in round 14, below) | | |
 
 The candidate i7 (kit + jit/0256, jitrom `fc867422`, lock-step `6686803d`) passed all gates (check_series 81
 warnings, diffi 60/60 + SMC, lock-step 100 M clean on 9.2.2 and 8.6, OS X within the kit's range). Cumulative:
 9.2.2 −1.25 %, 8.6 −2.1 %, short of the 5 % hoped for.
+
+### Measured in round 14 (2026-12-11/12, `jit_j5.md` §35)
+
+Item 5 implemented on the user's ask; K = kit i7 `fc867422`, paired chain c1, 4 boots a side.
+
+| # | Item | Result | 9.2.2 | 8.6 |
+|---|---|---|---|---|
+| 5 (measure) | Bound counters (jit/0258, prof) | 95 % / 94 % of direct exits are `b`/`bl`/page-end to a page mapped the same way; 86 % / 81 % of those via real mode or IBAT | | |
+| 5a | Return stack at `blr` | **measured, dropped**: 76 % hits on a non-empty stack, but most `blr`s are the 68k emulator's conditional `bclr` dispatch (empty stack) | bound 0.37 % | 0.53 % |
+| 5b | Traces across `b`/`bl`, real mode + IBAT (jit/0259) | **accepted**, all six gates | **−5.3 %** (92.45 → 87.55 s) | **−4.1 %** (43.78 → 42.00 s) |
+| 5c | In-trace branches (jit/0260/0261) | **measured, dropped** (< 0.1 %), `jit-pending` | | |
+
+Candidate x1 = kit + jit/0258 + jit/0259: jitrom `6586c653`, lock-step `be1d710b`. OS X within the kit's range.
+Left over: ~50–80 M link exits per boot in traces' other pages (~1–1.5 % on 9.2.2) and segment-mapped traces (~0.5–1 %).
 
 ### Small local items (each ≤1 %, dropped at their bounds)
 
