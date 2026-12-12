@@ -33,7 +33,7 @@ Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confi
 - **Actual:** the disk line shows only `-`.
 - **Severity:** cosmetic (the launcher still boots the right disk: g3disk on MiSTer1 has `macos922.img`, on MiSTer2
   `macos86_scsi.img`, both taken from the slot files).
-- **Status:** new (not in any doc). Cause not yet proven.
+- **Status:** confirmed (MiSTer2 Main_MiSTer has no disk open; MiSTer1 has all four). Root cause not yet proven.
 
 **Evidence (read-only, 14:08–14:20):**
 - Slot files are fine on both boards: `config/MacG3.s0`–`s3` hold absolute paths (`/media/usb0/games/MacG3/...`).
@@ -57,6 +57,11 @@ Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confi
   the core name, and `parse_config()` (`user_io.cpp:1403`) should still run the `SC` remount, so the empty path
   alone does not explain it. Unproven: the remount may run but `user_io_file_mount` fail, or the post-reboot
   start may skip it. Main's stdout is not logged on the board, so no direct evidence.
+- **Confirmed 14:30 via `/proc/<pid>/fd` (read-only):** MiSTer1 `MiSTer_MacG3` (pid 733, started with the core
+  path) has all four slot images open (fd 5–8: `macos922.img`, `sd/MacOSPuma2_sd.img`, `cdb/Mac-OS-9.2.2.iso`,
+  `fd/fdtest.img`) -> its OSD should show the names. MiSTer2 `MiSTer_MacG3` (pid 935, empty core path, started
+  after the 14:05 reboot) has **no** image open -> `get_image_name()` NULL -> "-". So Main_MiSTer's `SC` slot
+  remount did not happen on MiSTer2. Link to the empty core path / post-reboot start is the lead.
 - Cheap check for the fix session (or the user, with no risk): on MiSTer2, load MacG3 again from the menu without a
   reboot and see if the names appear; and mount a disk from the Disks page and see if that line then shows the name.
 
