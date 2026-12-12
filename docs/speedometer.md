@@ -206,3 +206,36 @@ Screenshots: [full 8.6 run 3](img/speedometer/86full_640x480_run3.png),
 [kit 8.6 on core 4a08388b](img/speedometer/86kit_core4a08388b_run1.png).
 Board files: `macos86_full_speedo.img` (2 GB, with Speedometer, VM off; delete when not needed),
 `macg3/speedo/macg3_full86.mgl`, `/media/usb0/games/MacG3/speedo/speedo402.img{,.pristine}` (MiSTer2 copy).
+
+## 8. JIT round 14 (traces, x1) against the round 13 kit (2026-12-12)
+
+On the user's ask to run Speedometer as part of the round 14 testing (`docs/jit_j5.md` §35). Core `4a08388b`,
+`run_main.sh` `84391bb9`, kit disks as in §1/§7, 640×480 (MiSTer2 `MON13=1`), one Run All Tests per boot, order
+K x1 x1 K on each board. K = round 13 kit i7 `fc867422` (`main/jitrom_fc867422.bin`), x1 = round 14 `6586c653`
+(now `main/jitrom.bin`), chosen per boot with `run_main.sh FW=`. Driver: `sw/g3cpu/tests/speedo/session.sh` (close
+all Finder windows, click the desktop, type-select + ⌘O down to the app, click the splash and **"Not Yet"** — Return
+is "Register" and opened the registration form in two discarded first attempts; on 9.2.2 keys typed while the CD
+window was in front launched the Mac OS 9.2.2 installer twice, quit at its Welcome screen, nothing installed). Every
+boot ended in a clean guest Shut Down (AXI 0).
+
+| 9.2.2 (MiSTer1) | CPU | Disk | Math | Benchmark Mix | KWhetstones/s | FPU | Color QD |
+|---|---|---|---|---|---|---|---|
+| K run 1 / run 2 | 6.118 / 6.042 | 2.904 / 2.899 | 471.4 / 471.6 | 12.226 / 12.265 | 16,926 / 16,909 | 2.992 / 3.027 | 2.352 / 2.358 |
+| x1 run 1 / run 2 | 6.051 / 6.032 | 3.073 / 3.050 | 473.7 / 472.6 | 11.830 / 11.708 | 15,697 / 15,281 | 2.933 / 3.004 | 2.376 / 2.381 |
+| x1 vs K (means) | −0.6 %, overlap | **+5.5 %** | +0.3 % | **−3.9 %** | **−8.4 %** | −1.0 %, overlap | +1 % |
+
+| 8.6 (MiSTer2) | CPU | Disk | Math | Benchmark Mix | KWhetstones/s | FPU | Color QD |
+|---|---|---|---|---|---|---|---|
+| K run 1 / run 2 | 6.218 / 6.217 | 4.089 / 4.093 | 484.9 / 485.3 | 12.387 / 12.365 | 16,838 / 16,754 | 3.104 / 3.100 | 2.288 / 2.297 |
+| x1 run 1 / run 2 | 6.193 / 6.197 | 4.179 / 4.167 | 486.2 / 483.8 | 12.077 / 12.070 | 15,978 / 15,972 | 3.050 / 3.080 | 2.324 / 2.324 |
+| x1 vs K (means) | −0.4 % | **+2.0 %** | 0.0 % | **−2.4 %** | **−4.9 %** | −1.2 % | +1.4 % |
+
+(9.2.2 Color QD = mean of the 8- and 16-bit ratings. 8.6 Color QD is now ~2.3, not §1's 0.47: the kit 8.6 disk
+carries the ATI Graphics Accelerator since 2026-12-11, `docs/ati_86.md`.)
+
+**Reading.** The boot gains of x1 (FINDER2 −5.3 % / −4.1 %) do not carry over to Speedometer's small native loops:
+CPU is flat to −0.6 %, Disk is up (more of the disk path's guest code is traced), and the Benchmark Mix is **down
+2.4–3.9 %, almost all of it KWhetstones (−5 to −8 %)** (Dhrystone, Towers, Sorts etc. within ±1 %). Likely cause, not
+yet measured: a `bl` into a math routine pulls it into the caller's trace, and the routine's own same-page branches
+(loops), patched links in its own code, become direct exits with a link cache inside the trace (the 50–80 M exits
+§35 lists as Next 1). Two runs a side: differences under ~1 % are noise here.

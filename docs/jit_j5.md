@@ -3675,6 +3675,12 @@ Return-prediction debug mode: not built (stage a dropped before implementation).
 | stage b: traces across `b`/`bl` (jit/0259) | **accepted** | **−5.3 %** | **−4.1 %** |
 | stage c: in-trace branches (jit/0260/0261) | measured, dropped; jit-pending | < 0.1 % | < 0.1 % |
 
+### Speedometer 4.02 (after install, user's ask; `docs/speedometer.md` §8)
+
+Paired `K x1 x1 K`, one Run All Tests per boot: CPU −0.6 % (9.2.2, overlap) / −0.4 % (8.6), Disk +5.5 % / +2.0 %, Math
+flat, **Benchmark Mix −3.9 % / −2.4 %, from KWhetstones −8.4 % / −4.9 %**. A workload x1 makes slower; the likely cause
+is the same-page jumps inside traced callees (Next 1), unmeasured.
+
 ### Profile after (x1 prof)
 
 9.2.2 prof FINDER2 117.9 s (kit prof 122.5 s in §34): trace jumps 152.6 M, direct link exits 77.6 M (t0: 172.7 M),
@@ -3683,7 +3689,9 @@ Return-prediction debug mode: not built (stage a dropped before implementation).
 ### Next (re-ranked, estimates)
 
 1. **The link exits traces left** (50–80 M per boot, ~1.5 s on 9.2.2 at ~27 cycles each): same-page jumps in a
-   trace's other pages. A same-page `b` there as a trace jump (x5) faulted; find why (a lock-step-like check of trace
+   trace's other pages. Also the likely cause of Speedometer's KWhetstones −5 to −8 % (a traced math routine's
+   loops). A cheap first step: no trace jump into a page whose code at the target has a backward same-page branch
+   before the next exit (or profile the KWhetstone loop first). A same-page `b` there as a trace jump (x5) faulted; find why (a lock-step-like check of trace
    pieces against the interpreter would catch it), or patch such jumps to the page's own code with the slot
    registered in the target page and unlinked when the owner run dies. Maybe 1–1.5 % on 9.2.2.
 2. **Segment-mapped traces** (14 % / 19 % of the in-trace jumps, more on OS X): need `tlbie` class drops of foreign
