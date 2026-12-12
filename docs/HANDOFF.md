@@ -282,6 +282,17 @@ Open, in order:
    default → it (as v7kit did). Note: §33's dropped OS X changes were also called "jit/0253–0255" in item 3 above;
    they never entered the series, the numbers in `patches/jit/` are this round's.
 
+8. **JIT speed round 14: Phase 5 traces** (2026-12-11/12, user "do the long-trace proposal (Phase 5)"; branch
+   `claude/jit-speed14-ed9e48`, **not merged / installed / pushed**; `docs/jit_j5.md` §35). Candidate **x1 = kit i7 +
+   jit/0258 (prof counters) + jit/0259 (traces across `b`/`bl` in real-mode and IBAT-mapped code)**: jitrom `6586c653`,
+   lock-step `be1d710b`, prof `3d98fa5e` (box `~/w/s14/x1/fw`, boards `/media/fat/macg3/s14/fw/*_x1.bin`). Chain c1:
+   9.2.2 −5.3 % (92.45 → 87.55 s), 8.6 −4.1 % (43.78 → 42.00 s), both disjoint; all six gates pass (lock-step 100 M
+   clean both, OS X within range). Return stack dropped at its bound (0.4–0.5 %); in-trace branches jit/0260/0261 in
+   `patches/jit-pending/` (bound < 0.1 %; x5's same-page trace jump faulted, not debugged). New SMC ELF cases 7–9
+   (`tests/gen_smc_elf.py`; on MiSTer2 in `/media/fat/macg3/s14/smc/`). Install (on OK): `main/jitrom.bin` ←
+   `s14/fw/jitrom_x1.bin` (backup `jitrom_fc867422.bin`), `main/jitromls_x1.bin`, `jr/boot_lockstep.sh` default → it;
+   also copy the new `test_smc.elf` to `main/jr/smc/test/`.
+
 Done since the 2026-12-10 morning list: OS X boot-speed-2 merged (849fc73, docs + osxprof rc-hook tools); merged
 worktrees/branches removed, old note branches tagged `archive/*`; 7 finished sessions archived; release repo pushed
 with JIT v7.
