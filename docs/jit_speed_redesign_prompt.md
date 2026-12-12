@@ -140,7 +140,8 @@ Write a design section in `docs/jit_j5.md` covering:
 - VRAM straight to DDR: owned by the OS X boot-speed session.
 - Context sharing for OS X forks (items 7–8).
 - The A64-to-A32 shim.
-- Any 1:1 MMU mapping.
+- Shadow page tables on the A9 MMU (item 9 in `jit_speed_options.md`). They are possible but the largest redesign
+  (4 GB address collision, no hardware R/C bits, context churn, precise DSI from aborts) and need their own proposal.
 - The small local items (≤1 % each) in `jit_speed_options.md`. You may pick one up only if a phase's profile shows its
   count has grown past the 1 % bound.
 

@@ -13,8 +13,10 @@ request, and most of it is a redesign.
 - **The "emitter approach" is already in place.** Emu68 maps each opcode in a table to an emitter that writes ARM code,
   with no intermediate representation. MacG3 works the same way: the table in `ppc_dec.cc` maps each opcode to a
   `ppc_opc_gen_*` function in `ppc_alu.cc` and its neighbours. There is nothing to adopt.
-- **Running guest memory 1:1 on the A9's own MMU** (Emu68's biggest structural win) is not possible here. Mac OS and
-  OS X need the full PowerPC MMU: BATs, segment registers, the hashed page table and 16 contexts.
+- **Running guest memory 1:1 on the A9's own MMU** (Emu68's biggest structural win) does not carry over as it is.
+  AmigaOS has no MMU, so Emu68 maps its memory once and never changes the map. Mac OS and OS X need the full PowerPC
+  MMU: BATs, segment registers, the hashed page table and 16 contexts. Using the A9 MMU here would mean **shadow page
+  tables**, which is a major redesign rather than an impossibility (item 9).
 - **The A64-to-A32 shim** is a way to port code, not to speed it up. Shimmed A64 is usually longer than the
   hand-written A32 templates.
 
@@ -33,6 +35,7 @@ Gains are estimates from `jit_j5.md` unless marked as measured. "8.6" and "9.2.2
 | 6 | **VRAM mapped straight to DDR in the soft-TLB** (skip H2F → card → f2sdram on guest framebuffer access) | — | ~1–2.5 % OS X boot, ~7 % with `-v` | Ordering against the 2D engine, aperture endian modes, cache coherency with scanout. Handed to the OS X boot-speed session (`claude/osx-boot-speed`) | §32 FPGA |
 | 7 | **Shared IB-hash / soft-TLB entries across contexts** with the same segment register (kernel, shared libraries) | n/a (one address space) | OS X process creation only; not a boot item | Structural | §33 |
 | 8 | Fewer context resolves per fork (resolve the 16 `mtsr` on return to user once per batch) | n/a | OS X fork/exec | Medium | §33 |
+| 9 | **Shadow page tables on the A9 MMU** (guest loads and stores become plain `LDR`/`STR`, with no soft-TLB probe) | 1:1 map on the A9 MMU | Not measured; est. 5–10 % net, less on OS X (soft-TLB loads and stores are 9–12 % of core #1, §29) | Largest redesign on the list. Blockers: (a) the guest can use all 4 GB of addresses, which collide with the JIT's own code, cache, tables and `gCPU`, so translated code needs its own TTBR with a switch at every exit to C, or a remapped window (no longer 1:1); (b) ARMv7 short descriptors have no hardware R/C bits, so pages start write-protected and fault on first touch; (c) `mtsr`/BAT changes rebuild or switch tables (16 `mtsr` per OS X return to user); (d) PPC Ks/Kp/PP/N vs ARM AP plus domains (DACR switch on `MSR[PR]` changes); (e) precise guest DSI from data aborts needs host-PC → guest-state tables; (f) MMIO and VRAM pages fault, costing more than today's direct soft-TLB route. Guest page-table edits are fine: PPC requires `tlbie`/`sync`, which the JIT already hooks | comparison paper; this list |
 
 ### Measured in round 13 (2026-12-11, `jit_j5.md` §34)
 
