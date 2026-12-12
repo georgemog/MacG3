@@ -153,3 +153,20 @@ core path (boot after the `MacG3.txt` maxcpus=1 reboot).
 
 **Area:** OSD/launcher: `macg3_launch.sh` (OS = Auto choice, disk check), `run_main.sh` (restart loop, MAXBOOTS),
 CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs together).
+
+### UT-4 — How to unmount ("unselect") a disk is not documented
+
+- **Date:** 2026-12-12 (user question "How do you unselect a disk?", relayed by the coordinator session)
+- **Board / OS:** both (OSD, any OS)
+- **Steps:** OSD Disks page, want to empty a slot (e.g. take an 8.6 image off IDE 0, see UT-3).
+- **Expected:** docs (osd_menu.md / release README) say how.
+- **Actual:** not documented. The way: open the slot's file browser and press **Backspace** (with no filter typed),
+  or on a gamepad hold B + A. Main_MiSTer `menu.cpp:2769` sets `SCANO_UMOUNT` for MacG3 `S` slots;
+  `menu.cpp:6348` ejects on `KEY_BACKSPACE` when the filter is empty; the browser's scrolling help shows the stock
+  eject hint (`HELPTEXT_EJECT`, `menu.cpp:6332`), easy to miss.
+- **Severity:** cosmetic (docs).
+- **Status:** confirmed (code read; not tried on a board).
+- **Note:** an empty slot is also how to steer Mac OS = Auto (UT-3): the stored name is cleared
+  (`config/MacG3.sN`), so the launcher should then ignore that slot. Worth one line in the docs next to the Auto rule.
+- **Area:** OSD/docs: add the hint to the Disks section of `docs/osd_menu.md` (§1) and to the release README.
+  Could ride along with the UT-1 or UT-3 fix session.
