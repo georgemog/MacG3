@@ -22,6 +22,11 @@ Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confi
 
 (Written when testing is done.)
 
+## Checked OK (no issue)
+
+- 2026-12-13 MiSTer2, Mac OS 8.6: sound works in Mac OS (user). First by-ear check of sound inside Mac OS; before
+  this only the ROM startup chime had been heard (2026-11-21, `docs/phase3.md`). Not yet checked: 9.2.2, OS X.
+
 ## Issues
 
 ### UT-1 — OSD Disks page shows "-" instead of the mounted disk name
