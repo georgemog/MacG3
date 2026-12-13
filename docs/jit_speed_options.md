@@ -69,6 +69,21 @@ Item 5 implemented on the user's ask; K = kit i7 `fc867422`, paired chain c1, 4 
 Candidate x1 = kit + jit/0258 + jit/0259: jitrom `6586c653`, lock-step `be1d710b`. OS X within the kit's range.
 Left over: ~50–80 M link exits per boot in traces' other pages (~1–1.5 % on 9.2.2) and segment-mapped traces (~0.5–1 %).
 
+### From the Ptolemy comparison (2026-12-13, `docs/ptolemy_comparison.md`)
+
+Ptolemy's Epicycle (PowerPC → ARM64 in a Hypervisor.framework vCPU) ships the shadow-page-table design of item 9.
+None of these is measured on MacG3.
+
+| # | Item | Ptolemy mechanism | Est. gain | First step |
+|---|---|---|---|---|
+| 9 (ref) | Lessons for shadow page tables | SR slots switched by TTBR0 alone; `tlbie` of a page no table maps is a no-op (per-segment page bitmap); invalidate by VA, not fresh ASIDs; generations, not `memset`, on flush; EA re-decoded from the faulting host instruction and state rebuilt from the host PC; C bit via read-only mapping; protection DSI unmaps at once | as item 9 | Read `epicycle/hvf.c` before step 1 of `arm_mmu_design.md` |
+| 10 | **`icbi` inline**: nothing on the previous `icbi`'s page or on a physical page with no translated code; else queue, and leave translated code only at `isync` with a non-empty queue | `jit.c` case 982, `cm[]` byte map | ≪1 % 9.2.2 / 8.6; more on OS X (6.1 M `icbi` per 10.1 boot, §15) | Count `icbi`s on the previous page or on pages with no `xlated` bit, and the cost of a `jitcIcbiEA` call |
+| 11 | Small DBATs (≤512 KB) out of the context key, handled page by page | `bat_tied_ok` | OS X only, if 10.1 moves its copy-window DBATs (Ptolemy: XNU ~10,000 times a second) | Count DBAT0/1 writes and the context switches they cause on a 10.1 boot |
+| 12 | Interpreter runs: after a call-out, stay in the interpreter until >8 translatable instructions in a row (max 256) | `interp_batch` | ≤1 % | Histogram of consecutive interpreter call-out run lengths per block |
+
+Not speed, but worth adding to verification: random programs against Unicorn's 750 model with ddmin (catches PearPC
+bugs lock-step cannot), bare-metal tests with byte-exact journals, and lock-step gated by a pc range.
+
 ### Small local items (each ≤1 %, dropped at their bounds)
 
 - Line-map check in the inline store template, so stores into code pages that hit untranslated lines stay inline:
