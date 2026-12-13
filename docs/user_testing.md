@@ -234,8 +234,18 @@ the user re-triggers DHCP (TCP/IP close + Save, or open a browser) to see DISCOV
 register dump (`g3core` seam) to see the RX filter state.
 - **Capture 13:21:45–13:23:45 (2 min, user asked to re-trigger DHCP in that window):** **0 frames** from the
   guest MAC and 0 DHCP frames on eth0; `macg3_net` tx stayed at **20** (3,180 -> 3,300 s) while rx to the guest kept
-  climbing (2,811 -> 3,776). If the user did re-trigger, 8.6's TX path is stuck after the first 20 frames (strong
-  lead: BMac TX DBDMA ring / TX interrupt not completing under 8.6's `Apple Enet`, so OT stops queueing).
+  climbing (2,811 -> 3,776). **User confirmed they re-triggered DHCP in that window** -> 8.6's TX path is stuck
+  after the first 20 frames. RX is alive (frames keep reaching the guest).
+
+**Area (narrowed):** network, BMac transmit under 8.6's `Apple Enet` driver. `rtl/bmac.v` was modelled on the
+9.2.2/OS X driver (`BMacEnet`): tx = DBDMA ch 2 (+0x8200) into 2 host slots, `tx_ready` low (channel stalls) while
+both slots wait for `macg3_net`; device status S5 gates BMacEnet's descriptors; `TxFrameSent` set `TXDONE_CLKS`
+after each frame after the descriptor's trailing `LOAD_QUAD` of STAT. 8.6's older driver likely uses a different
+tx program (another wait/branch bit, a different STAT/interrupt bit such as a tx-complete or collision status, or
+no trailing STAT read), so after a ring's worth of frames (~20) it waits for a completion the model never gives.
+Fix session: trace 8.6's tx DBDMA program and BMac register accesses (sim or board cardlog-style trace of
++0x11000 / +0x8200, `docs/phase2.md` §12–13), compare with BMacEnet's, and complete the missing status/interrupt.
+Files: `rtl/bmac.v`, `rtl/dbdma.v`, `sw/g3cpu` `macg3_net` / seam `G3NET_*`. One fix session.
 
 ### UT-6 — Request: OSD in the Minimig layout
 
