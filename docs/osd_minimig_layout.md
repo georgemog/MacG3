@@ -157,6 +157,8 @@ version first and ask before (3)–(4), as `osd_menu.md` asked for any custom Ma
 
 ## 7. Open questions for the user
 
-1. Keep the drives on the main page (Minimig) or on their own page (today)? This design puts them on both: on the main page for a quick look and to mount, and on the Drives page for bus and type.
+1. ~~Drives on the main page or their own page?~~ **Decided 2026-12-13: main page, Minimig-style** (user re-sent the
+   Minimig main page as the answer). The four drive lines open the file browser from the main page; the Drives page
+   keeps only bus, type and Boot from (like Minimig's CD & HDD page).
 2. Config slots: 8 like the screenshots, or fewer?
 3. Presets: which setups ship (kit disks differ between boards)?
