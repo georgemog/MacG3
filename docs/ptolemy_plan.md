@@ -133,6 +133,15 @@ always one flag away.
 
 ---
 
+## OS X follow-ups (added 2026-12-13)
+
+Round 16's counts show the Ptolemy items do little for OS X. The OS X list is in `jit_speed_options.md` "OS X items":
+- **Item 13, `mtmsr`/`mtsr` inline:** the best OS X-only candidate. Measure the split by case first; a round of its own
+  after round 17, or folded into round 18 if the shadow-table work changes how `mtsr` is handled.
+- **Round 18 go/no-go must count OS X SR sets and switches per second** (boot and an app launch), because the SR-slot
+  design decides whether shadow tables help OS X.
+- OS X gains should also be measured on an app-launch workload, not just the boot.
+
 ## Not planned
 
 - **Guest integration** (Ptolemy idea 6). A private instruction channel for file transfer between the guest and the

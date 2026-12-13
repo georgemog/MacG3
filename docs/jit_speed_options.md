@@ -81,6 +81,21 @@ None of these is measured on MacG3.
 | 11 | Small DBATs (≤512 KB) out of the context key, handled page by page | `bat_tied_ok` | OS X only, if 10.1 moves its copy-window DBATs (Ptolemy: XNU ~10,000 times a second) | Count DBAT0/1 writes and the context switches they cause on a 10.1 boot |
 | 12 | Interpreter runs: after a call-out, stay in the interpreter until >8 translatable instructions in a row (max 256) | `interp_batch` | ≤1 % | Histogram of consecutive interpreter call-out run lengths per block |
 
+### OS X items (2026-12-13)
+
+Round 16 (`jit_j5.md` §37) found items 10–12 too small on OS X 10.1 as well (`icbi` ~0.3 %, no small-DBAT moves).
+What OS X spends its time on instead:
+
+| # | Item | Est. gain | First step |
+|---|---|---|---|
+| 13 | **`mtmsr` and `mtsr`/`mtsrin` translated inline** instead of interpreter call-outs: the common cases (`mtmsr` toggling EE/RI only; `mtsr` to a value whose context is already cached) done in the template, everything else still calls out | OS X only; 2.8 M `mtmsr` + 1.2 M `mtsr` per 10.1 boot (round 16 prof), est. 1–2 % | Split the call-out time by case: `mtmsr` that only changes EE/RI vs one that changes IR/DR/PR; `mtsr` hitting a cached context vs a resolve |
+| 6 (OS X) | VRAM straight to DDR (above) | 1–2.5 % OS X boot | Owned by the OS X boot-speed work |
+| 7, 8 (OS X) | Shared entries across contexts; one context resolve per return to user (above) | OS X fork/exec and app launch | Count context resolves per second on an app-launch workload, not just the boot |
+| 9 (OS X) | Shadow page tables with **SR slots** (up to 8 SR sets, each with its own roots and ASIDs, switched by a TTBR0 write) so that OS X's 16-`mtsr` return to user does not rebuild or flush tables | Decides whether item 9 helps OS X at all (est. less than the 5–10 % on Mac OS 9 without it) | Count distinct SR sets and switches per second on 10.1 (boot and an app launch) in the round 18 go/no-go |
+
+OS X boot time is mostly guest CPU work (kextd, kernel threads, the startup panel; 2026-12-10), so JIT items move it
+less than they move Mac OS 9. Measure OS X items on an app-launch or Xbench-style workload as well as the boot.
+
 Not speed, but worth adding to verification: random programs against Unicorn's 750 model with ddmin (catches PearPC
 bugs lock-step cannot), bare-metal tests with byte-exact journals, and lock-step gated by a pc range.
 
