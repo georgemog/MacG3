@@ -185,7 +185,7 @@ CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs to
 - **Expected:** "Ethernet" (built-in) in Connect via, DHCP lease from the router (as 9.2.2 and OS X get).
 - **Actual:** only "AppleTalk (MacIP)" offered; no Ethernet.
 - **Severity:** wrong behaviour (no networking on 8.6).
-- **Status:** confirmed (board log); partly known: 8.6 networking was never tested. Every 8.6 run so far logged
+- **Status:** confirmed, changed 2026-12-13 (port now present after the user added extensions; no DHCP lease). Partly known: 8.6 networking was never tested. Every 8.6 run so far logged
   "8.6 sends no frames (OT not on Ethernet)" (`docs/phase2.md:649,653`, `docs/boards.md:552`,
   `docs/coordinator_handover.md:110`), read then as a setting, not a missing port.
 
@@ -211,6 +211,27 @@ CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs to
    `bmac+`, the ROM's `driver,AAPL,MacOS,PowerPC` ndrv), so no port is registered. Files: OF device tree setup and
    BMac RTL (`rtl/` bmac, `sw/g3cpu` OF/NVRAM), `docs/phase2.md` BMac sections.
 One fix session: check 1 first (cheap, disk copy + QEMU or board), then 2 if the drivers are present.
+
+**Update 2026-12-13 (user + MiSTer2 screenshots `20261213_131524`, `20261213_131817`, session 12:27:47, disk
+`macos86_full_speedo.img`, CD `Mac-OS-8.6-apm.iso` on SCSI ID 3):**
+- User says the right extensions are installed. Screenshot 13:18 (Extensions folder, 145 items): `Apple Enet`
+  (Apr 1 1999), `Apple Built-In Ethernet` (1996), `EtherTalk Phase 2`, `Apple Ethernet CS/CS II/LC/NB`; `Apple CD/DVD
+  Driver` dated today 1:12 pm (user has been adding pieces from the 8.6 CD).
+- Screenshot 13:15: TCP/IP **Connect via: Ethernet** now offered, Configure: Using DHCP Server, all fields still
+  `<will be supplied by server>` -> the port exists now, but **no DHCP lease**.
+- `net.log`: tx 0 / rx 0 up to 2,880 s; at 2,940 s (~13:16, right after selecting Ethernet) **tx 20**, then tx stays
+  20 (3,000 / 3,060 / 3,120 s); rx to the guest climbs 573 -> 1,138 -> 1,823 -> 2,336 (broadcast/multicast passed in).
+- 30 s raw sniff on eth0 at ~13:20 (python AF_PACKET, read-only): **no frame from the guest MAC, no DHCP frames at
+  all**. So 8.6 sent one burst of 20 frames (likely DHCP DISCOVER retries + AARP) and went quiet; whether the router
+  answered that burst is unknown (before the sniff).
+- So the problem moved: was "no Ethernet port" (missing driver, now fixed in the guest by the user), now "port up,
+  no lease, guest stops sending". 9.2.2 and OS X get leases on the same core and daemon.
+
+**Area guess now:** network: BMac receive path for unicast/broadcast DHCP OFFER to 8.6 (`macg3_net` filter, BMac RX
+in RTL, 8.6's `Apple Enet` driver using the BMac differently from 9.2.2's, e.g. hash filter / promiscuous bits /
+RX DMA ring), or the guest TX path wedging after 20 frames (TX DBDMA ring not reclaimed). Next check: sniff while
+the user re-triggers DHCP (TCP/IP close + Save, or open a browser) to see DISCOVER and OFFER on the wire, plus BMac
+register dump (`g3core` seam) to see the RX filter state.
 
 ### UT-6 — Request: OSD in the Minimig layout
 
