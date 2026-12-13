@@ -51,7 +51,10 @@ inst $S/osdkey.py main/osdkey.py $NKEY
 chmod +x main/MiSTer_MacG3 main/macg3_launch.sh main/run_main.sh main/macg3_net
 # MiSTer.ini: the section last (a file that does not end in a newline gets one first)
 cp $INI $INI.new; [ -z "$(tail -c1 $INI.new)" ] || echo >> $INI.new
-printf '\n[MacG3]\nmain=macg3/main/MiSTer_MacG3\n' >> $INI.new; mv $INI.new $INI
+# images on a USB drive: Main_MiSTer must wait for its mount after the MacG3.txt reboot (UT-1, osd_menu.md s4);
+# only when one is mounted now: with no drive plugged in, waitmount would wait for ever
+WM=; grep -q ' /media/usb0 ' /proc/mounts && WM='waitmount=/media/usb0\n'
+printf "\n[MacG3]\nmain=macg3/main/MiSTer_MacG3\n$WM" >> $INI.new; mv $INI.new $INI
 echo "$(date +%F): OSD/menu boot kit (branch osd-menu-finish): _Computer/MacG3.rbf $OLD -> 4a08388b (RTL ae1f670, seed 1, also main/MacG3_ae1f670.rbf), kit MGLs -> MacG3_ae1f670, run_main.sh 38a0e53f -> $(echo $NRUN | cut -c1-8), macg3_net 309c5587 -> b301dd39, new main/MiSTer_MacG3 + macg3_launch.sh + osdkey.py, MiSTer.ini [MacG3] main=macg3/main/MiSTer_MacG3. Old ones in $B/." >> backup/README.txt
 sync
 md5sum /media/fat/_Computer/MacG3.rbf main/MacG3_ae1f670.rbf main/MiSTer_MacG3 main/macg3_launch.sh main/run_main.sh main/macg3_net main/jitrom.bin

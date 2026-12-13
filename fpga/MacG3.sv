@@ -45,33 +45,50 @@ assign BUTTONS = 0;
 // seam OSD register (0x94 = status[31:0]); disk paths come from Main_MiSTer's config/MacG3.s0-s3. Status bits:
 //   [4:3] monitor (RTL, at restart)  [5] boot from CD-ROM  [7:6] RAM 128/256/64 MB  [8] CD-ROM on IDE1 (RTL + launcher)
 //   [10:9] Mac OS auto/8-9/X  [12:11] CPU auto/G3 750/G4 7400  [14] no autostart at load
+//   [15] PRAM/NVRAM reset at the next boot (launcher; MiSTer_MacG3 clears it once done)
 //   [19:18] Ethernet eth0/eth1/tun/Off (MiSTer_MacG3 skips eth1 without a second NIC, tun without /dev/net/tun)
 //   R[16] Power key, R[17] Restart: handled by the MacG3 Main_MiSTer (MiSTer_MacG3), which runs the launcher.
+//   R[20] Reset settings: MiSTer_MacG3 opens Main_MiSTer's own "Reset settings?" page (a no-op under stock Main).
+//   [13] (old Ethernet On/Off: may still be set in old saved configs) must stay unused.
 //   [2:1] (old Video debug modes) and [0] are unused; neither resets the chipset any more (core #1 may be running).
 localparam CONF_STR = {
 	"MacG3;;",
 	"-;",
-	"P1,Disks;",
+	"R[16],Power key;",
+	"R[17],Restart Mac;",
+	"-;",
+	"P1,CD & HDD;",
 	"P1-;",
+	"P1-,Floppy (1.44 MB / 720 KB);",
+	"P1SC3,IMGDSK,Floppy:;",
+	"P1-,SCSI 0  (Mac OS 8 / 9);",
 	"P1SC0,IMGVHDHDADSK,SCSI 0:;",
+	"P1-,IDE 0   (Mac OS X);",
 	"P1SC1,IMGVHDHDADSK,IDE 0:;",
+	"P1-,CD-ROM;",
 	"P1SC2,ISOCDRTOAIMG,CD-ROM:;",
 	"P1O[8],CD-ROM bus,SCSI ID 3,IDE1 (ATAPI);",
-	"P1SC3,IMGDSK,Floppy:;",
+	"P1-;",
+	"P1O[5],Boot from,Hard disk,CD-ROM;",
+	"P1-;",
+	"P1-,Eject: Enter then Backspace;",
 	"P2,System;",
 	"P2-;",
 	"P2O[10:9],Mac OS,Auto,8 / 9,X;",
-	"P2O[5],Boot from,Hard disk,CD-ROM;",
 	"P2O[12:11],CPU,Auto,G3 (750),G4 (7400);",
 	"P2O[7:6],RAM,128 MB,256 MB,64 MB;",
+	"P2O[15],PRAM / NVRAM,Keep,Reset at boot;",
 	"P2O[19:18],Ethernet,eth0,eth1,tun,Off;",
+	"P2O[14],Start at load,Yes,No;",
 	"P2-;",
 	"P2-,Applies at the next boot;",
-	"O[4:3],Monitor,13in RGB 640x480,MultiScan 17in,MultiScan 21in,VGA-SVGA;",
+	"P3,Video & Sound;",
+	"P3-;",
+	"P3O[4:3],Monitor,13in RGB 640x480,MultiScan 17in,MultiScan 21in,VGA-SVGA;",
+	"P3-;",
+	"P3-,Monitor applies at restart;",
 	"-;",
-	"O[14],Start Mac OS at load,Yes,No;",
-	"R[16],Power key;",
-	"R[17],Restart Mac;",
+	"R[20],Reset settings;",
 	"V,v",`BUILD_DATE
 };
 

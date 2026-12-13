@@ -17,7 +17,8 @@
 # IDE 0 mounted -> Mac OS X (OF `0 bootr`, nvram_osx.bin), both -> the one mounted last (OSD or MGL: an MGL that
 # mounts one disk picks its OS); "8 / 9" and "X" force it. OSD "CPU": Auto = run_main's
 # default (OS X: G3 750, 8/9: G4 7400). The session holds board.lock (it stands down when the lock is held: scripted
-# runs over ssh). Mac OS Shut Down ends the session (chipset held in reset, HDMI blank); Power key boots it again.
+# runs over ssh). OSD "PRAM / NVRAM" = Reset at boot (bit 15): pram.bin and the image's NVRAM file are set aside
+# (*.reset-bak) before the boot, as Cmd-Opt-P-R. Mac OS Shut Down ends the session (chipset held in reset, HDMI blank); Power key boots it again.
 # Logs: logs/launch.log (this script), logs/session_<date>.log (run_main.sh), run_main's own logs in the folder.
 # env (tests): LOCK (default /media/fat/macg3/board.lock), SECS (session length, default 1 year), MAXBOOTS (1000).
 # a clean environment whoever runs it (run_main.sh honours many variables): only the test overrides are kept
@@ -79,8 +80,15 @@ boot() {   # $1: why. Settings from the OSD, disks from Main_MiSTer's slot files
     *)   log "$1: no hard disk image mounted on SCSI 0 or IDE 0 (OSD Disks), not booting"; return 1 ;;
   esac
   [ -n "$IMG" ] || { log "$1: Mac OS $OSK needs an image on $U (OSD Disks), not booting"; return 1; }
+  NVN="nvram_$(basename "$IMG" | sed 's/\.[^.]*$//' | tr -c 'A-Za-z0-9_.\n-' _).bin"
+  if [ $(( (O >> 15) & 1 )) = 1 ]; then   # OSD PRAM / NVRAM = Reset at boot (Cmd-Opt-P-R): boot from blank Cuda PRAM
+    # and the NVRAM template; the old files are kept as *.reset-bak. MiSTer_MacG3 sees pram_reset.done and sets the
+    # OSD back to Keep (also in the saved config), so this happens once
+    for f in pram.bin "$NVN"; do [ -e "$L/$f" ] && mv -f "$L/$f" "$L/$f.reset-bak"; done
+    : > $S/pram_reset.done; log "$1: OSD PRAM / NVRAM reset: pram.bin and $NVN moved to *.reset-bak"
+  fi
   q() { printf "export %s='%s'\n" "$1" "$(echo "$2" | sed "s/'/'\\\\''/g")"; }   # one quoted export line
-  { q OS $ROS; q IMGOVR "$IMG"; q NVF "nvram_$(basename "$IMG" | sed 's/\.[^.]*$//' | tr -c 'A-Za-z0-9_.\n-' _).bin"
+  { q OS $ROS; q IMGOVR "$IMG"; q NVF "$NVN"
     case $(( (O >> 11) & 3 )) in 1) q PVR 0x00080202 ;; 2) q PVR "" ;; esac
     case $(( (O >> 18) & 3 )) in   # OSD Ethernet: eth0 / eth1 / tun / Off; not possible here -> Off (as Minimig)
       1) if [ -e /sys/class/net/eth1 ]; then q NETIF eth1; else q NET 0; fi ;;
