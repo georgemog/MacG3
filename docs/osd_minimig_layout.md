@@ -140,7 +140,7 @@ Storage (**new**, MiSTer_MacG3): `config/MacG3_cfgN.bin` = status[127:0] + four 
 | Piece | Stock CONF_STR | MiSTer_MacG3 code | Launcher |
 |---|---|---|---|
 | Floppy on the main page, disks + CD on a CD & HDD page, `* no disk *` | yes (`SC3` line moves out of P1; P1 renamed CD & HDD) | label text only (`macg3_slot_label`, `menu.cpp:2361`) | — |
-| Drives / System / Video & Sound pages | yes (`P1`/`P2`/`P3`) | — | — |
+| CD & HDD / System / Video & Sound pages | yes (`P1`/`P2`/`P3`) | — | — |
 | Two-line drive entries, bus hint labels | no | small (menu rendering) | — |
 | "Mac OS:" status line + warning | no | yes (dynamic line) | disk/OS check (UT-3) |
 | PRAM reset option | yes (one `O` bit) | — | yes (few lines) |
