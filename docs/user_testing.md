@@ -218,7 +218,7 @@ One fix session: check 1 first (cheap, disk copy + QEMU or board), then 2 if the
 - **Severity:** feature request (usability; also covers UT-1, UT-3 and UT-4 in the UI).
 - **Status:** design written: `docs/osd_minimig_layout.md` (page mock-ups, config naming
   `<CPU>/<OS>/<boot drive> <RAM> <net>` + image name, what needs stock CONF_STR vs MiSTer_MacG3 code, order, open
-  questions). Not built. User decision 2026-12-13: drives on the main page (Minimig-style).
+  questions). Not built. User decision 2026-12-13: as Minimig, floppy on the main page, hard disks + CD under a CD & HDD page.
 - **Area:** OSD/launcher: `fpga/MacG3.sv` CONF_STR, `~/Development/Main_MiSTer_macg3` (`menu.cpp`,
   `support/macg3/macg3.cpp`), launcher for the PRAM reset bit. Two fix sessions: CONF_STR regroup (cheap, stock
   syntax), then MiSTer_MacG3 config slots/presets/status line (bigger, user OK first).

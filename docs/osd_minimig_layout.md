@@ -15,16 +15,13 @@ OSD lines are 28 characters wide (Minimig font). Mock-ups use that width.
 
 ```
  MacG3
- SCSI 0: macos922.img          <- slot 0, Enter = file browser, Backspace = eject
- IDE 0:  MacOSPuma2.img        <- slot 1
- CD-ROM: Mac-OS-9.2.2.iso      <- slot 2
- Floppy: * no disk *           <- slot 3
+ Floppy: * no disk *           <- slot 3 (Minimig df0), Enter = file browser, Backspace = eject
 
  Mac OS:  9.2.2 on SCSI 0      <- status line, not selectable (what will boot)
  Power key                     <- R[16]
  Restart Mac                   <- R[17]
 
- Drives                     >
+ CD & HDD                   >
  System                     >
  Video & Sound              >
 
@@ -35,6 +32,8 @@ OSD lines are 28 characters wide (Minimig font). Mock-ups use that width.
  Reset settings
 ```
 
+- Only the floppy is on the main page, like Minimig's df0–df3 (user, 2026-12-13); hard disks and CD are under
+  CD & HDD.
 - Drive lines show `* no disk *` like Minimig, never `-` (UT-1). Main_MiSTer needs the slot remount to work first
   (UT-1 root cause: wait for `/media/usb0`).
 - **new** "Mac OS:" status line: what the launcher would boot now (Auto rule: OS of the slot mounted last; 8/9 from
@@ -43,19 +42,18 @@ OSD lines are 28 characters wide (Minimig font). Mock-ups use that width.
   launcher's disk/OS check from UT-3.
 - The scrolling help line at the bottom (Minimig: "Keypad can be toggled with…") carries
   `Backspace in a drive's list ejects it` (UT-4).
+- The "Mac OS:" line also names the boot disk, so the main page still says what will boot without opening CD & HDD.
 
-## 2. Drives page (Minimig: CD & HDD)
+## 2. CD & HDD page (Minimig: CD & HDD)
 
 ```
- Drives
+ CD & HDD
  SCSI 0  (Mac OS 8 / 9)   : Hard disk
-   macos922.img
+   macos922.img                <- slot 0, Enter = file browser, Backspace = eject
  IDE 0   (Mac OS X)       : Hard disk
-   MacOSPuma2.img
+   MacOSPuma2.img              <- slot 1
  CD-ROM bus               : SCSI ID 3
-   Mac-OS-9.2.2.iso
- Floppy                   : 1.44 MB
-   * no disk *
+   Mac-OS-9.2.2.iso            <- slot 2
 
  Boot from                : Hard disk
 
@@ -141,7 +139,7 @@ Storage (**new**, MiSTer_MacG3): `config/MacG3_cfgN.bin` = status[127:0] + four 
 
 | Piece | Stock CONF_STR | MiSTer_MacG3 code | Launcher |
 |---|---|---|---|
-| Drive lines on the main page, `* no disk *` | yes (`SC` lines move out of P1) | label text only (`macg3_slot_label`, `menu.cpp:2361`) | — |
+| Floppy on the main page, disks + CD on a CD & HDD page, `* no disk *` | yes (`SC3` line moves out of P1; P1 renamed CD & HDD) | label text only (`macg3_slot_label`, `menu.cpp:2361`) | — |
 | Drives / System / Video & Sound pages | yes (`P1`/`P2`/`P3`) | — | — |
 | Two-line drive entries, bus hint labels | no | small (menu rendering) | — |
 | "Mac OS:" status line + warning | no | yes (dynamic line) | disk/OS check (UT-3) |
@@ -157,8 +155,7 @@ version first and ask before (3)–(4), as `osd_menu.md` asked for any custom Ma
 
 ## 7. Open questions for the user
 
-1. ~~Drives on the main page or their own page?~~ **Decided 2026-12-13: main page, Minimig-style** (user re-sent the
-   Minimig main page as the answer). The four drive lines open the file browser from the main page; the Drives page
-   keeps only bus, type and Boot from (like Minimig's CD & HDD page).
+1. ~~Drives on the main page or their own page?~~ **Decided 2026-12-13 (user): as Minimig** — the floppy on the
+   main page (like df0), SCSI 0 / IDE 0 / CD-ROM (with CD-ROM bus and Boot from) under a **CD & HDD** page.
 2. Config slots: 8 like the screenshots, or fewer?
 3. Presets: which setups ship (kit disks differ between boards)?
