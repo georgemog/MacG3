@@ -1,0 +1,133 @@
+From 8c56d72a183634a7c4f9e23d98f952b9d8cff80f Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 13 Dec 2026 16:53:30 +0000
+Subject: [PATCH 270/270] MacG3: jitc_armv7: range-gated lock-step and
+ comparator self-test
+
+jit/0270 (lock-step builds only): checking starts at the first block
+entered at a pc in [lo, hi) (bare metal: mailbox cfg 0xB0/0xB4, Linux:
+MACG3_LS_RANGE=lo-hi), optionally only blocks entered in the range
+(cfg 0xB8, MACG3_LS_RANGE_ONLY=1). The self-test (cfg 0xBC,
+MACG3_LS_CORRUPT=field[@n]) changes one field of the JIT's result at
+the n-th checked block (gpr5, cr, xer SO, fpr1, msr, lr, a written
+byte), as a JIT bug would; the run must stop naming it.
+---
+ src/cpu/cpu_generic/cpu_platform_linux.cc | 17 ++++++++
+ src/cpu/cpu_jitc_armv7/jitc_lockstep.cc   | 52 +++++++++++++++++++++++
+ 2 files changed, 69 insertions(+)
+
+diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
+index 63664e9..0c63524 100644
+--- a/src/cpu/cpu_generic/cpu_platform_linux.cc
++++ b/src/cpu/cpu_generic/cpu_platform_linux.cc
+@@ -288,6 +288,9 @@ void ppc_cpu_init_config()
+ 
+ extern "C" uint32 gJitcHeatN __attribute__((weak));   /* jit/0174 (JIT builds) */
+ extern "C" bool gJitcInterpAll __attribute__((weak));
++/* jit/0270: lock-step range and self-test (lock-step builds) */
++extern "C" uint32 gJitcLsRangeLo __attribute__((weak)), gJitcLsRangeHi __attribute__((weak));
++extern "C" uint32 gJitcLsRangeOnly __attribute__((weak)), gJitcLsCorrupt __attribute__((weak));
+ 
+ bool cpu_platform_load_config(CpuConfig &cfg)
+ {
+@@ -300,6 +303,20 @@ bool cpu_platform_load_config(CpuConfig &cfg)
+ 		if (h) gJitcHeatN = (h & 0x7fffffff) - 1;
+ 		if ((h >> 31) && &gJitcInterpAll) gJitcInterpAll = true;
+ 	}
++	if (&gJitcLsRangeLo) {   /* jit/0270 */
++		const char *r = getenv("MACG3_LS_RANGE"), *o = getenv("MACG3_LS_RANGE_ONLY"), *x = getenv("MACG3_LS_CORRUPT");
++		if (r) {
++			char *e;
++			gJitcLsRangeLo = (uint32)strtoul(r, &e, 16);
++			if (*e == '-') gJitcLsRangeHi = (uint32)strtoul(e + 1, NULL, 16);
++		}
++		if (o && o[0] == '1') gJitcLsRangeOnly = 1;
++		if (x) {
++			char *e;
++			uint32 f = (uint32)strtoul(x, &e, 0), n = *e == '@' ? (uint32)strtoul(e + 1, NULL, 0) : 0;
++			gJitcLsCorrupt = f | n << 8;
++		}
++	}
+ 	cfg.pvr = gConfig->getConfigUInt(CPU_KEY_PVR);
+ 	cfg.hid1 = gConfig->getConfigUInt(CPU_KEY_HID1);
+ 	String tb;
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+index 9b55747..1aed430 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
+@@ -123,6 +123,24 @@ void jitcLockstepLogWrite(uint32 pa, int size)
+ 	memcpy(w.old, gMemory + pa, size);
+ }
+ 
++/*
++ * jit/0270: range-gated lock-step and the comparator self-test. Set by the
++ * platform (bare metal: mailbox cfg 0xB0-0xBC; Linux: MACG3_LS_RANGE=lo-hi,
++ * MACG3_LS_RANGE_ONLY=1, MACG3_LS_CORRUPT=field[@n]) before the first block.
++ *  - gJitcLsRangeLo < gJitcLsRangeHi: no block is checked until one is
++ *    entered at a pc in [lo, hi); from then on every block is (mode 0),
++ *    or only blocks entered in the range (gJitcLsRangeOnly).
++ *  - gJitcLsCorrupt = field (1 gpr5, 2 cr, 3 xer SO, 4 fpr1, 5 msr FE0,
++ *    6 lr, 7 a byte the block wrote) | n << 8: at the n-th checked block
++ *    (default 1000) the JIT's result is changed in that field before the
++ *    comparison, as a JIT bug would; the run must stop with a mismatch
++ *    naming it (tests/ls_selftest.sh).
++ */
++extern "C" {
++uint32 gJitcLsRangeLo = 0, gJitcLsRangeHi = 0, gJitcLsRangeOnly = 0, gJitcLsCorrupt = 0;
++}
++static bool gLsRangeIn = false;
++
+ #ifdef MACG3_JIT_LS_SKIP
+ /* jit/0262: check only from MACG3_JIT_LS_SKIP retired instructions on, so
+  * lock-step reaches code (the 68k emulator, apps) and traces that the
+@@ -146,6 +164,23 @@ void jitcLockstepBlockBegin(byte *native)
+ 		lsLog("[LOCKSTEP] checking from %llu retired instructions on\n", (unsigned long long)gCpuOps);
+ 	}
+ #endif
++	if (gJitcLsRangeLo < gJitcLsRangeHi) {   /* jit/0270 */
++		bool in = gCPU->pc - gJitcLsRangeLo < gJitcLsRangeHi - gJitcLsRangeLo;
++		if (!gLsRangeIn) {
++			if (!in) {
++				gLsValid = false;
++				return;
++			}
++			gLsRangeIn = true;
++			lsLog("[LOCKSTEP] range %08x..%08x entered at pc %08x after %llu blocks: checking %s\n",
++				gJitcLsRangeLo, gJitcLsRangeHi, gCPU->pc, (unsigned long long)gLsBlocks,
++				gJitcLsRangeOnly ? "blocks entered in the range" : "every block from here on");
++		} else if (gJitcLsRangeOnly && !in) {
++			gLsValid = false;
++			gLsBlocks++;
++			return;
++		}
++	}
+ 	gLsPre = *gCPU;
+ 	gLsNative = native;
+ 	gLsJitLog.n = 0;
+@@ -359,6 +394,23 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+ 	}
+ 	PPC_CPU_State &c = *gCPU;
+ 
++	if (gJitcLsCorrupt) {   /* jit/0270: comparator self-test */
++		uint32 n = gJitcLsCorrupt >> 8 ? gJitcLsCorrupt >> 8 : 1000;
++		uint32 f = gJitcLsCorrupt & 0xff;
++		if (gLsChecked + 1 >= n && (f != 7 || gLsJitLog.n)) {
++			lsLog("[LOCKSTEP] self-test: corrupting field %u of block #%llu\n", f, (unsigned long long)gLsBlocks);
++			switch (f) {
++			case 1: c.gpr[5] ^= 1; break;
++			case 2: c.cr ^= 0x10000000; break;
++			case 3: c.xer ^= 0x80000000; break;
++			case 4: c.fpr[1] ^= 1; break;
++			case 5: c.msr ^= 0x800; break;
++			case 6: c.lr ^= 4; break;
++			case 7: gMemory[gLsJitLog.w[0].pa] ^= 0x5a; break;
++			}
++			gJitcLsCorrupt = 0;
++		}
++	}
+ 	gLsJit = c;
+ 	for (int i = 0; i < gLsJitLog.n; i++) {
+ 		LsWrite &w = gLsJitLog.w[i];
+-- 
+2.54.0 (Apple Git-157)
+

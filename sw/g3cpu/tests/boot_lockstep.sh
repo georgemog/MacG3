@@ -3,14 +3,14 @@
 # timebase icount (host timebase gives a false mftb mismatch), SECS seconds; mismatch -> exit 97;
 # core #1 still running after g3core stop (before the core load or at the end) -> exit 98, $TAG/stop_failed.txt
 # usage: boot_lockstep.sh [FW] TAG [SECS]   (FW and TAG relative to the current directory; FW "-" or "" =
-#     /media/fat/macg3/main/jitromls_v7.bin, the kit's lock-step firmware, v7 b265bfd1, jit/0199 + 0210-0252; previous jitromls_m3.bin b0929ead)
+#     /media/fat/macg3/main/jitromls_x1.bin, the kit's lock-step firmware, x1 be1d710b, jit/0199 + 0210-0259; previous jitromls_i7.bin 6686803d)
 # env (defaults = the main kit): KIT (/media/fat/macg3/main: g3core, MGL, NVRAM), MGL (macg3_main_922.mgl),
-#     NVRAM (nvram_ab_false.bin), G3CORE ($KIT/g3core), CMD (typed at OF ok, default bye), STOPAT=n (end once the
+#     NVRAM (nvram_ab_false.bin), G3CORE ($KIT/g3core), G3X (extra g3core run args), CMD (typed at OF ok, default bye), STOPAT=n (end once the
 #     firmware logs n x 100 M instructions clean, instead of running out SECS); e.g. kit firmware, 9.2.2:
 #     cd /media/fat/macg3/main && sh jr/boot_lockstep.sh - jr/ls922 900
 #     old p922 kit (before 2026-12-02 the default): KIT=/media/fat/macg3/p922 MGL=macg3_922fix.mgl
 P=${KIT:-/media/fat/macg3/main}; FW=${1:--}; T=$2; SECS=${3:-600}
-[ "$FW" = - ] && FW=/media/fat/macg3/main/jitromls_v7.bin
+[ "$FW" = - ] && FW=/media/fat/macg3/main/jitromls_x1.bin
 MGL=${MGL:-macg3_main_922.mgl}; NV=${NVRAM:-nvram_ab_false.bin}; G=${G3CORE:-$P/g3core}; CMD=${CMD:-bye}
 [ -n "$T" ] || { echo "usage: boot_lockstep.sh [FW] TAG [SECS]"; exit 2; }
 # core #1 really stopped before a core load and at the end (run_main.sh makes the same check before it loads a
@@ -39,7 +39,7 @@ sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sle
 stty -F /dev/ttyS1 115200 raw -echo -crtscts; cat /dev/ttyS1 > $T/tty.log & CAT=$!
 T0=$(date +%s)
 $G run $FW --flavour rom --rom /media/fat/macg3/p1/beige.rom --bus mister --ram-size 0x8000000 \
-    --nvram $P/$NV --timebase icount > $T/run.log 2>&1
+    --nvram $P/$NV --timebase icount ${G3X} > $T/run.log 2>&1   # G3X: more run args (jit/0270: --cfg 0xb0=lo --cfg 0xb4=hi ...)
 B=""
 while [ $(( $(date +%s) - T0 )) -lt $SECS ]; do sleep 10
   if [ -z "$B" ] && grep -q " ok" $T/tty.log; then B=1; echo "ok at $(( $(date +%s) - T0 ))s" > $T/ok.txt

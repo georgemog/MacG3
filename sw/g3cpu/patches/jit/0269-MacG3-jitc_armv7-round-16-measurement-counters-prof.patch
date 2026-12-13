@@ -1,0 +1,288 @@
+From 07cf30715dca3e5fc47e3e63381d145ab8cbdb48 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nigel.shearman@googlemail.com>
+Date: Sun, 13 Dec 2026 16:45:02 +0000
+Subject: [PATCH 269/270] MacG3: jitc_armv7: round 16 measurement counters
+ (prof)
+
+jit/0269 (prof builds only): icbi from translated code by what it finds
+(same page as the last icbi, no translated code on the page, in the
+line), ticks in jitcIcbiEA and in call-out interpreter ops, interpreter
+call-out run lengths, changed DBATs by block size, context misses that
+small DBATs out of the key would have saved, soft-TLB fills by EA
+segment. docs/jit_j5.md section 37.
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 128 +++++++++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc_prof.h |  26 +++++-
+ src/cpu/cpu_jitc_armv7/ppc_alu.cc  |   7 ++
+ 3 files changed, 154 insertions(+), 7 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 4b7e41b..0590faf 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -457,10 +457,38 @@ uint32 gJitProf[JP_NUM];
+ uint32 *gJitProfOps = NULL;
+ uint32 *gJitProfDisp = NULL;
+ uint32 gJitProfPrg[2 * JP_PRG_SLOTS];
+-void jprof_interp(uint32 key)
++uint32 gJpR16[JR_N];
++uint64 gJpR16T[4];
++uint32 gJpR16Run[4][8];
++uint32 gJpR16Seg[2][17];
++static uint32 sJrLast = 1, sJrLen, sJrSup, sJrFw;   /* jit/0269 */
++static void jprof_run_close()
++{
++	if (!sJrLen) return;
++	uint32 b = 0;
++	for (uint32 n = sJrLen - 1; n && b < 6; n >>= 1) b++;
++	gJpR16Run[0][b]++;
++	gJpR16Run[1][b] += sJrLen;
++	if (sJrSup) gJpR16Run[2][b]++;
++	if (sJrFw) gJpR16Run[3][b]++;
++	sJrLen = 0;
++}
++void jprof_interp(uint32 key, uint32 ofs)
+ {
+ 	gJitProf[JP_INTERP]++;
+ 	gJitProfOps[key & (JP_OPS_KEYS - 1)]++;
++	/* jit/0269: call-out runs */
++	uint32 pc = gCPU->current_code_base + ofs;
++	if (sJrLen && pc > sJrLast && pc - sJrLast <= 36 && !((pc ^ sJrLast) & ~0xfffu)) {
++		sJrLen++;
++		gJpR16[JR_RUN_GAP] += (pc - sJrLast) / 4 - 1;
++	} else {
++		jprof_run_close();
++		sJrLen = 1;
++		sJrSup = !(gCPU->msr & MSR_PR);
++		sJrFw = pc >= 0xfff00000u;
++	}
++	sJrLast = pc;
+ }
+ }
+ #endif
+@@ -711,6 +739,42 @@ static void jitcAsRetarget(JitcAs *a, uint32 diff)
+ 	JP_CTXC(JP_CTX_RETARGET_IB);
+ }
+ 
++#ifdef MACG3_JIT_PROF
++/*
++ * jit/0269: a context miss. Would a context in the table have matched
++ * with every valid DBAT of <= 512 KB (BL <= 3) left out of both keys
++ * (JR_CTXM_DBAT_SAVE), does one differ only in BAT words
++ * (JR_CTXM_BATONLY), and did a DBAT change leave the last context
++ * (JR_CTXM_AFTER_DBAT)?
++ */
++static uint32 sJrDbatLeft;
++static inline bool jprof_small_dbat(uint32 u) { return (u & 3) && ((u >> 2) & 0x7ff) <= 3; }
++static void jprof_r16_key(const uint32 *k, uint32 *m)
++{
++	memcpy(m, k, JITC_AS_KEY * 4);
++	for (int i = 0; i < 4; i++)
++		if (jprof_small_dbat(k[24 + i])) m[24 + i] = m[28 + i] = 0;
++}
++static void jprof_r16_miss(const uint32 *sr)
++{
++	gJpR16[JR_CTXM]++;
++	if (sJrDbatLeft) gJpR16[JR_CTXM_AFTER_DBAT]++;
++	sJrDbatLeft = 0;
++	uint32 m[JITC_AS_KEY], mx[JITC_AS_KEY];
++	jprof_r16_key(sr, m);
++	bool save = false, batonly = false;
++	for (int i = 0; i < JITC_AS_N; i++) {
++		const JitcAs *x = &gJitcAs[i];
++		if (!x->used) continue;
++		if (!memcmp(x->sr, sr, 16 * 4)) batonly = true;
++		jprof_r16_key(x->sr, mx);
++		if (!memcmp(m, mx, sizeof m)) save = true;
++	}
++	if (save) gJpR16[JR_CTXM_DBAT_SAVE]++;
++	if (batonly) gJpR16[JR_CTXM_BATONLY]++;
++}
++#endif
++
+ /* jit/0159: find or make the context of the current segment registers */
+ static void jitcAsResolve()
+ {
+@@ -733,6 +797,7 @@ static void jitcAsResolve()
+ 		JPROF(JP_TLB_FLUSH);
+ #ifdef MACG3_JIT_PROF
+ 		jprof_as_miss(sr);   /* jit/0190 */
++		jprof_r16_miss(sr);   /* jit/0269 */
+ #endif
+ 		a = victim;
+ 		uint32 diff = 0;   /* jit/0194: segments whose SR differs */
+@@ -1210,6 +1275,7 @@ extern "C" void jitcBatChanged(bool dbat)
+ 	if (!gJitcIbReal) return;
+ #ifdef MACG3_JIT_PROF
+ 	gJpBat[dbat ? 1 : 0]++;
++	if (dbat) sJrDbatLeft = 1;   /* jit/0269 */
+ #else
+ 	(void)dbat;
+ #endif
+@@ -1312,6 +1378,9 @@ void jitcTlbFillR(uint32 ea, uint32 pa)
+ 	uint32 addend = (uint32)(uintptr_t)host - (ea & 0xfffff000);
+ 	jitcTlbNoteFill(ea);   /* jit/0177 */
+ 	JPROF(JP_TLB_FILL);
++#ifdef MACG3_JIT_PROF
++	gJpR16Seg[0][gJitcTlb == gJitcTlbReal ? 16 : ea >> 28]++;   /* jit/0269 */
++#endif
+ 	if (e->tag_r != JITC_TLB_INVALID && e->tag_r != JITC_TLB_TAG(ea)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) e->tag_w = JITC_TLB_INVALID;   /* the slot is one mapping */
+ 	if (e->addend != addend) e->tag_x = JITC_TLBX_INVALID;
+@@ -1339,6 +1408,9 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ 	}
+ 	JPROF_LSOUT(JP_LSOUT_RAM, pa);
+ 	JPROF(JP_TLB_FILL);
++#ifdef MACG3_JIT_PROF
++	gJpR16Seg[1][gJitcTlb == gJitcTlbReal ? 16 : ea >> 28]++;   /* jit/0269 */
++#endif
+ 	if (e->tag_w != JITC_TLB_INVALID && e->tag_w != JITC_TLB_TAG(ea)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) e->tag_r = JITC_TLB_INVALID;
+ 	if (e->addend != addend) e->tag_x = JITC_TLBX_INVALID;
+@@ -1927,17 +1999,54 @@ extern "C" void jitcIcbi(uint32 pa)
+  * a ROM page points outside gMemory), else the walk without exceptions, as
+  * ppc_opc_icbi.
+  */
++#ifdef MACG3_JIT_PROF
++/* jit/0269: what an icbi from translated code finds (jitc_prof.h JR_ICBI_*) */
++static uint32 sJrIcbiPage = ~0u;
++static void jprof_icbi(uint32 pa, bool ok, bool tlbhit)
++{
++	gJpR16[JR_ICBI]++;
++	if (tlbhit) gJpR16[JR_ICBI_TLBHIT]++;
++	if (!ok) { gJpR16[JR_ICBI_NOPA]++; return; }
++	bool same = (pa >> 12) == sJrIcbiPage;
++	sJrIcbiPage = pa >> 12;
++	if (same) gJpR16[JR_ICBI_SAMEPG]++;
++	if (pa >= gMemorySize) { gJpR16[JR_ICBI_NORAM]++; return; }
++	ClientPage *cp = gCPU->jitc->clientPages[pa >> 12];
++	if (!cp) { gJpR16[JR_ICBI_NOCP]++; return; }
++	uint32 any = 0;
++	for (int i = 0; i < 32; i++) any |= cp->xlated[i];
++	if (!any) { gJpR16[JR_ICBI_NOXL]++; return; }
++	if (same) gJpR16[JR_ICBI_SAMEPG_XL]++;
++	uint32 w = (pa & 0xfe0) >> 2;
++	if (!((cp->xlated[w >> 5] >> (w & 31)) & 0xff)) gJpR16[JR_ICBI_NOLINE]++;
++	else gJpR16[JR_ICBI_LINE]++;
++}
++#endif
++
+ extern "C" void jitcIcbiEA(uint32 ea)
+ {
+-	uint32 pa;
++#ifdef MACG3_JIT_PROF
++	uint32 t0 = jprof_gt();
++#endif
++	uint32 pa = 0;
+ 	const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+-	if (e.tag_r == JITC_TLB_TAG(ea)) {
++	bool ok = true, hit = e.tag_r == JITC_TLB_TAG(ea);
++	if (hit) {
+ 		pa = ea + e.addend - (uint32)(uintptr_t)gMemory;
+ 	} else if (ppc_effective_to_physical(*gCPU, ea, PPC_MMU_READ | PPC_MMU_NO_EXC, pa) != PPC_MMU_OK) {
+-		return;
++		ok = false;
+ 	}
+-	if (pa >= gMemorySize) return;
+-	jitcIcbi(pa);
++#ifdef MACG3_JIT_PROF
++	uint32 ta = jprof_gt();
++	jprof_icbi(pa, ok, hit);
++	uint32 t1 = jprof_gt();
++#endif
++	if (ok && pa < gMemorySize) jitcIcbi(pa);
++#ifdef MACG3_JIT_PROF
++	uint32 t2 = jprof_gt();
++	gJpR16T[0] += (ta - t0) + (t2 - t1);   /* jprof_icbi itself not timed */
++	gJpR16T[2] += t2 - t1;                 /* jitcIcbi alone */
++#endif
+ }
+ 
+ /*
+@@ -4299,7 +4408,13 @@ extern "C" JitcTlbEntry *jitcInterp(uint32 opc, uint32 ofs, ppc_opc_function fun
+ 	c.current_opc = opc;
+ 	c.pc = c.current_code_base + ofs;
+ 	c.npc = c.pc + 4;
++#ifdef MACG3_JIT_PROF
++	uint32 t0 = jprof_gt();   /* jit/0269 */
++	func(c);
++	gJpR16T[1] += jprof_gt() - t0;
++#else
+ 	func(c);
++#endif
+ 	if (c.npc != c.pc + 4) return NULL;
+ 	return gJitcTlb;
+ }
+@@ -4317,6 +4432,7 @@ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+ 		 * also holds vC) */
+ 		if (pri == 4) { xo = (op >> 1) & 0x3ff; if (op & 1) pri = 5; }
+ 		jitc.asmMOV(REG_r0, (pri << 10) | xo);
++		jitc.asmMOV(REG_r1, (uint32)jitc.pc);   /* jit/0269 */
+ 		jitc.asmCALLpure((NativeAddress)jprof_interp);
+ 	}
+ #endif
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+index a778986..c0ba78c 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
++++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
+@@ -100,7 +100,7 @@ extern uint32 gJitProf[JP_NUM];
+ extern uint32 *gJitProfOps;
+ extern uint32 *gJitProfDisp;
+ extern uint32 gJitProfPrg[2 * JP_PRG_SLOTS];
+-void jprof_interp(uint32 key);
++void jprof_interp(uint32 key, uint32 ofs);   /* jit/0269: ofs */
+ extern uint32 gJitProfLsKey[JP_LS_OPS];
+ extern uint32 gJitProfLs[JP_LS_OPS][JP_LSPRE_N * JP_LSOUT_N];
+ extern uint32 gJitProfLsPc[4 * JP_LS_PCS];
+@@ -174,6 +174,30 @@ extern uint32 gJpCtx[JP_CTX_N];
+ #define JP_BATV 64
+ extern uint32 gJpBatV[JP_BATV][3];
+ void jprof_bat(uint32 key, uint32 value);
++/*
++ * jit/0269: round 16 measurements (docs/jit_j5.md section 37).
++ * gJpR16[JR_*]: icbi from translated code (jitcIcbiEA) by what it found;
++ * changed DBAT upper words by the new block size; context misses that
++ * would have hit with DBATs of <= 512 KB out of the key; interpreter
++ * call-out runs (a run goes on while the next call-out is <= 8 words
++ * further in the same page). gJpR16T: global-timer ticks (200 MHz) in
++ * jitcIcbiEA and in the interpreter op of a call-out (jitcInterp).
++ * gJpR16Run[0][b] runs and [1][b] call-outs by run length bucket
++ * b = 1, 2, 3-4, 5-8, 9-16, 17-32, 33+; [2][b] runs in supervisor state,
++ * [3][b] runs at pc >= 0xfff00000 (ROM / firmware).
++ * gJpR16Seg[k][s]: soft-TLB fills by EA segment s (16 = real mode, the
++ * DR = 0 table), k = 0 read, 1 write.
++ */
++#define JP_R16 1
++enum { JR_ICBI, JR_ICBI_SAMEPG, JR_ICBI_NOPA, JR_ICBI_NORAM, JR_ICBI_NOCP, JR_ICBI_NOXL, JR_ICBI_NOLINE,
++       JR_ICBI_LINE, JR_ICBI_SAMEPG_XL, JR_ICBI_TLBHIT,
++       JR_DBAT_SMALL, JR_DBAT_LARGE, JR_DBAT_INVALID, JR_IBATU,
++       JR_CTXM, JR_CTXM_DBAT_SAVE, JR_CTXM_BATONLY, JR_CTXM_AFTER_DBAT,
++       JR_RUN_GAP, JR_ICBI_CALLS_DUP, JR_N = 32 };
++extern uint32 gJpR16[JR_N];
++extern uint64 gJpR16T[4];
++extern uint32 gJpR16Run[4][8];
++extern uint32 gJpR16Seg[2][17];
+ void jprof_ib_miss(uint32 ea, bool empty);
+ /*
+  * jit/0253: operand traffic (-DMACG3_JIT_OPCNT on top of the profiling
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_alu.cc b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+index 6b15169..215e2de 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_alu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_alu.cc
+@@ -1717,6 +1717,13 @@ static inline void ppc_opc_batu_helper(PPC_CPU_State &aCPU, bool dbat, int idx,
+     if (changed) {   /* jit/0122: soft-TLB; jit/0185: data or code tables only */
+ #ifdef MACG3_JIT_PROF
+         jprof_bat((dbat ? 16 : 0) | idx << 1, dbat ? aCPU.dbatu[idx] : aCPU.ibatu[idx]);   /* jit/0190 */
++        {   /* jit/0269: changed DBAT upper words by the new block size */
++            uint32 u = dbat ? aCPU.dbatu[idx] : aCPU.ibatu[idx];
++            if (!dbat) gJpR16[JR_IBATU]++;
++            else if (!(u & 3)) gJpR16[JR_DBAT_INVALID]++;
++            else if (((u >> 2) & 0x7ff) <= 3) gJpR16[JR_DBAT_SMALL]++;
++            else gJpR16[JR_DBAT_LARGE]++;
++        }
+ #endif
+         if (dbat) jitcBatChanged(true);
+         else jitcIbatChanged(old, aCPU.ibatu[idx]);
+-- 
+2.54.0 (Apple Git-157)
+

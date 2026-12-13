@@ -64,6 +64,10 @@
 #define G3MB_CFG_IDE_EMPTY	0x0A4	/* mister: 1 = IDE status 0 reads as 0x7F (experiment) */
 #define G3MB_CFG_JIT_HEAT	0x0A8	/* JIT (jit/0174): 0 = default; n > 0: interpret new code on SMC-hit pages n - 1 times; | 1<<31: every RAM page (test) */
 #define G3MB_CFG_IDE1_NOSIG	0x0AC	/* mister: 1 = no reset signature on the empty IDE1 bus (bus_bm.cc; OF waits 30 s) */
+#define G3MB_CFG_LS_RANGE_LO	0x0B0	/* lock-step builds (jit/0270): check from the first block entered in [LO, HI) */
+#define G3MB_CFG_LS_RANGE_HI	0x0B4
+#define G3MB_CFG_LS_RANGE_ONLY	0x0B8	/* 1 = check only blocks entered in the range */
+#define G3MB_CFG_LS_CORRUPT	0x0BC	/* comparator self-test: field | n << 8 (jitc_lockstep.cc) */
 #define G3MB_CFG_END		0x100
 
 /* guest state snapshot (DUMP_STATE, exit, fault) */
