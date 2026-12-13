@@ -49,11 +49,13 @@ assign BUTTONS = 0;
 //   [19:18] Ethernet eth0/eth1/tun/Off (MiSTer_MacG3 skips eth1 without a second NIC, tun without /dev/net/tun)
 //   R[16] Power key, R[17] Restart: handled by the MacG3 Main_MiSTer (MiSTer_MacG3), which runs the launcher.
 //   R[20] Reset settings: MiSTer_MacG3 opens Main_MiSTer's own "Reset settings?" page (a no-op under stock Main).
+//   R[21] / R[22] Load / Save configuration: MiSTer_MacG3's config pages (config/MacG3_cfg1-7.bin + Startup config).
+//   Text lines "Mac OS:", "ROM:", "JIT:" are filled in by MiSTer_MacG3 (what will boot, ROM / jitrom.bin md5).
 //   [13] (old Ethernet On/Off: may still be set in old saved configs) must stay unused.
 //   [2:1] (old Video debug modes) and [0] are unused; neither resets the chipset any more (core #1 may be running).
 localparam CONF_STR = {
 	"MacG3;;",
-	"-;",
+	"-,Mac OS:;",
 	"R[16],Power key;",
 	"R[17],Restart Mac;",
 	"-;",
@@ -77,9 +79,13 @@ localparam CONF_STR = {
 	"P2O[10:9],Mac OS,Auto,8 / 9,X;",
 	"P2O[12:11],CPU,Auto,G3 (750),G4 (7400);",
 	"P2O[7:6],RAM,128 MB,256 MB,64 MB;",
+	"P2-;",
+	"P2-,ROM:;",
 	"P2O[15],PRAM / NVRAM,Keep,Reset at boot;",
+	"P2-;",
 	"P2O[19:18],Ethernet,eth0,eth1,tun,Off;",
 	"P2O[14],Start at load,Yes,No;",
+	"P2-,JIT:;",
 	"P2-;",
 	"P2-,Applies at the next boot;",
 	"P3,Video & Sound;",
@@ -87,6 +93,9 @@ localparam CONF_STR = {
 	"P3O[4:3],Monitor,13in RGB 640x480,MultiScan 17in,MultiScan 21in,VGA-SVGA;",
 	"P3-;",
 	"P3-,Monitor applies at restart;",
+	"-;",
+	"R[21],Load configuration;",
+	"R[22],Save configuration;",
 	"-;",
 	"R[20],Reset settings;",
 	"V,v",`BUILD_DATE

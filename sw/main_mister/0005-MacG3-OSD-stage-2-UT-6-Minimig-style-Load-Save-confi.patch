@@ -1,0 +1,481 @@
+From 2a7a5a723c42837cb1e827183d51ce2e9c9e3f3b Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:44:47 +0000
+Subject: [PATCH] MacG3: OSD stage 2 (UT-6): Minimig-style Load / Save
+ configuration (Startup + 7 slots), Mac OS / ROM / JIT info lines
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ menu.cpp                | 103 ++++++++++++++-
+ support/macg3/macg3.cpp | 281 +++++++++++++++++++++++++++++++++++++++-
+ support/macg3/macg3.h   |   8 +-
+ 3 files changed, 386 insertions(+), 6 deletions(-)
+
+diff --git a/menu.cpp b/menu.cpp
+index 1d2e1e8..0d0d475 100644
+--- a/menu.cpp
++++ b/menu.cpp
+@@ -218,6 +218,12 @@ enum MENU
+ 	MENU_MINIMIG_PRESET1,
+ 	MENU_MINIMIG_PRESET2,
+ 
++	// MacG3 (MiSTer_MacG3, support/macg3)
++	MENU_MACG3_LOADCONFIG1,
++	MENU_MACG3_LOADCONFIG2,
++	MENU_MACG3_SAVECONFIG1,
++	MENU_MACG3_SAVECONFIG2,
++
+ 	// Atari ST
+ 	MENU_ST_MAIN1,
+ 	MENU_ST_MAIN2,
+@@ -2498,6 +2504,7 @@ void HandleUI(void)
+ 							s[1] = 0;
+ 							substrcpy(s + 1, p, 1);
+ 							last_space = (strlen(s) == 1);
++							macg3_text_line(s, sizeof(s));
+ 							MenuWrite(entry, s, 0, d);
+ 							entry++;
+ 						}
+@@ -2884,10 +2891,11 @@ void HandleUI(void)
+ 									ResetUART();
+ 									menustate = MENU_NONE1;
+ 								}
+-								else if (!ex && macg3_reset_settings_bit(bit))
++								else if (!ex && macg3_menu_bit(bit))
+ 								{
+-									menustate = MENU_RESET1;
+-									menusub = 1;
++									int m3 = macg3_menu_bit(bit);
++									menustate = (m3 == MACG3_MENU_LOAD) ? MENU_MACG3_LOADCONFIG1 : (m3 == MACG3_MENU_SAVE) ? MENU_MACG3_SAVECONFIG1 : MENU_RESET1;
++									menusub = (m3 == MACG3_MENU_RESET) ? 1 : 0;
+ 								}
+ 								else
+ 								{
+@@ -6786,6 +6794,95 @@ void HandleUI(void)
+ 		}
+ 		break;
+ 
++		/******************************************************************/
++		/* MacG3 load / save configuration (as Minimig's)                 */
++		/******************************************************************/
++	case MENU_MACG3_LOADCONFIG1:
++	case MENU_MACG3_SAVECONFIG1:
++		{
++			int save = (menustate == MENU_MACG3_SAVECONFIG1);
++			helptext_idx = 0;
++			parentstate = menustate;
++			OsdSetTitle(save ? "Save config" : "Load config", 0);
++			menumask = 1 << MACG3_CFG_SLOTS;   // back
++
++			m = 0;
++			OsdWrite(m++, "", 0, 0);
++			OsdWrite(m++, " Startup config:");
++			for (uint32_t i = 0; i < MACG3_CFG_SLOTS; i++)
++			{
++				const char *info = macg3_cfg_info(i, menusub != i);
++				static char name[128];
++				if (info)
++				{
++					menumask |= 1 << i;
++					snprintf(name, sizeof(name), "  %s", info);
++					char *p = strchr(name, '\n');
++					if (p) *p = 0;
++					OsdWrite(m++, name, menusub == i);
++					if (menusub == i && p)
++					{
++						snprintf(name, sizeof(name), "  %s", strchr(info, '\n') + 1);
++						OsdWrite(m++, name, 1);
++					}
++				}
++				else
++				{
++					if (save) menumask |= 1 << i;
++					OsdWrite(m++, "  < EMPTY >", menusub == i, !save);
++				}
++
++				if (!i)
++				{
++					OsdWrite(m++, "", 0, 0);
++					m = 4;
++					OsdWrite(m++, " Other configs:");
++				}
++			}
++
++			while (m < OsdGetSize() - 2) OsdWrite(m++);
++			OsdWrite(m++, save ? "" : " Load restarts the Mac", 0, 0);
++			OsdWrite(OsdGetSize() - 1, STD_BACK, menusub == MACG3_CFG_SLOTS, 0);
++			menustate = save ? MENU_MACG3_SAVECONFIG2 : MENU_MACG3_LOADCONFIG2;
++		}
++		break;
++
++	case MENU_MACG3_LOADCONFIG2:
++	case MENU_MACG3_SAVECONFIG2:
++		{
++			int save = (menustate == MENU_MACG3_SAVECONFIG2);
++			if (up || down) menustate = save ? MENU_MACG3_SAVECONFIG1 : MENU_MACG3_LOADCONFIG1;   // the selected config shows its second line
++			if (select)
++			{
++				if (menusub < MACG3_CFG_SLOTS)
++				{
++					if (save)
++					{
++						macg3_cfg_save(menusub);
++						menustate = MENU_GENERIC_MAIN1;
++						menusub = 0;
++					}
++					else
++					{
++						OsdDisable();
++						macg3_cfg_load(menusub);
++						menustate = MENU_NONE1;
++					}
++				}
++				else
++				{
++					menustate = MENU_GENERIC_MAIN1;
++					menusub = 0;
++				}
++			}
++			if (menu || left)
++			{
++				menustate = MENU_GENERIC_MAIN1;
++				menusub = 0;
++			}
++		}
++		break;
++
+ 		/******************************************************************/
+ 		/* minimig main menu                                              */
+ 		/******************************************************************/
+diff --git a/support/macg3/macg3.cpp b/support/macg3/macg3.cpp
+index d54c233..59edc15 100644
+--- a/support/macg3/macg3.cpp
++++ b/support/macg3/macg3.cpp
+@@ -21,10 +21,14 @@
+ #include <limits.h>
+ #include <sys/types.h>
+ #include <sys/wait.h>
++#include <sys/stat.h>
++#include <utime.h>
+ 
+ #include "macg3.h"
+ #include "../../user_io.h"
+ #include "../../file_io.h"
++#include "../../menu.h"
++#include "../../lib/md5/md5.h"
+ 
+ #define SETTLE_MS     3000   // after this process started with the core loaded: launcher "start"
+ #define IDLE_MS       20     // poll() timeout while idle (docs/main_mister.md: 20 recommended)
+@@ -34,6 +38,8 @@
+ #define BIT_POWER     16     // CONF_STR T[16]
+ #define BIT_RESTART   17     // CONF_STR T[17]
+ #define BIT_RESET_CFG 20     // CONF_STR R[20] Reset settings
++#define BIT_LOAD_CFG  21     // CONF_STR R[21] Load configuration
++#define BIT_SAVE_CFG  22     // CONF_STR R[22] Save configuration
+ #define OPT_PRAM_RESET "[15]" // CONF_STR O[15] PRAM / NVRAM: Keep / Reset at boot (one-shot, see pram_reset_poll)
+ #define PRAM_POLL_MS  1000
+ 
+@@ -188,9 +194,280 @@ void macg3_note_seek()
+ 	if (macg3_type == 1) busy_until = now_ms() + HOLD_MS;
+ }
+ 
+-int macg3_reset_settings_bit(int bit)
++int macg3_menu_bit(int bit)
+ {
+-	return is_macg3() && bit == BIT_RESET_CFG;
++	if (!is_macg3()) return MACG3_MENU_NONE;
++	switch (bit)
++	{
++	case BIT_RESET_CFG: return MACG3_MENU_RESET;
++	case BIT_LOAD_CFG:  return MACG3_MENU_LOAD;
++	case BIT_SAVE_CFG:  return MACG3_MENU_SAVE;
++	}
++	return MACG3_MENU_NONE;
++}
++
++// ---------------------------------------------------------------------------------------------------------------
++// Configurations (Minimig-style Load / Save configuration, docs/osd_minimig_layout.md s5).
++// Slot 0 = Startup config: what Main_MiSTer loads at core load, config/MacG3.CFG (options) + config/MacG3.s0-s3
++// (disks, rewritten at every mount). Slots 1-7: config/MacG3_cfgN.bin = struct cfg_file below. A config's name is
++// made from its contents (as Minimig's "020/AGA/P/HD 2M+256M HRT"): "<CPU>/<OS>/<boot drive> <RAM> <net>", and
++// the boot image's file name on the second line.
++
++#define CFG_MAGIC  0x33474D43   // "CMG3"
++#define SLOT_FILES 4
++#define PATH_LEN   1024         // as Main_MiSTer's config/MacG3.sN
++
++struct cfg_file
++{
++	uint32_t magic;
++	uint8_t  status[16];        // status[127:0], byte n = bits 8n+7..8n
++	uint8_t  os;                // Mac OS = Auto resolved at save time: 1 = 8/9 (SCSI 0), 2 = X (IDE 0), 0 = none
++	uint8_t  pad[11];
++	char     path[SLOT_FILES][PATH_LEN];
++};
++
++static const char *slot_ext[SLOT_FILES] = { "IMGVHDHDADSK", "IMGVHDHDADSK", "ISOCDRTOAIMG", "IMGDSK" };
++
++static void slot_file_name(char *name, int i) { sprintf(name, "%s.s%d", user_io_get_core_name(), i); }
++
++static void slot_path(char *path, int i)   // config/MacG3.sN: the path ends at the first NUL; "" = empty slot
++{
++	char name[64];
++	slot_file_name(name, i);
++	memset(path, 0, PATH_LEN);
++	if (!FileLoadConfig(name, path, PATH_LEN)) path[0] = 0;
++	path[PATH_LEN - 1] = 0;
++}
++
++static time_t slot_mtime(int i)
++{
++	char name[64], full[300];
++	slot_file_name(name, i);
++	snprintf(full, sizeof(full), "%s/%s", getFullPath(CONFIG_DIR), name);
++	struct stat st;
++	return stat(full, &st) ? 0 : st.st_mtime;
++}
++
++static int full_exists(const char *path)   // a slot path may be absolute or relative to /media/fat
++{
++	if (!path[0]) return 0;
++	return FileExists(path, 0) || FileExists(getFullPath(path), 0);
++}
++
++// the launcher's rule (macg3_launch.sh boot): Mac OS 8/9 = SCSI 0, X = IDE 0; Auto: the one mounted, both: the one
++// mounted last (newer config/MacG3.sN)
++static int resolve_os(uint32_t osd, int s0, int s1, time_t t0, time_t t1)
++{
++	int os = (osd >> 9) & 3;
++	if (os == 1 || os == 2) return os;
++	if (s0 && s1) return (t1 > t0) ? 2 : 1;
++	if (s0) return 1;
++	if (s1) return 2;
++	return 0;
++}
++
++static const char *base_name(const char *p)
++{
++	const char *b = strrchr(p, '/');
++	return b ? b + 1 : p;
++}
++
++static void cfg_name(char *l1, char *l2, const uint8_t *st, int os, char path[SLOT_FILES][PATH_LEN])
++{
++	uint32_t o = st[0] | (st[1] << 8) | (st[2] << 16) | (st[3] << 24);
++	static const char *ram[] = { "128M", "256M", "64M", "128M" };
++	static const char *net[] = { "eth0", "eth1", "tun", "off" };
++	int cpu = (o >> 11) & 3;
++	const char *c = (cpu == 1) ? "750" : (cpu == 2) ? "7400" : (os == 2) ? "750" : "7400";
++	int cd = (o >> 5) & 1;
++	const char *boot = cd ? "CD" : (os == 1) ? "SCSI" : (os == 2) ? "IDE" : "-";
++	sprintf(l1, "%s/%s/%s %s %s", c, (os == 1) ? "8-9" : (os == 2) ? "X" : "-", boot, ram[(o >> 6) & 3], net[(o >> 18) & 3]);
++	const char *img = cd ? path[2] : (os == 1) ? path[0] : (os == 2) ? path[1] : "";
++	strcpy(l2, img[0] ? base_name(img) : "* no disk *");
++}
++
++static void cfg_bin_name(char *name, int n) { sprintf(name, "%s_cfg%d.bin", user_io_get_core_name(), n); }
++
++static int cfg_read(int n, cfg_file *c)
++{
++	memset(c, 0, sizeof(*c));
++	if (n == 0)
++	{
++		FileLoadConfig(user_io_create_config_name(1), c->status, sizeof(c->status));   // no file: defaults (0)
++		for (int i = 0; i < SLOT_FILES; i++) slot_path(c->path[i], i);
++		c->os = resolve_os(c->status[1] << 8, full_exists(c->path[0]), full_exists(c->path[1]), slot_mtime(0), slot_mtime(1));
++		c->magic = CFG_MAGIC;
++		return 1;
++	}
++	char name[64];
++	cfg_bin_name(name, n);
++	if (FileLoadConfig(name, c, sizeof(*c)) != (int)sizeof(*c) || c->magic != CFG_MAGIC) return 0;
++	for (int i = 0; i < SLOT_FILES; i++) c->path[i][PATH_LEN - 1] = 0;
++	return 1;
++}
++
++const char *macg3_cfg_info(int n, int one_line)
++{
++	static char str[2 * PATH_LEN];
++	static cfg_file c;
++	if (!cfg_read(n, &c)) return NULL;
++	char l1[64], l2[PATH_LEN];
++	cfg_name(l1, l2, c.status, c.os, c.path);
++	if (one_line) snprintf(str, sizeof(str), "%s", l1);
++	else snprintf(str, sizeof(str), "%s\n%s", l1, l2);
++	return str;
++}
++
++void macg3_cfg_save(int n)
++{
++	if (n == 0)   // Startup config: the options (as System -> Save settings); the disks are already in MacG3.sN
++	{
++		user_io_status_save(user_io_create_config_name(1));
++		return;
++	}
++	static cfg_file c;
++	memset(&c, 0, sizeof(c));
++	c.magic = CFG_MAGIC;
++	for (int i = 0; i < 16; i++)
++	{
++		char opt[16];
++		sprintf(opt, "[%d:%d]", i * 8 + 7, i * 8);
++		c.status[i] = user_io_status_get(opt);
++	}
++	for (int i = 0; i < SLOT_FILES; i++) slot_path(c.path[i], i);
++	c.os = resolve_os(c.status[1] << 8, full_exists(c.path[0]), full_exists(c.path[1]), slot_mtime(0), slot_mtime(1));
++	char name[64];
++	cfg_bin_name(name, n);
++	FileSaveConfig(name, &c, sizeof(c));
++	printf("MacG3: config %d saved (%s)\n", n, macg3_cfg_info(n, 1));
++}
++
++static void run_sync(const char *cmd, int wait_ms)
++{
++	pid_t pid = run(cmd);
++	if (pid < 0) return;
++	unsigned long long t0 = now_ms();
++	int st;
++	while (waitpid(pid, &st, WNOHANG) == 0)
++	{
++		if (now_ms() - t0 > (unsigned)wait_ms) { kill(pid, SIGKILL); waitpid(pid, &st, 0); break; }
++		usleep(20000);
++	}
++}
++
++// Load: as Minimig's (which resets the Amiga), the Mac is restarted with the loaded config: core #1 stopped (a
++// running Mac OS is cut off, as OSD Restart Mac), options and disks set, Mac OS booted
++void macg3_cfg_load(int n)
++{
++	static cfg_file c;
++	if (left || !is_macg3() || !cfg_read(n, &c)) return;
++	if (!access(launcher(), R_OK)) run_sync("stop", STOP_WAIT_MS);
++
++	for (int i = 0; i < 16; i++)
++	{
++		char opt[16];
++		sprintf(opt, "[%d:%d]", i * 8 + 7, i * 8);
++		user_io_status_set(opt, c.status[i]);
++	}
++
++	if (n)
++	{
++		for (int i = 0; i < SLOT_FILES; i++)
++		{
++			char name[64];
++			slot_file_name(name, i);
++			FileSaveConfig(name, c.path[i], PATH_LEN);   // as a mount from the OSD
++			StoreIdx_S(i, c.path[i]);
++			if (c.path[i][0]) user_io_set_index((user_io_ext_idx(c.path[i], (char *)slot_ext[i]) << 6) | i);
++			user_io_file_mount(c.path[i], i);
++		}
++		// Mac OS = Auto with both hard disks: the launcher boots the one mounted last; keep the saved choice
++		if (c.path[0][0] && c.path[1][0] && c.os)
++		{
++			char name[64], full[300];
++			slot_file_name(name, c.os == 2 ? 0 : 1);
++			snprintf(full, sizeof(full), "%s/%s", getFullPath(CONFIG_DIR), name);
++			struct utimbuf t;
++			t.actime = t.modtime = time(NULL) - 2;
++			utime(full, &t);
++		}
++	}
++	printf("MacG3: config %d loaded (%s), booting\n", n, macg3_cfg_info(n, 1));
++	if (!access(launcher(), R_OK)) run_async("power");   // no session after the stop: boots Mac OS
++}
++
++// ---------------------------------------------------------------------------------------------------------------
++// Information lines: CONF_STR text lines "-,Mac OS:", "-,ROM:", "-,JIT:" are filled in here.
++
++static const char *kit_dir()
++{
++	static char dir[PATH_MAX];
++	strcpy(dir, launcher());
++	char *p = strrchr(dir, '/');
++	if (p) p[1] = 0;
++	return dir;
++}
++
++static const char *md5_8(const char *path)   // first 8 hex digits of the file's md5 (as the kit names its files)
++{
++	static char cache_path[PATH_MAX], hex[9];
++	static time_t cache_mtime;
++	static off_t cache_size;
++	struct stat st;
++	if (stat(path, &st)) return NULL;
++	if (!strcmp(cache_path, path) && cache_mtime == st.st_mtime && cache_size == st.st_size) return hex;
++	FILE *f = fopen(path, "rb");
++	if (!f) return NULL;
++	struct MD5Context ctx;
++	MD5Init(&ctx);
++	static unsigned char buf[65536];
++	size_t r;
++	while ((r = fread(buf, 1, sizeof(buf), f)) > 0) MD5Update(&ctx, buf, r);
++	fclose(f);
++	unsigned char d[16];
++	MD5Final(d, &ctx);
++	sprintf(hex, "%02x%02x%02x%02x", d[0], d[1], d[2], d[3]);
++	snprintf(cache_path, sizeof(cache_path), "%s", path);
++	cache_mtime = st.st_mtime;
++	cache_size = st.st_size;
++	return hex;
++}
++
++static void os_line(char *s, int len)
++{
++	int s0 = get_image_name(0) != NULL, s1 = get_image_name(1) != NULL;
++	uint32_t o = user_io_status_get("[31:0]");
++	int os = resolve_os(o, s0, s1, slot_mtime(0), slot_mtime(1));
++	int forced = (o >> 9) & 3;
++	int cd = (o >> 5) & 1;
++	const char *v = (os == 1) ? "8 / 9" : "X";
++	if (!os) snprintf(s, len, " Mac OS: none, no hard disk");
++	else if (os == 1 && !s0) snprintf(s, len, " Mac OS: 8/9? SCSI 0 empty");
++	else if (os == 2 && !s1) snprintf(s, len, " Mac OS: X? IDE 0 is empty");
++	else if (cd && !get_image_name(2)) snprintf(s, len, " Mac OS: %s? no CD-ROM", v);
++	else if (cd) snprintf(s, len, " Mac OS: %s from CD-ROM", v);
++	else snprintf(s, len, " Mac OS: %s on %s%s", v, (os == 1) ? "SCSI 0" : "IDE 0", forced ? "" : " (Auto)");
++}
++
++void macg3_text_line(char *s, int len)
++{
++	if (!is_macg3() || len < 29) return;
++	char path[PATH_MAX];
++	if (!strcmp(s, " Mac OS:")) os_line(s, 29);
++	else if (!strcmp(s, " ROM:"))
++	{
++		snprintf(path, sizeof(path), "%s../p1/beige.rom", kit_dir());
++		const char *h = md5_8(path);
++		if (h) snprintf(s, 29, " ROM: beige.rom (%s)", h);
++		else snprintf(s, 29, " ROM: p1/beige.rom missing");
++	}
++	else if (!strcmp(s, " JIT:"))
++	{
++		snprintf(path, sizeof(path), "%sjitrom.bin", kit_dir());
++		const char *h = md5_8(path);
++		if (h) snprintf(s, 29, " JIT: jitrom.bin (%s)", h);
++		else snprintf(s, 29, " JIT: jitrom.bin missing");
++	}
+ }
+ 
+ void macg3_osd_trigger(int bit)
+diff --git a/support/macg3/macg3.h b/support/macg3/macg3.h
+index c67b186..391af61 100644
+--- a/support/macg3/macg3.h
++++ b/support/macg3/macg3.h
+@@ -18,6 +18,12 @@ void macg3_note_seek();                // an image seek (hps_io disk/floppy serv
+ void macg3_osd_trigger(int bit);       // OSD T/R entry pressed (status bit)
+ uint32_t macg3_option_next(const char *opt, uint32_t x, int minus); // OSD option step: skip unusable values
+ const char *macg3_slot_label(const char *label, const char *file); // disk line under its "-," header: "   file"
+-int  macg3_reset_settings_bit(int bit); // CONF_STR R[20] "Reset settings": open Main_MiSTer's "Reset settings?" page
++enum { MACG3_MENU_NONE, MACG3_MENU_RESET, MACG3_MENU_LOAD, MACG3_MENU_SAVE };
++int  macg3_menu_bit(int bit);            // CONF_STR R[20] Reset settings / R[21] Load / R[22] Save configuration: page
++#define MACG3_CFG_SLOTS 8                // Startup config + 7 others (config/MacG3_cfg1-7.bin)
++const char *macg3_cfg_info(int n, int one_line); // config name ("line 1\nline 2"), NULL = empty slot
++void macg3_cfg_save(int n);
++void macg3_cfg_load(int n);              // stops Mac OS, sets the options and disks, boots
++void macg3_text_line(char *s, int len);  // fills in the "-,Mac OS:", "-,ROM:", "-,JIT:" CONF_STR text lines
+ 
+ #endif
+-- 
+2.54.0 (Apple Git-157)
+
