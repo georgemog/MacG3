@@ -206,3 +206,19 @@ CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs to
    `bmac+`, the ROM's `driver,AAPL,MacOS,PowerPC` ndrv), so no port is registered. Files: OF device tree setup and
    BMac RTL (`rtl/` bmac, `sw/g3cpu` OF/NVRAM), `docs/phase2.md` BMac sections.
 One fix session: check 1 first (cheap, disk copy + QEMU or board), then 2 if the drivers are present.
+
+### UT-6 — Request: OSD in the Minimig layout
+
+- **Date:** 2026-12-13
+- **Board / OS:** both (OSD)
+- **Request:** user sent seven Minimig OSD screenshots (main page with df0–df3 on top and `* no disk *`, CD32/CDTV
+  start lines, Joystick Swap / User Port, sub-pages CD & HDD, System, Audio & Video; Load preset / Load configuration /
+  Save configuration with configs named from their contents, e.g. `020/AGA/P/HD 2M+256M HRT` + `A1200.47.115.rom`,
+  a Startup config, `< EMPTY >` slots; Reset) and asked for a MacG3 OSD written the same way.
+- **Severity:** feature request (usability; also covers UT-1, UT-3 and UT-4 in the UI).
+- **Status:** design written: `docs/osd_minimig_layout.md` (page mock-ups, config naming
+  `<CPU>/<OS>/<boot drive> <RAM> <net>` + image name, what needs stock CONF_STR vs MiSTer_MacG3 code, order, 3 open
+  questions). Not built.
+- **Area:** OSD/launcher: `fpga/MacG3.sv` CONF_STR, `~/Development/Main_MiSTer_macg3` (`menu.cpp`,
+  `support/macg3/macg3.cpp`), launcher for the PRAM reset bit. Two fix sessions: CONF_STR regroup (cheap, stock
+  syntax), then MiSTer_MacG3 config slots/presets/status line (bigger, user OK first).
