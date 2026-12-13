@@ -1,4 +1,4 @@
-From 8c56d72a183634a7c4f9e23d98f952b9d8cff80f Mon Sep 17 00:00:00 2001
+From b55834e294070a0f61c759bb27866d11239bdf5a Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
 Date: Sun, 13 Dec 2026 16:53:30 +0000
 Subject: [PATCH 270/270] MacG3: jitc_armv7: range-gated lock-step and
@@ -12,9 +12,10 @@ MACG3_LS_CORRUPT=field[@n]) changes one field of the JIT's result at
 the n-th checked block (gpr5, cr, xer SO, fpr1, msr, lr, a written
 byte), as a JIT bug would; the run must stop naming it.
 ---
- src/cpu/cpu_generic/cpu_platform_linux.cc | 17 ++++++++
- src/cpu/cpu_jitc_armv7/jitc_lockstep.cc   | 52 +++++++++++++++++++++++
- 2 files changed, 69 insertions(+)
+ src/cpu/cpu_generic/cpu_platform_linux.cc | 17 +++++++
+ src/cpu/cpu_jitc_armv7/jitc_lockstep.cc   | 55 +++++++++++++++++++++++
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc         | 14 +++++-
+ 3 files changed, 84 insertions(+), 2 deletions(-)
 
 diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
 index 63664e9..0c63524 100644
@@ -52,10 +53,18 @@ index 63664e9..0c63524 100644
  	cfg.hid1 = gConfig->getConfigUInt(CPU_KEY_HID1);
  	String tb;
 diff --git a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
-index 9b55747..1aed430 100644
+index 9b55747..5015921 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc_lockstep.cc
-@@ -123,6 +123,24 @@ void jitcLockstepLogWrite(uint32 pa, int size)
+@@ -45,6 +45,7 @@ extern "C" void jitcSrCheck();   /* jit/0159 */
+ 
+ bool gJitcLsLogWrites = false;
+ bool gJitcLsSideEffect = false;
++bool gJitcLsReplay = false;   /* jit/0270: ppc_mmu.cc jitcTlbHost off */
+ 
+ #define LS_MAX_STEPS	1400	/* a block is at most one page (1024 insns); jit/0262: a trace adds < 256 + a page end */
+ #define LS_MAX_WRITES	4096
+@@ -123,6 +124,24 @@ void jitcLockstepLogWrite(uint32 pa, int size)
  	memcpy(w.old, gMemory + pa, size);
  }
  
@@ -80,7 +89,7 @@ index 9b55747..1aed430 100644
  #ifdef MACG3_JIT_LS_SKIP
  /* jit/0262: check only from MACG3_JIT_LS_SKIP retired instructions on, so
   * lock-step reaches code (the 68k emulator, apps) and traces that the
-@@ -146,6 +164,23 @@ void jitcLockstepBlockBegin(byte *native)
+@@ -146,6 +165,23 @@ void jitcLockstepBlockBegin(byte *native)
  		lsLog("[LOCKSTEP] checking from %llu retired instructions on\n", (unsigned long long)gCpuOps);
  	}
  #endif
@@ -104,7 +113,7 @@ index 9b55747..1aed430 100644
  	gLsPre = *gCPU;
  	gLsNative = native;
  	gLsJitLog.n = 0;
-@@ -359,6 +394,23 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+@@ -359,6 +395,23 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
  	}
  	PPC_CPU_State &c = *gCPU;
  
@@ -128,6 +137,56 @@ index 9b55747..1aed430 100644
  	gLsJit = c;
  	for (int i = 0; i < gLsJitLog.n; i++) {
  		LsWrite &w = gLsJitLog.w[i];
+@@ -382,6 +435,7 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+ 	byte jv = 0, iv = 0;
+ 	const char *why = NULL;
+ 	if (retired == 0 || retired > LS_MAX_STEPS) why = "bad instruction count for the block";
++	gJitcLsReplay = true;
+ 	while (!why && (uint32)steps < retired) {
+ 		uint32 pc = c.pc, pa;
+ 		c.npc = pc + 4;
+@@ -431,6 +485,7 @@ void jitcLockstepBlockEnd(uint32 ea, uint32 retired)
+ 			break;
+ 		}
+ 	}
++	gJitcLsReplay = false;
+ 	if (!why) {
+ 		bool regs = regsEqual(gLsJit, c);
+ 		firstMemBad = memDiff(&badpa, &jv, &iv);
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index a806ddc..043db48 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -805,9 +805,19 @@ int FASTCALL ppc_read_effective_dword(PPC_CPU_State &aCPU, uint32 addr, uint64 &
+  * (never under lock-step, whose RAM write log is in ppc_write_physical_*);
+  * the null table of an unresolved context never matches.
+  */
++#ifdef MACG3_JIT_LOCKSTEP
++/* jit/0270: the lock-step replay walks every access (jitc_lockstep.cc): the
++ * soft-TLB the JIT block filled would skip the page-table walk, and with it
++ * the PTE R / C bits the JIT's fill set (a false "RAM writes differ" on the
++ * page table at a page's first touch, bare-metal journal test) */
++extern bool gJitcLsReplay;
++#define JITC_LS_NOHOST gJitcLsReplay
++#else
++#define JITC_LS_NOHOST false
++#endif
+ static inline uint32 *jitcTlbHost(uint32 ea, bool w)
+ {
+-    if ((ea & 3) || !gJitcTlb) return NULL;
++    if ((ea & 3) || !gJitcTlb || JITC_LS_NOHOST) return NULL;
+     const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+     if ((w ? e.tag_w : e.tag_r) != JITC_TLB_TAG(ea)) return NULL;
+     return (uint32 *)(uintptr_t)(ea + e.addend);
+@@ -822,7 +832,7 @@ static inline uint32 *jitcTlbHost(uint32 ea, bool w)
+  */
+ static inline byte *jitcTlbHostB(uint32 ea, bool w, uint32 size)
+ {
+-    if ((ea & 0xfff) > 0x1000 - size || !gJitcTlb) return NULL;
++    if ((ea & 0xfff) > 0x1000 - size || !gJitcTlb || JITC_LS_NOHOST) return NULL;
+     const JitcTlbEntry &e = gJitcTlb[(ea >> 12) & (JITC_TLB_ENTRIES - 1)];
+     if ((w ? e.tag_w : e.tag_r) != JITC_TLB_TAG(ea)) return NULL;
+     return (byte *)(uintptr_t)(ea + e.addend);
 -- 
 2.54.0 (Apple Git-157)
 

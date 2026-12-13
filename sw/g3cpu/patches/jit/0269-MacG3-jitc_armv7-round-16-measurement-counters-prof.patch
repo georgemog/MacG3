@@ -1,4 +1,4 @@
-From 07cf30715dca3e5fc47e3e63381d145ab8cbdb48 Mon Sep 17 00:00:00 2001
+From ac41e19164420e8f24a58232af37a1c91bfdf79d Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
 Date: Sun, 13 Dec 2026 16:45:02 +0000
 Subject: [PATCH 269/270] MacG3: jitc_armv7: round 16 measurement counters
@@ -11,13 +11,13 @@ call-out run lengths, changed DBATs by block size, context misses that
 small DBATs out of the key would have saved, soft-TLB fills by EA
 segment. docs/jit_j5.md section 37.
 ---
- src/cpu/cpu_jitc_armv7/jitc.cc     | 128 +++++++++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.cc     | 132 +++++++++++++++++++++++++++--
  src/cpu/cpu_jitc_armv7/jitc_prof.h |  26 +++++-
  src/cpu/cpu_jitc_armv7/ppc_alu.cc  |   7 ++
- 3 files changed, 154 insertions(+), 7 deletions(-)
+ 3 files changed, 157 insertions(+), 8 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 4b7e41b..0590faf 100644
+index 4b7e41b..d7357c7 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
 @@ -457,10 +457,38 @@ uint32 gJitProf[JP_NUM];
@@ -199,7 +199,18 @@ index 4b7e41b..0590faf 100644
  }
  
  /*
-@@ -4299,7 +4408,13 @@ extern "C" JitcTlbEntry *jitcInterp(uint32 opc, uint32 ofs, ppc_opc_function fun
+@@ -2426,7 +2535,9 @@ bool JITC::traceJump(uint32 target)
+ {
+ /* jit/0262: MACG3_JIT_LS_TRACE lock-step builds trace too, so lock-step
+  * replays each trace (entry to exit, across its pages) in the interpreter */
+-#if defined(MACG3_JIT_LOCKSTEP) && !defined(MACG3_JIT_LS_TRACE)
++#if (defined(MACG3_JIT_LOCKSTEP) && !defined(MACG3_JIT_LS_TRACE)) || defined(MACG3_JIT_OPCNT)
++	/* jit/0269: OPCNT builds (jit/0253, before traces) do not trace either:
++	 * with traces the 8.6 boot stopped right after Open Firmware */
+ 	(void)target;
+ 	return false;
+ #else
+@@ -4299,7 +4410,13 @@ extern "C" JitcTlbEntry *jitcInterp(uint32 opc, uint32 ofs, ppc_opc_function fun
  	c.current_opc = opc;
  	c.pc = c.current_code_base + ofs;
  	c.npc = c.pc + 4;
@@ -213,7 +224,7 @@ index 4b7e41b..0590faf 100644
  	if (c.npc != c.pc + 4) return NULL;
  	return gJitcTlb;
  }
-@@ -4317,6 +4432,7 @@ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
+@@ -4317,6 +4434,7 @@ void ppc_opc_gen_interpret(JITC &jitc, ppc_opc_function func)
  		 * also holds vC) */
  		if (pri == 4) { xo = (op >> 1) & 0x3ff; if (op & 1) pri = 5; }
  		jitc.asmMOV(REG_r0, (pri << 10) | xo);
