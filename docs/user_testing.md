@@ -232,6 +232,10 @@ in RTL, 8.6's `Apple Enet` driver using the BMac differently from 9.2.2's, e.g. 
 RX DMA ring), or the guest TX path wedging after 20 frames (TX DBDMA ring not reclaimed). Next check: sniff while
 the user re-triggers DHCP (TCP/IP close + Save, or open a browser) to see DISCOVER and OFFER on the wire, plus BMac
 register dump (`g3core` seam) to see the RX filter state.
+- **Capture 13:21:45–13:23:45 (2 min, user asked to re-trigger DHCP in that window):** **0 frames** from the
+  guest MAC and 0 DHCP frames on eth0; `macg3_net` tx stayed at **20** (3,180 -> 3,300 s) while rx to the guest kept
+  climbing (2,811 -> 3,776). If the user did re-trigger, 8.6's TX path is stuck after the first 20 frames (strong
+  lead: BMac TX DBDMA ring / TX interrupt not completing under 8.6's `Apple Enet`, so OT stops queueing).
 
 ### UT-6 — Request: OSD in the Minimig layout
 
