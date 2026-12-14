@@ -6,24 +6,112 @@ core-specific Main_MiSTer that starts and stops the CPU on core #1. (HANDOFF §6
 
 ## 1. The menu
 
+The Minimig-style layout (UT-6, design in `docs/osd_minimig_layout.md`, 2026-12-13). Stage 1 (stock CONF_STR
+syntax) was OK'd by the user on MiSTer1; stage 2 adds the lines MiSTer_MacG3 fills in and the config pages:
+
 ```
 MacG3
- Disks                      >      SCSI 0: macos922.img      (slot 0, hard disk, SCSI ID 0)
-                                   IDE 0: MacOSPuma2.img     (slot 1, hard disk, ATA IDE0)
-                                   CD-ROM: puma101.iso       (slot 2)
-                                   CD-ROM bus  SCSI ID 3 / IDE1 (ATAPI)
-                                   Floppy: -                 (slot 3, raw 1.44 MB / 720 KB)
- System                     >      Mac OS      Auto / 8 / 9 / X
-                                   Boot from   Hard disk / CD-ROM
-                                   CPU         Auto / G3 (750) / G4 (7400)
-                                   RAM         128 MB / 256 MB / 64 MB
-                                   Ethernet    eth0 / eth1 / tun / Off
-                                   (Applies at the next boot)
- Monitor     13in RGB 640x480 / MultiScan 17in / MultiScan 21in / VGA-SVGA   (applies at restart)
- Start Mac OS at load   Yes / No
+ Mac OS: 8 / 9 on SCSI 0 (Auto)                                         stage 2: what will boot
  Power key
  Restart Mac
+
+ CD & HDD                   >      Floppy (1.44 MB / 720 KB)            header line (text)
+                                      * no disk *                       slot 3, raw 1.44 MB / 720 KB
+                                   SCSI 0  (Mac OS 8 / 9)
+                                      macos922.img                      slot 0, hard disk, SCSI ID 0
+                                   IDE 0   (Mac OS X)
+                                      MacOSPuma2.img                    slot 1, hard disk, ATA IDE0
+                                   CD-ROM
+                                      puma101.iso                       slot 2
+                                   CD-ROM bus  SCSI ID 3 / IDE1 (ATAPI)
+                                   Boot from   Hard disk / CD-ROM
+                                   Eject: Enter then Backspace
+ System                     >      Mac OS        Auto / 8 / 9 / X
+                                   CPU           Auto / G3 (750) / G4 (7400)
+                                   RAM           128 MB / 256 MB / 64 MB
+
+                                   ROM: beige.rom (xxxxxxxx)            stage 2: info, md5 prefix
+                                   PRAM / NVRAM  Keep / Reset at boot
+
+                                   Ethernet      eth0 / eth1 / tun / Off
+                                   Start at load Yes / No
+                                   JIT: jitrom.bin (6586c653)           stage 2: info, md5 prefix
+                                   (Applies at the next boot)
+ Video & Sound              >      Monitor  13in RGB 640x480 / MultiScan 17in / MultiScan 21in / VGA-SVGA
+                                   (Monitor applies at restart)
+
+ Load configuration                (stage 2, page below)
+ Save configuration                (stage 2, page below)
+
+ Reset settings
 ```
+
+- The drives: each one is a text line with its name and which Mac OS belongs on it (UT-3: an 8.6 image on IDE 0
+  boots the OS X way), then the slot line with only the file name, indented. Under MiSTer_MacG3 an empty slot reads
+  `* no disk *` (before: `-`). Under the stock Main the slot line shows the stock text (`SCSI 0: *.IMG`).
+- Eject (UT-4): Enter on a drive opens the file browser; Backspace there ejects the disk (stock Main_MiSTer).
+- **PRAM / NVRAM = Reset at boot** (bit 15, new): at the next boot the launcher sets aside `pram.bin` (Cuda PRAM +
+  clock) and the image's `nvram_<image>.bin` (Mac OS settings in xPRAM, OF settings) as `*.reset-bak`, so the Mac
+  boots from blank PRAM and the NVRAM template, as Cmd-Opt-P-R on a real Mac. It is one-shot: the launcher leaves
+  `state/pram_reset.done`, and MiSTer_MacG3 then sets the option back to Keep, in the OSD and in the saved
+  `config/MacG3.CFG` (only that bit), within a second. Undo: rename the `*.reset-bak` files back with Mac OS off.
+- **Reset settings** (R[20], new): opens Main_MiSTer's own "Reset settings?" page (yes = all options to their
+  defaults and saved; the disks stay mounted). Same as System page (Main_MiSTer's, right arrow) → Reset settings.
+  Does nothing under the stock Main.
+- **Mac OS:** line (stage 2): what the launcher would boot now, by the launcher's own rule (`macg3_launch.sh boot`):
+  Mac OS = 8 / 9 → SCSI 0, X → IDE 0, Auto → the hard disk mounted, both → the one mounted last (newer
+  `config/MacG3.sN`); "from CD-ROM" when Boot from = CD-ROM. Warnings: `Mac OS: X? IDE 0 is empty`,
+  `Mac OS: 8/9? SCSI 0 empty`, `Mac OS: X? no CD-ROM`, `Mac OS: none, no hard disk`. It does not look inside the
+  image, so an 8.6 disk on IDE 0 (UT-3) still reads "X on IDE 0"; that check would be the launcher's.
+- **ROM / JIT** lines (stage 2): `../p1/beige.rom` and `jitrom.bin` next to MiSTer_MacG3, with the first 8 hex digits of
+  their md5 (as the kit names files), or "missing". The md5 is cached until the file changes.
+- The three info lines are CONF_STR text lines (`-,Mac OS:;`, `P2-,ROM:;`, `P2-,JIT:;`) that MiSTer_MacG3 fills in;
+  under the stock Main they show only the label.
+
+**Load / Save configuration** (stage 2, R[21] / R[22], as Minimig's Load config / Save config pages):
+
+```
+ Load config                            Save config: same page; an < EMPTY > slot can be picked
+ Startup config:
+  7400/8-9/SCSI 128M eth0               <- selected: its boot image on the second line
+  macos922.img
+ Other configs:
+  750/X/IDE 256M eth0
+  750/X/CD 256M eth0
+  < EMPTY >                             (x5)
+ Load restarts the Mac
+            back
+```
+
+- 8 slots: **Startup config** = what Main_MiSTer loads at core load: `config/MacG3.CFG` (options) +
+  `config/MacG3.s0-s3` (disks). Saving to it = System → Save settings (the disks are already in `.sN`, written at
+  every mount; they are not rewritten, so the "mounted last" order of SCSI 0 / IDE 0 stays as it is). Others:
+  `config/MacG3_cfg1.bin` … `MacG3_cfg7.bin`: magic `CMG3`, status[127:0] (16 bytes), the Mac OS that Auto resolved
+  to at save time, then the four slot paths (1024 bytes each, as `.sN`); 4,128 bytes.
+- Name = `<CPU>/<Mac OS>/<boot drive> <RAM> <net>` from the saved options, Auto shown resolved (CPU Auto: 750 for
+  X, 7400 for 8 / 9; Mac OS 8-9 / X / -; boot drive SCSI / IDE / CD); second line = the boot image's file name or
+  `* no disk *`. Names are made from the contents each time, nothing typed.
+- **Load** = as Minimig's (which resets the Amiga): `macg3_launch.sh stop` (a running Mac OS is cut off as by
+  Restart Mac: shut it down first if it matters), the options set, the four disks mounted (and their `.sN` written,
+  as an OSD mount), then `macg3_launch.sh power` boots Mac OS. When the config had both hard disks and Auto, the
+  `.sN` times are set so the launcher boots the same disk as when it was saved. Loading the Startup config sets its
+  options and boots; its disks are the ones mounted.
+- No presets (user review 2026-12-13). MGL files stay as named setups outside the OSD.
+
+**Board test, MiSTer1 2026-12-14** (core `2b948b7c`, MiSTer_MacG3 `1e1a00de`, test folder `macg3/osd6`, 9.2.2 test
+copy; everything restored after, md5s equal, kit 9.2.2 Finder 130 s). Save to slot 1 → `MacG3_cfg1.bin` 4,128 B;
+RAM 256 MB + Save Startup → `MacG3.CFG` 0x40; Load slot 1 → launcher stop, options back to 0x0, disks remounted, s1
+time set back, Mac OS booted (Finder 102 s); eject IDE 0 → `* no disk *`; Mac OS = X with IDE 0 empty →
+`Mac OS X? IDE 0 is empty`. Two bugs found and fixed on the way: the Mac OS line ran past 28 characters ("(Au"), and
+it read status[31:0] with one `user_io_status_get("[31:0]")`, which only reads a 16-bit window (bytes 0 and 3), so
+Mac OS = X/8-9 was ignored. Pictures: `docs/img/osd_stage2/` (main, load, system, cdhdd, eject, warn).
+
+**OSD pictures without a camera.** The MiSTer `screenshot` command saves the scaler's frame only (no OSD). The
+OSD's text is in MiSTer_MacG3's `osdbuf` (32 lines × 256 columns, one byte = 8 vertical pixels) as last sent to the
+FPGA: `sw/g3cpu/tools/osdshot/osddump.py` reads it from `/proc/<pid>/mem` (addresses from `nm MiSTer.elf`:
+`_ZL6osdbuf`, `_ZL8osd_size`; the binary is not PIE, so they are fixed per build: check them after each rebuild)
+and `osdrender.py out.bin out.png` draws it on the Mac (Pillow). Drive the OSD with `osdkey.py`.
+- Bit 13 (Ethernet On/Off before 2026-12-10) stays unused: old saved configs may still have it set.
 
 Main_MiSTer's own System page has **Save settings**. It keeps the options in `config/MacG3.CFG`. Disks are kept
 anyway, one file per slot (`config/MacG3.s0`–`s3`, written at every mount, an MGL mount too). Main_MiSTer mounts
@@ -38,9 +126,11 @@ them again at every core load.
 | [10:9] | Mac OS Auto / 8-9 / X | macg3_launch.sh |
 | [12:11] | CPU Auto / 750 / 7400 | macg3_launch.sh → run_main.sh `PVR` (g3core `--pvr`) |
 | [19:18] | Ethernet eth0 / eth1 / tun / Off | macg3_launch.sh → run_main.sh `NETIF` (`eth0`, `eth1`, `tap0`) or `NET=0`; MiSTer_MacG3 skips eth1 / tun in the OSD when the board has no second NIC / no `/dev/net/tun` |
-| [14] | Start Mac OS at load: No | macg3_launch.sh `start` |
+| [14] | Start at load: No | macg3_launch.sh `start` |
+| [15] | PRAM / NVRAM: Reset at boot (one-shot) | macg3_launch.sh (sets `pram.bin`, `nvram_<image>.bin` aside); MiSTer_MacG3 clears it after |
 | R[16] | Power key (closes the OSD, so the Mac's Shut Down dialog shows) | MiSTer_MacG3 → `macg3_launch.sh power` |
 | R[17] | Restart Mac | MiSTer_MacG3 → `macg3_launch.sh restart` |
+| R[20] | Reset settings | MiSTer_MacG3 → Main_MiSTer's "Reset settings?" page |
 
 The seam OSD register (LW `0xFF200094`) mirrors status[31:0]; seam VERSION is `0x0003000C` (v3.12) from this core.
 
@@ -181,8 +271,8 @@ core works under stock Main_MiSTer too: same menu, with no autostart and with Po
 Stock Main_MiSTer from Release 20261203 already shows the mounted file name on `S` lines; MiSTer_MacG3 adds the
 drive label in front ("SCSI 0: macos922.img").
 
-**Not done (would need more Main_MiSTer code):** Minimig-style named config slots (Save/Load config 1–N).
-Instead, MGL files act as named setups: each one picks the disks, and Mac OS = Auto picks the OS from them. A
+Minimig-style config slots were added in 2026-12-13 (§1, Load / Save configuration); MGL files still act as named
+setups outside the OSD: each one picks the disks, and Mac OS = Auto picks the OS from them. A
 Minimig-style one-page drive list with eject/insert keys was also not done: the stock generic menu with pages is close.
 
 ## 4. Install (board)
@@ -197,7 +287,15 @@ Folder `/media/fat/macg3/main` (the kit), or a test folder:
    ```ini
    [MacG3]
    main=macg3/main/MiSTer_MacG3
+   waitmount=/media/usb0
    ```
+   `waitmount` (stock Main_MiSTer key) only when disk images live on a USB drive (`/media/usb0`): Computer → MacG3
+   reboots Linux (`MacG3.txt`, maxcpus=1) and Main_MiSTer starts ~2.8 s into that boot, before the USB drive is
+   mounted. Without the line the saved slots (`config/MacG3.s0-s3`) fail to mount again with no message, the OSD
+   shows `* no disk *` and the launcher finds no disk (UT-1). With it Main_MiSTer waits for the mount, checking once
+   a second, before it loads the core's settings and disks. **It waits for ever** if that drive is not plugged in:
+   then the MacG3 OSD never comes up (other cores are not affected: the key is in the `[MacG3]` section only). Take
+   the line out when the images move to the SD card.
 4. In the OSD: Disks → mount the hard disk image(s) (and a CD or floppy), System → Mac OS / RAM / ..., then System
    page → Save settings. Next time, Computer → MacG3 boots straight to Mac OS.
 
@@ -219,7 +317,9 @@ run_main.sh's own `progress.txt`, `tty.N.log`, `run.N.log`.
 
 ## 5. Building MiSTer_MacG3
 
-Main_MiSTer Release 20261203 (`5aed6c8`) plus `sw/main_mister/0001-*.patch` and `0002-*.patch`. The patches add
+Main_MiSTer Release 20261203 (`5aed6c8`) plus `sw/main_mister/0001-*.patch` to `0004-*.patch` (0003: Ethernet
+modes; 0004: OSD stage 1, `* no disk *`, Reset settings, one-shot PRAM reset; 0005: stage 2, Load / Save
+configuration and the Mac OS / ROM / JIT lines). The patches add
 the module `support/macg3/macg3.{h,cpp}` and one-line hooks in `fpga_io.cpp` (load/reboot/restart), `user_io.cpp`
 (poll), `input.cpp` (poll timeout), `file_io.cpp` (seek), `menu.cpp` (T/R entries, disk labels) and `support.h`.
 Local branch: `macg3-main` in `~/Development/Main_MiSTer` (worktree `~/Development/Main_MiSTer_macg3`).

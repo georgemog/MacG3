@@ -1051,3 +1051,13 @@ Fix (branch `claude/jovial-turing-646636`):
   `claude/laughing-cerf-134e8d`: main 33aa18b RTL + `rtl/bmac.v`) on both boards with MGLs
   `kit/bmac/macg3_bmac_{osx,86,922}.mgl`; A/B scripts `kit/bmac/oxb.sh` (OS X) / `m9.sh` (8.6/9.2.2). OS X, 8.6 and
   9.2.2 boot as on the standard core, no gain (`docs/phase2.md` §12). Standard core unchanged.
+
+- 2026-12-14 MiSTer1: OSD stage 2 (UT-6, branch claude/sad-brattain-bebb8f 416d447) installed as the normal setup at
+  the user's request: `_Computer/MacG3.rbf` 4a08388b -> 2b948b7c (also `main/MacG3_2b948b7c.rbf`),
+  `main/MiSTer_MacG3` 5a07b769 -> 1e1a00de, `main/macg3_launch.sh` e135f197 -> dc0b7862, MiSTer.ini `[MacG3]` +
+  `waitmount=/media/usb0` (MiSTer.ini 5ac52088 -> 6ea54e17). Old files in `macg3/backup/osdstage2_20261214/` (+ the
+  four slot files; no MacG3.CFG existed). Kit 9.2.2 shut down clean (84 s), then Computer -> MacG3 (`load_core
+  _Computer/MacG3.rbf`): no Linux reboot (cpu1 was already offline), so the waitmount-after-reboot case (UT-1) is
+  not exercised yet; real macos922.img Finder 95 s. Kit MGLs still name `MacG3_ae1f670` (old CONF_STR: the new Main
+  then shows the old menu). Rollback: copy the backup files back while another core is loaded. Test folder
+  `macg3/osd6` removed. MiSTer2 unchanged.
