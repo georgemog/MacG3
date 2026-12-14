@@ -21,6 +21,7 @@ extern "C" uint32 gJitcHeatN __attribute__((weak));   /* jit/0174, jitc.cc */
 extern "C" bool gJitcInterpAll __attribute__((weak));
 extern "C" uint32 gJitcLsRangeLo __attribute__((weak)), gJitcLsRangeHi __attribute__((weak));   /* jit/0270 */
 extern "C" uint32 gJitcLsRangeOnly __attribute__((weak)), gJitcLsCorrupt __attribute__((weak));
+extern "C" uint32 gJitcOptOff __attribute__((weak));   /* jit/0271 */
 static uint64_t gRunStart;
 #ifdef MACG3_JIT_PROF
 void prof_publish(uint64 ops);
@@ -39,6 +40,10 @@ bool cpu_platform_load_config(CpuConfig &c)
 		if ((heat >> 31) && &gJitcInterpAll) gJitcInterpAll = true;   /* test: every RAM page */
 		fw_printf("[MacG3] JIT: new code on %s interpreted %u times first\n",
 			  (heat >> 31) ? "every RAM page" : "SMC-hit pages", gJitcHeatN);
+	}
+	if (&gJitcOptOff) {   /* jit/0271..: A/B switches */
+		gJitcOptOff = mb_read(G3MB_CFG_JIT_OPTOFF);
+		if (gJitcOptOff) fw_printf("[MacG3] JIT: changes off %08x\n", gJitcOptOff);
 	}
 	if (&gJitcLsRangeLo) {   /* jit/0270: lock-step range, self-test */
 		gJitcLsRangeLo = mb_read(G3MB_CFG_LS_RANGE_LO);

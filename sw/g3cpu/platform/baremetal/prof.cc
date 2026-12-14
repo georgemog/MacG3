@@ -347,6 +347,7 @@ void prof_report()
 			fw_printf("[PROF] r16 run %-8s 1:%u 2:%u 3-4:%u 5-8:%u 9-16:%u 17-32:%u 33+:%u\n", rn[k], gJpR16Run[k][0],
 				  gJpR16Run[k][1], gJpR16Run[k][2], gJpR16Run[k][3], gJpR16Run[k][4], gJpR16Run[k][5], gJpR16Run[k][6]);
 		fw_printf("[PROF] r16 run gap_words %u\n", r[JR_RUN_GAP]);
+		fw_printf("[PROF] r16 batch runs %u insns %u\n", r[JR_BATCH_RUNS], r[JR_BATCH_INSNS]);   /* jit/0272 */
 		for (int k = 0; k < 2; k++) {
 			fw_printf("[PROF] r16 fill%c", k ? 'w' : 'r');
 			for (int i = 0; i < 17; i++) fw_printf(" %u", gJpR16Seg[k][i]);
