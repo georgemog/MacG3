@@ -308,6 +308,11 @@ custom binary"); both boards' binaries have it (MiSTer1 `803d2a76`, MiSTer2 `531
 run under `board.lock` with another core loaded under the stock Main), undo `osdkit_undo.sh`; recipe and checks in
 `docs/boards.md` (2026-12-10 evening entry).
 
+**Kit MGLs** name the core file directly (`<rbf>macg3/main/MacG3_<rtl>`), so they must follow a CONF_STR change:
+an MGL that still loads an older core (e.g. `MacG3_ae1f670`) gets the new `MiSTer_MacG3` with the old CONF_STR,
+i.e. the old menu without the stage 2 lines. Since 2026-12-14 the kit MGLs in `main/` on both boards load
+`MacG3_2b948b7c` (stage 2); MGLs in test folders keep the core of their test.
+
 **Replace `MiSTer_MacG3` only while another core is loaded** (stock Main_MiSTer running). A running Main_MiSTer
 re-executes its own binary at every core load (`/proc/self/exe`). If the file was replaced under it, that exec
 fails, and Main_MiSTer's fallback is a cold reboot into the Menu core (seen on MiSTer2, 2026-12-10 16:22).
@@ -473,3 +478,20 @@ Reading:
 - **Recommendation: keep** `main/mmidle.so` and run_main.sh's `MMIDLE=20` default. On our boards (with the section)
   it is skipped automatically and costs nothing; without the section it is worth 2.5 % and takes ~27 % of the Linux
   CPU off Main_MiSTer. Drop it only if the release makes the `[MacG3]` section mandatory.
+
+### 7.4 OSD stage 2 as the boards' normal setup, UT-1 check (core `2b948b7c`, 2026-12-14)
+
+Installed on MiSTer1 (09:50) and MiSTer2 (10:05): core `2b948b7c` (RTL `ae1f670` + the stage 2 CONF_STR, 29,767
+ALMs, setup +0.441 ns, hold +0.246 ns), `MiSTer_MacG3` `1e1a00de` (Main_MiSTer `5aed6c8` + `sw/main_mister/0001-0005`;
+a rebuild from those sources on the box differs only in the 7 bytes of its build date), launcher `dc0b7862`,
+`[MacG3] waitmount=/media/usb0`. Saved settings and slots kept (MiSTer2 `MacG3.CFG` 0x1550 = Mac OS X). Details and
+md5s in `docs/boards.md`.
+
+| Test | Board | Result |
+|---|---|---|
+| UT-1: Linux reboot, menu pick Computer -> MacG3 (`MacG3.txt` maxcpus=1 boot), OSD CD & HDD page | MiSTer1 | **fixed**: `MiSTer_MacG3` starts at 7.4 s (waits for usb0; was 2.8 s), all four slot images open, names shown (`img/osd_stage2/ut1_reboot_cdhdd.png`); 9.2.2 boots from SCSI 0 |
+| UT-4: eject | both | `Eject: Enter then Backspace` line on the CD & HDD page; §1 |
+| UT-3: 8/9 image on IDE 0 with Mac OS Auto | - | OSD side only: drive headers name the OS, the main page's `Mac OS:` line shows what Auto will boot; the launcher's disk check and restart limit are still open (`docs/user_testing.md` UT-3) |
+| 9.2.2 launcher shutdown (UT-2 path) | MiSTer1 | clean twice today (84 s, 20 s); UT-2 not reproduced, still open |
+| OS X 10.1 launcher shutdown | MiSTer2 | clean (31 s) |
+

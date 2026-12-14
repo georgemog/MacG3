@@ -39,7 +39,7 @@ Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confi
 - **Actual:** the disk line shows only `-`.
 - **Severity:** cosmetic (the launcher still boots the right disk: g3disk on MiSTer1 has `macos922.img`, on MiSTer2
   `macos86_scsi.img`, both taken from the slot files).
-- **Status:** confirmed, root cause found (USB disk not mounted yet when Main_MiSTer remounts the slots; see below).
+- **Status:** **fixed, verified 2026-12-14** on MiSTer1 (config fix: `waitmount=/media/usb0`; see "Verified" at the end of this entry). Was: confirmed, root cause found (USB disk not mounted yet when Main_MiSTer remounts the slots; see below).
 
 **Evidence (read-only, 14:08–14:20):**
 - Slot files are fine on both boards: `config/MacG3.s0`–`s3` hold absolute paths (`/media/usb0/games/MacG3/...`).
@@ -104,6 +104,15 @@ MiSTer.ini `[MacG3]`, `support/macg3/macg3.cpp`). One small fix session.
 SC branch, `support/macg3/macg3.cpp` exec/start path, `menu.cpp:2361`), or how MiSTer2 got to MacG3 with no
 core path (boot after the `MacG3.txt` maxcpus=1 reboot).
 
+**Verified (2026-12-14, MiSTer1, OSD stage 2 install: core `2b948b7c`, `MiSTer_MacG3` `1e1a00de`, launcher
+`dc0b7862`, MiSTer.ini `[MacG3] waitmount=/media/usb0`):** clean launcher shutdown of 9.2.2 (20 s), `reboot` over
+ssh (lands in the menu core), user picked Computer -> MacG3 in the menu: second boot with `maxcpus=1`, `MiSTer_MacG3`
+(pid 802, empty core path as before) started at 7.37 s (was 2.77 s: it now waits for the usb0 mount) and has all four
+slot images open (fd 5-8: `fd/fdtest.img`, `macos922.img`, `sd/MacOSPuma2_sd.img`, `cdb/Mac-OS-9.2.2.iso`). OSD
+(osdkey + osdshot) CD & HDD page shows each file name under its drive line
+(`docs/img/osd_stage2/ut1_reboot_cdhdd.png`); the launcher booted 9.2.2 from SCSI 0 as before. Cost: ~4.6 s more
+start-up after the menu pick.
+
 ### UT-2 — Launcher "shutdown" cannot shut Mac OS 9.2.2 down (seen while checking UT-1)
 
 - **Date:** 2026-12-12 14:13 (found by Claude, not by the user's hand-testing)
@@ -159,6 +168,12 @@ core path (boot after the `MacG3.txt` maxcpus=1 reboot).
 **Area:** OSD/launcher: `macg3_launch.sh` (OS = Auto choice, disk check), `run_main.sh` (restart loop, MAXBOOTS),
 CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs together).
 
+**OSD stage 2 (2026-12-14) covers the UX side only:** drive headers `SCSI 0 (Mac OS 8 / 9)` and `IDE 0 (Mac OS X)`
+on the CD & HDD page, and the main page's `Mac OS:` line says what Auto will boot and from where (e.g.
+`Mac OS 8/9 on SCSI 0 (Auto)`, MiSTer1 2026-12-14), so a Mac OS 8/9 image on IDE 0 now shows as `Mac OS X on IDE 0`
+before the boot. Launcher bugs 1 (no disk/OS check) and 2 (endless restarts, `MAXBOOTS=1000`) are **still open**:
+the launcher and `run_main.sh` were not changed for them. Status stays confirmed.
+
 ### UT-4 — How to unmount ("unselect") a disk is not documented
 
 - **Date:** 2026-12-12 (user question "How do you unselect a disk?", relayed by the coordinator session)
@@ -169,6 +184,9 @@ CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs to
   or on a gamepad hold B + A. Main_MiSTer `menu.cpp:2769` sets `SCANO_UMOUNT` for MacG3 `S` slots;
   `menu.cpp:6348` ejects on `KEY_BACKSPACE` when the filter is empty; the browser's scrolling help shows the stock
   eject hint (`HELPTEXT_EJECT`, `menu.cpp:6332`), easy to miss.
+- **Covered by OSD stage 2 (2026-12-14):** the CD & HDD page has the line `Eject: Enter then Backspace`
+  (seen on MiSTer1 2026-12-14, `docs/img/osd_stage2/ut1_reboot_cdhdd.png`), and `docs/osd_menu.md` §1 documents it.
+  An empty slot shows `* no disk *`. Status: fixed (docs + OSD hint); the release README gets the same line.
 - **Severity:** cosmetic (docs).
 - **Status:** confirmed (code read; not tried on a board).
 - **Note:** an empty slot is also how to steer Mac OS = Auto (UT-3): the stored name is cleared

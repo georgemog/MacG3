@@ -1061,3 +1061,20 @@ Fix (branch `claude/jovial-turing-646636`):
   not exercised yet; real macos922.img Finder 95 s. Kit MGLs still name `MacG3_ae1f670` (old CONF_STR: the new Main
   then shows the old menu). Rollback: copy the backup files back while another core is loaded. Test folder
   `macg3/osd6` removed. MiSTer2 unchanged.
+- 2026-12-14 MiSTer1, stage 2 follow-up: kit MGL `main/macg3_main_922.mgl` `MacG3_ae1f670` -> `MacG3_2b948b7c`
+  (RTL of 2b948b7c = ae1f670 + CONF_STR only; old MGL in `macg3/backup/osdstage2_20261214/`). Test-folder MGLs
+  (`s13`-`s16`, `osdfu`, `p922`) left as they are (they pin the core of their test). UT-1 verified: launcher shutdown of
+  9.2.2 clean (20 s), Linux `reboot`, user picked Computer -> MacG3: maxcpus=1 boot, `MiSTer_MacG3` started at 7.4 s
+  (waitmount) with all four slot images open, OSD CD & HDD page shows the file names; 9.2.2 booted from SCSI 0.
+  JIT-round restore scripts that check `_Computer/MacG3.rbf` = `4a08388b` must now expect `2b948b7c` on this board
+  (same RTL), or the stage 2 install gets undone.
+- 2026-12-14 MiSTer2: OSD stage 2 installed (user 'Yes, install'): launcher shutdown of OS X 10.1 clean (31 s), then
+  `_Computer/MacG3.rbf` 4a08388b -> 2b948b7c (also `main/MacG3_2b948b7c.rbf`), `main/MiSTer_MacG3` 5a07b769 -> 1e1a00de,
+  `main/macg3_launch.sh` e135f197 -> dc0b7862, MiSTer.ini `[MacG3]` + `waitmount=/media/usb0` (79648547 -> ca3b98dc),
+  kit MGLs `macg3_main_86`, `macg3_main_osx`, `macg3_boot_osx` -> `MacG3_2b948b7c`. `config/MacG3.CFG` (a2d09003,
+  0x1550: Mac OS X, 256 MB) and the slot files `MacG3.s0-s3` unchanged (md5 before = after). Old files in
+  `macg3/backup/osdstage2_20261214/`; line in `macg3/backup/README.txt`. Rollback: copy them back while another core
+  is loaded. Mistake: the files were swapped while MacG3 (so `MiSTer_MacG3`) was still the running Main, against
+  `docs/osd_menu.md` §4 ("Replace MiSTer_MacG3 only while another core is loaded"): at the `load_core` its re-exec of
+  `/proc/self/exe` failed and Main_MiSTer fell back to a cold reboot into the Menu core (as 2026-12-10). No harm (guest
+  was already shut down, files and md5s fine); the user then picked Computer -> MacG3 from the menu.
