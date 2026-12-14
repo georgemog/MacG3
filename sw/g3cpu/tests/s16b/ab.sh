@@ -12,6 +12,8 @@ for f0 in $SEQ; do
   [ -e $FW ] || { echo "$(date +%T) ab $TAG: no $FW" >> chain.log; exit 1; }
   [ -e stop ] && { echo "$(date +%T) ab $TAG stopped (s16b/stop)" >> chain.log; exit 1; }
   OPT=$OPT HEAT=$H PROF=$P flock /media/fat/macg3/board.lock sh step.sh ${OS}_${TAG}_${i}${f0%@*}${H:+h$H} $FW $OS
+  # s16b: a boot with no FINDER2 / Dock result (e.g. image missing, core not loaded) stops the chain
+  tail -1 chain.log | grep -q "FINDER2 at\|^.*end .*osx" || { echo "$(date +%T) ab $TAG stopped: boot $i gave no result ($(tail -1 chain.log | cut -c1-80))" >> chain.log; exit 1; }
   i=$((i+1))
 done
 echo "$(date +%T) ab $TAG done" >> chain.log
