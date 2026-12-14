@@ -632,6 +632,16 @@ loaded uncompressed with `insmod`.
   installed copy is the one the powertest runs used (no `RESTORE`); its `RESTORE=1` copy command ran standalone (r2),
   the full `RESTORE=1` path ran with the earlier `nice`/`iflag=direct` variant (r1).
 
+- **2026-12-13 MiSTer2 disk tidy-up (user OK, user-testing session):** test copies and old backups moved (rename,
+  same exFAT disk, nothing deleted) from `/media/usb0/games/MacG3/` into `/media/usb0/games/MacG3/old/` (54 GB):
+  `MacOSPuma.img` + `.pristine`, `MacOSPuma2_hires/_osdfu/_prof.img`, `macos922_osd.img`, `macos86_osd.img`,
+  `macos86_hires.img`, `macos86_full.img`, `macos86_scsi.img.pre_speedometer/.pre_ati/.pristine.pre_ati`,
+  `macos86_r3d.img` + `.pristine`, `macos86_r3d_arm/_arm2/_arm3/_ctl.img` (ragepro-3d-rave test copies), `fdosd/`.
+  Left in place: `MacOSPuma2.img` + `.pristine` (OS X kit), `macos86_scsi.img` + `.pristine` (8.6 kit),
+  `macos86_full_speedo.img` (user's 8.6 disk) + `macos86_full.img.pristine`, CDs `puma101.iso`,
+  `Mac-OS-8.6-apm.iso`, `Mac-OS-9.2.2.iso`, `OS10.1_Developer_Tools.iso` (user's), `fd/`, `speedo/`. Scripts or MGLs
+  that name a moved image (e.g. `tests/osdfu/*.mgl`, `osxprof/tb1.sh`, r3d jobs) now need `old/` in the path.
+
 ## 2. What core #1 needs
 
 - **Carve-out:** nothing to configure. The stock MiSTer cmdline `mem=511M memmap=513M$511M` gives Linux

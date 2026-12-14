@@ -1,0 +1,271 @@
+# User testing log (hand-testing the kit)
+
+Started 2026-12-12. Issues found by the user while hand-testing the MacG3 core on both boards.
+Collected and checked here; fixes happen later in separate sessions.
+
+## Kit under test
+
+| Board | OS | Core (`_Computer/MacG3.rbf`) | jitrom | Disk / CD at session start |
+|---|---|---|---|---|
+| MiSTer1 (`root@mister`) | Mac OS 9.2.2 | 4a08388b | 6586c653 (JIT x1) | `macos922.img`, CD `cdb/Mac-OS-9.2.2.iso` |
+| MiSTer2 (`root@192.168.1.98`) | Mac OS 8.6 (+ATI GA), Mac OS X | 4a08388b | 6586c653 (JIT x1) | `macos86_scsi.img`, CD `puma101.iso` |
+
+Launch: MiSTer menu -> Computer -> MacG3 (MiSTer.ini `[MacG3] main=macg3/main/MiSTer_MacG3`), OSD Disks/System pages.
+
+Known before testing (not re-logged unless the user hits them):
+- 9.2.2 hangs at "Starting Up" with any CD on IDE1 (workaround: CD on SCSI ID 3). `docs/osd_menu.md` §7.3.
+- Speedometer KWhetstones maybe 5–8 % slower on JIT x1, cause not found. `docs/speedometer.md`.
+
+Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confirmed / known / needs-info.
+
+## Summary
+
+(Written when testing is done.)
+
+## Checked OK (no issue)
+
+- 2026-12-13 MiSTer2, Mac OS 8.6: sound works in Mac OS (user). First by-ear check of sound inside Mac OS; before
+  this only the ROM startup chime had been heard (2026-11-21, `docs/phase3.md`). Not yet checked: 9.2.2, OS X.
+
+## Issues
+
+### UT-1 — OSD Disks page shows "-" instead of the mounted disk name
+
+- **Date:** 2026-12-12 (reported ~14:10)
+- **Board / OS:** MiSTer2, Mac OS 8.6 (user, 14:25); reproduced on MiSTer1 9.2.2 (14:26)
+- **Steps:** load MacG3 from the MiSTer menu (Computer -> MacG3, i.e. the `MacG3.txt` maxcpus=1 reboot), open the
+  OSD, go to the Disks page.
+- **Expected:** each line shows the label and file, e.g. `SCSI 0: macos922.img` (`docs/osd_menu.md` §1 and §3).
+- **Actual:** the disk line shows only `-`.
+- **Severity:** cosmetic (the launcher still boots the right disk: g3disk on MiSTer1 has `macos922.img`, on MiSTer2
+  `macos86_scsi.img`, both taken from the slot files).
+- **Status:** confirmed, root cause found (USB disk not mounted yet when Main_MiSTer remounts the slots; see below).
+
+**Evidence (read-only, 14:08–14:20):**
+- Slot files are fine on both boards: `config/MacG3.s0`–`s3` hold absolute paths (`/media/usb0/games/MacG3/...`).
+  Exception: MiSTer2 `MacG3.s3` holds `|./usb0/games/MacG3/fdosd|fdtwo.img` (a leading NUL, so it reads as empty,
+  plus stale bytes) = no floppy; that line would rightly show `-`.
+- Code (`~/Development/Main_MiSTer_macg3`, kit MiSTer_MacG3 md5 5a07b769 on both): `menu.cpp:2361` prints
+  `macg3_slot_label(lab, get_image_name(num) ? ... : "-")`. `get_image_name()` (`user_io.cpp:107`) returns NULL when
+  Main's own `sd_image[num].size == 0`, i.e. Main_MiSTer itself has no file open on that slot. Main opens them at
+  core load in `user_io_init` (`user_io.cpp:750`: `SC` lines read `config/<corename>.sN` and call
+  `user_io_file_mount`). So "-" = that remount did not happen or failed. The launcher/g3disk path is separate,
+  which is why Mac OS still boots.
+- **Difference between boards:** MiSTer1 runs `MiSTer_MacG3 /media/fat/_Computer/MacG3.rbf`; MiSTer2 (booted
+  14:05) runs `MiSTer_MacG3 ""` with an empty core path and an empty `/tmp/RBFNAME` (`/tmp/CORENAME` = MacG3).
+  If Main_MiSTer did not get the core path, the slot remount may be skipped or use a different name. Strong
+  suspect if the user saw this on MiSTer2.
+- MiSTer2 `MiSTer.ini` is only 6 lines (103 bytes): `[BigMig]`, `[NeXT-Color]`, `[MacG3]` `main=` entries, no
+  `[MiSTer]` section, so all Main defaults. MiSTer1 has a full ini (`bootcore` commented out).
+- MiSTer2 was rebooted at ~14:05 (kernel cmdline `maxcpus=1`), i.e. this MacG3 load came through the `MacG3.txt`
+  maxcpus=1 reboot; MiSTer1 has been up since ~10:25 with no reboot since, and its Main got the core path. Main
+  enters `user_io_init(argc > 1 ? argv[1] : "")` (`main.cpp:73`); with an empty path it still reads CONF_STR and
+  the core name, and `parse_config()` (`user_io.cpp:1403`) should still run the `SC` remount, so the empty path
+  alone does not explain it. Unproven: the remount may run but `user_io_file_mount` fail, or the post-reboot
+  start may skip it. Main's stdout is not logged on the board, so no direct evidence.
+- **Confirmed 14:30 via `/proc/<pid>/fd` (read-only):** MiSTer1 `MiSTer_MacG3` (pid 733, started with the core
+  path) has all four slot images open (fd 5–8: `macos922.img`, `sd/MacOSPuma2_sd.img`, `cdb/Mac-OS-9.2.2.iso`,
+  `fd/fdtest.img`) -> its OSD should show the names. MiSTer2 `MiSTer_MacG3` (pid 935, empty core path, started
+  after the 14:05 reboot) has **no** image open -> `get_image_name()` NULL -> "-". So Main_MiSTer's `SC` slot
+  remount did not happen on MiSTer2. Link to the empty core path / post-reboot start is the lead.
+- Cheap check for the fix session (or the user, with no risk): on MiSTer2, load MacG3 again from the menu without a
+  reboot and see if the names appear; and mount a disk from the Disks page and see if that line then shows the name.
+
+**Reproduced on MiSTer1 (14:16–14:27, user OK to reboot):** launcher `shutdown` (see UT-2), `reboot` (lands in
+the menu core), user picked Computer -> MacG3 in the OSD. Result: kernel cmdline `maxcpus=1`, `MiSTer_MacG3` pid
+596 started with an empty core path, **no** image open (0 fds on usb0), while g3disk/run_main run Mac OS fine.
+MiSTer1 has no `config/MacG3.CFG`, so a saved OSD config is not needed for the bug (user's first impression was
+"when the OSD loads a saved config"; the common factor is the boot-time start after the reboot).
+
+**Root cause:** `MiSTer_MacG3` pid 596 started 2.77 s after boot (`/proc/596/stat` starttime 277 ticks). The USB
+disk holding `/media/usb0` (MiSTer1 `/dev/sdb2`, exFAT) was detected at 3.0 s (`usb-storage 1-1.6`) and its SCSI
+disks came up from 4.07 s. `user_io_init` -> `parse_config` (`user_io.cpp:750`) reads `config/MacG3.sN` and calls
+`user_io_file_mount("/media/usb0/...")`, whose `FileOpenEx` fails because the mount isn't there yet. The failure
+is silent and Main never retries, so `sd_image[n].size` stays 0 and the line shows "-". The launcher starts ~3 s
+later, after usb0 is mounted, which is why Mac OS still boots. Before, MiSTer1 showed the names only because MacG3
+had been loaded with `load_core` long after boot.
+
+Neither board sets `waitmount=` in MiSTer.ini. Main_MiSTer already has it: `user_io.cpp` after `cfg_parse()`
+loops `while (cfg.waitmount[0] && !is_menu())` until `mount | grep <waitmount>` matches.
+
+**Fix options (for the fix session):**
+1. Config only: add `waitmount=/media/usb0` under `[MacG3]` in MiSTer.ini (kit install + `docs/osd_menu.md` §4).
+   Check that a per-core section applies before `parse_config()` (the order in `user_io_init`: `cfg_parse()` +
+   waitmount loop, then the `main=` exec, then `parse_config()` in MiSTer_MacG3). Cost: a second or two of extra
+   start-up. Kit disks on the SD card (`/media/fat/games/...`) would not need it.
+2. Code: in MiSTer_MacG3 (`support/macg3/macg3.cpp`), remount the `SC` slots once usb0 appears (e.g. in
+   `macg3_poll`, or before `macg3_launch.sh start`), so the OSD and Main's own state catch up.
+Option 1 first (no code), verify by the user's steps on both boards.
+
+**Area:** OSD/launcher — Main_MiSTer start-up order vs USB mount (`user_io.cpp` `user_io_init`/`parse_config`,
+MiSTer.ini `[MacG3]`, `support/macg3/macg3.cpp`). One small fix session.
+
+**Earlier area guess:** OSD/launcher — Main_MiSTer remount of saved slots under MiSTer_MacG3 (`user_io.cpp` `user_io_init`
+SC branch, `support/macg3/macg3.cpp` exec/start path, `menu.cpp:2361`), or how MiSTer2 got to MacG3 with no
+core path (boot after the `MacG3.txt` maxcpus=1 reboot).
+
+### UT-2 — Launcher "shutdown" cannot shut Mac OS 9.2.2 down (seen while checking UT-1)
+
+- **Date:** 2026-12-12 14:13 (found by Claude, not by the user's hand-testing)
+- **Board / OS:** MiSTer1, Mac OS 9.2.2 (kit, session up ~88 min, at the Finder as far as known)
+- **Steps:** `sh /media/fat/macg3/main/macg3_launch.sh shutdown` over ssh (run_main.sh TERM trap: mouse wiggle, ADB
+  power key, Return; then wait for Cuda POWER_DOWN).
+- **Expected:** Mac OS Shut Down dialog, Return = Shut Down, power off, `shutdown: guest Shut Down`.
+- **Actual:** session log: `5346s shutdown: OS 922 guest, mouse wiggle, ADB power key + Return`, then
+  `5528s shutdown failed: powerwatch exit 0 after 182s, g3core stop (unclean)`. The core was stopped hard; the next
+  9.2.2 boot will see an unclean disk (Disk First Aid).
+- **Severity:** wrong behaviour (same path as the OSD **Power key** and as stopping the session before another core
+  loads, so an unclean 9.2.2 disk is likely whenever it misfires).
+- **Status:** new, needs-info (screen not seen: dialog may have not appeared, or appeared and Return went
+  elsewhere, e.g. a Finder window or a CD window had the keys — `docs/speedometer.md` notes the 9.2.2 CD window
+  taking keys). A user test of OSD **Power key** on 9.2.2 would tell.
+- **Area guess:** OSD/launcher + input (ADB power key / Return timing): `run_main.sh` TERM trap and
+  `macg3_launch.sh shutdown`/`power`; 9.2.2-specific (OSD follow-ups showed clean Shut Downs on 8.6 and OS X).
+
+
+### UT-3 — MiSTer2 reboot loop: 8.6 disk on IDE 0 boots as OS X, restarts forever
+
+- **Date:** 2026-12-12 ~14:16–14:30 (user report via the coordinator session; diagnosis by the coordinator, read-only,
+  plus a check here)
+- **Board / OS:** MiSTer2, Mac OS 8.6 images
+- **User report:** "MiSTer2 is in a reboot loop — the Mac starts and reboots after the happy Mac".
+- **Steps:** OSD Disks page: mount an 8.6 image on the **IDE 0** line (three tries: `macos86_full.img`,
+  `macos86_full_speedo.img`, `macos86_hires.img`); CD `puma101.iso` on the CD-ROM line (SCSI ID 3); System page
+  Mac OS = Auto; start Mac OS.
+- **Expected:** Mac OS 8.6 boots, or the launcher says the disk/OS choice can't boot and stops.
+- **Actual:** OF `0 bootr` (OS X path, `nvram_osx.bin`), OF prints "no bootable HFS partition" repeatedly, Cuda
+  RESTART_SYSTEM ~23 s after `0 bootr`, run_main.sh boots again every ~32 s; `MAXBOOTS=1000`, so it never stops.
+- **Severity:** **crash/hang** (endless loop), high: easy to reach from the OSD.
+- **Status:** confirmed (logs). Known limitation in part: `docs/osd_menu.md` §1 says "A Mac OS 8/9 disk on IDE 0 is
+  not supported by the launcher", but nothing in the OSD or launcher stops or warns about it.
+
+**Evidence (MiSTer2 `/media/fat/macg3/main/logs/session_20261212_141619/142359/142728.log`, tty.N.log, dmesg):**
+- Each session: `export OS='osx'`, `core MacG3 seam 0x0003000C OS osx`, `g3disk: .../macos86_*.img on IDE0,
+  .../puma101.iso on CD-ROM ID 3`, `boot 1: OF ok ... (NVRAM nvram_osx.bin, RAM 256 MB, boot hard disk, CD-ROM on
+  scsi)`, `0 bootr sent`, then `boot 2` ~29 s later, and so on.
+- `config/MacG3.CFG` = `50 00 ...` -> bits [10:9] = 0 = **Mac OS Auto** (bit 4 Monitor, bit 6 RAM 256 MB). The
+  coordinator's note said "System page set to OS X"; it is Auto. Auto picks the OS from the slot mounted last:
+  `MacG3.s1` (IDE 0) written 14:27:15, `MacG3.s0` (SCSI 0, `macos86_scsi.img`) 12:43 -> IDE 0 -> OS X.
+- The CD on SCSI ID 3 means the OS X CD boot path is off too (needs `CDBUS=ide1`), so nothing bootable for `0 bootr`.
+
+**Launcher bugs (coordinator):**
+1. No check that the disk matches the OS choice (e.g. look for an Apple_HFS partition with BootX /
+   `System/Library/CoreServices` before `0 bootr`, or a blessed 8/9 System Folder before `bye`). With Auto, it could
+   pick 8/9 when the IDE 0 disk has no OS X, or boot the 8.6 image from IDE 0 via the ROM if that works.
+2. No limit on restarts in a row: a boot that fails at once loops forever with `MAXBOOTS=1000`. Should stop after ~3
+   restarts within ~60 s each and say why (OSD/screen message, launcher log).
+- UX side: the Disks page lets a Mac OS 8/9 image go on IDE 0 with no hint. Maybe say "IDE 0: Mac OS X" in the label.
+
+**Area:** OSD/launcher: `macg3_launch.sh` (OS = Auto choice, disk check), `run_main.sh` (restart loop, MAXBOOTS),
+CONF_STR labels in `fpga/MacG3.sv:56-60`. One fix session (both launcher bugs together).
+
+### UT-4 — How to unmount ("unselect") a disk is not documented
+
+- **Date:** 2026-12-12 (user question "How do you unselect a disk?", relayed by the coordinator session)
+- **Board / OS:** both (OSD, any OS)
+- **Steps:** OSD Disks page, want to empty a slot (e.g. take an 8.6 image off IDE 0, see UT-3).
+- **Expected:** docs (osd_menu.md / release README) say how.
+- **Actual:** not documented. The way: open the slot's file browser and press **Backspace** (with no filter typed),
+  or on a gamepad hold B + A. Main_MiSTer `menu.cpp:2769` sets `SCANO_UMOUNT` for MacG3 `S` slots;
+  `menu.cpp:6348` ejects on `KEY_BACKSPACE` when the filter is empty; the browser's scrolling help shows the stock
+  eject hint (`HELPTEXT_EJECT`, `menu.cpp:6332`), easy to miss.
+- **Severity:** cosmetic (docs).
+- **Status:** confirmed (code read; not tried on a board).
+- **Note:** an empty slot is also how to steer Mac OS = Auto (UT-3): the stored name is cleared
+  (`config/MacG3.sN`), so the launcher should then ignore that slot. Worth one line in the docs next to the Auto rule.
+- **Area:** OSD/docs: add the hint to the Disks section of `docs/osd_menu.md` (§1) and to the release README.
+  Could ride along with the UT-1 or UT-3 fix session.
+
+### UT-5 — Mac OS 8.6: TCP/IP shows no Ethernet, only "AppleTalk (MacIP)"
+
+- **Date:** 2026-12-12 ~17:00
+- **Board / OS:** MiSTer2, Mac OS 8.6, disk `macos86_full_speedo.img` on SCSI 0 (session 16:46:55, Finder at 63 s)
+- **Steps:** Control Panels -> TCP/IP -> "Connect via" pop-up (user followed a standard 8.6 DHCP how-to: Connect via
+  Ethernet, Configure Using DHCP Server).
+- **Expected:** "Ethernet" (built-in) in Connect via, DHCP lease from the router (as 9.2.2 and OS X get).
+- **Actual:** only "AppleTalk (MacIP)" offered; no Ethernet.
+- **Severity:** wrong behaviour (no networking on 8.6).
+- **Status:** confirmed, changed 2026-12-13 (port now present after the user added extensions; no DHCP lease). Partly known: 8.6 networking was never tested. Every 8.6 run so far logged
+  "8.6 sends no frames (OT not on Ethernet)" (`docs/phase2.md:649,653`, `docs/boards.md:552`,
+  `docs/coordinator_handover.md:110`), read then as a setting, not a missing port.
+
+**Evidence (MiSTer2, read-only, ~17:00):**
+- Session log: `net: macg3_net bridging the BMac to eth0 (eth0 link up <-> guest 00:05:02:2b:47:6c)`, OS path 8/9
+  (`bye`), `nvram_macos86_full_speedo.bin`.
+- `net.log` at 780 s: `tx 0 (err 0, core drop 0) rx 0 (filtered 9338, ...)`: the guest never sent a frame and
+  never took one in, so Open Transport has no Ethernet port open. Hardware/bridge path works for 9.2.2 (MiSTer1 DHCP +
+  ping, 2026-12-02) and OS X 10.1 (lease, ping) on the same core and daemon.
+- The 8.6 "full" disk was installed under QEMU mac99 (`docs/disk_86_full.md`): the Recommended install chose the
+  iMac-flavoured set for that host. Open Transport (AppleTalk, TCP/IP, Remote Access, Modem) is installed; whether the
+  Beige G3 built-in Ethernet pieces are there (OT's "Apple Enet" DLPI extension / the BMac ndrv match) was not checked.
+  Not checked yet: the kit 8.6 disk `macos86_scsi.img`.
+- **User, ~17:10:** the AppleTalk control panel's "Connect via" has no Ethernet either. So Open Transport has no
+  Ethernet port at all (not a TCP/IP setting): either the driver is missing or it didn't match the hardware.
+
+**Area guess:** network, two candidates:
+1. Guest software (more likely): 8.6 disk lacks the Ethernet driver set for the Beige G3 BMac (mac99 install), so
+   OT lists no Ethernet port. Check: list the disk's Extensions folder (e.g. "Apple Enet", "Apple Enet DLPI Support",
+   "EtherTalk Phase 2"), compare with 9.2.2's; fix by installing the Ethernet pieces (Mac OS 8.6 installer "Custom"
+   -> Open Transport / Network Software for the Beige G3) on a copy, or copying them from the 8.6 CD.
+2. Device tree / BMac model: 8.6's driver matches the `bmac` node differently from 9.2.2 (`name`/`compatible`
+   `bmac+`, the ROM's `driver,AAPL,MacOS,PowerPC` ndrv), so no port is registered. Files: OF device tree setup and
+   BMac RTL (`rtl/` bmac, `sw/g3cpu` OF/NVRAM), `docs/phase2.md` BMac sections.
+One fix session: check 1 first (cheap, disk copy + QEMU or board), then 2 if the drivers are present.
+
+**Update 2026-12-13 (user + MiSTer2 screenshots `20261213_131524`, `20261213_131817`, session 12:27:47, disk
+`macos86_full_speedo.img`, CD `Mac-OS-8.6-apm.iso` on SCSI ID 3):**
+- User says the right extensions are installed. Screenshot 13:18 (Extensions folder, 145 items): `Apple Enet`
+  (Apr 1 1999), `Apple Built-In Ethernet` (1996), `EtherTalk Phase 2`, `Apple Ethernet CS/CS II/LC/NB`; `Apple CD/DVD
+  Driver` dated today 1:12 pm (user has been adding pieces from the 8.6 CD).
+- Screenshot 13:15: TCP/IP **Connect via: Ethernet** now offered, Configure: Using DHCP Server, all fields still
+  `<will be supplied by server>` -> the port exists now, but **no DHCP lease**.
+- `net.log`: tx 0 / rx 0 up to 2,880 s; at 2,940 s (~13:16, right after selecting Ethernet) **tx 20**, then tx stays
+  20 (3,000 / 3,060 / 3,120 s); rx to the guest climbs 573 -> 1,138 -> 1,823 -> 2,336 (broadcast/multicast passed in).
+- 30 s raw sniff on eth0 at ~13:20 (python AF_PACKET, read-only): **no frame from the guest MAC, no DHCP frames at
+  all**. So 8.6 sent one burst of 20 frames (likely DHCP DISCOVER retries + AARP) and went quiet; whether the router
+  answered that burst is unknown (before the sniff).
+- So the problem moved: was "no Ethernet port" (missing driver, now fixed in the guest by the user), now "port up,
+  no lease, guest stops sending". 9.2.2 and OS X get leases on the same core and daemon.
+
+**Area guess now:** network: BMac receive path for unicast/broadcast DHCP OFFER to 8.6 (`macg3_net` filter, BMac RX
+in RTL, 8.6's `Apple Enet` driver using the BMac differently from 9.2.2's, e.g. hash filter / promiscuous bits /
+RX DMA ring), or the guest TX path wedging after 20 frames (TX DBDMA ring not reclaimed). Next check: sniff while
+the user re-triggers DHCP (TCP/IP close + Save, or open a browser) to see DISCOVER and OFFER on the wire, plus BMac
+register dump (`g3core` seam) to see the RX filter state.
+- **Capture 13:21:45–13:23:45 (2 min, user asked to re-trigger DHCP in that window):** **0 frames** from the
+  guest MAC and 0 DHCP frames on eth0; `macg3_net` tx stayed at **20** (3,180 -> 3,300 s) while rx to the guest kept
+  climbing (2,811 -> 3,776). **User confirmed they re-triggered DHCP in that window** -> 8.6's TX path is stuck
+  after the first 20 frames. RX is alive (frames keep reaching the guest).
+
+**Area (narrowed):** network, BMac transmit under 8.6's `Apple Enet` driver. `rtl/bmac.v` was modelled on the
+9.2.2/OS X driver (`BMacEnet`): tx = DBDMA ch 2 (+0x8200) into 2 host slots, `tx_ready` low (channel stalls) while
+both slots wait for `macg3_net`; device status S5 gates BMacEnet's descriptors; `TxFrameSent` set `TXDONE_CLKS`
+after each frame after the descriptor's trailing `LOAD_QUAD` of STAT. 8.6's older driver likely uses a different
+tx program (another wait/branch bit, a different STAT/interrupt bit such as a tx-complete or collision status, or
+no trailing STAT read), so after a ring's worth of frames (~20) it waits for a completion the model never gives.
+Fix session: trace 8.6's tx DBDMA program and BMac register accesses (sim or board cardlog-style trace of
++0x11000 / +0x8200, `docs/phase2.md` §12–13), compare with BMacEnet's, and complete the missing status/interrupt.
+Files: `rtl/bmac.v`, `rtl/dbdma.v`, `sw/g3cpu` `macg3_net` / seam `G3NET_*`. One fix session.
+
+### UT-6 — Request: OSD in the Minimig layout
+
+- **Date:** 2026-12-13
+- **Board / OS:** both (OSD)
+- **Request:** user sent seven Minimig OSD screenshots (main page with df0–df3 on top and `* no disk *`, CD32/CDTV
+  start lines, Joystick Swap / User Port, sub-pages CD & HDD, System, Audio & Video; Load preset / Load configuration /
+  Save configuration with configs named from their contents, e.g. `020/AGA/P/HD 2M+256M HRT` + `A1200.47.115.rom`,
+  a Startup config, `< EMPTY >` slots; Reset) and asked for a MacG3 OSD written the same way.
+- **Severity:** feature request (usability; also covers UT-1, UT-3 and UT-4 in the UI).
+- **Status:** design written: `docs/osd_minimig_layout.md` (page mock-ups, config naming
+  `<CPU>/<OS>/<boot drive> <RAM> <net>` + image name, what needs stock CONF_STR vs MiSTer_MacG3 code, order, open
+  questions). Not built. User review 2026-12-13: all drives (floppy at the top) on the CD & HDD page, 8 config slots, no presets.
+- **Build (2026-12-13/14, session osd-build `local_aa669261`, branch `claude/sad-brattain-bebb8f`, last 416d447):**
+  stage 1 (CONF_STR regroup, UT-1 waitmount, `* no disk *`) OK'd by the user on MiSTer1; stage 2 (8 Load/Save
+  configuration slots, Mac OS / ROM / JIT lines) tested on MiSTer1, two "Mac OS:" line bugs found and fixed. MiSTer1
+  restored (md5s match, 9.2.2 Finder 130 s).
+- **Installed on MiSTer1 (2026-12-14, 6eae244):** new OSD is MiSTer1's normal setup, user's `macos922.img` Finder
+  95 s; old files backed up for rollback; MiSTer2 unchanged. UT-1 waitmount fix **not yet exercised** (no Linux
+  reboot): check on the next Computer -> MacG3 pick after a power-up. Not merged or pushed.
+- **Area:** OSD/launcher: `fpga/MacG3.sv` CONF_STR, `~/Development/Main_MiSTer_macg3` (`menu.cpp`,
+  `support/macg3/macg3.cpp`), launcher for the PRAM reset bit. Two fix sessions: CONF_STR regroup (cheap, stock
+  syntax), then MiSTer_MacG3 config slots/status line (bigger, user OK first).
