@@ -259,6 +259,10 @@ Files: `rtl/bmac.v`, `rtl/dbdma.v`, `sw/g3cpu` `macg3_net` / seam `G3NET_*`. One
 - **Status:** design written: `docs/osd_minimig_layout.md` (page mock-ups, config naming
   `<CPU>/<OS>/<boot drive> <RAM> <net>` + image name, what needs stock CONF_STR vs MiSTer_MacG3 code, order, open
   questions). Not built. User review 2026-12-13: all drives (floppy at the top) on the CD & HDD page, 8 config slots, no presets.
+- **Build (2026-12-13/14, session osd-build `local_aa669261`, branch `claude/sad-brattain-bebb8f`, last 416d447):**
+  stage 1 (CONF_STR regroup, UT-1 waitmount, `* no disk *`) OK'd by the user on MiSTer1; stage 2 (8 Load/Save
+  configuration slots, Mac OS / ROM / JIT lines) tested on MiSTer1, two "Mac OS:" line bugs found and fixed. MiSTer1
+  restored (md5s match, 9.2.2 Finder 130 s). Not merged, pushed or installed.
 - **Area:** OSD/launcher: `fpga/MacG3.sv` CONF_STR, `~/Development/Main_MiSTer_macg3` (`menu.cpp`,
   `support/macg3/macg3.cpp`), launcher for the PRAM reset bit. Two fix sessions: CONF_STR regroup (cheap, stock
   syntax), then MiSTer_MacG3 config slots/status line (bigger, user OK first).
