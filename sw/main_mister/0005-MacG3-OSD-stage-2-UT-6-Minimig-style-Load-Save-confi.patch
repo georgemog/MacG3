@@ -1,4 +1,4 @@
-From 2a7a5a723c42837cb1e827183d51ce2e9c9e3f3b Mon Sep 17 00:00:00 2001
+From 6997f2f7fd6ec361101b0875e0cc615d12a4b23b Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Sun, 13 Dec 2026 16:44:47 +0000
 Subject: [PATCH] MacG3: OSD stage 2 (UT-6): Minimig-style Load / Save
@@ -7,9 +7,9 @@ Subject: [PATCH] MacG3: OSD stage 2 (UT-6): Minimig-style Load / Save
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  menu.cpp                | 103 ++++++++++++++-
- support/macg3/macg3.cpp | 281 +++++++++++++++++++++++++++++++++++++++-
+ support/macg3/macg3.cpp | 284 +++++++++++++++++++++++++++++++++++++++-
  support/macg3/macg3.h   |   8 +-
- 3 files changed, 386 insertions(+), 6 deletions(-)
+ 3 files changed, 389 insertions(+), 6 deletions(-)
 
 diff --git a/menu.cpp b/menu.cpp
 index 1d2e1e8..0d0d475 100644
@@ -148,7 +148,7 @@ index 1d2e1e8..0d0d475 100644
  		/* minimig main menu                                              */
  		/******************************************************************/
 diff --git a/support/macg3/macg3.cpp b/support/macg3/macg3.cpp
-index d54c233..59edc15 100644
+index d54c233..2fe1b2b 100644
 --- a/support/macg3/macg3.cpp
 +++ b/support/macg3/macg3.cpp
 @@ -21,10 +21,14 @@
@@ -175,7 +175,7 @@ index d54c233..59edc15 100644
  #define OPT_PRAM_RESET "[15]" // CONF_STR O[15] PRAM / NVRAM: Keep / Reset at boot (one-shot, see pram_reset_poll)
  #define PRAM_POLL_MS  1000
  
-@@ -188,9 +194,280 @@ void macg3_note_seek()
+@@ -188,9 +194,283 @@ void macg3_note_seek()
  	if (macg3_type == 1) busy_until = now_ms() + HOLD_MS;
  }
  
@@ -423,17 +423,20 @@ index d54c233..59edc15 100644
 +static void os_line(char *s, int len)
 +{
 +	int s0 = get_image_name(0) != NULL, s1 = get_image_name(1) != NULL;
-+	uint32_t o = user_io_status_get("[31:0]");
++	// user_io_status_get() reads at most a 16-bit window (two bytes): status[31:0] a byte at a time
++	uint32_t o = user_io_status_get("[7:0]") | (user_io_status_get("[15:8]") << 8) |
++		(user_io_status_get("[23:16]") << 16) | (user_io_status_get("[31:24]") << 24);
 +	int os = resolve_os(o, s0, s1, slot_mtime(0), slot_mtime(1));
 +	int forced = (o >> 9) & 3;
 +	int cd = (o >> 5) & 1;
-+	const char *v = (os == 1) ? "8 / 9" : "X";
++	// at most 28 characters with the leading space (an OSD line)
++	const char *v = (os == 1) ? "8/9" : "X";
 +	if (!os) snprintf(s, len, " Mac OS: none, no hard disk");
-+	else if (os == 1 && !s0) snprintf(s, len, " Mac OS: 8/9? SCSI 0 empty");
-+	else if (os == 2 && !s1) snprintf(s, len, " Mac OS: X? IDE 0 is empty");
-+	else if (cd && !get_image_name(2)) snprintf(s, len, " Mac OS: %s? no CD-ROM", v);
-+	else if (cd) snprintf(s, len, " Mac OS: %s from CD-ROM", v);
-+	else snprintf(s, len, " Mac OS: %s on %s%s", v, (os == 1) ? "SCSI 0" : "IDE 0", forced ? "" : " (Auto)");
++	else if (os == 1 && !s0) snprintf(s, len, " Mac OS 8/9? SCSI 0 empty");
++	else if (os == 2 && !s1) snprintf(s, len, " Mac OS X? IDE 0 is empty");
++	else if (cd && !get_image_name(2)) snprintf(s, len, " Mac OS %s? no CD-ROM", v);
++	else if (cd) snprintf(s, len, " Mac OS %s from CD-ROM", v);
++	else snprintf(s, len, " Mac OS %s on %s%s", v, (os == 1) ? "SCSI 0" : "IDE 0", forced ? "" : " (Auto)");
 +}
 +
 +void macg3_text_line(char *s, int len)

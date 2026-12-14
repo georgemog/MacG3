@@ -97,6 +97,20 @@ MacG3
   `.sN` times are set so the launcher boots the same disk as when it was saved. Loading the Startup config sets its
   options and boots; its disks are the ones mounted.
 - No presets (user review 2026-12-13). MGL files stay as named setups outside the OSD.
+
+**Board test, MiSTer1 2026-12-14** (core `2b948b7c`, MiSTer_MacG3 `1e1a00de`, test folder `macg3/osd6`, 9.2.2 test
+copy; everything restored after, md5s equal, kit 9.2.2 Finder 130 s). Save to slot 1 → `MacG3_cfg1.bin` 4,128 B;
+RAM 256 MB + Save Startup → `MacG3.CFG` 0x40; Load slot 1 → launcher stop, options back to 0x0, disks remounted, s1
+time set back, Mac OS booted (Finder 102 s); eject IDE 0 → `* no disk *`; Mac OS = X with IDE 0 empty →
+`Mac OS X? IDE 0 is empty`. Two bugs found and fixed on the way: the Mac OS line ran past 28 characters ("(Au"), and
+it read status[31:0] with one `user_io_status_get("[31:0]")`, which only reads a 16-bit window (bytes 0 and 3), so
+Mac OS = X/8-9 was ignored. Pictures: `docs/img/osd_stage2/` (main, load, system, cdhdd, eject, warn).
+
+**OSD pictures without a camera.** The MiSTer `screenshot` command saves the scaler's frame only (no OSD). The
+OSD's text is in MiSTer_MacG3's `osdbuf` (32 lines × 256 columns, one byte = 8 vertical pixels) as last sent to the
+FPGA: `sw/g3cpu/tools/osdshot/osddump.py` reads it from `/proc/<pid>/mem` (addresses from `nm MiSTer.elf`:
+`_ZL6osdbuf`, `_ZL8osd_size`; the binary is not PIE, so they are fixed per build: check them after each rebuild)
+and `osdrender.py out.bin out.png` draws it on the Mac (Pillow). Drive the OSD with `osdkey.py`.
 - Bit 13 (Ethernet On/Off before 2026-12-10) stays unused: old saved configs may still have it set.
 
 Main_MiSTer's own System page has **Save settings**. It keeps the options in `config/MacG3.CFG`. Disks are kept
