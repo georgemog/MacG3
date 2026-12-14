@@ -19,6 +19,8 @@ extern PPC_CPU_State *gCPU;
 
 extern "C" uint32 gJitcHeatN __attribute__((weak));   /* jit/0174, jitc.cc */
 extern "C" bool gJitcInterpAll __attribute__((weak));
+extern "C" uint32 gJitcLsRangeLo __attribute__((weak)), gJitcLsRangeHi __attribute__((weak));   /* jit/0270 */
+extern "C" uint32 gJitcLsRangeOnly __attribute__((weak)), gJitcLsCorrupt __attribute__((weak));
 static uint64_t gRunStart;
 #ifdef MACG3_JIT_PROF
 void prof_publish(uint64 ops);
@@ -37,6 +39,16 @@ bool cpu_platform_load_config(CpuConfig &c)
 		if ((heat >> 31) && &gJitcInterpAll) gJitcInterpAll = true;   /* test: every RAM page */
 		fw_printf("[MacG3] JIT: new code on %s interpreted %u times first\n",
 			  (heat >> 31) ? "every RAM page" : "SMC-hit pages", gJitcHeatN);
+	}
+	if (&gJitcLsRangeLo) {   /* jit/0270: lock-step range, self-test */
+		gJitcLsRangeLo = mb_read(G3MB_CFG_LS_RANGE_LO);
+		gJitcLsRangeHi = mb_read(G3MB_CFG_LS_RANGE_HI);
+		gJitcLsRangeOnly = mb_read(G3MB_CFG_LS_RANGE_ONLY);
+		gJitcLsCorrupt = mb_read(G3MB_CFG_LS_CORRUPT);
+		if (gJitcLsRangeLo < gJitcLsRangeHi)
+			fw_printf("[MacG3] lock-step range %08x..%08x%s\n", gJitcLsRangeLo, gJitcLsRangeHi,
+				  gJitcLsRangeOnly ? " (only blocks entered in it)" : "");
+		if (gJitcLsCorrupt) fw_printf("[MacG3] lock-step self-test %08x\n", gJitcLsCorrupt);
 	}
 	return true;
 }

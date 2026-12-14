@@ -324,6 +324,31 @@ void prof_report()
 		fw_printf("[PROF] batv %c%u%c %08x: %u\n", (gJpBatV[i][0] & 16) ? 'D' : 'I', (gJpBatV[i][0] >> 1) & 7,
 			  (gJpBatV[i][0] & 1) ? 'L' : 'U', gJpBatV[i][1], gJpBatV[i][2]);
 #endif
+#ifdef JP_R16
+	/* jit/0269: round 16 measurements (jitc_prof.h) */
+	{
+		const uint32 *r = gJpR16;
+		fw_printf("[PROF] r16 icbi %u tlbhit %u samepg %u nopa %u noram %u nocp %u noxl %u noline %u line %u samepg_xl %u\n",
+			  r[JR_ICBI], r[JR_ICBI_TLBHIT], r[JR_ICBI_SAMEPG], r[JR_ICBI_NOPA], r[JR_ICBI_NORAM], r[JR_ICBI_NOCP],
+			  r[JR_ICBI_NOXL], r[JR_ICBI_NOLINE], r[JR_ICBI_LINE], r[JR_ICBI_SAMEPG_XL]);
+		fw_printf("[PROF] r16 ticks icbi %llu icbi_page %llu interp_op %llu\n", (unsigned long long)gJpR16T[0],
+			  (unsigned long long)gJpR16T[2], (unsigned long long)gJpR16T[1]);
+		fw_printf("[PROF] r16 batu dbat_small %u dbat_large %u dbat_invalid %u ibat %u\n", r[JR_DBAT_SMALL],
+			  r[JR_DBAT_LARGE], r[JR_DBAT_INVALID], r[JR_IBATU]);
+		fw_printf("[PROF] r16 ctxmiss %u small_dbat_save %u bat_only %u after_dbat %u\n", r[JR_CTXM],
+			  r[JR_CTXM_DBAT_SAVE], r[JR_CTXM_BATONLY], r[JR_CTXM_AFTER_DBAT]);
+		static const char *const rn[4] = { "runs", "callouts", "sup", "rom" };
+		for (int k = 0; k < 4; k++)
+			fw_printf("[PROF] r16 run %-8s 1:%u 2:%u 3-4:%u 5-8:%u 9-16:%u 17-32:%u 33+:%u\n", rn[k], gJpR16Run[k][0],
+				  gJpR16Run[k][1], gJpR16Run[k][2], gJpR16Run[k][3], gJpR16Run[k][4], gJpR16Run[k][5], gJpR16Run[k][6]);
+		fw_printf("[PROF] r16 run gap_words %u\n", r[JR_RUN_GAP]);
+		for (int k = 0; k < 2; k++) {
+			fw_printf("[PROF] r16 fill%c", k ? 'w' : 'r');
+			for (int i = 0; i < 17; i++) fw_printf(" %u", gJpR16Seg[k][i]);
+			fw_printf("\n");
+		}
+	}
+#endif
 #ifdef JP_OPCNT
 	/* jit/0253: operand traffic tables for tools/opcnt.py (memdump of the
 	 * region after this report): header, exits to C, PPC_CPU_State offsets */
