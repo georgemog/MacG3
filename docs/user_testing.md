@@ -113,6 +113,11 @@ slot images open (fd 5-8: `fd/fdtest.img`, `macos922.img`, `sd/MacOSPuma2_sd.img
 (`docs/img/osd_stage2/ut1_reboot_cdhdd.png`); the launcher booted 9.2.2 from SCSI 0 as before. Cost: ~4.6 s more
 start-up after the menu pick.
 
+Also verified on **MiSTer2** (the board of the first report, 2026-12-14 10:42, after its stage 2 install): menu pick ->
+maxcpus=1 boot, `MiSTer_MacG3` started at 8.0 s with the three mounted slot images open (`macos86_scsi.img`,
+`MacOSPuma2.img`, `OS10.1_Developer_Tools.iso`; the floppy slot `MacG3.s3` is empty, so its line rightly shows no
+disk); launcher booted OS X from IDE 0 with the saved `MacG3.CFG` 0x1550.
+
 ### UT-2 — Launcher "shutdown" cannot shut Mac OS 9.2.2 down (seen while checking UT-1)
 
 - **Date:** 2026-12-12 14:13 (found by Claude, not by the user's hand-testing)

@@ -490,6 +490,7 @@ md5s in `docs/boards.md`.
 | Test | Board | Result |
 |---|---|---|
 | UT-1: Linux reboot, menu pick Computer -> MacG3 (`MacG3.txt` maxcpus=1 boot), OSD CD & HDD page | MiSTer1 | **fixed**: `MiSTer_MacG3` starts at 7.4 s (waits for usb0; was 2.8 s), all four slot images open, names shown (`img/osd_stage2/ut1_reboot_cdhdd.png`); 9.2.2 boots from SCSI 0 |
+| UT-1, same check | MiSTer2 | **fixed**: `MiSTer_MacG3` at 8.0 s, the three mounted images open (floppy slot empty); OS X boots from IDE 0 with the saved config 0x1550 |
 | UT-4: eject | both | `Eject: Enter then Backspace` line on the CD & HDD page; §1 |
 | UT-3: 8/9 image on IDE 0 with Mac OS Auto | - | OSD side only: drive headers name the OS, the main page's `Mac OS:` line shows what Auto will boot; the launcher's disk check and restart limit are still open (`docs/user_testing.md` UT-3) |
 | 9.2.2 launcher shutdown (UT-2 path) | MiSTer1 | clean twice today (84 s, 20 s); UT-2 not reproduced, still open |

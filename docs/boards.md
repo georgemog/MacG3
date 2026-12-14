@@ -1078,3 +1078,5 @@ Fix (branch `claude/jovial-turing-646636`):
   `docs/osd_menu.md` §4 ("Replace MiSTer_MacG3 only while another core is loaded"): at the `load_core` its re-exec of
   `/proc/self/exe` failed and Main_MiSTer fell back to a cold reboot into the Menu core (as 2026-12-10). No harm (guest
   was already shut down, files and md5s fine); the user then picked Computer -> MacG3 from the menu.
+  10:42: user menu pick -> MacG3 (maxcpus=1): `MiSTer_MacG3` at 8.0 s with the three slot images open (UT-1 fixed on
+  MiSTer2 too), launcher booting OS X from IDE 0 (CFG 0x1550 kept).
