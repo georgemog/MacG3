@@ -262,7 +262,10 @@ Files: `rtl/bmac.v`, `rtl/dbdma.v`, `sw/g3cpu` `macg3_net` / seam `G3NET_*`. One
 - **Build (2026-12-13/14, session osd-build `local_aa669261`, branch `claude/sad-brattain-bebb8f`, last 416d447):**
   stage 1 (CONF_STR regroup, UT-1 waitmount, `* no disk *`) OK'd by the user on MiSTer1; stage 2 (8 Load/Save
   configuration slots, Mac OS / ROM / JIT lines) tested on MiSTer1, two "Mac OS:" line bugs found and fixed. MiSTer1
-  restored (md5s match, 9.2.2 Finder 130 s). Not merged, pushed or installed.
+  restored (md5s match, 9.2.2 Finder 130 s).
+- **Installed on MiSTer1 (2026-12-14, 6eae244):** new OSD is MiSTer1's normal setup, user's `macos922.img` Finder
+  95 s; old files backed up for rollback; MiSTer2 unchanged. UT-1 waitmount fix **not yet exercised** (no Linux
+  reboot): check on the next Computer -> MacG3 pick after a power-up. Not merged or pushed.
 - **Area:** OSD/launcher: `fpga/MacG3.sv` CONF_STR, `~/Development/Main_MiSTer_macg3` (`menu.cpp`,
   `support/macg3/macg3.cpp`), launcher for the PRAM reset bit. Two fix sessions: CONF_STR regroup (cheap, stock
   syntax), then MiSTer_MacG3 config slots/status line (bigger, user OK first).
