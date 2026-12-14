@@ -1,4 +1,4 @@
-From b55834e294070a0f61c759bb27866d11239bdf5a Mon Sep 17 00:00:00 2001
+From 3db8a51b3c2c087de9dc36f303f54aa05cfc9214 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
 Date: Sun, 13 Dec 2026 16:53:30 +0000
 Subject: [PATCH 270/270] MacG3: jitc_armv7: range-gated lock-step and
@@ -11,6 +11,10 @@ MACG3_LS_RANGE=lo-hi), optionally only blocks entered in the range
 MACG3_LS_CORRUPT=field[@n]) changes one field of the JIT's result at
 the n-th checked block (gpr5, cr, xer SO, fpr1, msr, lr, a written
 byte), as a JIT bug would; the run must stop naming it.
+The replay walks every access (gJitcLsReplay turns jit/0182's soft-TLB
+shortcut off): reusing the soft-TLB the JIT block filled skipped the
+PTE R/C updates of a page's first touch (false 'RAM writes differ' on
+the page table in the bare-metal journal test).
 ---
  src/cpu/cpu_generic/cpu_platform_linux.cc | 17 +++++++
  src/cpu/cpu_jitc_armv7/jitc_lockstep.cc   | 55 +++++++++++++++++++++++

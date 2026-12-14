@@ -1,4 +1,4 @@
-From ac41e19164420e8f24a58232af37a1c91bfdf79d Mon Sep 17 00:00:00 2001
+From 0175436f58c38fa13f3a308bb6e0290e1612ee06 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nigel.shearman@googlemail.com>
 Date: Sun, 13 Dec 2026 16:45:02 +0000
 Subject: [PATCH 269/270] MacG3: jitc_armv7: round 16 measurement counters
@@ -9,7 +9,8 @@ jit/0269 (prof builds only): icbi from translated code by what it finds
 line), ticks in jitcIcbiEA and in call-out interpreter ops, interpreter
 call-out run lengths, changed DBATs by block size, context misses that
 small DBATs out of the key would have saved, soft-TLB fills by EA
-segment. docs/jit_j5.md section 37.
+segment. OPCNT builds (jit/0253) do not trace: with traces the 8.6
+OPCNT boot stopped after Open Firmware. docs/jit_j5.md section 37.
 ---
  src/cpu/cpu_jitc_armv7/jitc.cc     | 132 +++++++++++++++++++++++++++--
  src/cpu/cpu_jitc_armv7/jitc_prof.h |  26 +++++-

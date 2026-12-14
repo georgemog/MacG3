@@ -26,6 +26,9 @@ work into rounds, says what each round must measure before it builds anything, a
 
 ## Round 16: cheap items and test tools (Ptolemy ideas 2, 3, 4 and item 11)
 
+**Done 2026-12-13 (`jit_j5.md` §37):** 16.1–16.3 not built (bounds ≤0.4 % / ≤0.13 % / 0 context misses saved);
+range-gated lock-step, comparator self-test and journal tests kept (jit/0270, `tests/gen_journal_elf.py`).
+
 Each item measures first, and is built only if its count says it can pass the gain bar.
 
 ### 16.0 Measurement build (no product change)

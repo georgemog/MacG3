@@ -81,6 +81,11 @@ None of these is measured on MacG3.
 | 11 | Small DBATs (≤512 KB) out of the context key, handled page by page | `bat_tied_ok` | OS X only, if 10.1 moves its copy-window DBATs (Ptolemy: XNU ~10,000 times a second) | Count DBAT0/1 writes and the context switches they cause on a 10.1 boot |
 | 12 | Interpreter runs: after a call-out, stay in the interpreter until >8 translatable instructions in a row (max 256) | `interp_batch` | ≤1 % | Histogram of consecutive interpreter call-out run lengths per block |
 
+**Measured in round 16 (2026-12-13, `jit_j5.md` §37): items 10–12 not built.** `icbi`: 1.70 M (9.2.2), 1.45 M (8.6),
+4.44 M (OS X to Dock), 63–99.8 % on pages with no code, whole cost ~0.4–0.55 % of a boot, filterable part ~0.25 % /
+~0.35 % / ~0.4 %. Interpreter runs: batching saves 0.07–1.27 M call-outs, ≤0.13 %. Small DBATs: 10.1 writes one per
+boot, 0 context misses saved. Round 18 inputs (ld/st counts, fills, exits, segments) are in §37.
+
 Not speed, but worth adding to verification: random programs against Unicorn's 750 model with ddmin (catches PearPC
 bugs lock-step cannot), bare-metal tests with byte-exact journals, and lock-step gated by a pc range.
 

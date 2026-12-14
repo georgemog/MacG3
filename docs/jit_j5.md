@@ -3848,3 +3848,173 @@ back on the kit (core `4a08388b`, jitrom `6586c653`, md5 checked) and idle at th
 3. The direct exits left (9.2.2 ~78 M, 8.6 ~49 M) split as above: non-traceable runs 8–12 M, conditional same-page
    exits in foreign pages 4–10 M, page-mapped targets 21–28 M (needs item 2).
 4. Interpreted blocks without the dispatcher round trip (§34 Next 2): 1–2 % on 8.6.
+
+## 37. Round 16: measured first (icbi, interpreter runs, small DBATs), round 18 inputs, new test tools (2026-12-13)
+
+Round 16 of `docs/ptolemy_plan.md`, on the coordinator's ask. Branch `claude/jit-speed16-4b6290` (from main 3fd5c76), box
+tree `~/Development/MacG3-s16`, builds `~/w/s16/<v>` (`build_s16.sh`), board folders `/media/fat/macg3/s16` on both
+boards, scripts `sw/g3cpu/tests/s16`. **K = the installed kit x1 `6586c653`**, core `4a08388b`. No product change was
+timed: every speed item stopped at its measured bound.
+
+### Changes
+
+| patch / file | what | product code |
+|---|---|---|
+| jit/0269 | prof counters (`[PROF] r16 ...`): `icbi` from translated code by what it finds (same PA page as the last `icbi`, no client page, no translated word in the page, none in the line) and global-timer ticks in `jitcIcbiEA`; ticks in the interpreter op of every call-out; call-out run lengths (a run goes on while the next call-out is ≤8 words further in the same page), by supervisor / ROM; changed DBAT upper words by block size; context misses that a key without DBATs ≤512 KB would have hit; soft-TLB fills by EA segment. OPCNT builds (jit/0253) no longer trace (with traces the OPCNT 8.6 boot stopped after Open Firmware) | none (`jitcIcbiEA` restructured, same behaviour) |
+| jit/0270 | **range-gated lock-step**: checking starts at the first block entered in [lo, hi) (bare metal: mailbox cfg `0xB0`/`0xB4`, `0xB8` = only blocks entered in the range; Linux: `MACG3_LS_RANGE=lo-hi`, `MACG3_LS_RANGE_ONLY=1`); **comparator self-test** (cfg `0xBC` / `MACG3_LS_CORRUPT=field@n`: the n-th checked block's JIT result gets gpr5, cr, xer SO, fpr1, msr, lr or a written byte changed); **the replay walks every access** (`gJitcLsReplay` turns jit/0182's soft-TLB shortcut off while the interpreter replays) | none (lock-step builds only) |
+| `tests/gen_journal_elf.py`, `journal.golden`, `journal_check.sh` | **bare-metal journal test** (below) | – |
+| `tests/ls_selftest.sh` | runs the self-test for all 7 fields plus a clean control | – |
+| `tests/boot_lockstep.sh` | `G3X` passes extra `g3core run` args (the range cfg words); kit default x1 | – |
+| `patches/jit-pending/0273-x5-...` | round 14's x5 (same-page `b` in a trace's other page as a trace jump) rebuilt on 0260/0261 for the range proof | test only |
+
+Builds: p1 prof `b204626a` (0269), o2 OPCNT prof `a6877990`, q2 = 0269 + 0270: product `53b3b68c`, lock-step
+`4c2516aa`, prof `3b1896b1`; Linux testelfs JIT `877e5ab0`, lock-step `5c756693` (first 0270) / tels2 (final), generic
+`5760b830`.
+
+### 16.0 measurements (prof boots to the Finder; OS X to the 150 s report ≈ Dock)
+
+| | 9.2.2 (MiSTer1) | 8.6 (MiSTer2) | OS X 10.1 (MiSTer2) |
+|---|---:|---:|---:|
+| prof FINDER2 / product kit | 119.9 s / ~87.3 s | 56.7 s / ~42.0 s | Dock ~150 s (prof) |
+| `icbi` from translated code | 1.70 M | 1.45 M | 4.44 M |
+| … same PA page as the last `icbi` | 1.65 M (97 %) | 1.32 M (91 %) | 4.41 M (99 %) |
+| … no client page / no translated word in the page / not RAM / no PA | 0.76 / 0.39 / 0.01 / 0 M (**69 %**) | 0.13 / 0.69 / 0.01 / 0.09 M (**63 %**) | 4.43 / 0.01 / 0 / 0 M (**99.8 %**) |
+| … translated page, not this line / this line (the real check) | 0.50 M / 35 k | 0.51 M / 18 k | 4 k / 0.6 k |
+| `jitcIcbiEA` C time (global timer) | 0.25 s (146 ns per call) | 0.18 s (121 ns) | 0.40 s (89 ns) |
+| + the block exit after each `icbi` (link cache, ~40 ns, estimated) | ~0.07 s | ~0.06 s | ~0.18 s |
+| **bound for 16.1** (all `icbi` cost; inline would remove the no-code ones) | ~0.37 % (filterable ~0.25 %) | ~0.55 % (filterable ~0.35 %) | ~0.4 % |
+| interpreter call-outs | 1.39 M | 0.82 M | 5.12 M |
+| … in runs of ≥2 / runs / exits a batch would save | 0.48 M / 0.14 M / **0.35 M** | 0.08 M / 0.01 M / **0.07 M** | 1.75 M / 0.48 M / **1.27 M** |
+| … runs in supervisor state (of runs ≥2) | 97 % | 59 % | 99.9 % |
+| interpreter op time of all call-outs | 0.81 s | 0.43 s | 4.1 s (mtmsr 2.8 M, mtsr 1.2 M, sc 0.24 M) |
+| **bound for 16.2** (saved exits × ~150 ns) | ~0.06 % | ~0.03 % | ~0.13 % |
+| DBAT upper writes that changed: ≤512 KB / larger / invalid | 0 / 4031 / 4035 | 0 / 9 / 7 | **1** / 10 / 9 |
+| context misses / saved by small DBATs out of the key | 6 / 0 | 4 / 0 | 5758 / **0** |
+
+**16.1 `icbi` inline: not built.** The whole cost of every `icbi` is under 0.6 % on each OS, and an inline filter
+removes only the calls on pages with no code (63–69 % on Mac OS 9 / 8.6; same-page calls with code still need the
+queue and the `isync` exit): ~0.25 % on 9.2.2 (bar 0.5 %), ~0.35 % on 8.6 (bar 1 %). OS X has the most `icbi`s (all on
+pages without code: `sync_cache` over new data pages), but they cost ~0.6 s of a ~170 s boot.
+
+**16.2 interpreter runs: not built.** Clusters exist (OS X's 16 `mtsr` per return to user show as runs of 9–16), but
+batching saves only the call-out overhead of the 2nd..nth call-out, ≤0.13 % on any OS. The interpreter work itself
+(OS X 4.1 s, mostly `mtmsr`/`mtsr`, which switch contexts) is not touched by batching.
+
+**16.3 small DBATs out of the context key: not built.** Mac OS X 10.1 wrote a ≤512 KB DBAT once in the boot; none of its
+5758 context misses would have hit with small DBATs left out of the key. XNU's copy-window DBATs (Ptolemy's ~10,000 a
+second) are a later-XNU behaviour. 9.2.2's 16 k DBAT changes are the NanoKernel's large blocks, already absorbed by the
+jit/0192 key (6 context misses).
+
+### Round 18 go/no-go inputs (`arm_mmu_design.md` §6 step 1, without the abort timing)
+
+OPCNT boots (jit/0253 with traces off, 128 MB guest RAM, to the Finder) and the prof boots above:
+
+| | 9.2.2 | 8.6 | OS X 10.1 (to Dock) |
+|---|---:|---:|---:|
+| translated guest instructions | 3.68 G | 1.94 G | – (256 MB guest, OPCNT needs ≤128 MB) |
+| guest loads / stores executed | 615 M / 259 M (24 %) | 353 M / 171 M (27 %) | – |
+| … per second of the product boot | ~10 M/s | ~12.5 M/s | – |
+| loads/stores that took the slow path (OPCNT `ls_slow`) | 28.1 M | 15.8 M | – |
+| soft-TLB fills / of which replaced another page (conflict) | 1.98 M / 1.48 M (75 %) | 0.75 M / 0.64 M (84 %) | 2.61 M / 1.30 M (50 %) |
+| exits to C (OPCNT: dispatcher, program exceptions, links, helper calls) | 13.3 M (new_pc 2.57, program 1.49, link 0.54, calls 8.73) | 7.78 M (1.65, 0.19, 0.26, 5.68) | – |
+| stores into code pages (SMC data + same + drops + jitcLsFast code stores) | 20.0 M | 12.3 M | 2.0 M |
+| I/O accesses through jitcLsFast | 9.0 M | 6.7 M | 9.9 M |
+| soft-TLB fills by EA segment (read; real mode) | 0: 889 k, 6: 392 k, 15: 229 k, 1–3: 70 k; real 11 k | 0: 279 k, 6: 139 k, 15: 96 k; real 145 | 0: 1.73 M, 8: 81 k, 7: 60 k, 14: 13 k, 4: 12 k, 15: 10 k; real 15 k |
+
+**OS X 10.1 address-space switching** (coordinator's ask for item 13, from the existing prof counters, OS X to the
+150 s report):
+
+| counter | value | reading |
+|---|---:|---|
+| `mtsr`/`mtsrin` (all interpreted) / writing the value already there | 1.17 M / 1 | every `mtsr` changes an SR |
+| context resolves (SR + BAT key lookups) / found in the 16 contexts / missed | 306.7 k / 301.0 k / 5.8 k | ~2,000 SR-set switches a second; 98 % hit a cached context |
+| distinct SR sets (misses of a set never seen) / misses of a set seen before but evicted | 701 / 5,057 | more live sets than the 16 contexts; 5,714 misses were retargets (15 of 16 SRs equal) |
+| MSR writes changing IR, DR or PR (`ppc_set_msr`, from `mtmsr` and `rfi`) | 3.30 M | |
+| exceptions taken from translated state (each followed by an `rfi`) | 0.35 M | |
+
+Even if exception entry and `rfi` each account for 0.35 M of the 3.30 M IR/DR/PR-changing MSR writes, ≥2.6 M (≥94 %)
+of the 2.78 M interpreted `mtmsr` switch translation or privilege, so an inline fast path for EE/RI-only `mtmsr` would rarely apply; item 13 would have to make the context
+switch itself cheap. The exact split needs a counter in `ppc_opc_mtmsr` (follow-up, new prof build).
+
+**Segments never filled in any of the three boots: 9, 12, 13** (5 had a handful on 9.2.2) — candidates for the reserved
+host-window segment of `arm_mmu_design.md` §3.2, for the boots only (applications may map anything).
+
+**Go/no-go arithmetic so far.** The inline soft-TLB probe is 9–12 % of core #1 (§29); a plain `LDR` + `REV` would
+remove most of it: ≤6–8 % gross. Against it:
+- fills × abort cost: a whole shadow table has no conflict misses, so roughly the compulsory fills, 0.5 M (9.2.2) and
+  0.1 M (8.6). At 1 µs an abort that is 0.6 % / 0.3 %.
+- exits × TTBR switch: 13.3 M (9.2.2) / 7.8 M (8.6) exits to C, plus 28 M / 16 M slow-path helper calls, if each needs
+  a switch pair. At ~0.1 µs a pair that is up to 4.7 % / 5.6 %, which would cancel the gain. It becomes ~0.5 % on both
+  (4.6 M / 2.1 M dispatcher, program-exception and link exits) if helpers run in a host window mapped in both tables,
+  so that they need no switch.
+- stores into code pages (12–20 M) keep the slow path in Phase A (loads only); they make Phase B hard.
+
+So round 18's first step must time both the A9 data abort and the TTBR0 switch (with `ISB`), and the design must keep
+helper calls from switching tables; with that, the bar of ≥3 % looks reachable on 9.2.2 and 8.6 but not certain.
+
+### 16.4 test tools
+
+**Range-gated lock-step, proven on round 15's x5 fault** (x5t = s16 + 0271/0272 = pending 0260/0261 + 0273, built with
+`MACG3_JIT_LS_TRACE`; 8.6 on MiSTer2):
+
+| run | result |
+|---|---|
+| full lock-step | MISMATCH at block #960,439, entry `fff03050`, "bad instruction count" (the 3,560-instruction loop of §36), after 69,293 checked blocks |
+| range `fff03000–fff03100`, from the first entry on | same fault, block #956,264 (the range is entered at the very start of the ROM, so nearly everything is checked) |
+| range `fff03000–fff03100`, only blocks entered in it | **same fault after 14 checked blocks** |
+
+**Comparator self-test** (`ls_selftest.sh`, Linux lock-step testelf on MiSTer2, journal ELF, n = 30): gpr5, cr, xer,
+fpr1, msr, lr and a written byte are each reported by name (`MISMATCH gpr5: jit=6800006d interp=6800006c` …); the
+control run without corruption ends clean (3,350 blocks, 0 mismatches).
+
+**Bare-metal journal test** (`gen_journal_elf.py`, after Ptolemy's `sys*.S`): the testelf runs in supervisor state with
+page-mapped text and data; the test puts its exception handlers in physical page 0 through DBAT2 and keeps a 4 KB
+journal at PA `0x01800000` (DBAT3 for the test, real mode for the handlers). Cases: `sc` and a trap; DSI on a segment
+with no PTEs (DAR, DSISR); ISI; one VSID in two SRs (stores through one EA, loads through the other) and `mtsrin`; `rfi`
+into a real-mode routine and back; user state (`mfmsr` there is a program exception, `sc` back); FP unavailable and
+re-run; DEC with EE on; 12 `icbi`/`isync` rewrites of a routine and its neighbour; DBAT1 and IBAT1 moved between two
+blocks. 81 entries. Results on MiSTer2: generic core **PASS**, JIT heat 0 **PASS**, JIT every-page-interpret-first
+(`0x80000009`) **PASS**, JIT lock-step **PASS** (after the fix below). It runs in under a second and becomes a gate
+before round 18 (its shadow mode must print the same journal).
+
+**Lock-step blind spot found and fixed.** The first lock-step run of the journal stopped with "RAM writes differ" on a
+page-table byte: the JIT's soft-TLB fill set a PTE's R bit at the page's first touch, and the replay reused the filled
+soft-TLB (jit/0182's `jitcTlbHost` shortcut) and never walked, so it never set R. Mac OS boots rarely meet it (their PTEs
+mostly carry R already). jit/0270 makes the replay walk every access. With it: journal clean, **8.6 lock-step 100 M
+instructions, 32.29 M blocks, clean** and **9.2.2 100 M, 32.29 M blocks, clean** (q2).
+
+### Correctness (tooling only, no product change)
+
+| gate | result |
+|---|---|
+| 1 `check_series.sh last` (cs1, 0269 + 0270) | 11/11, test_bcl / test_div / test_smc pass, J1-U 364, **81 warnings (= kit)** |
+| 4 FPU | fpu_ieee 60000 vectors, 0 failures (cs1) |
+| 2 diffi2 (MiSTer2, JIT testelf of 0269 + 0270) | **60/60 + SMC at heat 0 and 0x80000009** |
+| 3 boots | every prof boot reached the Finder (OS X the Dock) with a clean Shut Down, except the first OPCNT build (traces on), which stopped after Open Firmware: fixed in 0269 |
+| 5 lock-step (q2 ls `4c2516aa`) | 8.6: 100 M, 32.29 M blocks, clean; 9.2.2: 100 M, 32.29 M blocks (952,709 skipped), clean |
+| journal | PASS in all four modes |
+
+Gate 6 (OS X `K x x K`) applies to product changes; there are none this round.
+
+### Round result
+
+| item | status | why |
+|---|---|---|
+| 16.0 measurement build | done (jit/0269) | table above |
+| 16.1 `icbi` inline | **not built** | bound ~0.25 % (9.2.2), ~0.35 % (8.6), ~0.4 % OS X: below the bars |
+| 16.2 interpreter runs | **not built** | saved exits ≤0.13 % on any OS |
+| 16.3 small DBATs out of the key | **not built** | 10.1 writes one small DBAT per boot; 0 context misses saved |
+| 16.4 range-gated lock-step | **kept** (jit/0270) | finds x5 after 14 checked blocks |
+| 16.4 comparator proof | **kept** | 7/7 fields reported |
+| 16.4 journal tests | **kept** | 4/4 modes; found and fixed a lock-step blind spot |
+| 16.4 Unicorn lab | not started | time; optional in the plan |
+
+The kit stays x1 `6586c653`.
+
+### Next
+
+1. Round 17 (floating point / KWhetstones) as planned.
+2. Round 18 step 1: time the A9 data abort and the TTBR0 switch + `ISB` on the board, and decide how helper calls
+   avoid a table switch (host window mapped in both tables); then apply the arithmetic above. Reserved segment
+   candidates: 9, 12, 13.
+3. The Unicorn random-program lab, if wanted, on top of the journal test.

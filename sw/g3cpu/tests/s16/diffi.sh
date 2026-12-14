@@ -2,7 +2,7 @@
 # jit-speed12 (copy of s11) (under board.lock, MiSTer2): Linux armhf JIT testelf linux/ppc-$B on the jitrc diff set (REGS + instruction
 # count vs the generic core's .gen.regs/.gen.log) and the SMC ELF, MACG3_JIT_HEAT=$1 (as main/jr/diffi.sh)
 cd /media/fat/macg3 || exit 1
-D=jitrc/diff; B=${B:?B}; J=/media/fat/macg3/s16/linux/ppc-$B; O=/media/fat/macg3/s16/r/diffi_${B}_$1; rm -rf $O; mkdir -p $O; p=0; f=0
+D=jitrc/diff; B=${B:?B}; J=${J:-/media/fat/macg3/s16/linux/ppc-$B}; O=/media/fat/macg3/s16/r/diffi_${B}_$1; rm -rf $O; mkdir -p $O; p=0; f=0
 for cfg in $D/jd_*.cfg $D/jm_*.cfg $D/jl_*.cfg; do n=$(basename $cfg .cfg)
   MACG3_JIT_HEAT=$1 timeout 300 taskset -c 0 $J --headless $cfg > $O/$n.log 2>&1; r=$?
   grep -a '^REGS ' $O/$n.log > $O/$n.regs
