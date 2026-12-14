@@ -1,0 +1,141 @@
+From 08ce35fd5268e24aca019597e6f8dcff0bc52e81 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 11:29:17 +0000
+Subject: [PATCH 280/281] MacG3 jitc_armv7: lfs/stfs in-line (normal and zero
+ values, RN nearest for stfs)
+
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 107 ++++++++++++++++++++++++++++++
+ 1 file changed, 107 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 043db48..96035ae 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2955,6 +2955,105 @@ extern "C" uint32 jitcFlsFast(uint32 ea, uint32 info)
+     return 0;
+ }
+ 
++/*
++ * jit/0280 (round 17): lfs/stfs in-line. The helpers below (software
++ * unpack + pack through jitcCallMap) were ~45 % of Speedometer's FP test
++ * time. The in-line code covers the common cases bit for bit as the
++ * interpreter ops do and calls the helper for the rest:
++ *   lfs:  a normal single -> the exact double (integer ops: sign,
++ *         exponent + 896, fraction << 29); +-0 -> +-0; denormal, inf,
++ *         NaN -> helper.
++ *   stfs: a double with a single-range exponent (897..1150) and FPSCR[RN]
++ *         = nearest -> ppc_fpu_pack_single's result: fraction cut to 23
++ *         bits, rounded on the 3 bits below it only (no sticky): up when
++ *         guard bits + 3 + lsb >= 8; a carry runs into the exponent (254 ->
++ *         255 = inf, as the interpreter). +-0 -> +-0. Anything else
++ *         (other RN, denormal, out of range, inf, NaN) -> helper.
++ * In: r2 = host address of the word. r0, r1, r3, lr clobbered. Returns
++ * the two "done" fixups; the code falls through to the helper call.
++ * -DMACG3_JIT_NO_FLS_INLINE: off (helper for every lfs/stfs).
++ */
++#ifndef MACG3_JIT_NO_FLS_INLINE
++static uint32 fls_imm(uint32 v)
++{
++    uint32 e;
++    if (!arm_try_encode_imm12(v, &e)) jitc_error("jit/0280: immediate not encodable");
++    return e;
++}
++
++static void gen_fls_single(JITC &jitc, bool store, int fr, NativeAddress &d1, NativeAddress &d2)
++{
++    const unsigned AL = ARM_CC_AL;
++    NativeAddress sp1, sp2, sp3 = 0;
++    if (!store) {
++        jitc.emit32(arm_ldr_imm(AL, REG_r3, REG_r2, 0));
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++        jitc.asmREVw(REG_r3, REG_r3);
++#endif
++        jitc.emit32(arm_ubfx(AL, REG_r1, REG_r3, 23, 8));
++        jitc.emit32(arm_sub_imm(AL, 0, REG_r0, REG_r1, 1));
++        jitc.emit32(arm_cmp_imm(AL, REG_r0, 253));
++        sp1 = jitc.asmBccFixup(CC_HI);                   /* exponent 0 or 255 */
++        jitc.emit32(arm_and_imm(AL, 0, REG_r0, REG_r3, fls_imm(0x80000000u)));
++        jitc.emit32(arm_add_imm(AL, 0, REG_r1, REG_r1, fls_imm(896)));
++        jitc.emit32(arm_orr_reg(AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 20));
++        jitc.emit32(arm_ubfx(AL, REG_r1, REG_r3, 3, 20));
++        jitc.emit32(arm_orr_reg(AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 0));
++        jitc.emit32(arm_lsl_imm(AL, 0, REG_r1, REG_r3, 29));
++        jitc.asmSTRw_cpu(REG_r0, FPR_OFS(fr) + FPR_HI);
++        jitc.asmSTRw_cpu(REG_r1, FPR_OFS(fr) + FPR_LO);
++        d1 = jitc.asmBFixup();
++        jitc.asmResolveFixup(sp1);
++        jitc.emit32(arm_lsl_imm(AL, 1, REG_r0, REG_r3, 1));  /* +-0? */
++        sp2 = jitc.asmBccFixup(CC_NE);
++        jitc.emit32(arm_mov_imm(AL, 0, REG_r1, 0));
++        jitc.asmSTRw_cpu(REG_r3, FPR_OFS(fr) + FPR_HI);
++        jitc.asmSTRw_cpu(REG_r1, FPR_OFS(fr) + FPR_LO);
++        d2 = jitc.asmBFixup();
++        jitc.asmResolveFixup(sp2);
++        return;
++    }
++    jitc.asmLDRw_cpu(REG_r3, FPR_OFS(fr) + FPR_HI);
++    jitc.asmLDRw_cpu(REG_r1, FPR_OFS(fr) + FPR_LO);
++    jitc.emit32(arm_ubfx(AL, REG_r0, REG_r3, 20, 11));
++    jitc.emit32(arm_sub_imm(AL, 0, REG_r0, REG_r0, fls_imm(0x380)));
++    jitc.emit32(arm_sub_imm(AL, 0, REG_r0, REG_r0, 1));
++    jitc.emit32(arm_cmp_imm(AL, REG_r0, 253));
++    sp1 = jitc.asmBccFixup(CC_HI);                       /* not a single exponent */
++    jitc.asmLDRw_cpu(REG_r14, offsetof(PPC_CPU_State, fpscr));
++    jitc.emit32(arm_tst_imm(AL, REG_r14, 3));
++    sp3 = jitc.asmBccFixup(CC_NE);                       /* RN != nearest */
++    jitc.emit32(arm_lsl_imm(AL, 0, REG_r0, REG_r0, 23));
++    jitc.emit32(arm_add_imm(AL, 0, REG_r0, REG_r0, fls_imm(0x00800000u)));
++    jitc.emit32(arm_and_imm(AL, 0, REG_r14, REG_r3, fls_imm(0x80000000u)));
++    jitc.emit32(arm_orr_reg(AL, 0, REG_r0, REG_r0, REG_r14, ARM_SHIFT_LSL, 0));
++    jitc.emit32(arm_ubfx(AL, REG_r14, REG_r3, 0, 20));
++    jitc.emit32(arm_orr_reg(AL, 0, REG_r0, REG_r0, REG_r14, ARM_SHIFT_LSL, 3));
++    jitc.emit32(arm_orr_reg(AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSR, 29));
++    jitc.emit32(arm_ubfx(AL, REG_r14, REG_r1, 26, 3));    /* guard bits */
++    jitc.emit32(arm_and_imm(AL, 0, REG_r1, REG_r0, 1));   /* lsb */
++    jitc.emit32(arm_add_reg(AL, 0, REG_r14, REG_r14, REG_r1, ARM_SHIFT_LSL, 0));
++    jitc.emit32(arm_add_imm(AL, 0, REG_r14, REG_r14, 3));
++    jitc.emit32(arm_add_reg(AL, 0, REG_r0, REG_r0, REG_r14, ARM_SHIFT_LSR, 3));
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++    jitc.asmREVw(REG_r0, REG_r0);
++#endif
++    jitc.emit32(arm_str_imm(AL, REG_r0, REG_r2, 0));
++    d1 = jitc.asmBFixup();
++    jitc.asmResolveFixup(sp1);
++    jitc.asmResolveFixup(sp3);
++    jitc.emit32(arm_orr_reg(AL, 1, REG_r0, REG_r1, REG_r3, ARM_SHIFT_LSL, 1));   /* +-0? */
++    sp2 = jitc.asmBccFixup(CC_NE);
++    jitc.emit32(arm_and_imm(AL, 0, REG_r0, REG_r3, fls_imm(0x80000000u)));
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++    jitc.asmREVw(REG_r0, REG_r0);
++#endif
++    jitc.emit32(arm_str_imm(AL, REG_r0, REG_r2, 0));
++    d2 = jitc.asmBFixup();
++    jitc.asmResolveFixup(sp2);
++}
++#endif
++
+ static void gen_fls_ea(JITC &jitc, int rA, int rB, uint32 d, bool xform)
+ {
+     if (xform) {
+@@ -3026,9 +3125,17 @@ static JITCFlow gen_fls(JITC &jitc, ppc_opc_function slow, bool dbl, bool store,
+         if (update) jitc.asmSTRw_cpu(REG_r0, GPR_OFS(rA));
+     } else {
+         if (update) jitc.asmSTRw_cpu(REG_r0, GPR_OFS(rA));
++#ifndef MACG3_JIT_NO_FLS_INLINE
++        NativeAddress fd1, fd2;
++        gen_fls_single(jitc, store, fr, fd1, fd2);   /* jit/0280 */
++#endif
+         jitc.asmMOV(REG_r1, REG_r2);
+         jitc.asmMOV(REG_r0, (uint32)fr);
+         jitc.asmCALL(store ? (NativeAddress)jitc_stfs_helper : (NativeAddress)jitc_lfs_helper);
++#ifndef MACG3_JIT_NO_FLS_INLINE
++        jitc.asmResolveFixup(fd1);
++        jitc.asmResolveFixup(fd2);
++#endif
+     }
+     NativeAddress toDone = jitc.asmBFixup();
+     jitc.asmResolveFixup(toSlow);
+-- 
+2.54.0 (Apple Git-157)
+

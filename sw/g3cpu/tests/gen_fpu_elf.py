@@ -13,7 +13,13 @@ Bench mode (--bench N): N iterations of a fixed FP kernel (fadd/fsub/fmul/fdiv/f
 single ops, frsp, fctiwz, fcmpu + branch, fmr/fneg/fabs, mffs/mtfsf) on values that stay
 normal, for the J3 speed-up measurement. Prints REGS (r2..r27, incl. a checksum) and exits 0.
 
-Usage: gen_fpu_elf.py <out.elf> [-n N] [--seed S] [--simple] [--only ops] | [--bench N]
+Single load/store mode (--ls N, jit-speed17, jit/0280): N doubles (normal single-range values with every
+rounding pattern, exact singles, near the single overflow, +-0, denormals, out of range, inf, NaN, random
+bits) each stored with stfs/stfsu/stfsx/stfsux and loaded back with lfs/lfsu/lfsx/lfsux, plus N random words
+loaded with lfs, under each FPSCR[RN]; every result word is folded into a rotating checksum (r3..r6).
+Not self-checking: compare the REGS lines of the generic core, the JIT and lock-step.
+
+Usage: gen_fpu_elf.py <out.elf> [-n N] [--seed S] [--simple] [--only ops] | [--bench N] | [--ls N]
 """
 import argparse
 import os
@@ -152,6 +158,96 @@ def build_bench(iters):
     return text, bytes(data), len(k) + 6
 
 
+def xform(op31, t, a, b): return (31 << 26) | (t << 21) | (a << 16) | (b << 11) | (op31 << 1)
+def mtfsfi7(imm): return (63 << 26) | (7 << 23) | (imm << 12) | (134 << 1)
+def rotl1(r): return (21 << 26) | (r << 21) | (r << 16) | (1 << 11) | (0 << 6) | (31 << 1)   # rlwinm r,r,1,0,31
+def xor(ra, rs, rb): return (31 << 26) | (rs << 21) | (ra << 16) | (rb << 11) | (316 << 1)
+
+
+def ls_values(n, seed):
+    import random
+    r = random.Random(seed)
+    dv, wv = [], []
+    for i in range(n):
+        k = i % 12
+        sgn = r.getrandbits(1) << 63
+        if k <= 3:      # single range, random low bits
+            x = sgn | (r.randint(897, 1150) << 52) | r.getrandbits(52)
+        elif k == 4:    # guard bits exactly 100, lsb 0/1
+            x = sgn | (r.randint(897, 1150) << 52) | (r.getrandbits(23) << 29) | (4 << 26)
+        elif k == 5:    # exact single
+            x = sgn | (r.randint(897, 1150) << 52) | (r.getrandbits(23) << 29)
+        elif k == 6:    # largest single exponent, all ones -> carry into inf
+            x = sgn | (1150 << 52) | (((1 << 23) - 1) << 29) | (r.getrandbits(29) | (r.getrandbits(1) << 28))
+        elif k == 7:
+            x = r.choice([0, 1 << 63, 1, (1 << 52) - 1, 0x7ff0000000000000, 0xfff0000000000000,
+                          0x7ff8000000000000, 0x7ff4000000000001, 0xfff0000000000001])
+        elif k == 8:    # below the single range (single denormal or zero)
+            x = sgn | (r.randint(800, 896) << 52) | r.getrandbits(52)
+        elif k == 9:    # above the single range
+            x = sgn | (r.randint(1151, 2046) << 52) | r.getrandbits(52)
+        elif k == 10:   # double denormal
+            x = sgn | r.getrandbits(52)
+        else:
+            x = r.getrandbits(64)
+        dv.append(x)
+        k = i % 8
+        if k == 0: w = r.getrandbits(1) << 31 | r.getrandbits(23)                    # denormal / zero
+        elif k == 1: w = r.getrandbits(1) << 31 | 0xff << 23 | r.getrandbits(23)     # inf / NaN
+        elif k == 2: w = r.choice([0, 0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 0x7f800001])
+        else: w = r.getrandbits(32)
+        wv.append(w)
+    return dv, wv
+
+
+def build_ls(n, seed):
+    """r20 = doubles, r21 = words, r22 = out (32 bytes per vector), r23 = 8 (x-form index), r31 = count"""
+    D0, W0, O0 = DATA + 0x1000, DATA + 0x1000 + 8 * n, DATA + 0x1000 + 12 * n
+    dv, wv = ls_values(n, seed)
+    code = li32(28, DATA)
+    code += [(31 << 26) | (29 << 21) | (83 << 1), d_form(24, 29, 29, 0x2000), (31 << 26) | (29 << 21) | (146 << 1)]  # MSR[FP]
+    for r in (3, 4, 5, 6):
+        code.append(addi(r, 0, r))
+    code.append(addi(23, 0, 8))
+    for rn in range(4):
+        code.append(mtfsfi7(rn))
+        code += li32(20, D0) + li32(21, W0) + li32(22, O0) + li32(31, n)
+        loop = len(code)
+        code += [
+            lfd(1, 20, 0),
+            d_form(52, 1, 22, 0),            # stfs f1, 0(r22)
+            d_form(48, 2, 22, 0),            # lfs f2, 0(r22)
+            stfd(2, 22, 8),
+            xform(663, 1, 22, 23),           # stfsx f1, r22, r23 (overwrites word 8..11)
+            xform(535, 3, 22, 23),           # lfsx f3, r22, r23
+            stfd(3, 22, 16),
+            d_form(48, 4, 21, 0),            # lfs f4, 0(r21)
+            stfd(4, 22, 24),
+            d_form(52, 4, 22, 4),            # stfs f4 (lfs result back to single), 4(r22)
+        ]
+        for i, rr in enumerate((3, 4, 5, 6, 3, 4, 5, 6)):
+            code += [lwz(29, 22, 4 * i), rotl1(rr), xor(rr, rr, 29)]
+        # update forms: stfsu/lfsu, stfsux/lfsux move r24 through a scratch area
+        code += li32(24, DATA + 0x800) + [d_form(53, 1, 24, 4), d_form(49, 5, 24, 0), stfd(5, 22, 0),
+                                         xform(695, 4, 24, 23), xform(567, 6, 24, 23 - 8 + 8), stfd(6, 22, 8)]
+        for i, rr in enumerate((3, 4, 5, 6)):
+            code += [lwz(29, 22, 4 * i), rotl1(rr), xor(rr, rr, 29)]
+        code += [addi(20, 20, 8), addi(21, 21, 4), addi(22, 22, 32), d_form(13, 31, 31, 0xffff)]
+        code.append(bc_back(len(code), loop))
+    code += [mffs(7), stfd(7, 28, 0x700), lwz(7, 28, 0x704), d_form(14, 31, 0, 0)]
+    code += hexdump_code(len(REGS) + 4)
+    code += [addi(3, 0, 0), 0x00333304]
+    text = b''.join(struct.pack('>I', w) for w in code)
+    data = bytearray(0x1000 + 12 * n + 32 * n)
+    data[0:16] = b'0123456789abcdef'
+    data[0x100:0x100 + 17] = b'REGS nn ________\n'
+    for i, x in enumerate(dv):
+        struct.pack_into('>Q', data, 0x1000 + 8 * i, x)
+    for i, w in enumerate(wv):
+        struct.pack_into('>I', data, 0x1000 + 8 * n + 4 * i, w)
+    return text, bytes(data)
+
+
 def bc_back(here, target):
     return (16 << 26) | (4 << 21) | (2 << 16) | (((target - here) * 4) & 0xfffc)    # bne target
 
@@ -164,8 +260,12 @@ def main():
     ap.add_argument('--simple', action='store_true')
     ap.add_argument('--only', default=None)
     ap.add_argument('--bench', type=int, default=0)
+    ap.add_argument('--ls', type=int, default=0)
     a = ap.parse_args()
-    if a.bench:
+    if a.ls:
+        text, data = build_ls(a.ls, a.seed)
+        print('%s: lfs/stfs, %d doubles + %d words x 4 RN modes' % (a.out, a.ls, a.ls))
+    elif a.bench:
         text, data, nfp = build_bench(a.bench)
         print('%s: bench, %d iterations x %d FP ops' % (a.out, a.bench, nfp))
     else:
