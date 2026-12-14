@@ -1,0 +1,52 @@
+From 08897a9e0da4476e89bfc0c88582b287c9e9c378 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:12:34 +0000
+Subject: [PATCH 283/283] MacG3 jitc_armv7: lswi/lswx/stswi/stswx fast path
+ copies whole words within a page (round 17)
+
+---
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 96035ae..2e965ff 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2675,6 +2675,34 @@ extern "C" uint32 jitcLsw(uint32 ea, uint32 info)
+             if (!(p1 = jitcLswPage(last, store))) return 1;
+         }
+     }
++#ifndef MACG3_JIT_NO_LSW_WORDS
++    /* jit/0283: all in one page: whole words, then the padded tail (the
++     * byte loop below was ~17 % of a Speedometer FP test) */
++    if (nb && !p1) {
++        byte *p = p0 + (ea & 0xfff);
++        uint32 k = 0, w;
++        if (store) {
++            for (; k + 4 <= nb; k += 4) {
++                w = ppc_word_to_BE(c.gpr[r]);
++                memcpy(p + k, &w, 4);
++                r = (r + 1) & 31;
++            }
++            for (uint32 v = c.gpr[r]; k < nb; k++, v <<= 8) p[k] = (byte)(v >> 24);
++        } else {
++            for (; k + 4 <= nb; k += 4) {
++                memcpy(&w, p + k, 4);
++                c.gpr[r] = ppc_word_from_BE(w);
++                if (k + 4 < nb) r = (r + 1) & 31;
++            }
++            if (k < nb) {
++                uint32 v = 0;
++                for (int i = 0; i < 4; i++, k++) v = (v << 8) | (k < nb ? p[k] : 0);
++                c.gpr[r] = v;
++            }
++        }
++        return 0;
++    }
++#endif
+     if (store) {
+         uint32 v = 0;
+         int i = 0;
+-- 
+2.54.0 (Apple Git-157)
+

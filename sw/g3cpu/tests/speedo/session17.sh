@@ -27,7 +27,8 @@ $M lowmem | tee $D/${T}_lowmem.txt
 grep -qi speedometer $D/${T}_lowmem.txt || { echo "Speedometer not front: stop (screen in ${T}_launch.png)"; exit 1; }
 [ "$PROF" = 1 ] && ssh -n -o BatchMode=yes $H "cd $K/main; ./g3core doorbell 5 >/dev/null 2>&1; sleep 3; ./g3core log -a > $R/fwlog_a.txt 2>&1; echo a \$(date +%s) >> $R/times.txt"
 sh $W/run1.sh $H $D $T
-[ "$PROF" = 1 ] && ssh -n -o BatchMode=yes $H "cd $K/main; echo b \$(date +%s) >> $R/times.txt; ./g3core doorbell 5 >/dev/null 2>&1; sleep 3; ./g3core log -a > $R/fwlog_b.txt 2>&1; [ -x $K/s17/memdump ] && $K/s17/memdump 38000000 2000000 $R/tc.bin"
+[ "$PROF" = 1 ] && ssh -n -o BatchMode=yes $H "cd $K/main; echo b \$(date +%s) >> $R/times.txt; ./g3core doorbell 5 >/dev/null 2>&1; sleep 3; ./g3core log -a > $R/fwlog_b.txt 2>&1; [ -x $K/s17/memdump ] && $K/s17/memdump 38000000 2000000 $R/tc.bin; kill \$(ps w | grep 'profdrain $R/p' | grep -v grep | awk '{print \$1}') 2>/dev/null"
+# (2026-12-14: profdrain is stopped here, before the guest Shut Down: it must never outlive the job that holds board.lock)
 sh $W/gk.sh $H c:q s:3
 sh $W/shot.sh $H $D/${T}_quit.png >/dev/null
 $M click $NOX $NOY; sleep 4

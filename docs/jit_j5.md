@@ -4018,3 +4018,141 @@ The kit stays x1 `6586c653`.
    avoid a table switch (host window mapped in both tables); then apply the arithmetic above. Reserved segment
    candidates: 9, 12, 13.
 3. The Unicorn random-program lab, if wanted, on top of the journal test.
+
+## 38. Round 17: floating point — `lfs`/`stfs` in-line, the FP op sequence measured (2026-12-14) — DRAFT
+
+Round 17 of `docs/ptolemy_plan.md`, on the coordinator's ask. Branch `claude/jit-speed17-fp` (from main d64fd61), box
+tree `~/Development/MacG3-s17`, builds `~/w/s17/<v>` (`build_s17.sh`), board folders `/media/fat/macg3/s17` on both
+boards, scripts `sw/g3cpu/tests/s17` and `sw/g3cpu/tests/speedo/session17.sh` / `chain17.sh`. **K = the installed
+kit x1 `6586c653`**, core `2b948b7c`. Boards shared with round 16b (jit-speed16b), one `board.lock` per boot.
+
+### Changes
+
+| patch / file | what | product code |
+|---|---|---|
+| jit/0280 | `lfs`/`stfs` in-line (below); `-DMACG3_JIT_NO_FLS_INLINE` turns it off | yes |
+| jit/0281 | prof counters of the FP slow paths by reason (`[PROF] r17 fpslow`, `prof.cc`) | none |
+| `bench/fpseq.c` | A9 microbenchmark of the JIT's per-instruction FP sequence and the round 17 variants | – |
+| `tests/gen_fpu_elf.py --ls N` | FP-heavy `lfs`/`stfs` ELF (every rounding pattern, ±0, denormals, out of range, inf, NaN, all four RN modes, update and indexed forms), checksum compared generic / JIT / lock-step | – |
+| `tests/s17/fptest.sh` | runs the FP ELFs (lfs/stfs, 3000 vectors, bench) with a testelf at heat 0 and 0x80000009 | – |
+| `tests/speedo/session17.sh`, `chain17.sh` | Speedometer sessions with `FW=` any firmware, `PROF=1` (profdrain, doorbell-5 reports around Run All Tests, TC dump) | – |
+
+Builds: f1 (0280) product `f5aa6593`, ls `9fa86af2`, prof `0b11ff7f`; f1nt (0280 + `MACG3_JIT_NO_TRACE`) product
+`b7a8ea28`; f2 (0280 + 0281) product `9f4e60fa`, ls `48ae46c0`, prof `bfa1a792`.
+
+### Step 1: the x1 KWhetstones loss
+
+Prof Speedometer sessions (i7 prof `c53681e6` vs x1 prof `3d98fa5e`, one Run All Tests each, profdrain over the run):
+
+| 8.6 (MiSTer2), prof builds | Mix KWhetstones | FPU KWhetstones |
+|---|---|---|
+| i7 a / b | 15,127 / 14,611 | 15,803 / 15,714 |
+| x1 a / b | 15,559 / 14,977 | 15,323 / 15,279 |
+
+The FPU window's KWhetstones are 2.9 % lower on x1 in both pairs; the Mix's are not. But the FP test segments of the
+profile (two Speedometer tests of ~2 s and ~1.5 s, the same guest pages on both builds) run at the same MIPS (27.6 i7,
+28.3 x1) with the same split of samples (C helpers, JIT pages) within ±1 point. The prof builds do not show where a
+3 % difference could come from. Product chains with a traces-off build (f1nt) test whether traces are the cause
+(Results).
+
+What the profile did show: **~45 % of the FP tests' time is `lfs`/`stfs`** (9.2.2 and 8.6 alike):
+`ppc_fpu_pack_double` 13–16 %, `jitc_lfs_helper` 11–13 %, `jitcCallMap` 8–12 %, `jitc_stfs_helper` 4–6 %,
+`ppc_fpu_pack_single` 3–6 % of the segment's samples, plus the helper call and return in the JIT code. jit/0142 left
+`lfs`/`stfs` as helper calls that convert with PearPC's software unpack/pack.
+
+### jit/0280: `lfs`/`stfs` in-line
+
+Integer code, bit for bit the interpreter's result (`ppc_opc_lfs` / `ppc_opc_stfs`):
+- `lfs`: a normal single → the exact double: sign, exponent + 896, fraction << 29. ±0 → ±0. Denormal, inf, NaN →
+  the helper.
+- `stfs`: a double with exponent 897..1150 and FPSCR[RN] = nearest → `ppc_fpu_pack_single`'s result: fraction cut to
+  23 bits and rounded on the 3 bits below it only (PearPC drops the sticky bits): up when guard + 3 + lsb ≥ 8; a
+  carry runs into the exponent (254 → 255 = inf, as the interpreter). ±0 → ±0. Any other value or RN → the helper.
+
+A Python model of both paths matched the interpreter on 2 M random values wherever the in-line path gives a result.
+
+### Items 2–4: the FP op sequence, measured first
+
+`bench/fpseq.c` on the A9 (HPS Linux, core 0, min of 7, 8 dependent add/mul per iteration):
+
+| variant | ns per FP op | vs today |
+|---|---:|---:|
+| A today (jit/0142 exact: FPSCR load, RMode, `vmsr`, 2 `vldr`, op, `vmrs`, class/flag checks, FPRF/FI/XX, `vstr`) | 57.3 | 100 % |
+| B no per-op RMode/`vmsr` (item 4) | 51.5 | 90 % |
+| C B + operands in `d8`–`d15` (items 2 + 4) | 43.4 | 76 % |
+| D lazy FPSCR, FPRs in memory (item 3) | 21.2 | 37 % |
+| F lazy FI/XX, FPRF eager, FPR cache | 19.4 | 34 % |
+| E op alone (floor) | 11.6 | 20 % |
+| G exact FI from error terms (TwoSum / Dekker) instead of flags | 80.6 | 141 % |
+
+So lazy FPSCR is the lever per op (×2.7), the FPR cache and hoisting are 10–15 % each. But the op sequence is a tiny
+part of real time: samples within ±20 words of any VFP instruction are **~0 % of the 9.2.2 and 8.6 boots and of the
+whole Speedometer run, 0.1–1.3 % of the FP test segments**. Bound for items 2–4 together ≤ ~1 % of the FP tests,
+≪ 0.5 % of boots: **measured, not built** (step 2 rule). The FP tests' remaining time after jit/0280 is integer code,
+`jitcLsw` (string loads, ~10 % of the second FP test) and interpreted single ops (`fsubs`/`fmuls` slow paths,
+~310 k per run; jit/0281 counts why).
+
+### Correctness of jit/0280
+
+| gate | result |
+|---|---|
+| `check_series.sh last` (cs1, 0269 + 0270 + 0280) | 11/11, test_bcl / test_div / test_smc, J1-U 364, fpu_ieee 60000/0, **81 warnings (= kit)** |
+| FP ELFs (lfs/stfs `--ls 1024`, 3000 vectors, bench) | JIT f1 == kit JIT at heat 0 and 0x80000009; lfs/stfs == generic core; vectors 0 failures |
+| FP ELFs under lock-step (f1ls) | lfs/stfs 4,123 blocks, vectors 15,118, bench 40,030 blocks: **0 mismatches** |
+| diffi2 (MiSTer2) | **60/60 + SMC at heat 0 and 0x80000009** |
+| lock-step (`jitromls_f1` 9fa86af2) | **9.2.2 100 M, 32.29 M blocks clean; 8.6 100 M, 32.30 M blocks clean** |
+| boots | every Speedometer session reached the Finder and ended in a clean guest Shut Down |
+| OS X | TODO |
+
+### Results
+
+Speedometer 4.02, product builds, one Run All Tests per boot (`speedo/session17.sh`), 9.2.2 MiSTer1, 8.6 MiSTer2
+640×480, every session ended in a clean guest Shut Down (Cuda POWER_DOWN, AXI 0). FPU average = the FPU Benchmarks
+window (KWhetstones + two timed tests). Math (Performance window) was flat in every comparison (482.9–485 on 8.6,
+467–475 on 9.2.2).
+
+**K vs jit/0280 (f1), chains `K f1 nt nt f1 K` + `f1 K K f1` (8.6) and `K f1 nt nt f1 K` (9.2.2):**
+
+| 8.6 | K | f1 (0280) | Δ means |
+|---|---|---|---|
+| Mix KWhetstones | 16,105 / 16,076 / 15,556 | 17,459 / 17,634 / 17,107 | **+9.3 %**, disjoint |
+| FPU KWhetstones | 16,818 / 16,556 / 16,281 | 18,157 / 18,465 / 18,072 | **+10.1 %**, disjoint |
+| FPU average | 3.076 / 3.041 / 3.019 | 4.592 / 4.621 / 4.589 | **+51 %**, disjoint |
+| FPU tests 2 / 3 (s) | 0.209–0.212 / 0.110–0.111 | 0.115 / 0.069 | −45 % / −37 % |
+| nt (0280, no traces) | | Mix 17,543 / 17,274, FPU avg 4.627 / 4.590 | = f1 |
+
+| 9.2.2 | K | f1 (0280) | Δ means |
+|---|---|---|---|
+| Mix KWhetstones | 16,117 / 15,728 | 15,970 / 17,771 | overlap (flat) |
+| FPU KWhetstones | 16,984 / 16,026 | 17,670 / 17,383 | **+5.3 %**, disjoint |
+| FPU average | 3.032 / 2.954 | 4.481 / 4.463 | **+49 %**, disjoint |
+| nt (0280, no traces) | | Mix 17,582 / 17,807, FPU avg 4.495 / 4.402 | Mix within f1's range |
+
+**FINDER2 (boots not slower), chains `K f1 f1 K f1 K K f1`:**
+
+| | K | f1 | Δ |
+|---|---|---|---|
+| 8.6 | 42.7 / 43.0 / 43.1 / 43.1 (42.98) | 43.1 / 42.7 / 42.4 / 43.1 (42.83) | −0.15 s, overlap: flat |
+| 9.2.2 | 88.8 / 88.9 / 88.7 / 88.9 (88.83) | 89.2 / 89.3 / 88.7 / 89.3 (89.13) | +0.30 s (+0.34 %), overlap: flat |
+
+**jit/0280 vs + 0282 + 0283 (f4), chains `f1 f4 f4 f1 f4 f1`:**
+
+| | f1 | f4 | Δ |
+|---|---|---|---|
+| 9.2.2 FPU average | 4.395 / 4.428 / 4.445 | 4.654 / 4.628 / 4.597 | **+4.5 %**, disjoint |
+| 9.2.2 FPU test 3 (s) | 0.072 / 0.071 / 0.072 | 0.063 / 0.063 / 0.064 | −12 % |
+| 9.2.2 Mix KWhetstones | 17,376 / 16,736 / 16,610 | 15,013 / 16,428 / 17,026 | overlap |
+| 8.6 FPU average | 4.557 (+ 4.592 / 4.621 / 4.589 earlier) | 4.779 / 4.794 | +4 % |
+| 8.6 Mix KWhetstones | 17,472 (+ 17,459 / 17,634 / 17,107 earlier) | 16,585 / 16,997 | **−3.5 %**, disjoint: attribution below |
+
+TODO: attribution chain f3 (0280 + 0282) vs f5 (0280 + 0283) on 8.6; OS X `K x x K`.
+
+### MiSTer1 incident (12:28)
+
+MiSTer1 stopped answering at 12:28 and needed a power cycle (13:10). The r17 jobs before it ended clean (lock-step
+12:02–12:16; Speedometer job done 12:28:31 with a clean guest Shut Down). The next lock holder (round 16b's
+`922_c1_1x1`) stopped in `run_main.sh`'s `load_core` + wait, before its first bridge access; its firmware never ran.
+The r17 prof session's `profdrain` (polling the prof ring in HPS DDR every 100 ms) was still running then, because
+the Mac killed it only after "job done": likeliest trigger with a MacG3 → MacG3 reload (16b's probe: MiSTer_MacG3
+re-execs in ~1 s and `/tmp/CORENAME` never changes, so `run_main`'s wait cannot see the reload). `session17.sh` now
+kills `profdrain` before the guest Shut Down.

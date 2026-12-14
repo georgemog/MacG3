@@ -1,7 +1,7 @@
 From 88124634f87bf020d1c3de23903c836ce1a578d3 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 13:11:28 +0000
-Subject: [PATCH 281/281] MacG3 jitc_armv7: prof counters of the FP slow paths
+Subject: [PATCH 281/283] MacG3 jitc_armv7: prof counters of the FP slow paths
  by reason (round 17)
 
 ---

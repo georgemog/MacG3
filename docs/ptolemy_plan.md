@@ -105,6 +105,14 @@ paired K x x K per board, plus a FINDER2 check that boots don't get slower.
 **Round 17 is done when:** the KWhetstones cause is found, or written up as not found, and each of 2–4 is accepted or
 rejected on Speedometer.
 
+**Round 17 status (2026-12-14, `jit_j5.md` §38):** the profile pointed somewhere else than items 2–4. Speedometer's
+FP tests spent ~45 % of their time in `lfs`/`stfs` C helpers (software unpack/pack) and the rest in integer code,
+string loads and interpreter slow paths; the in-line FP op sequences were ≤1.3 % of them. jit/0280 (`lfs`/`stfs`
+in-line) gives FPU average +49–51 % and KWhetstones +5–10 %, boots flat. Items 2–4 measured and **not built** (bound
+≤1.3 % of the FP tests even though the microbenchmark makes one op 2.7× cheaper); item 5 not needed. The x1
+KWhetstones loss is **not found** (prof profiles equal, product traces-off runs inside the ~11 % run-to-run noise of
+9.2.2's Mix KWhetstones).
+
 ---
 
 ## Round 18 onwards: shadow page tables on the A9 MMU (Ptolemy idea 1, item 9)

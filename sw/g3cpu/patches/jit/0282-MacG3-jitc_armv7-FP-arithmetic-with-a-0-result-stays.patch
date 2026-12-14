@@ -1,0 +1,67 @@
+From 8f799fce093c7669f73efd280022eab1584c8832 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 18:38:21 +0000
+Subject: [PATCH 282/283] MacG3 jitc_armv7: FP arithmetic with a +-0 result
+ stays in-line (round 17)
+
+---
+ src/cpu/cpu_jitc_armv7/ppc_fpu.cc | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+index 11cde1c..06a7ae6 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+@@ -1330,25 +1330,47 @@ static void fp_finish(JITC &j, FpSlow &s, bool exact, bool single, int frD)
+ 		j.emit32(arm_vmov_rr_d(AL, R1, R3, 2));          /* r3 = high word */
+ 		j.emit32(arm_tst_imm(AL, R2, 0x0f));            /* IOC DZC OFC UFC */
+ 		s.br(j, CC_NE, FPS_FLAGS);
++		NativeAddress special;
+ 		if (single) {
+ 			/* a normal single: biased double exponent 897..1150 */
+ 			j.asmUBFXw(R1, R3, 20, 11);
+ 			j.emit32(arm_sub_imm(AL, 0, R1, R1, fp_imm(0x380)));
+ 			j.emit32(arm_sub_imm(AL, 0, R1, R1, 1));
+ 			j.emit32(arm_cmp_imm(AL, R1, 253));
+-			s.br(j, CC_HI, FPS_RES_S);
++			special = j.asmBccFixup(CC_HI);
+ 		} else {
+ 			/* exponent 1..0x7fe: (hi << 1) - 2^21 < 0xffc00000 */
+ 			j.emit32(arm_lsl_imm(AL, 0, R1, R3, 1));
+ 			j.emit32(arm_sub_imm(AL, 0, R1, R1, fp_imm(0x00200000u)));
+ 			j.emit32(arm_cmn_imm(AL, R1, fp_imm(0x00400000u)));
+-			s.br(j, CC_CS, FPS_RES_D);
++			special = j.asmBccFixup(CC_CS);
+ 		}
+ 		j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(0x0007f000u)));      /* FPRF FR FI */
+ 		j.emit32(arm_tst_imm(AL, R3, fp_imm(0x80000000u)));
+ 		j.emit32(arm_orr_imm(ARM_CC_NE, 0, R0, R0, fp_imm(0x8000)));   /* -normal */
+ 		j.emit32(arm_orr_imm(ARM_CC_EQ, 0, R0, R0, fp_imm(0x4000)));   /* +normal */
+ 		fp_inexact(j);
++#ifndef MACG3_JIT_NO_FPZERO
++		/*
++		 * jit/0282: a +-0 result with no VFP flag is exact (an underflow
++		 * to zero sets UFC and went slow above; the sign is IEEE's for
++		 * the guest RN, as the interpreter's): FPRF = +zero 0x2000 /
++		 * -zero 0x12000, FR = FI = 0, XX unchanged. Speedometer's FP
++		 * tests sent ~280 k single ops a run to the interpreter here.
++		 */
++		NativeAddress zdone = j.asmBFixup();
++		j.asmResolveFixup(special);
++		j.emit32(arm_vmov_rr_d(AL, R1, R3, 2));
++		j.emit32(arm_orr_reg(AL, 1, R1, R1, R3, ARM_SHIFT_LSL, 1));
++		s.br(j, CC_NE, single ? FPS_RES_S : FPS_RES_D);
++		j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(0x0007f000u)));
++		j.emit32(arm_tst_imm(AL, R3, fp_imm(0x80000000u)));
++		j.emit32(arm_orr_imm(ARM_CC_NE, 0, R0, R0, fp_imm(0x12000)));  /* -zero */
++		j.emit32(arm_orr_imm(ARM_CC_EQ, 0, R0, R0, fp_imm(0x2000)));   /* +zero */
++		j.asmResolveFixup(zdone);
++#else
++		s.at[s.n] = special; s.why[s.n++] = single ? FPS_RES_S : FPS_RES_D;
++#endif
+ 		j.asmSTRw_cpu(R0, FP_FPSCR);
+ 	}
+ 	j.emit32(arm_vstr_d(AL, 2, REG_r11, FP_FPR(frD)));
+-- 
+2.54.0 (Apple Git-157)
+
