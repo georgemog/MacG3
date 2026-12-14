@@ -1,10 +1,10 @@
-From 9b5c85a4bd189ee9b2a16c74a74f488b372c5a87 Mon Sep 17 00:00:00 2001
+From fae31f1804e142099a0b7c1c812ed2cae94647f9 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nshearman@mac.com>
 Date: Mon, 14 Dec 2026 10:54:39 +0000
-Subject: [PATCH 272/272] MacG3: jitc_armv7: adjacent interpreter call-outs in
+Subject: [PATCH 275/275] MacG3: jitc_armv7: adjacent interpreter call-outs in
  one call
 
-jit/0272 (round 16 item 16.2, docs/jit_j5.md section 38): two or more
+jit/0275 (round 16 item 16.2, docs/jit_j5.md section 38): two or more
 back-to-back mtsr / mtsrin / mfsrin / tlbie / tlbsync / tlbia are one
 call of jitcInterpRun with a table of (opcode, op) pairs (kept in a
 deduplicated pool); the run's other words emit no code (JITC::runSkip)
@@ -18,14 +18,14 @@ instructions (JR_BATCH_RUNS / JR_BATCH_INSNS). gJitcOptOff bit 1 = off.
  3 files changed, 131 insertions(+), 2 deletions(-)
 
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index 7688b38..d6bc764 100644
+index 5097b3d..66f435d 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
 @@ -51,6 +51,7 @@
  #include "jitc_asm.h"
  #include "ppc_alu.h"
  #include "ppc_dec.h"
-+#include "ppc_opc.h"   /* jit/0272: interpreter ops of a run */
++#include "ppc_opc.h"   /* jit/0275: interpreter ops of a run */
  #ifdef JP_OPCNT
  /* jit/0253: r11 accesses of an exit sequence (direct, link-cache, IB-hash
   * exits and stub calls) are tagged: they run only on some of its paths */
@@ -33,7 +33,7 @@ index 7688b38..d6bc764 100644
  	cp->nlinks = n + 1;
  }
  
-+static bool jitcGenRun(JITC &jitc, const byte *physpage, uint32 ofs);   /* jit/0272 */
++static bool jitcGenRun(JITC &jitc, const byte *physpage, uint32 ofs);   /* jit/0275 */
 +
  static void jitcSmcDrop(JITC &jitc, ClientPage *cp, uint32 w0, uint32 w1)
  {
@@ -42,7 +42,7 @@ index 7688b38..d6bc764 100644
  	jitc.trOn = jitc.trForeign = false;
  	jitc.trN = 0;
  	jitc.trWords = 0;
-+	jitc.runSkip = 0;   /* jit/0272 */
++	jitc.runSkip = 0;   /* jit/0275 */
  #ifndef MACG3_JIT_NO_TRACE
  	if (jitc.ccbConst && run < JITC_CP_RUNS && cp->nlinks < JITC_CP_LINKS) {
  		uint32 u, l, k = jitcTrMapKey(jitc.ccbValue, &u, &l);
@@ -52,7 +52,7 @@ index 7688b38..d6bc764 100644
  #endif
 -		JITCFlow flow = ppc_gen_opc(jitc);
 +		JITCFlow flow;
-+		if (jitc.runSkip) {   /* jit/0272: in a run jitcGenRun emitted */
++		if (jitc.runSkip) {   /* jit/0275: in a run jitcGenRun emitted */
 +			jitc.runSkip--;
 +			flow = flowContinue;
 +		} else if (jitcGenRun(jitc, physpage, ofs)) {
@@ -68,7 +68,7 @@ index 7688b38..d6bc764 100644
  }
  
 +/*
-+ * jit/0272 (round 16 item 16.2, docs/jit_j5.md section 38): adjacent
++ * jit/0275 (round 16 item 16.2, docs/jit_j5.md section 38): adjacent
 + * interpreter call-outs in one call. Mac OS X 10.1 loads the 16 segment
 + * registers with mtsr on every return to user state (the round 16 prof
 + * counted 2-16 call-outs within 8 words of each other, 1.3 M call-outs
@@ -184,27 +184,27 @@ index 7688b38..d6bc764 100644
  {
  	/* jit/0121: continue in the block unless the op changed npc (DSI,
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
-index 8ec92a0..c000657 100644
+index 10eb347..d0652ec 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc.h
 @@ -450,6 +450,7 @@ public:
  	bool ccbConst;
  	uint32 ccbValue;
  	uint32 runStartPc;   /* jit/0258: page offset the current run starts at */
-+	uint32 runSkip;      /* jit/0272: words of an interpreter run already emitted (jitcGenRun) */
++	uint32 runSkip;      /* jit/0275: words of an interpreter run already emitted (jitcGenRun) */
  	/* jit/0259: the trace being translated: on (this run may become one),
  	 * in a foreign page now, its mapping key, words so far, its pages
  	 * (part 0 = the run's own page) */
 @@ -726,6 +727,7 @@ extern "C" uint32 jitcIcbi(uint32 pa);
   * bit set = that change off (bare metal: mailbox cfg 0xC0; Linux:
   * MACG3_JIT_OPTOFF); read at translation */
- #define JITC_OPT_ICBI 1u   /* jit/0271: icbi filtered inline, no exit unless code dropped */
-+#define JITC_OPT_RUNS 2u   /* jit/0272: adjacent interpreter call-outs in one call */
+ #define JITC_OPT_ICBI 1u   /* jit/0274: icbi filtered inline, no exit unless code dropped */
++#define JITC_OPT_RUNS 2u   /* jit/0275: adjacent interpreter call-outs in one call */
  extern "C" uint32 gJitcOptOff;
  JITCFlow jitcGenIcbi(JITC &jitc, int rA, int rB);
  /* jit/0165: ppc_link_c patched slot to the code of page offset ofs of cp */
 diff --git a/src/cpu/cpu_jitc_armv7/jitc_prof.h b/src/cpu/cpu_jitc_armv7/jitc_prof.h
-index c0ba78c..fa30bfb 100644
+index c0ba78c..71a3358 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc_prof.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc_prof.h
 @@ -193,7 +193,9 @@ enum { JR_ICBI, JR_ICBI_SAMEPG, JR_ICBI_NOPA, JR_ICBI_NORAM, JR_ICBI_NOCP, JR_IC
@@ -213,7 +213,7 @@ index c0ba78c..fa30bfb 100644
         JR_CTXM, JR_CTXM_DBAT_SAVE, JR_CTXM_BATONLY, JR_CTXM_AFTER_DBAT,
 -       JR_RUN_GAP, JR_ICBI_CALLS_DUP, JR_N = 32 };
 +       JR_RUN_GAP, JR_ICBI_CALLS_DUP,
-+       /* jit/0272: interpreter runs executed (jitcInterpRun) and their instructions */
++       /* jit/0275: interpreter runs executed (jitcInterpRun) and their instructions */
 +       JR_BATCH_RUNS, JR_BATCH_INSNS, JR_N = 32 };
  extern uint32 gJpR16[JR_N];
  extern uint64 gJpR16T[4];

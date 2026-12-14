@@ -16,7 +16,7 @@ PROF=${PROF:-0}; G=""; [ "$PROF" = 1 ] && G="--cfg 0x9c=2000"
 [ -n "$IFALL" ] && G="$G --cfg 0xa8=$((0x80000000 + ${HEAT:-8} + 1))"
 # PVR=0x00080202: run the guest CPU as a 750 (G3) instead of g3core's default 7400 (G4, 0x000c0201)
 [ -n "$PVR" ] && G="$G --pvr $PVR"
-# s16b: OPT=n: mailbox cfg 0xC0 = n (jit/0271.. changes off: 1 icbi inline, 2 call-out runs)
+# s16b: OPT=n: mailbox cfg 0xC0 = n (jit/0274.. changes off: 1 icbi inline, 2 call-out runs)
 [ -n "$OPT" ] && G="$G --cfg 0xc0=$OPT"
 [ "$(cat /tmp/CORENAME)" = MENU ] && { echo load_core /media/fat/macg3/s16b/macg3_main_$OS.mgl > /dev/MiSTer_cmd; sleep 15; }
 case $OS in 922) S=${S:-420} ;; 86) S=${S:-260}; [ -n "$NV86" ] && cp nv/vB1_10.bin nv_run.bin ;; osx) S=${S:-240} ;; esac

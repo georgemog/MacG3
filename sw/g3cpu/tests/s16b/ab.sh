@@ -6,7 +6,7 @@ OS=$1; TAG=$2; SEQ=$3; i=0
 echo "$(date +%T) ab $TAG OS $OS seq $SEQ" >> chain.log
 for f0 in $SEQ; do
   f=${f0%@*}; H=; [ "$f" != "$f0" ] && H=${f0#*@}   # K@32: heat 32
-  # s16b: arms of fw x1 by mailbox cfg 0xC0 (bits = changes off): x1 = both on, xi = icbi only (0271), xr = runs only (0272)
+  # s16b: arms of fw x1 by mailbox cfg 0xC0 (bits = changes off): x1 = both on, xi = icbi only (0274), xr = runs only (0275)
   OPT=; case $f in xi) f=x1; OPT=2 ;; xr) f=x1; OPT=1 ;; pxi) f=px1; OPT=2 ;; pxr) f=px1; OPT=1 ;; esac
   case $f in p*) FW=fw/jitromprof_${f#p}.bin; P=1 ;; *) FW=fw/jitrom_$f.bin; P=0 ;; esac
   [ -e $FW ] || { echo "$(date +%T) ab $TAG: no $FW" >> chain.log; exit 1; }

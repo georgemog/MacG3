@@ -1,10 +1,10 @@
-From 69406ca5887ebfd406e48003e38d2f7e882c09e5 Mon Sep 17 00:00:00 2001
+From 5be46af21537ef9887c315121d77d6f25a2c9297 Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <nshearman@mac.com>
 Date: Mon, 14 Dec 2026 10:52:20 +0000
-Subject: [PATCH 271/272] MacG3: jitc_armv7: icbi filtered inline, no exit
+Subject: [PATCH 274/275] MacG3: jitc_armv7: icbi filtered inline, no exit
  unless code dropped
 
-jit/0271 (round 16 item 16.1, docs/jit_j5.md section 38): icbi from
+jit/0274 (round 16 item 16.1, docs/jit_j5.md section 38): icbi from
 translated code tests the soft-TLB inline: a read mapping, then RAM, the
 client page and the line's xlated bits; a write mapping alone (only pages
 without translated code have one, jit/0217) means nothing to do. Only an
@@ -20,14 +20,14 @@ jitcIcbiEA, and the block leaves only when that dropped code
  4 files changed, 104 insertions(+), 18 deletions(-)
 
 diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
-index 0c63524..2abde09 100644
+index 0c63524..c0c3da9 100644
 --- a/src/cpu/cpu_generic/cpu_platform_linux.cc
 +++ b/src/cpu/cpu_generic/cpu_platform_linux.cc
 @@ -291,6 +291,7 @@ extern "C" bool gJitcInterpAll __attribute__((weak));
  /* jit/0270: lock-step range and self-test (lock-step builds) */
  extern "C" uint32 gJitcLsRangeLo __attribute__((weak)), gJitcLsRangeHi __attribute__((weak));
  extern "C" uint32 gJitcLsRangeOnly __attribute__((weak)), gJitcLsCorrupt __attribute__((weak));
-+extern "C" uint32 gJitcOptOff __attribute__((weak));   /* jit/0271 */
++extern "C" uint32 gJitcOptOff __attribute__((weak));   /* jit/0274 */
  
  bool cpu_platform_load_config(CpuConfig &cfg)
  {
@@ -35,14 +35,14 @@ index 0c63524..2abde09 100644
  		if (h) gJitcHeatN = (h & 0x7fffffff) - 1;
  		if ((h >> 31) && &gJitcInterpAll) gJitcInterpAll = true;
  	}
-+	/* jit/0271: MACG3_JIT_OPTOFF = the bare-metal cfg word 0xC0 (bits = changes off) */
++	/* jit/0274: MACG3_JIT_OPTOFF = the bare-metal cfg word 0xC0 (bits = changes off) */
 +	const char *optoff = getenv("MACG3_JIT_OPTOFF");
 +	if (optoff && &gJitcOptOff) gJitcOptOff = (uint32)strtoul(optoff, NULL, 0);
  	if (&gJitcLsRangeLo) {   /* jit/0270 */
  		const char *r = getenv("MACG3_LS_RANGE"), *o = getenv("MACG3_LS_RANGE_ONLY"), *x = getenv("MACG3_LS_CORRUPT");
  		if (r) {
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
-index d7357c7..7688b38 100644
+index d7357c7..5097b3d 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.cc
 +++ b/src/cpu/cpu_jitc_armv7/jitc.cc
 @@ -1976,19 +1976,20 @@ static void jitcSmcDrop(JITC &jitc, ClientPage *cp, uint32 w0, uint32 w1)
@@ -64,7 +64,7 @@ index d7357c7..7688b38 100644
  		jitcSmcDrop(jitc, cp, w, w + 7);
 -	} else {
 -		JPROF(JP_ICBI_SAME);
-+		return 1;   /* jit/0271: translated code went */
++		return 1;   /* jit/0274: translated code went */
  	}
 +	JPROF(JP_ICBI_SAME);
 +	return 0;
@@ -76,7 +76,7 @@ index d7357c7..7688b38 100644
  #endif
  
 -extern "C" void jitcIcbiEA(uint32 ea)
-+/* jit/0271: returns 1 when translated code was dropped (the block must leave) */
++/* jit/0274: returns 1 when translated code was dropped (the block must leave) */
 +extern "C" uint32 jitcIcbiEA(uint32 ea)
  {
 +	uint32 dropped = 0;
@@ -98,7 +98,7 @@ index d7357c7..7688b38 100644
 +}
 +
 +/*
-+ * jit/0271 (round 16 item 16.1, docs/jit_j5.md section 38): icbi from
++ * jit/0274 (round 16 item 16.1, docs/jit_j5.md section 38): icbi from
 + * translated code without the C call or the block exit when it cannot
 + * find translated code. jitcIcbi only drops a page whose 32-byte line holds
 + * a translated word that changed, so the inline filter repeats its tests
@@ -179,7 +179,7 @@ index d7357c7..7688b38 100644
  
  /*
 diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
-index 975ab6c..8ec92a0 100644
+index 975ab6c..10eb347 100644
 --- a/src/cpu/cpu_jitc_armv7/jitc.h
 +++ b/src/cpu/cpu_jitc_armv7/jitc.h
 @@ -721,7 +721,13 @@ extern uint64 gJitcSmcInvalidations, gJitcSmcDataStores;
@@ -188,17 +188,17 @@ index 975ab6c..8ec92a0 100644
   * translated from */
 -extern "C" void jitcIcbi(uint32 pa);
 +extern "C" uint32 jitcIcbi(uint32 pa);
-+/* jit/0271..: round 16 follow-up switches (docs/jit_j5.md section 38), a
++/* jit/0274..: round 16 follow-up switches (docs/jit_j5.md section 38), a
 + * bit set = that change off (bare metal: mailbox cfg 0xC0; Linux:
 + * MACG3_JIT_OPTOFF); read at translation */
-+#define JITC_OPT_ICBI 1u   /* jit/0271: icbi filtered inline, no exit unless code dropped */
++#define JITC_OPT_ICBI 1u   /* jit/0274: icbi filtered inline, no exit unless code dropped */
 +extern "C" uint32 gJitcOptOff;
 +JITCFlow jitcGenIcbi(JITC &jitc, int rA, int rB);
  /* jit/0165: ppc_link_c patched slot to the code of page offset ofs of cp */
  extern "C" void jitcNoteLink(ClientPage *cp, uint32 *slot, uint32 ofs);
  /* jit/0128: pa is in RAM or in the boot ROM window (translatable) */
 diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
-index aed5c0c..f05dd55 100644
+index aed5c0c..d4cbb6f 100644
 --- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
 +++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
 @@ -211,21 +211,13 @@ GEN_INTERPRET(ecowx)
@@ -206,7 +206,7 @@ index aed5c0c..f05dd55 100644
   * direct exit's link cache (jit/0188) instead of the interpreter op and a
   * dispatch through npc. icbi raises no exception. */
 -extern "C" void jitcIcbiEA(uint32 ea);
-+/* jit/0271: the code is in jitc.cc (jitcGenIcbi), with an inline filter */
++/* jit/0274: the code is in jitc.cc (jitcGenIcbi), with an inline filter */
  JITCFlow ppc_opc_gen_icbi(JITC &jitc)
  {
      int rD, rA, rB;
