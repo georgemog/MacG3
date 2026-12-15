@@ -4201,3 +4201,71 @@ The r17 prof session's `profdrain` (polling the prof ring in HPS DDR every 100 m
 the Mac killed it only after "job done": likeliest trigger with a MacG3 → MacG3 reload (16b's probe: MiSTer_MacG3
 re-execs in ~1 s and `/tmp/CORENAME` never changes, so `run_main`'s wait cannot see the reload). `session17.sh` now
 kills `profdrain` before the guest Shut Down.
+
+## 40. Round 18 step 1: shadow page tables go/no-go — A9 abort and TTBR0 switch timed (2026-12-15)
+
+Round 18 of `docs/ptolemy_plan.md` ("Round 18 onwards"), step 1 of `arm_mmu_design.md` §6: time the A9 data abort and
+the TTBR0 switch on the board, then apply §37's arithmetic. Branch `claude/jit-speed18-mmu` (from main 9155d5d).
+(§39 is round 16b's section on `claude/jit-speed16b`.) No product change.
+
+### Tool
+
+`platform/baremetal/selftest.cc` test 5 (`g3core run g3cpu_fw_selftest.bin --flavour selftest --cfg 0x88=5`, log with
+`g3core log`, then `g3core stop`): installs its own vector table (VBAR, restored afterwards) whose data-abort handler
+either skips the faulting load or writes the 1 MB section for DFAR into the L1 table (`dsb; isb`) and retries it.
+Everything else is in the firmware's own tables: a second L1 table (copy of the first, plus an `nG` section) for the
+switches. Global-timer ticks (5 ns), 100,000 iterations, min of 7, L1/L2 warm. Build `~/w/s18/st` (f6 tree + this
+file), `g3cpu_fw_selftest.bin` `b819ed50`, board copy `/media/fat/macg3/s18/st18.bin`, logs `s18/r/`.
+
+### Results (Cortex-A9 800 MHz; MiSTer2 once, MiSTer1 twice: identical to 0.01 ns)
+
+| case | ns |
+|---|---:|
+| load, mapped, warm (loop baseline) | 6.25 |
+| **data abort round trip** (handler counts, skips the load, `subs pc, lr`) | **87.5** (~70 cycles) |
+| map by store + `dsb; isb`, load (walk), unmap (`str 0; dsb; TLBIMVAA; dsb; isb`), no fault | 138.75 |
+| fault, handler maps the section, retry, unmap | 256.25 |
+| ⇒ fault + fill + retry over a plain walk | **~120–140** |
+| 2 × `isb` | 28.75 |
+| **TTBR0 pair** (`mcr TTBR0; isb` × 2, same ASID) | **52.5** |
+| TTBR0 pair + one load through each table | 60.0 |
+| TTBR0 + CONTEXTIDR (ASID) pair, `isb` after each write | 168.75 |
+| **TTBR0 + ASID pair, one `isb` per switch** | **117.5** |
+
+All 1.4 M faults were counted by the handler (7 × 100,000 per faulting case).
+
+### Go/no-go arithmetic (§37 counts; product boots 9.2.2 ~87 s, 8.6 ~42 s)
+
+| term | 9.2.2 | 8.6 |
+|---|---:|---:|
+| gross: inline soft-TLB probe → `LDR` + `REV` (§29/§37 estimate, all ld/st) | ≤6–8 % | ≤6–8 % |
+| **Phase A (loads only)**: loads are 70 % / 67 % of ld/st | 4.2–5.6 % | 4.0–5.4 % |
+| fills × ~140 ns (compulsory 0.5 M / 0.1 M … today's 1.98 M / 0.75 M) | −0.08 … −0.32 % | −0.03 … −0.25 % |
+| exits × pair (dispatcher + program + links 4.6 M / 2.1 M; 52.5 … 117.5 ns) | −0.28 … −0.62 % | −0.26 … −0.59 % |
+| **net, helpers and slow paths in the host window (no switch)** | **+3.3 … +5.2 %** | **+3.2 … +5.1 %** |
+| exits if every helper call and slow path also switches (41.4 M / 23.6 M) | −2.5 … −5.6 % | −2.9 … −6.6 % |
+| net with switching helpers | ≈ −1 … +3 % | ≈ −2.6 … +2.5 % |
+
+OS X 10.1: ~2,000 SR-set switches a second (§37) × 117.5 ns ≈ 0.02 %; 5.8 k context misses per boot are negligible
+with generation-based flushes. The abort and switch costs do not decide OS X; its interpreted `mtmsr`/`mtsr` do.
+
+### Verdict: narrow GO, with conditions
+
+The ≥3 % bar is met on both 9.2.2 and 8.6 only if:
+1. helper calls and the load/store slow paths run with the shadow table live (the host window mapped in both tables,
+   `arm_mmu_design.md` §3.2), so only dispatcher, program-exception and link exits switch;
+2. the switch keeps one ASID change per direction with one `isb` (117.5 ns pair) or, better, no ASID change at all
+   (52.5 ns): host entries global, shadow entries `nG`;
+3. the gross figure holds. It is §29's estimate, not a measurement: the low end (3.2–3.3 %) has no margin.
+
+So the first build step must produce a measured number early: **18.2's real-mode shadow** (static, no abort handler)
+gives the `LDR` + `REV` load path for DR = 0 code, a direct check of condition 3 on the code it covers. 18.1 (host
+window + table switch, no guest change, gate: flat) is the prerequisite. Stop the shadow-table work if 18.1 costs more
+than ~0.6 % or if 18.2's per-load saving, scaled to all loads, points below 3 %.
+
+### Next
+
+1. 18.1: host window (reserved segment 9, 12 or 13, §37) + second TTBR switched at JIT entry/exit only; helpers in the
+   window. Gate: flat on 9.2.2 / 8.6 (and the §37 exit counts × 52.5–117.5 ns as the expected cost).
+2. 18.2: real-mode shadow (DR = 0), loads only; measure the per-load saving.
+3. Item 13 (`mtmsr`/`mtsr` inline) for OS X stays separate (`jit_speed_options.md`).

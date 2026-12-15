@@ -129,6 +129,12 @@ Ptolemy's lessons built in from the start rather than found again.
 Go ahead only if (inline ld/st share × template saving) − (fills × abort cost) − (exits × switch cost) ≥ 3 %. If not,
 write it up and stop: shadow tables stay on the list but are not worth doing.
 
+**Round 18 step 1 status (2026-12-15, `jit_j5.md` §40):** timed on the board (selftest test 5): data abort round
+trip 87.5 ns, fault + fill + retry ~120–140 ns over a walk, TTBR0 switch pair 52.5 ns (117.5 ns with an ASID change).
+Net for Phase A (loads only) +3.2 to +5.2 % on 9.2.2 and 8.6 **only if** helpers and slow paths run without a table
+switch; with switching helpers it is about −2 to +3 %. Narrow GO: 18.1, then 18.2 to measure the per-load saving
+before going further.
+
 If it's a go, in the design's steps:
 
 | Step | Work | Ptolemy lessons that apply |
