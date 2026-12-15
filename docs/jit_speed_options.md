@@ -114,8 +114,8 @@ slow paths instead.
 | item | status | Speedometer | boots |
 |---|---|---|---|
 | `lfs`/`stfs` in-line (jit/0280) | **accepted** (all gates) | 8.6 FPU avg 3.05 → 4.60 (+51 %), Mix KWhetstones +9.3 %, FPU KWhetstones +10 %; 9.2.2 FPU avg +49 %, FPU KWhetstones +5 %, Mix KWhetstones in noise | flat (8.6 42.98 → 42.83 s, 9.2.2 88.83 → 89.13 s, ranges overlap) |
-| FP results ±0 in-line (jit/0282) | TODO attribution | — | — |
-| `lswi`/`stswi` word copy (jit/0283) | TODO attribution | FPU avg +4–5 % on top of 0280 (third FPU test −12 %) | — |
+| FP results ±0 in-line (jit/0282, out of line in jit/0284) | **accepted** | 8.6 FPU avg +2.2 % on top of 0280 | — |
+| `lswi`/`stswi` word copy (jit/0283) | **accepted** | 8.6 FPU avg +1.3 %, Dhrystones +3 %; 0282 + 0283 together FPU avg +4.3–4.5 % on both OSes, Mix KWhetstones −1 % (inside the noise) | — |
 | FPR cache in `d8`–`d15` (plan item 2) | **measured, not built**: FP op sequences ≤1.3 % of the FP tests, ~0 % of boots | — | — |
 | lazy FPSCR (plan item 3) | **measured, not built**: same bound | — | — |
 | FPSCR → VFP set-up once per block (plan item 4) | **measured, not built**: same bound (and the per-op `vmsr` is what clears the inexact flag for exact FI) | — | — |

@@ -4019,7 +4019,7 @@ The kit stays x1 `6586c653`.
    candidates: 9, 12, 13.
 3. The Unicorn random-program lab, if wanted, on top of the journal test.
 
-## 38. Round 17: floating point — `lfs`/`stfs` in-line, the FP op sequence measured (2026-12-14) — DRAFT
+## 38. Round 17: floating point — `lfs`/`stfs` in-line, the FP op sequence measured (2026-12-14/15)
 
 Round 17 of `docs/ptolemy_plan.md`, on the coordinator's ask. Branch `claude/jit-speed17-fp` (from main d64fd61), box
 tree `~/Development/MacG3-s17`, builds `~/w/s17/<v>` (`build_s17.sh`), board folders `/media/fat/macg3/s17` on both
@@ -4032,13 +4032,18 @@ kit x1 `6586c653`**, core `2b948b7c`. Boards shared with round 16b (jit-speed16b
 |---|---|---|
 | jit/0280 | `lfs`/`stfs` in-line (below); `-DMACG3_JIT_NO_FLS_INLINE` turns it off | yes |
 | jit/0281 | prof counters of the FP slow paths by reason (`[PROF] r17 fpslow`, `prof.cc`) | none |
+| jit/0282 | an FP result of ±0 with no VFP flag stays in-line (FPRF +zero/−zero, FR = FI = 0); `-DMACG3_JIT_NO_FPZERO` | yes |
+| jit/0283 | `lswi`/`lswx`/`stswi`/`stswx` C fast path copies whole words when the access stays in one page; `-DMACG3_JIT_NO_LSW_WORDS` | yes |
+| jit/0284 | the ±0 code of jit/0282 out of line (in the slow-path area, back-branch to the FPSCR store); `-DMACG3_JIT_ZERO_INLINE` = jit/0282's layout | yes |
 | `bench/fpseq.c` | A9 microbenchmark of the JIT's per-instruction FP sequence and the round 17 variants | – |
 | `tests/gen_fpu_elf.py --ls N` | FP-heavy `lfs`/`stfs` ELF (every rounding pattern, ±0, denormals, out of range, inf, NaN, all four RN modes, update and indexed forms), checksum compared generic / JIT / lock-step | – |
 | `tests/s17/fptest.sh` | runs the FP ELFs (lfs/stfs, 3000 vectors, bench) with a testelf at heat 0 and 0x80000009 | – |
 | `tests/speedo/session17.sh`, `chain17.sh` | Speedometer sessions with `FW=` any firmware, `PROF=1` (profdrain, doorbell-5 reports around Run All Tests, TC dump) | – |
 
 Builds: f1 (0280) product `f5aa6593`, ls `9fa86af2`, prof `0b11ff7f`; f1nt (0280 + `MACG3_JIT_NO_TRACE`) product
-`b7a8ea28`; f2 (0280 + 0281) product `9f4e60fa`, ls `48ae46c0`, prof `bfa1a792`.
+`b7a8ea28`; f2 (0280 + 0281) prof `bfa1a792`; f3 (0280–0282) `5140a879`; f4 (0280–0283) `ff292ef9`; f5 (f4 with
+`NO_FPZERO` = 0280 + 0283) `42437e11`; **f6 (0280–0284, the candidate) product `895b2ae2`, ls `311a857f`, prof
+`0d61bf31`**.
 
 ### Step 1: the x1 KWhetstones loss
 
@@ -4092,7 +4097,7 @@ whole Speedometer run, 0.1–1.3 % of the FP test segments**. Bound for items 2�
 `jitcLsw` (string loads, ~10 % of the second FP test) and interpreted single ops (`fsubs`/`fmuls` slow paths,
 ~310 k per run; jit/0281 counts why).
 
-### Correctness of jit/0280
+### Correctness (jit/0280 = f1; the candidate f6 = 0280–0284 again in full)
 
 | gate | result |
 |---|---|
@@ -4102,7 +4107,7 @@ whole Speedometer run, 0.1–1.3 % of the FP test segments**. Bound for items 2�
 | diffi2 (MiSTer2) | **60/60 + SMC at heat 0 and 0x80000009** |
 | lock-step (`jitromls_f1` 9fa86af2) | **9.2.2 100 M, 32.29 M blocks clean; 8.6 100 M, 32.30 M blocks clean** |
 | boots | every Speedometer session reached the Finder and ended in a clean guest Shut Down |
-| OS X | TODO |
+| OS X 10.1 (MiSTer2, chain `K f6 f6 K`) | menu bar / Dock K 171/171, 156/172 s; f6 156/172, 154/171 s (shots ~15 s apart); guest Shut Down 31 s in all four, clean |
 
 ### Results
 
@@ -4145,7 +4150,47 @@ window (KWhetstones + two timed tests). Math (Performance window) was flat in ev
 | 8.6 FPU average | 4.557 (+ 4.592 / 4.621 / 4.589 earlier) | 4.779 / 4.794 | +4 % |
 | 8.6 Mix KWhetstones | 17,472 (+ 17,459 / 17,634 / 17,107 earlier) | 16,585 / 16,997 | **−3.5 %**, disjoint: attribution below |
 
-TODO: attribution chain f3 (0280 + 0282) vs f5 (0280 + 0283) on 8.6; OS X `K x x K`.
+**Which of 0282 / 0283 (8.6, chain `f4 f1 f3 f5 f5 f3 f5 f3`, then `f1 f6 f6 f1 f6 f1`):**
+
+| 8.6 | runs | Mix KWhetstones | FPU average | FPU test 3 (s) | Dhrystones |
+|---|---|---|---|---|---|
+| f1 (0280) | 8 | 17,036–17,634 | 4.557–4.621 | 0.069–0.070 | 93.4–95.5 k |
+| f3 (0280 + 0282) | 3 | 16,900 / 17,176 / 17,367 | 4.681 / 4.684 / 4.713 (+2.2 %) | 0.064 | 93.0–94.7 k |
+| f5 (0280 + 0283) | 3 | 17,589 / 17,206 / 17,172 | 4.656 / 4.631 / 4.655 (+1.3 %) | 0.066–0.067 | 95.5–97.9 k |
+| f4 (0280–0283) | 3 | 16,585 / 16,997 / 17,008 | 4.779 / 4.794 / 4.780 | 0.061–0.062 | 96.8–98.2 k |
+| f6 (0280–0284) | 3 | 16,911 / 17,095 / 16,821 | 4.775 / 4.781 / 4.795 (+4.3 %) | 0.060–0.061 | 96.7–98.5 k (+3.1 %) |
+
+In the last chain alone (same hour): f1 Mix 17,036 / 17,217 / 17,079 vs f6 16,911 / 17,095 / 16,821 (−1.0 %,
+ranges overlap: **flat**); FPU average +4.3 % and Dhrystones +3.1 %, both disjoint. Each of 0282 and 0283 adds a
+little FPU speed (0282 the ±0 results, 0283 the third FPU test's string copies), 0283 also Dhrystone (its string
+copies). The Mix KWhetstones dip with both patches did not go away with jit/0284 (moving the ±0 code out of line); it
+stays inside f1's spread in the paired chain and is recorded as flat. 9.2.2 (`f1 f4 f4 f1 f4 f1`): FPU average
+4.395 / 4.428 / 4.445 → 4.654 / 4.628 / 4.597 (+4.5 %, disjoint), Mix KWhetstones overlap.
+
+### Round result
+
+| item | status | numbers |
+|---|---|---|
+| 1 x1 KWhetstones loss | **not found** | prof profiles of i7 and x1 equal (MIPS, split); product traces-off runs inside the noise; 9.2.2 Mix KWhetstones spreads ~11 % run to run, 8.6 ~3 % |
+| — `lfs`/`stfs` in-line (jit/0280) | **accepted** | FPU average +49–51 %, FPU KWhetstones +5–10 %, Mix KWhetstones +9 % (8.6) / flat (9.2.2); boots flat |
+| — ±0 results in-line (jit/0282 + 0284) | **accepted** | FPU average +2 % (8.6) |
+| — `lsw` word copy (jit/0283) | **accepted** | FPU average +1.3 %, Dhrystones +3 % (8.6) |
+| 2 FPR cache | **measured, not built** | FP op sequences ≤1.3 % of the FP tests, ~0 % of boots |
+| 3 lazy FPSCR | **measured, not built** | same bound; microbench ×2.7 per op |
+| 4 set-up hoisting | **measured, not built** | same bound; −10 % per op |
+| 5 directed rounding | **not needed** | no RN ≠ nearest seen |
+
+Candidate **f6** (jit/0280–0284; 0281 is prof only): against the kit, 8.6 FPU average 3.05 → ~4.78 (+57 %, f6 measured), 9.2.2
+2.99 → ~4.63 (+55 %, measured with f4 = f6 without 0284's code layout); boots flat (f1); OS X within range; all gates. Not installed, merged or pushed.
+
+### Next
+
+1. Single-precision ops on double operands in-line with round-to-odd (213 k interpreter slow paths per Run All
+   Tests; jit/0281 counts) and `fmadd` with an inexact product (97 k; needs an exact fused path): a few % of the FP
+   tests.
+2. The Mix KWhetstones dip with 0282 + 0283 on 8.6 (−1 to −3 %, inside the noise): a prof session of f6 vs f1 over
+   the Benchmark Mix would show if it is real.
+3. Round 18 step 1 as in §37 Next 2.
 
 ### MiSTer1 incident (12:28)
 
