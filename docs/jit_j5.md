@@ -4379,12 +4379,31 @@ itself**, not aborts.
 
 Where the hit path loses is measured by jit/0290 (`-DMACG3_PMU`, measurement only: A9 PMU totals of data
 micro-TLB refills, data main-TLB and micro-TLB miss stall cycles, D-cache stall cycles, load/store and renamed
-instructions), g7 + PMU against the same tree built with the shadow off (`kp`); results in a follow-up note below.
+instructions), g7 + PMU (`g7p` `4565fa4b`) against the same tree built with the shadow off (`kp` `8d19b265`: kit load
+path), one boot each, whole run (`s18/r/*_pmu_*`; FINDER2 9.2.2 93.2 vs 89.4 s, 8.6 43.8 vs 41.9 s, all clean):
+
+| A9 PMU, whole run | 9.2.2 g7p | 9.2.2 kp | Δ | 8.6 g7p | 8.6 kp | Δ |
+|---|---:|---:|---:|---:|---:|---:|
+| cycles | 169.1 s | 162.8 s | **+6.26 s** | 98.7 s | 97.7 s | **+0.95 s** |
+| data micro-TLB refills (0x05) | 119.3 M | 24.6 M | +94.7 M | 35.4 M | 9.1 M | +26.3 M |
+| data main-TLB miss stall cycles (0x83) | 333 M | 49 M | +0.36 s | 134 M | 9 M | +0.16 s |
+| data micro-TLB miss stall cycles (0x85) | 231 M | 23 M | +0.26 s | 68 M | 7 M | +0.08 s |
+| D-cache dependent stall cycles (0x61) | 11.61 G | 11.75 G | −0.18 s | 4.66 G | 4.90 G | −0.29 s |
+| load/store instructions (0x72) | 19.54 G | 20.22 G | −3.3 % | 10.79 G | 11.22 G | −3.8 % |
+| instructions renamed (0x68) | 97.5 G | 98.0 G | −0.5 % | 76.7 G | 78.2 G | −1.9 % |
+
+**The data TLB is not the main cost.** The shadow's 4 KB pages do multiply data micro-TLB refills by ~5 and main-TLB
+miss stalls by ~7–14, but together that is 0.6 s of 9.2.2's 6.3 s (0.24 of 8.6's 0.95 s). g7 runs 3–4 % fewer
+loads/stores and fewer instructions, with less D-cache stall, as designed. The rest is in costs these events do not
+show: the 0.41 M aborts (~0.4 s at ~1 µs), 4.5 M TTBR0/CONTEXTIDR switches with three `isb` each (~0.5 s at §40's
+~125 ns a pair, more with refills), and TLB maintenance (`dsb`; `TLBIMVA`) on 0.44 M drops; instruction-side
+main-TLB / I-cache stalls and branch mispredicts after the context writes were not counted (the A9 has six event
+counters; a second set, 0x82 / 0x84 / 0x60 / 0x10 / 0x0B, would place them).
 
 **Verdict: dropped.** Three implementations, all slower than the kit; the measured-first bound was at the 1 % bar
 even before the remaining loss. jit/0285–0290 and the platform pieces (`mmu.c` TTBCR.N = 3 and the 0286 window,
 `memmap.h`, `start.S` `vec_dabt`: `patches/jit-pending/0285-0290-platform-shadow.diff`) are in `jit-pending/`; the
-default series ends at jit/0284 (kit f6). What would be needed to make shadow tables pay: guest RAM reached through
-large pages (64 KB / 1 MB where the guest maps contiguously) to keep the A9 main TLB's 128 entries from thrashing, and
-coverage of all EAs (the host out of the low 2 GB, TTBCR.N = 1), so no load pays a second test; a redesign, not a
-round item.
+default series ends at jit/0284 (kit f6). What would be needed to make shadow tables pay: no
+per-context switch on the hot path (one ASID change per context switch is 4.5 M a 9.2.2 boot), no aborts in steady
+state, and coverage of all EAs (the host out of the low 2 GB, TTBR0 over 2 GB), so no load pays a second test; larger
+pages would cut the data-TLB part (0.6 s). A redesign, not a round item.
