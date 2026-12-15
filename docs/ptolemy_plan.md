@@ -116,6 +116,7 @@ all gates, OS X within range. Items 2–4 measured and **not built** (bound
 ≤1.3 % of the FP tests even though the microbenchmark makes one op 2.7× cheaper); item 5 not needed. The x1
 KWhetstones loss is **not found** (prof profiles equal, product traces-off runs inside the ~11 % run-to-run noise of
 9.2.2's Mix KWhetstones).
+
 **Also (from §39):** re-time jit/0274 (`icbi` inline) and jit/0275 (call-out runs) on top of round 17's kit (f6 `895b2ae2`, now installed): one
 paired `K x x K` FINDER2 chain per OS with cfg 0xC0=0 (both on) vs 0xC0=3 (both off).
 
