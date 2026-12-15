@@ -104,6 +104,25 @@ less than they move Mac OS 9. Measure OS X items on an app-launch or Xbench-styl
 Not speed, but worth adding to verification: random programs against Unicorn's 750 model with ddmin (catches PearPC
 bugs lock-step cannot), bare-metal tests with byte-exact journals, and lock-step gated by a pc range.
 
+### Measured in round 17 (2026-12-14, `jit_j5.md` §38): floating point
+
+Application speed (Speedometer), not boot time. A9 microbenchmark (`bench/fpseq.c`) of one JIT FP op: 57 ns today;
+no per-op `vmsr` −10 %, + FPR cache −24 %, lazy FPSCR −63/−66 %, op alone −80 %. But FP op sequences are ~0 % of the
+boots and ≤1.3 % of Speedometer's FP tests: the FP tests spent their time in `lfs`/`stfs` helpers and interpreter
+slow paths instead.
+
+| item | status | Speedometer | boots |
+|---|---|---|---|
+| `lfs`/`stfs` in-line (jit/0280) | **accepted** (all gates) | 8.6 FPU avg 3.05 → 4.60 (+51 %), Mix KWhetstones +9.3 %, FPU KWhetstones +10 %; 9.2.2 FPU avg +49 %, FPU KWhetstones +5 %, Mix KWhetstones in noise | flat (8.6 42.98 → 42.83 s, 9.2.2 88.83 → 89.13 s, ranges overlap) |
+| FP results ±0 in-line (jit/0282, out of line in jit/0284) | **accepted** | 8.6 FPU avg +2.2 % on top of 0280 | — |
+| `lswi`/`stswi` word copy (jit/0283) | **accepted** | 8.6 FPU avg +1.3 %, Dhrystones +3 %; 0282 + 0283 together FPU avg +4.3–4.5 % on both OSes, Mix KWhetstones −1 % (inside the noise) | — |
+| FPR cache in `d8`–`d15` (plan item 2) | **measured, not built**: FP op sequences ≤1.3 % of the FP tests, ~0 % of boots | — | — |
+| lazy FPSCR (plan item 3) | **measured, not built**: same bound | — | — |
+| FPSCR → VFP set-up once per block (plan item 4) | **measured, not built**: same bound (and the per-op `vmsr` is what clears the inexact flag for exact FI) | — | — |
+| directed-rounding fast paths (plan item 5) | **not built**: no non-nearest rounding seen (stfs RN≠0 only on helper path) | — | — |
+| x1 KWhetstones loss (round 14) | **not found**: prof builds show the same FP-test MIPS and profile on i7 and x1; product traces-off runs inside the noise (9.2.2 Mix KWhetstones spreads ~11 % run to run) | | |
+| next: single ops on double operands via round-to-odd in-line | 213 k interpreter slow paths per Run All Tests; fmadd with an inexact product 97 k | est. a few % of the FP tests | none |
+
 ### Small local items (each ≤1 %, dropped at their bounds)
 
 - Line-map check in the inline store template, so stores into code pages that hit untranslated lines stay inline:

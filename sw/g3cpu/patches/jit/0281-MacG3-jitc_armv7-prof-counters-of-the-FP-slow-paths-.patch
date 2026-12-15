@@ -1,0 +1,164 @@
+From 88124634f87bf020d1c3de23903c836ce1a578d3 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 13:11:28 +0000
+Subject: [PATCH 281/284] MacG3 jitc_armv7: prof counters of the FP slow paths
+ by reason (round 17)
+
+---
+ src/cpu/cpu_jitc_armv7/ppc_fpu.cc | 60 +++++++++++++++++++++++++------
+ 1 file changed, 49 insertions(+), 11 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+index 3fc6d5a..11cde1c 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+@@ -1256,12 +1256,19 @@ static uint32 fp_imm(uint32 v)
+ #define R2 REG_r2
+ #define R3 REG_r3
+ 
++/* jit/0281: slow-path reasons (prof builds count them, [PROF] r17 fpslow) */
++enum { FPS_ENABLE, FPS_FLAGS, FPS_RES_S, FPS_RES_D, FPS_SOPND, FPS_PROD, FPS_SSUM, FPS_CTIW, FPS_CMP, FPS_TRAP, FPS_N };
++#ifdef MACG3_JIT_PROF
++extern "C" { uint32 gJpFpSlow[2 * FPS_N]; }   /* [2r] = all, [2r + 1] = result +-0 (FPS_RES_*) */
++#endif
++
+ /* forward branches to the slow path */
+ struct FpSlow {
+ 	NativeAddress at[12];
++	int why[12];
+ 	int n;
+ 	FpSlow() : n(0) {}
+-	void br(JITC &j, A32Cond cc) { at[n++] = j.asmBccFixup(cc); }
++	void br(JITC &j, A32Cond cc, int r) { why[n] = r; at[n++] = j.asmBccFixup(cc); }
+ };
+ 
+ /* r0 = guest FPSCR; host FPSCR = guest RN with the flags clear. Exact
+@@ -1285,7 +1292,7 @@ static void fp_mode(JITC &j, FpSlow &s, bool exact)
+ 	}
+ 	if (exact) {
+ 		j.emit32(arm_tst_imm(AL, R0, 0xf8));
+-		s.br(j, CC_NE);
++		s.br(j, CC_NE, FPS_ENABLE);
+ 	}
+ 	if (exact || first) j.emit32(arm_vmsr(AL, R2));
+ }
+@@ -1322,20 +1329,20 @@ static void fp_finish(JITC &j, FpSlow &s, bool exact, bool single, int frD)
+ 		j.emit32(arm_vmrs(AL, R2));
+ 		j.emit32(arm_vmov_rr_d(AL, R1, R3, 2));          /* r3 = high word */
+ 		j.emit32(arm_tst_imm(AL, R2, 0x0f));            /* IOC DZC OFC UFC */
+-		s.br(j, CC_NE);
++		s.br(j, CC_NE, FPS_FLAGS);
+ 		if (single) {
+ 			/* a normal single: biased double exponent 897..1150 */
+ 			j.asmUBFXw(R1, R3, 20, 11);
+ 			j.emit32(arm_sub_imm(AL, 0, R1, R1, fp_imm(0x380)));
+ 			j.emit32(arm_sub_imm(AL, 0, R1, R1, 1));
+ 			j.emit32(arm_cmp_imm(AL, R1, 253));
+-			s.br(j, CC_HI);
++			s.br(j, CC_HI, FPS_RES_S);
+ 		} else {
+ 			/* exponent 1..0x7fe: (hi << 1) - 2^21 < 0xffc00000 */
+ 			j.emit32(arm_lsl_imm(AL, 0, R1, R3, 1));
+ 			j.emit32(arm_sub_imm(AL, 0, R1, R1, fp_imm(0x00200000u)));
+ 			j.emit32(arm_cmn_imm(AL, R1, fp_imm(0x00400000u)));
+-			s.br(j, CC_CS);
++			s.br(j, CC_CS, FPS_RES_D);
+ 		}
+ 		j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(0x0007f000u)));      /* FPRF FR FI */
+ 		j.emit32(arm_tst_imm(AL, R3, fp_imm(0x80000000u)));
+@@ -1353,7 +1360,38 @@ static JITCFlow fp_tail(JITC &j, FpSlow &s, ppc_opc_function slow)
+ {
+ 	if (s.n == 0) return flowContinue;
+ 	NativeAddress done = j.asmBFixup();
++#ifdef MACG3_JIT_PROF
++	/* jit/0281: one counting stub per slow branch (r0-r3 free: the
++	 * interpreter function starts again from gCPU) */
++	NativeAddress common[12];
++	for (int i = 0; i < s.n; i++) {
++		j.asmResolveFixup(s.at[i]);
++		uint32 a = (uint32)(uintptr_t)&gJpFpSlow[2 * s.why[i]];
++		if (s.why[i] == FPS_RES_S || s.why[i] == FPS_RES_D) {
++			j.emit32(arm_vmov_rr_d(AL, R0, R3, 2));
++			j.emit32(arm_orr_reg(AL, 1, R0, R0, R3, ARM_SHIFT_LSL, 1));
++			j.asmMOV(R3, a);
++			j.emit32(arm_add_imm(ARM_CC_EQ, 0, R3, R3, 4));
++			j.emit32(arm_ldr_imm(AL, R2, R3, 0));
++			j.emit32(arm_add_imm(AL, 0, R2, R2, 1));
++			j.emit32(arm_str_imm(AL, R2, R3, 0));
++			/* +-0 also counts in the reason's total */
++			j.asmMOV(R3, a);
++			j.emit32(arm_ldr_imm(ARM_CC_EQ, R2, R3, 0));
++			j.emit32(arm_add_imm(ARM_CC_EQ, 0, R2, R2, 1));
++			j.emit32(arm_str_imm(ARM_CC_EQ, R2, R3, 0));
++		} else {
++			j.asmMOV(R3, a);
++			j.emit32(arm_ldr_imm(AL, R2, R3, 0));
++			j.emit32(arm_add_imm(AL, 0, R2, R2, 1));
++			j.emit32(arm_str_imm(AL, R2, R3, 0));
++		}
++		common[i] = j.asmBFixup();
++	}
++	for (int i = 0; i < s.n; i++) j.asmResolveFixup(common[i]);
++#else
+ 	for (int i = 0; i < s.n; i++) j.asmResolveFixup(s.at[i]);
++#endif
+ 	ppc_opc_gen_interpret(j, slow);
+ 	j.asmResolveFixup(done);
+ 	return flowContinue;
+@@ -1370,7 +1408,7 @@ static void fp_single_operands(JITC &j, FpSlow &s, int a, int b, int c)
+ 		j.emit32(arm_orr_reg(AL, 0, R1, R1, R3, ARM_SHIFT_LSL, 0));
+ 	}
+ 	j.emit32(arm_lsl_imm(AL, 1, R1, R1, 3));
+-	s.br(j, CC_NE);
++	s.br(j, CC_NE, FPS_SOPND);
+ }
+ 
+ enum { FPG_ADD, FPG_SUB, FPG_MUL, FPG_DIV };
+@@ -1421,7 +1459,7 @@ static JITCFlow fp_gen_fused(JITC &j, bool sub, bool neg, bool single, ppc_opc_f
+ 		/* the product must be exact (single operands: 48 bits, always) */
+ 		j.emit32(arm_vmrs(AL, R2));
+ 		j.emit32(arm_tst_imm(AL, R2, 0x1f));
+-		s.br(j, CC_NE);
++		s.br(j, CC_NE, FPS_PROD);
+ 	}
+ 	j.emit32(sub ? arm_vsub_f64(AL, 2, 2, 3) : arm_vadd_f64(AL, 2, 2, 3));
+ 	if (single) {
+@@ -1429,7 +1467,7 @@ static JITCFlow fp_gen_fused(JITC &j, bool sub, bool neg, bool single, ppc_opc_f
+ 			/* the double sum must be exact too: one rounding, to single */
+ 			j.emit32(arm_vmrs(AL, R2));
+ 			j.emit32(arm_tst_imm(AL, R2, 0x1f));
+-			s.br(j, CC_NE);
++			s.br(j, CC_NE, FPS_SSUM);
+ 		}
+ 		j.emit32(arm_vcvt_f32_f64(AL, 0, 2));
+ 		j.emit32(arm_vcvt_f64_f32(AL, 2, 0));
+@@ -1489,7 +1527,7 @@ static JITCFlow fp_gen_ctiw(JITC &j, bool rz, ppc_opc_function slow)
+ 	j.emit32(rz ? arm_vcvt_s32_f64(AL, 0, 0) : arm_vcvtr_s32_f64(AL, 0, 0));
+ 	j.emit32(arm_vmrs(AL, R2));
+ 	j.emit32(arm_tst_imm(AL, R2, 0x01));
+-	s.br(j, CC_NE);
++	s.br(j, CC_NE, FPS_CTIW);
+ 	if (exact) {
+ 		j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(FPSCR_FR | FPSCR_FI)));
+ 		fp_inexact(j);
+@@ -1518,7 +1556,7 @@ static JITCFlow fp_gen_cmp(JITC &j, ppc_opc_function slow)
+ 	j.emit32(arm_vldr_d(AL, 1, REG_r11, FP_FPR(frB)));
+ 	j.emit32(arm_vcmp_f64(AL, 0, 1));
+ 	j.emit32(arm_vmrs(AL, 15));                       /* APSR_nzcv */
+-	s.br(j, CC_VS);
++	s.br(j, CC_VS, FPS_CMP);
+ 	j.emit32(arm_mov_imm(AL, 0, R1, 8));              /* FL */
+ 	j.emit32(arm_mov_imm(ARM_CC_GT, 0, R1, 4));       /* FG */
+ 	j.emit32(arm_mov_imm(ARM_CC_EQ, 0, R1, 2));       /* FE */
+@@ -1616,7 +1654,7 @@ static JITCFlow fp_fpscr_store(JITC &j, FpSlow &s, ppc_opc_function slow)
+ 	NativeAddress ok = j.asmBccFixup(CC_EQ);
+ 	j.asmLDRw_cpu(R1, FP_MSR);
+ 	j.emit32(arm_tst_imm(AL, R1, fp_imm(MSR_FE0 | MSR_FE1)));
+-	s.br(j, CC_NE);
++	s.br(j, CC_NE, FPS_TRAP);
+ 	j.asmResolveFixup(ok);
+ 	j.asmSTRw_cpu(R0, FP_FPSCR);
+ 	if (j.current_opc & PPC_OPC_Rc) fp_cr1(j);
+-- 
+2.54.0 (Apple Git-157)
+

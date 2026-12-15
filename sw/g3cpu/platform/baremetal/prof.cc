@@ -35,6 +35,7 @@
 extern PPC_CPU_State *gCPU;
 extern "C" uint32 gJpSpr[2][1024];   /* jit/0219, jitc.cc */
 extern "C" uint32 gJpIfC[4] __attribute__((weak));       /* jit/0256, ppc_cpu.cc */
+extern "C" uint32 gJpFpSlow[20] __attribute__((weak));   /* jit/0281, ppc_fpu.cc: FP slow paths by reason */
 extern "C" uint32 gJitcIfChk[4] __attribute__((weak));   /* jit/0256, MACG3_JIT_IFCHECK builds */
 
 #define GICD_ISENABLER0	(A9_GICD_BASE + 0x100)
@@ -237,6 +238,10 @@ void prof_report()
 	/* jit/0259: traces */
 	fw_printf("[PROF] trace made %u parts %u refused %u killed_foreign %u killed_page %u jumps %u in_page_direct %u fwd_resolved %u\n",
 		  gJpTrace[0], gJpTrace[1], gJpTrace[2], gJpTrace[3], gJpTrace[4], gJpTrace[5], gJpTrace[6], gJpTrace[7]);   /* jit/0260: static */
+	if (gJpFpSlow)   /* jit/0281: reason all/+-0 result */
+		fw_printf("[PROF] r17 fpslow enable %u flags %u res_s %u/%u res_d %u/%u sopnd %u prod %u ssum %u ctiw %u cmp %u trap %u\n",
+			  gJpFpSlow[0], gJpFpSlow[2], gJpFpSlow[4], gJpFpSlow[5], gJpFpSlow[6], gJpFpSlow[7], gJpFpSlow[8],
+			  gJpFpSlow[10], gJpFpSlow[12], gJpFpSlow[14], gJpFpSlow[16], gJpFpSlow[18]);
 #ifdef JP_TR
 	/* jit/0258: Phase 5 bounds: direct exits by kind (all / traceable / in a trace / EA not constant),
 	 * the return stack model, traces by pages and words */

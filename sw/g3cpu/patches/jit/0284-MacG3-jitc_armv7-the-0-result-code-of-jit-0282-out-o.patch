@@ -1,0 +1,76 @@
+From 654b4816dd2c0009b51f6fd2fa47802f755b0766 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:23:43 +0000
+Subject: [PATCH 284/284] MacG3 jitc_armv7: the +-0 result code of jit/0282 out
+ of line (round 17)
+
+---
+ src/cpu/cpu_jitc_armv7/ppc_fpu.cc | 30 ++++++++++++++++++++++++++++--
+ 1 file changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+index 06a7ae6..5ce0c2f 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_fpu.cc
+@@ -1267,7 +1267,10 @@ struct FpSlow {
+ 	NativeAddress at[12];
+ 	int why[12];
+ 	int n;
+-	FpSlow() : n(0) {}
++	/* jit/0284: the +-0 result code of fp_finish, emitted out of line in fp_tail */
++	bool zhas, zsingle;
++	NativeAddress zfix, zback;
++	FpSlow() : n(0), zhas(false), zsingle(false), zfix(0), zback(0) {}
+ 	void br(JITC &j, A32Cond cc, int r) { why[n] = r; at[n++] = j.asmBccFixup(cc); }
+ };
+ 
+@@ -1358,6 +1361,16 @@ static void fp_finish(JITC &j, FpSlow &s, bool exact, bool single, int frD)
+ 		 * -zero 0x12000, FR = FI = 0, XX unchanged. Speedometer's FP
+ 		 * tests sent ~280 k single ops a run to the interpreter here.
+ 		 */
++#ifndef MACG3_JIT_ZERO_INLINE
++		/* jit/0284: the +-0 code goes out of line (fp_tail) and comes back
++		 * here; in line it cost every normal result a taken branch over it
++		 * (8.6 Mix KWhetstones -3 % with jit/0282) */
++		s.zhas = true;
++		s.zfix = special;
++		s.zsingle = single;
++		j.emitAssure(16);
++		s.zback = j.asmHERE();
++#else
+ 		NativeAddress zdone = j.asmBFixup();
+ 		j.asmResolveFixup(special);
+ 		j.emit32(arm_vmov_rr_d(AL, R1, R3, 2));
+@@ -1368,6 +1381,7 @@ static void fp_finish(JITC &j, FpSlow &s, bool exact, bool single, int frD)
+ 		j.emit32(arm_orr_imm(ARM_CC_NE, 0, R0, R0, fp_imm(0x12000)));  /* -zero */
+ 		j.emit32(arm_orr_imm(ARM_CC_EQ, 0, R0, R0, fp_imm(0x2000)));   /* +zero */
+ 		j.asmResolveFixup(zdone);
++#endif
+ #else
+ 		s.at[s.n] = special; s.why[s.n++] = single ? FPS_RES_S : FPS_RES_D;
+ #endif
+@@ -1380,8 +1394,20 @@ static void fp_finish(JITC &j, FpSlow &s, bool exact, bool single, int frD)
+ /* common tail: b done; slow: interpreter function; done */
+ static JITCFlow fp_tail(JITC &j, FpSlow &s, ppc_opc_function slow)
+ {
+-	if (s.n == 0) return flowContinue;
++	if (s.n == 0 && !s.zhas) return flowContinue;
+ 	NativeAddress done = j.asmBFixup();
++	if (s.zhas) {   /* jit/0284: +-0 result (d2), r0 = FPSCR, back to its store */
++		j.asmResolveFixup(s.zfix);
++		j.emit32(arm_vmov_rr_d(AL, R1, R3, 2));
++		j.emit32(arm_orr_reg(AL, 1, R1, R1, R3, ARM_SHIFT_LSL, 1));
++		s.br(j, CC_NE, s.zsingle ? FPS_RES_S : FPS_RES_D);
++		j.emit32(arm_bic_imm(AL, 0, R0, R0, fp_imm(0x0007f000u)));
++		j.emit32(arm_tst_imm(AL, R3, fp_imm(0x80000000u)));
++		j.emit32(arm_orr_imm(ARM_CC_NE, 0, R0, R0, fp_imm(0x12000)));  /* -zero */
++		j.emit32(arm_orr_imm(ARM_CC_EQ, 0, R0, R0, fp_imm(0x2000)));   /* +zero */
++		NativeAddress back = j.asmBFixup();
++		j.asmResolveFixup(back, s.zback);
++	}
+ #ifdef MACG3_JIT_PROF
+ 	/* jit/0281: one counting stub per slow branch (r0-r3 free: the
+ 	 * interpreter function starts again from gCPU) */
+-- 
+2.54.0 (Apple Git-157)
+
