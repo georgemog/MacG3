@@ -28,6 +28,8 @@ work into rounds, says what each round must measure before it builds anything, a
 
 **Done 2026-12-13 (`jit_j5.md` §37):** 16.1–16.3 not built (bounds ≤0.4 % / ≤0.13 % / 0 context misses saved);
 range-gated lock-step, comparator self-test and journal tests kept (jit/0270, `tests/gen_journal_elf.py`).
+**Follow-up 2026-12-14 (§39):** 16.1 and 16.2 built as jit/0274 / jit/0275 (switch cfg 0xC0), all gates pass, timing
+flat on 9.2.2, 8.6 and OS X; kept in the series, not installed. 16.3 n/a. Re-measure in rounds 17 and 18.
 
 Each item measures first, and is built only if its count says it can pass the gain bar.
 
@@ -114,6 +116,8 @@ all gates, OS X within range. Items 2–4 measured and **not built** (bound
 ≤1.3 % of the FP tests even though the microbenchmark makes one op 2.7× cheaper); item 5 not needed. The x1
 KWhetstones loss is **not found** (prof profiles equal, product traces-off runs inside the ~11 % run-to-run noise of
 9.2.2's Mix KWhetstones).
+**Also (from §39):** re-time jit/0274 (`icbi` inline) and jit/0275 (call-out runs) on top of round 17's kit (f6 `895b2ae2`, now installed): one
+paired `K x x K` FINDER2 chain per OS with cfg 0xC0=0 (both on) vs 0xC0=3 (both off).
 
 ---
 
@@ -136,7 +140,7 @@ If it's a go, in the design's steps:
 | 18.1 | Host window (one reserved guest segment) + second TTBR switched at every JIT entry and exit. No guest change. Gate: flat | Not applicable: Ptolemy has 64-bit room |
 | 18.2 | Real-mode shadow (DR = 0): static EA = PA for RAM and ROM; I/O faults. Loads only | — |
 | 18.3 | Translated shadows (DR = 1), loads only (Phase A): abort-fill handler, R/C bits, invalidation, precise DSI, segment guard | **SR slots:** up to 8 SR configurations with their own roots and ASIDs, brought back by a TTBR0 write. **`tlbie` filter:** a bitmap per segment of pages any table holds, so a miss does no TLB work. **Invalidate by VA** (`TLBIMVA`) in each ASID holding the set, with fresh ASIDs only on queue overflow. **Generation-based flush:** never `memset` the tables on a flush; clear a set only when it is reused. **C bit via write permission:** map read-only unless the access may set C (AP[2]). **Protection DSI drops the page's entries** at once. **Precise DSI:** decode the faulting host instruction for the guest EA, check page crossings, and rebuild PPC state from the host PC (needs a host PC → guest state table) |
-| 18.4 | A/B and a shadow lock-step mode (filled pages must match the soft-TLB walk); all gates on 9.2.2, 8.6 and OS X | The round 16.4 journal tests should pass in shadow mode too |
+| 18.4 | A/B and a shadow lock-step mode (filled pages must match the soft-TLB walk); all gates on 9.2.2, 8.6 and OS X; **re-time jit/0274 and jit/0275 (cfg 0xC0=0 vs 3) on the shadow build**, since their share of a boot grows once loads and stores are cheaper (§39). Note jit/0274's inline check reads the soft-TLB (`tag_r`/`tag_w`/addend) and must follow the shadow path if the soft-TLB stops being filled | The round 16.4 journal tests should pass in shadow mode too |
 | 18.5 | Phase B (stores through the shadow) only if 18.0's code-page store counts allow it | — |
 | 18.6 | Register allocator using the freed `r10` (`jit_speed_options.md` item 3) | — |
 

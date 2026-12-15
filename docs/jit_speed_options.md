@@ -86,6 +86,10 @@ None of these is measured on MacG3.
 ~0.35 % / ~0.4 %. Interpreter runs: batching saves 0.07–1.27 M call-outs, ≤0.13 %. Small DBATs: 10.1 writes one per
 boot, 0 context misses saved. Round 18 inputs (ld/st counts, fills, exits, segments) are in §37.
 
+**Built anyway in the round 16 follow-up (2026-12-14, `jit_j5.md` §39):** item 10 = jit/0274, item 12 = jit/0275,
+both in the series, switchable (cfg 0xC0), not installed: 9.2.2 −0.2 %, 8.6 +0.5 %, OS X boot and TextEdit launch
+within noise. **Rounds 17 and 18 re-time both on top** (`K x x K`, 0xC0=0 vs 3) before deciding to install or drop them.
+
 ### OS X items (2026-12-13)
 
 Round 16 (`jit_j5.md` §37) found items 10–12 too small on OS X 10.1 as well (`icbi` ~0.3 %, no small-DBAT moves).
