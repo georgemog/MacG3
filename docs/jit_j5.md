@@ -4301,3 +4301,90 @@ Ways to cut the switch: drop it for exits that go straight back into translated 
 return to a block without touching guest-EA host data), or need no TTBR at all for real-mode code (guest RAM at EA
 0–256 MB lies in segments 0–0x0F where the host maps nothing but Linux RAM, which core #1 never touches: a real-mode
 shadow can live in the host table itself).
+
+### 18.2 measured first: how much time runs translated with DR = 0
+
+From round 16's prof boots (`s16/r/922_n1_0pp1`, `86_m1_0pp1`, 2 kHz samples, each with the guest MSR), samples from
+OF ok to FINDER2:
+
+| | 9.2.2 (119.9 s, 239,800 samples) | 8.6 (56.7 s, 113,400) |
+|---|---:|---:|
+| translated code, DR = 1 | 59.1 % | 63.6 % |
+| translated code, **DR = 0** | **11.3 %** | **2.1 %** |
+| C, DR = 1 / DR = 0 | 27.5 % / 2.1 % | 33.5 % / 0.7 % |
+| top DR = 0 pages | `001d3000` 6.6 %, `001cc000` 1.4 %, `001cd000`–`001df000` ~3 % | `000d0000` 1.1 %, rest ≤0.3 % |
+
+(Translated DR = 0 code is all IR = 0 too.) Scaling §29's inline-probe share (9–12 % of all time, ~15 % of translated
+time) to the DR = 0 part and taking about half of it back with a guarded direct load: **18.2's bound is ~0.8 % on
+9.2.2 and ~0.15 % on 8.6.** So 18.2 can check the per-load saving only on 9.2.2, on about a ninth of the time, and
+the code is shared between contexts (one translation per physical page), so a real-mode direct load still needs a
+run-time guard (DR = 0 and EA below the RAM size), which eats part of the saving. Real-mode loads need no table switch
+(guest RAM at EA 0–256 MB falls in VA the host table leaves unmapped), so 18.2 would not need jit/0285.
+
+### 18.2 built, not timed (jit/0286)
+
+jit/0286: loads translated with MSR[DR] = 0 skip the soft-TLB probe and read guest RAM through a host-table window
+(`G3_RAM_VA_REAL`), guarded at run time by `(MSR & DR) | (EA of the last byte >> log2 RAM)`; jit/0285's switch off by
+default (`MACG3_JIT_SHADOW_TTBR`). g2 product `89121559` built; the user went straight to 18.3, so g2 was never timed.
+
+### 18.3: Phase A, translated loads through shadow page tables (jit/0287–0289) — dropped
+
+**Design (jit/0287), a change to `arm_mmu_design.md` §3.1/3.2.** TTBCR.N = 3: TTBR0 translates VA below
+0x20000000 (where the host maps only Linux RAM, which core #1 never touches) and TTBR1 is the host table. A shadow L1
+is then 2 KB (512 entries), needs no host window, and TTBR0 + CONTEXTIDR always hold the current soft-TLB's shadow,
+in C code too: no switch at JIT entry or exit (18.1's 0.65 % gone). One shadow per soft-TLB table (34): 0 = DR = 0
+(static 1 MB sections, EA = PA over guest RAM), 1 = empty, 2 + 2n + PR = `gJitcAs[n].tlb[PR]`; ASID = index + 1;
+shadow pages 4 KB, nG, privileged read-only, XN. Load template `lsrs r2, r0, #29; bne slow; ldr t, [r0, r2]`
+(r2 = 0). A shadow miss is a data abort: `start.S` `vec_dabt` calls the weak `jitcShadowAbort(pc, DFAR, DFSR)`,
+which fills from the guest MMU walk and retries the load, or resumes at the `bne` target (the old slow path: I/O,
+ROM, DSI stay precise). Stores keep the soft-TLB path.
+
+**Bugs found on the way.** g3 (`86870297`) host-faulted at JIT start on both boards: the handler read the `bne`
+with a data load and BE8 code is little-endian in memory (fix: `bswap`). g4 (`1cd7d325`) host-faulted later at
+fragment starts (pc `0x39798000`, `0x38d2e000`): `emitAssure` split the `bne` and the `ldr` across 4 KB code
+fragments, so the handler did not recognise the load (fix: `emitAssure` before the pair).
+
+**Results** (one boot each per build, `s18/r/*_sm*`; all clean: Cuda POWER_DOWN, AXI 0; check_series cs3/cs5/cs6
+11/11 + bcl/div/smc, J1-U 364, fpu 60000/0, 81 warnings = kit). FINDER2 s after OF ok, K = kit f6 `895b2ae2`:
+
+| build | change | 9.2.2 | 8.6 |
+|---|---|---|---|
+| K (same chains) | — | 88.5–88.8 | 41.7–42.2 |
+| g5 `0c82ea73` | 0287 as designed | 159.2 (×1.8) | 90.7 (×2.15) |
+| g6 `e6b96bf0` | EA ≥ 0x20000000 keeps the inline soft-TLB probe | 93.9 (+6.1 %) | 44.0 (+5.5 %) |
+| g7 `d8c9557a` | + shadow pages independent of soft-TLB slots (0289) | 92.8 (+4.6 %) | 43.7 (+3.6 %) |
+
+**g5: the high EAs.** Prof boot (`s18/r/922_pf_0pg5` vs `922_pf_1pK`, FINDER2 243.8 vs 119.9 s): soft-TLB fills
+252.6 M vs 3.33 M. 9.2.2's hot code and much of its data are at EA 0x68xxxxxx / 0x69xxxxxx; every such load took
+the slow path, which translates and refills each time (C 58.8 % vs 29.8 %: `jprof_ls` 13.0, `jitcTlbFillR` 10.5,
+`jitcLsFast` 7.3, `ppc_effective_to_physical` 6.9 %). g6's template: `lsrs r2, r0, #29; beq 1f; ubfx; add;
+ldr tag; [add r3]; teq; ldreq addend; 1: bne slow; ldr t, [r0, r2]` (low EAs: r2 = 0, Z set, the `bne` falls
+through, so the handler's "bne right before the load" rule holds).
+
+**g6: aborts.** Prof (`922_pf6_0pg6`, `86_pf6_*`): the whole loss is in translated-code time (9.2.2 +4.6 s,
+8.6 +1.3 s), C flat, soft-TLB fills = kit. The abort handler runs with IRQs masked, so its samples land on the
+retried load. Aborts 1.52 M (9.2.2) / 0.49 M (8.6): with the mirror rule a shadow page went whenever its soft-TLB
+slot was refilled, including by a high-EA page with the same index, and came back through an abort.
+
+**Measured first for g7** (jit/0288, prof-only counters, `*_cnt_0pg7c`, whole run): loads through the template
+9.2.2 955 M, 31 % at EA ≥ 0x20000000 (low 663 M); 8.6 458 M, 38 % high (low 284 M). Bound with aborts gone (low
+load −3 cycles, high load +1.5, ASID switch pair ~125 ns): ~1.0 % (9.2.2), ~1.1 % (8.6) to FINDER2, at the bar.
+
+**g7 (jit/0289).** A shadow page now stays when its slot is refilled; it goes on a tlbie (its congruence class,
+EA bits 12–17, in every shadow, from per-class lists of 32 pages, oldest out when full), a context reset or
+retarget of segments 0–1, a write fill with another mapping, or a fill of a non-RAM page. Aborts **−73 %**
+(9.2.2 1.52 M → 0.41 M, 8.6 0.49 M → 0.10 M), but FINDER2 moved only ~1 s (93.9 → 92.8 s): an abort costs about
+1 µs, not the 2.7 µs g6's profile suggested. So **~3–4 s of the remaining 4–5 % on 9.2.2 is the shadow hit path
+itself**, not aborts.
+
+Where the hit path loses is measured by jit/0290 (`-DMACG3_PMU`, measurement only: A9 PMU totals of data
+micro-TLB refills, data main-TLB and micro-TLB miss stall cycles, D-cache stall cycles, load/store and renamed
+instructions), g7 + PMU against the same tree built with the shadow off (`kp`); results in a follow-up note below.
+
+**Verdict: dropped.** Three implementations, all slower than the kit; the measured-first bound was at the 1 % bar
+even before the remaining loss. jit/0285–0290 and the platform pieces (`mmu.c` TTBCR.N = 3 and the 0286 window,
+`memmap.h`, `start.S` `vec_dabt`: `patches/jit-pending/0285-0290-platform-shadow.diff`) are in `jit-pending/`; the
+default series ends at jit/0284 (kit f6). What would be needed to make shadow tables pay: guest RAM reached through
+large pages (64 KB / 1 MB where the guest maps contiguously) to keep the A9 main TLB's 128 entries from thrashing, and
+coverage of all EAs (the host out of the low 2 GB, TTBCR.N = 1), so no load pays a second test; a redesign, not a
+round item.

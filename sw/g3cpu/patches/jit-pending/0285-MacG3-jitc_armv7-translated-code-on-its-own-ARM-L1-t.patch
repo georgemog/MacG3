@@ -1,7 +1,7 @@
 From c1b109c435c8e22074c2352fce91f9cf30a432ae Mon Sep 17 00:00:00 2001
 From: Nigel Shearman <georgemog@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 06:15:57 +0000
-Subject: [PATCH 285/285] MacG3 jitc_armv7: translated code on its own ARM L1
+Subject: [PATCH 285/290] MacG3 jitc_armv7: translated code on its own ARM L1
  table, TTBR0 switched at every exit and re-entry (round 18.1)
 
 ---
