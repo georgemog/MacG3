@@ -1,0 +1,230 @@
+From 5be46af21537ef9887c315121d77d6f25a2c9297 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <nshearman@mac.com>
+Date: Mon, 14 Dec 2026 10:52:20 +0000
+Subject: [PATCH 274/275] MacG3: jitc_armv7: icbi filtered inline, no exit
+ unless code dropped
+
+jit/0274 (round 16 item 16.1, docs/jit_j5.md section 38): icbi from
+translated code tests the soft-TLB inline: a read mapping, then RAM, the
+client page and the line's xlated bits; a write mapping alone (only pages
+without translated code have one, jit/0217) means nothing to do. Only an
+icbi that finds a translated word in its line, or no mapping, calls
+jitcIcbiEA, and the block leaves only when that dropped code
+(jitcIcbi/jitcIcbiEA now return 1 then). gJitcOptOff bit 0 (mailbox cfg
+0xC0, Linux MACG3_JIT_OPTOFF) = the jit/0222 code.
+---
+ src/cpu/cpu_generic/cpu_platform_linux.cc |  4 +
+ src/cpu/cpu_jitc_armv7/jitc.cc            | 98 +++++++++++++++++++++--
+ src/cpu/cpu_jitc_armv7/jitc.h             |  8 +-
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc         | 12 +--
+ 4 files changed, 104 insertions(+), 18 deletions(-)
+
+diff --git a/src/cpu/cpu_generic/cpu_platform_linux.cc b/src/cpu/cpu_generic/cpu_platform_linux.cc
+index 0c63524..c0c3da9 100644
+--- a/src/cpu/cpu_generic/cpu_platform_linux.cc
++++ b/src/cpu/cpu_generic/cpu_platform_linux.cc
+@@ -291,6 +291,7 @@ extern "C" bool gJitcInterpAll __attribute__((weak));
+ /* jit/0270: lock-step range and self-test (lock-step builds) */
+ extern "C" uint32 gJitcLsRangeLo __attribute__((weak)), gJitcLsRangeHi __attribute__((weak));
+ extern "C" uint32 gJitcLsRangeOnly __attribute__((weak)), gJitcLsCorrupt __attribute__((weak));
++extern "C" uint32 gJitcOptOff __attribute__((weak));   /* jit/0274 */
+ 
+ bool cpu_platform_load_config(CpuConfig &cfg)
+ {
+@@ -303,6 +304,9 @@ bool cpu_platform_load_config(CpuConfig &cfg)
+ 		if (h) gJitcHeatN = (h & 0x7fffffff) - 1;
+ 		if ((h >> 31) && &gJitcInterpAll) gJitcInterpAll = true;
+ 	}
++	/* jit/0274: MACG3_JIT_OPTOFF = the bare-metal cfg word 0xC0 (bits = changes off) */
++	const char *optoff = getenv("MACG3_JIT_OPTOFF");
++	if (optoff && &gJitcOptOff) gJitcOptOff = (uint32)strtoul(optoff, NULL, 0);
+ 	if (&gJitcLsRangeLo) {   /* jit/0270 */
+ 		const char *r = getenv("MACG3_LS_RANGE"), *o = getenv("MACG3_LS_RANGE_ONLY"), *x = getenv("MACG3_LS_CORRUPT");
+ 		if (r) {
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index d7357c7..5097b3d 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -1976,19 +1976,20 @@ static void jitcSmcDrop(JITC &jitc, ClientPage *cp, uint32 w0, uint32 w1)
+  * the copy taken at translation (ClientPage::code) and drops the page
+  * only if one differs.
+  */
+-extern "C" void jitcIcbi(uint32 pa)
++extern "C" uint32 jitcIcbi(uint32 pa)
+ {
+ 	JITC &jitc = *gCPU->jitc;
+ 	ClientPage *cp = jitc.clientPages[pa >> 12];
+-	if (!cp) return;
++	if (!cp) return 0;
+ 	uint32 w = (pa & 0xfe0) >> 2;   /* 8 words, inside one xlated[] element */
+-	if (!((cp->xlated[w >> 5] >> (w & 31)) & 0xff)) return;
++	if (!((cp->xlated[w >> 5] >> (w & 31)) & 0xff)) return 0;
+ 	if (jitcCodeChanged(cp, w, w + 7) == 2) {
+ 		JPROF(JP_ICBI_DROP);
+ 		jitcSmcDrop(jitc, cp, w, w + 7);
+-	} else {
+-		JPROF(JP_ICBI_SAME);
++		return 1;   /* jit/0274: translated code went */
+ 	}
++	JPROF(JP_ICBI_SAME);
++	return 0;
+ }
+ 
+ /*
+@@ -2023,8 +2024,10 @@ static void jprof_icbi(uint32 pa, bool ok, bool tlbhit)
+ }
+ #endif
+ 
+-extern "C" void jitcIcbiEA(uint32 ea)
++/* jit/0274: returns 1 when translated code was dropped (the block must leave) */
++extern "C" uint32 jitcIcbiEA(uint32 ea)
+ {
++	uint32 dropped = 0;
+ #ifdef MACG3_JIT_PROF
+ 	uint32 t0 = jprof_gt();
+ #endif
+@@ -2041,12 +2044,93 @@ extern "C" void jitcIcbiEA(uint32 ea)
+ 	jprof_icbi(pa, ok, hit);
+ 	uint32 t1 = jprof_gt();
+ #endif
+-	if (ok && pa < gMemorySize) jitcIcbi(pa);
++	if (ok && pa < gMemorySize) dropped = jitcIcbi(pa);
+ #ifdef MACG3_JIT_PROF
+ 	uint32 t2 = jprof_gt();
+ 	gJpR16T[0] += (ta - t0) + (t2 - t1);   /* jprof_icbi itself not timed */
+ 	gJpR16T[2] += t2 - t1;                 /* jitcIcbi alone */
+ #endif
++	return dropped;
++}
++
++/*
++ * jit/0274 (round 16 item 16.1, docs/jit_j5.md section 38): icbi from
++ * translated code without the C call or the block exit when it cannot
++ * find translated code. jitcIcbi only drops a page whose 32-byte line holds
++ * a translated word that changed, so the inline filter repeats its tests
++ * on the current soft-TLB: a read mapping for the page (a write mapping
++ * alone means no code: nothing to do; neither: the C path, which walks),
++ * the PA in RAM (else nothing to do: ROM, I/O), a client
++ * page for it, a translated word in the line. Only an icbi that finds one
++ * calls jitcIcbiEA; the block leaves (to pc + 4 through the link cache, as
++ * jit/0222) only when that dropped code, else it goes on. In the round 16
++ * prof boots (section 37) 98-99.9 % of the icbi from translated code had
++ * no translated word in the line (OS X 10.1: 4.4 M, all on data pages).
++ * gJitcOptOff bit 0 (mailbox cfg 0xC0 / MACG3_JIT_OPTOFF) = the jit/0222
++ * code, for A/B runs.
++ */
++uint32 gJitcOptOff = 0;
++
++JITCFlow jitcGenIcbi(JITC &jitc, int rA, int rB)
++{
++	const bool on = !(gJitcOptOff & JITC_OPT_ICBI);
++	jitc.clobberAll();
++	/* fixups record addresses: keep the whole sequence in one fragment */
++	jitc.emitAssure(48 * 4 + jitc.dispatchRelSize());
++	jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, gpr) + 4 * rB);
++	if (rA) {
++		jitc.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, gpr) + 4 * rA);
++		jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 0));
++	}
++	NativeAddress skip[5] = {0, 0, 0, 0, 0};
++	NativeAddress miss = 0;
++	if (on) {
++		/* soft-TLB read tag of the page (gen_tlb_lookup, ppc_mmu.cc) */
++		jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
++		jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
++		jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
++		jitc.emit32(arm_teq_reg(ARM_CC_AL, REG_r2, REG_r0, ARM_SHIFT_LSR, 12));
++		miss = jitc.asmBccFixup(CC_NE);
++		jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 8));
++		jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r2, REG_r0, REG_r2, ARM_SHIFT_LSL, 0));   /* host */
++		jitc.asmMOV(REG_r3, (uint32)(uintptr_t)gMemory);
++		jitc.emit32(arm_sub_reg(ARM_CC_AL, 0, REG_r2, REG_r2, REG_r3, ARM_SHIFT_LSL, 0));   /* pa */
++		jitc.asmMOV(REG_r3, gMemorySize);
++		jitc.emit32(arm_cmp_reg(ARM_CC_AL, REG_r2, REG_r3, ARM_SHIFT_LSL, 0));
++		skip[0] = jitc.asmBccFixup(CC_CS);   /* not RAM */
++		jitc.asmMOV(REG_r3, (uint32)(uintptr_t)jitc.clientPages);
++		jitc.asmLSRw_imm(REG_r1, REG_r2, 12);
++		jitc.emit32(arm_ldr_reg(ARM_CC_AL, REG_r3, REG_r3, REG_r1, 2));
++		jitc.emit32(arm_cmp_imm(ARM_CC_AL, REG_r3, 0));
++		skip[1] = jitc.asmBccFixup(CC_EQ);   /* no client page */
++		jitc.asmUBFXw(REG_r1, REG_r2, 7, 5);   /* xlated[] word of the line */
++		jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r3, REG_r3, REG_r1, ARM_SHIFT_LSL, 2));
++		jitc.asmADDw(REG_r3, REG_r3, (uint32)offsetof(ClientPage, xlated));
++		jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r3, REG_r3, 0));
++		jitc.emit32(arm_and_imm(ARM_CC_AL, 0, REG_r1, REG_r2, 0x60));
++		jitc.asmLSRw_imm(REG_r1, REG_r1, 2);   /* the line's first bit: (pa >> 2) & 0x18 */
++		jitc.emit32(arm_lsr_reg(ARM_CC_AL, 0, REG_r3, REG_r3, REG_r1));
++		jitc.emit32(arm_tst_imm(ARM_CC_AL, REG_r3, 0xff));
++		skip[2] = jitc.asmBccFixup(CC_EQ);   /* no translated word in the line */
++		NativeAddress toCall = jitc.asmBFixup();
++		/* no read mapping: a write mapping (tag_w) exists only for a page
++		 * with no translated code (jit/0217, jitcTlbFillW), so the icbi
++		 * finds nothing either (OS X: sync_cache right after the stores) */
++		jitc.asmResolveFixup(miss);
++		jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 4));
++		jitc.emit32(arm_teq_reg(ARM_CC_AL, REG_r2, REG_r0, ARM_SHIFT_LSR, 12));
++		skip[4] = jitc.asmBccFixup(CC_EQ);
++		jitc.asmResolveFixup(toCall);
++	}
++	jitc.asmCALL((NativeAddress)jitcIcbiEA);   /* r0 = EA still */
++	if (on) {
++		jitc.emit32(arm_cmp_imm(ARM_CC_AL, REG_r0, 0));
++		skip[3] = jitc.asmBccFixup(CC_EQ);   /* nothing dropped */
++	}
++	jitc.asmDispatchRel(jitc.pc + 4);
++	if (!on) return flowEndBlockUnreachable;
++	for (int i = 0; i < 5; i++) jitc.asmResolveFixup(skip[i]);
++	return flowContinue;
+ }
+ 
+ /*
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 975ab6c..10eb347 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -721,7 +721,13 @@ extern uint64 gJitcSmcInvalidations, gJitcSmcDataStores;
+ /* jit/0165: icbi of the 32-byte block at pa (RAM): drop the page only if
+  * one of the block's translated words no longer holds what it was
+  * translated from */
+-extern "C" void jitcIcbi(uint32 pa);
++extern "C" uint32 jitcIcbi(uint32 pa);
++/* jit/0274..: round 16 follow-up switches (docs/jit_j5.md section 38), a
++ * bit set = that change off (bare metal: mailbox cfg 0xC0; Linux:
++ * MACG3_JIT_OPTOFF); read at translation */
++#define JITC_OPT_ICBI 1u   /* jit/0274: icbi filtered inline, no exit unless code dropped */
++extern "C" uint32 gJitcOptOff;
++JITCFlow jitcGenIcbi(JITC &jitc, int rA, int rB);
+ /* jit/0165: ppc_link_c patched slot to the code of page offset ofs of cp */
+ extern "C" void jitcNoteLink(ClientPage *cp, uint32 *slot, uint32 ofs);
+ /* jit/0128: pa is in RAM or in the boot ROM window (translatable) */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index aed5c0c..d4cbb6f 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -211,21 +211,13 @@ GEN_INTERPRET(ecowx)
+  * jit/0222: EA in r0, jitcIcbiEA (C), and leave for pc + 4 through the
+  * direct exit's link cache (jit/0188) instead of the interpreter op and a
+  * dispatch through npc. icbi raises no exception. */
+-extern "C" void jitcIcbiEA(uint32 ea);
++/* jit/0274: the code is in jitc.cc (jitcGenIcbi), with an inline filter */
+ JITCFlow ppc_opc_gen_icbi(JITC &jitc)
+ {
+     int rD, rA, rB;
+     PPC_OPC_TEMPL_X(jitc.current_opc, rD, rA, rB);
+     (void)rD;
+-    jitc.clobberAll();
+-    jitc.asmLDRw_cpu(REG_r0, offsetof(PPC_CPU_State, gpr) + 4 * rB);
+-    if (rA) {
+-        jitc.asmLDRw_cpu(REG_r1, offsetof(PPC_CPU_State, gpr) + 4 * rA);
+-        jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r0, REG_r0, REG_r1, ARM_SHIFT_LSL, 0));
+-    }
+-    jitc.asmCALL((NativeAddress)jitcIcbiEA);
+-    jitc.asmDispatchRel(jitc.pc + 4);
+-    return flowEndBlockUnreachable;
++    return jitcGenIcbi(jitc, rA, rB);
+ }
+ /* dcbz — native codegen in ppc_mmu.cc (single TLB lookup + STP×2) */
+ 
+-- 
+2.54.0 (Apple Git-157)
+

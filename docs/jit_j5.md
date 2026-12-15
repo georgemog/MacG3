@@ -4201,3 +4201,96 @@ The r17 prof session's `profdrain` (polling the prof ring in HPS DDR every 100 m
 the Mac killed it only after "job done": likeliest trigger with a MacG3 → MacG3 reload (16b's probe: MiSTer_MacG3
 re-execs in ~1 s and `/tmp/CORENAME` never changes, so `run_main`'s wait cannot see the reload). `session17.sh` now
 kills `profdrain` before the guest Shut Down.
+## 39. Round 16 follow-up: `icbi` inline (jit/0274) and call-out runs (jit/0275) built and timed (2026-12-14)
+
+On the coordinator's ask, after round 16 (§37) stopped 16.1–16.3 at their bounds: build 16.1 and 16.2 anyway, each
+separately switchable, run the full gates, and time them `K x x K` on 9.2.2, 8.6 and OS X. Branch
+`claude/jit-speed16b`, box tree `~/Development/MacG3-s16b`, builds `~/w/s16b`, board folders `/media/fat/macg3/s16b`,
+scripts `sw/g3cpu/tests/s16b`. **K = kit x1 `6586c653`** (pinned copy `s16b/fw/jitrom_K.bin`; round 17's f6
+replaced `main/jitrom.bin` at 01:57 on 12-15, after the 9.2.2 chain and without touching any arm). Numbered
+0274/0275 because round 17 owns 0280–0289.
+
+### Changes
+
+| patch | what | switch |
+|---|---|---|
+| jit/0274 (16.1) | `icbi` from translated code checks inline: soft-TLB hit → host → PA; nothing to do if PA is outside RAM, the page has no `ClientPage`, or the 32-byte line has no `xlated` bit; a `tag_w` hit (no code on the page, jit/0217) also does nothing. Otherwise it calls `jitcIcbiEA`, which now returns whether code was dropped: if not, the block **goes on** (flowContinue); if so, it exits through `asmDispatchRel(pc+4)` | cfg `0xC0` bit 0 (`JITC_OPT_ICBI`); Linux `MACG3_JIT_OPTOFF` |
+| jit/0275 (16.2) | 2–16 adjacent interpreter call-outs in one page (`mtsr`, `mtsrin`, `mfsrin`, `tlbie`, `tlbsync`, `tlbia`) become one call to `jitcInterpRun` with a deduplicated `{n, (opc, func)…}` table; it stops early if npc leaves the run. Prof: `[PROF] r16 batch runs/insns` | cfg `0xC0` bit 1 (`JITC_OPT_RUNS`) |
+| `platform/baremetal` | mailbox `G3MB_CFG_JIT_OPTOFF 0x0C0` read into weak `gJitcOptOff`; boot line `[MacG3] JIT: changes off %08x` | – |
+| `tests/s16b` | copies of the s16 scripts; `ab.sh` arms `xi` (0xC0=2: `icbi` only) and `xr` (0xC0=1: runs only); journal scripts log to `/media/fat`, not `/tmp` | – |
+
+Builds (x1 = 0270 + 0274 + 0275): product `d39bd650`, lock-step `0276317a`, prof `158fe6fc`; rebuilt byte-identical
+after the renumber.
+
+### Gates (x1)
+
+| gate | result |
+|---|---|
+| check_series (cs1) | 11/11 + bcl/div/smc, J1-U 364, 81 warnings (= kit) |
+| fpu_ieee | 60000 vectors, 0 failures |
+| diffi2 (Linux JIT testelf) | **60/60 + SMC** at heat 0 and 0x80000009 |
+| journal (`journal_check.sh`, ELF regenerates `33ae8164`) | PASS, 81 entries, in jit_h0, jit_hall, jit_off (0xC0=3) and lock-step |
+| comparator self-test | 7/7 fields reported; clean control 3203 blocks |
+| lock-step 100 M | 9.2.2 32.28 M blocks clean; 8.6 32.28 M blocks clean |
+| boots | every timed boot below reached the Finder / Dock and ended in a clean Cuda POWER_DOWN (44 boots) |
+
+### What the switches do (prof x1, to the Finder)
+
+| | 9.2.2 | 8.6 |
+|---|---:|---:|
+| `icbi` reaching C, kit (§37) | 1.70 M | 1.45 M |
+| `icbi` reaching C, x1 | 0.79 M | 0.15 M |
+| batched runs / insns | 39.7 k / 79 k | 1 / 2 |
+
+The filter removes 54 % (9.2.2) and 90 % (8.6) of the C calls, as §37 predicted; 16.2 has almost nothing to batch on
+Mac OS 9.
+
+### Timing
+
+**9.2.2, MiSTer1, chain c4** (16 boots `K x1 xi xr K xr xi x1 K x1 xi xr K xr xi x1`, FINDER2 s after OF ok):
+
+| arm | boots | mean | vs K |
+|---|---|---:|---:|
+| K | 91.9 (cold first boot) 88.9 89.1 89.1 | 89.75 (89.03 without the first) | – |
+| x1 | 88.6 89.4 88.9 88.5 | 88.85 | −0.2 % |
+| xi | 88.9 88.7 89.1 88.6 | 88.83 | −0.2 % |
+| xr | 88.8 88.8 89.1 89.0 | 88.92 | −0.1 % |
+
+**8.6, MiSTer2, chain c1** (16 boots):
+
+| arm | boots | mean | vs K |
+|---|---|---:|---:|
+| K | 41.9 42.1 42.1 42.1 | 42.05 | – |
+| x1 | 42.3 42.3 42.3 42.1 | 42.25 | +0.5 % |
+| xi | 42.2 42.4 42.2 42.3 | 42.28 | +0.5 % |
+| xr | 42.6 41.8 41.9 41.9 | 42.05 | 0 |
+
+**OS X 10.1, MiSTer2, chains o2 + o3** (`MacOSPuma2_prof.img`, net on; 12 good boots plus o2 boot 10, lost when the
+Mac's ssh to the `mister2` name hung; the rig now uses the IP with a connect timeout). Per boot, after the Dock: 200
+fork / exec / `sh -c` loops in the guest, then TextEdit launched twice (`open -a`, timed until its CPU time stops
+for 2 s). Dock = guest "seen Dock" moved to the board clock through a 1-s-resolution guest date, so ±1–2 s.
+
+| arm | boots | Dock after bootr (s) | fork ms | exec ms | `sh -c` ms | TextEdit cold s | TextEdit warm s |
+|---|---:|---|---|---|---|---|---|
+| K | 4 | 179.0 179.4 183.6 169.7 | 36.7 37.3 37.1 46.1 | 45.0 46.1 47.1 43.7 | 204 233 216 184 | 17.97 18.26 17.03 | 16.57 16.94 15.80 |
+| x1 | 3 | 179.6 180.1 179.2 | 35.2 36.2 35.2 | 46.2 44.6 44.4 | 203 204 180 | 17.73 17.35 | 16.71 (boot 9's ran into the shutdown) |
+| xi | 3 | 181.9 179.2 178.2 | 36.1 36.3 37.0 | 46.4 46.2 46.8 | 211 200 207 | 17.72 17.54 17.49 | 16.58 16.50 17.45 |
+| xr | 3 | 178.3 177.5 177.3 | 35.5 35.8 37.2 | 46.1 46.5 45.9 | 216 221 238 | 18.15 19.26 17.00 | 16.93 17.21 16.82 |
+
+(K's first boot ran the loops only; the app step started with boot 2.)
+
+Means vs K: TextEdit cold K 17.75, x1 17.54 (−1.2 %), xi 17.58 (−1.0 %), xr 18.14 (+2.2 %); warm K 16.44, x1 16.71,
+xi 16.84, xr 16.99. Every range overlaps K's except x1's fork loop (35.2–36.2 vs K 36.7–46.1, ~1.5 ms), which is not a
+bar measure.
+
+### Result
+
+| item | status | why |
+|---|---|---|
+| 16.1 `icbi` inline (jit/0274) | **kept in the series** (user: "Keep the patches"), **not installed** | correct on every gate; cuts the C calls 54–90 %, but no arm clears the bar (9.2.2 −0.2 %, 8.6 +0.5 %, OS X overlapping) |
+| 16.2 call-out runs (jit/0275) | **kept in the series**, not installed | same; Mac OS 9 has almost no runs to batch, OS X shows nothing |
+| 16.3 small DBATs | **n/a, not built** | §37: one small-DBAT write per 10.1 boot, 0 context misses to save |
+
+Both stay in `patches/jit` and can be turned off (cfg 0xC0 / `MACG3_JIT_OPTOFF`). The kit is not changed by this
+round (it is now round 17's f6 `895b2ae2`). **Re-measure both on top of rounds 17 and 18**: once round 18 makes
+loads and stores cheaper, the `icbi` exits and call-outs are a larger share of a boot.

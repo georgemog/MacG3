@@ -68,6 +68,7 @@
 #define G3MB_CFG_LS_RANGE_HI	0x0B4
 #define G3MB_CFG_LS_RANGE_ONLY	0x0B8	/* 1 = check only blocks entered in the range */
 #define G3MB_CFG_LS_CORRUPT	0x0BC	/* comparator self-test: field | n << 8 (jitc_lockstep.cc) */
+#define G3MB_CFG_JIT_OPTOFF	0x0C0	/* JIT (jit/0274..): bits = round 16 follow-up changes off (1 icbi inline, 2 call-out runs) */
 #define G3MB_CFG_END		0x100
 
 /* guest state snapshot (DUMP_STATE, exit, fault) */
