@@ -4269,3 +4269,35 @@ than ~0.6 % or if 18.2's per-load saving, scaled to all loads, points below 3 %.
    window. Gate: flat on 9.2.2 / 8.6 (and the §37 exit counts × 52.5–117.5 ns as the expected cost).
 2. 18.2: real-mode shadow (DR = 0), loads only; measure the per-load saving.
 3. Item 13 (`mtmsr`/`mtsr` inline) for OS X stays separate (`jit_speed_options.md`).
+
+### 18.1: TTBR0 switch at every JIT exit and re-entry (jit/0285), timed
+
+jit/0285 (`jitc_mmu.S` macro `ttbr_to`): the five exit stubs to C (`ppc_new_pc_asm`, `_rel`, program, no-FPU,
+`ppc_link_asm`) write the host table to TTBR0 + `isb`; `.Ljump` writes the shadow table before `bx r0`. Helper calls
+(`jitcCallMap`, `jitcLsStore_asm`, direct `blx`) do not switch. `platform/baremetal/mmu.c` builds the shadow L1 as a
+copy of the host table at `G3_PT_BASE + 0x8000` (`gJitcTtbrHost` / `gJitcTtbrShadow`), so nothing changes in what is
+mapped: this measures the switch cost alone. Window = the carve-out where it already is (segments 2–3), no relink.
+`MACG3_JIT_NO_SHADOW` builds without it; Linux builds never have it. g1: product `a4f3f214`, ls `cf80a96f`, prof
+`b904c6c2` (`~/w/s18/g1`, `build_s18.sh`).
+
+Gates: check_series cs1 11/11 + bcl/div/smc, J1-U 364, fpu 60000/0, 81 warnings (= kit); smoke boots 9.2.2 and 8.6
+clean; all 16 chain boots clean (Cuda POWER_DOWN, AXI 0). (Linux diffi does not run 0285's code; lock-step and OS X
+not run: g1 is a cost probe, not a candidate.)
+
+Chain `K g1 g1 K g1 K K g1`, K = kit f6 `895b2ae2`, FINDER2 s after OF ok:
+
+| OS | K mean (range) | g1 mean (range) | Δ |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 88.80 (88.5–89.2) | 89.38 (89.1–89.7) | **+0.58 s, +0.65 %** (ranges touch) |
+| 8.6 (MiSTer2) | 42.08 (41.7–42.4) | 42.25 (41.8–42.7) | +0.18 s, +0.4 %: flat |
+
+9.2.2's 4.6 M dispatcher / program / link exits (§37) at +0.58 s is **~125 ns per switch pair**, over twice the
+selftest's 52.5 ns: in a real boot each switch also costs the refills after it (micro-TLB, branch predictor), which the
+tight loop hides. The cost sits at the top of step 1's range (0.28–0.62 %), right at the stop line of ~0.6 %.
+
+Revised Phase A net with the measured switch cost: 9.2.2 4.2–5.6 % − 0.08–0.32 % (fills) − 0.65 % = **+3.2 … +4.9 %**;
+8.6 (switch flat, take 0.4 %) +3.3 … +4.9 %. Still at or above the 3 % bar at the low end only if the §29 gross holds.
+Ways to cut the switch: drop it for exits that go straight back into translated code (link and `new_pc` hits that
+return to a block without touching guest-EA host data), or need no TTBR at all for real-mode code (guest RAM at EA
+0–256 MB lies in segments 0–0x0F where the host maps nothing but Linux RAM, which core #1 never touches: a real-mode
+shadow can live in the host table itself).
