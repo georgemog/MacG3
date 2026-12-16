@@ -4407,3 +4407,28 @@ default series ends at jit/0284 (kit f6). What would be needed to make shadow ta
 per-context switch on the hot path (one ASID change per context switch is 4.5 M a 9.2.2 boot), no aborts in steady
 state, and coverage of all EAs (the host out of the low 2 GB, TTBR0 over 2 GB), so no load pays a second test; larger
 pages would cut the data-TLB part (0.6 s). A redesign, not a round item.
+
+**OS X 10.1 check (user's ask, 2026-12-16).** OS X switches address spaces most, so g7 (`d8c9557a`) was also run
+against the kit (K, f6 `895b2ae2`) on MiSTer2 in one chain `K g7 g7 K g7 K K g7`, round 16b's rig
+(`MacOSPuma2_prof.img`, kit core, net on; guest stamps from the BootStamp startup item, then guest loops over ssh:
+30 s of `fork`, `exec /usr/bin/true`, `sh -c true`, and a cold and a warm TextEdit launch). Boot times are seconds
+after `0 bootr`. Cell: mean [min–max], n = 4 per side. All 8 boots ended in a clean guest Shut Down (152–157 s,
+Cuda POWER_DOWN).
+
+| OS X 10.1, MiSTer2 | K | g7 | Δ |
+|---|---:|---:|---:|
+| kernel start (`kern.boottime`) | 21.3 [20.7–21.7] | 19.3 [18.6–19.5] | −2.1 s (disjoint) |
+| auto-login (wtmp) | 152.6 [149.7–156.6] | 155.0 [152.6–158.4] | +2.4 s (overlap) |
+| Dock / SystemUIServer seen by ps | 180.0 [178.5–182.9] | 182.9 [180.2–186.5] | +2.9 s, +1.6 % (overlap) |
+| guest settled | 197.6 [190.7–201.7] | 204.0 [199.6–211.5] | +6.4 s (overlap) |
+| `fork` | 38.2 [35.0–46.0] ms | 38.7 [38.3–39.3] ms | flat (K 35–36 ms but for one boot) |
+| `exec` | 45.2 [44.6–45.9] ms | 49.0 [48.3–49.8] ms | **+8.4 % (disjoint)** |
+| `sh -c` | 213.8 [201.3–240.0] ms | 242.0 [236.2–247.9] ms | +13 % (one K boot overlaps) |
+| TextEdit cold launch | 17.20 [16.84–17.98] s | 18.17 [18.02–18.34] s | **+5.6 % (disjoint)** |
+| TextEdit warm launch | 16.12 [15.15–17.03] s | 17.41 [17.21–17.64] s | **+8.0 % (disjoint)** |
+
+**g7 is slower on OS X too**, by more than on the classic OSes where it matters most: process creation and app
+launch, the MMU-heavy work, lose 6–13 %; boot to the Dock is +1.6 % (within noise). Only the part before the
+kernel starts (Open Firmware / BootX, little address-space switching) is faster, by 2 s. This confirms the drop.
+Rig and logs: Mac scratchpad `ox18/runs/s18x_<i><arm>/` (guest.txt, t0.txt, progress.txt) and `abx_x.log`; board
+`/media/fat/macg3/s16b/ox/s18x_*`; boot phases by `tests/osxprof/analyse.py <rundir> --split 99`.
