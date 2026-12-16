@@ -4294,3 +4294,32 @@ bar measure.
 Both stay in `patches/jit` and can be turned off (cfg 0xC0 / `MACG3_JIT_OPTOFF`). The kit is not changed by this
 round (it is now round 17's f6 `895b2ae2`). **Re-measure both on top of rounds 17 and 18**: once round 18 makes
 loads and stores cheaper, the `icbi` exits and call-outs are a larger share of a boot.
+
+### Follow-up (2026-12-15): f6 + 0274/0275 ("f7") gated and timed
+
+Built from main b1dc988: round 17's kit f6 (`895b2ae2`, x1 + jit/0280–0284) with jit/0274 and jit/0275 on by default.
+Product `c0173a31`, lock-step `8bd56c07`, prof `ce989c0a`; Linux test ELF `fb742de1`, lock-step test ELF `3d0917a9`.
+
+| gate | result |
+|---|---|
+| check_series | 11/11 + bcl / div / smc |
+| J1-U encoder, FPU oracle | 364 cases match; 60000 vectors, 0 failures; 81 warnings (= kit) |
+| diffi + SMC (heat 0, 0x80000009) | 60/60, SMC rc 0, both heats |
+| journal ELF tests (heat 0, all-heat, OPTOFF=3, lock-step) | 4 PASS; comparator self-test 0 failed |
+| lock-step 100 M | 9.2.2 clean (32.29 M blocks), 8.6 clean |
+| clean boots | 12 × 9.2.2, 12 × 8.6, 4 × OS X 10.1: all POWER_DOWN |
+
+Timing, paired `f6 f7 f7 f6 ×3` (s16b/ab.sh, FINDER2 s after OF ok):
+
+| OS | f6 | f7 | f7 vs f6 |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 88.6 88.5 88.5 88.6 88.4 88.2 = **88.47** | 88.8 88.9 88.7 88.9 89.4 89.1 = **88.97** | **+0.56 %, ranges disjoint (slower)** |
+| 8.6 (MiSTer2) | 42.0 41.9 42.8 41.9 42.2 42.1 = **42.15** | 42.4 42.4 42.3 42.3 42.2 42.3 = **42.32** | +0.4 %, overlapping |
+
+OS X 10.1 (MiSTer2, chain o4 `f6 f7 f7 f6`, rig as above): Dock after bootr f6 179.5 / 175.2, f7 182.2 / 182.3 s
+(±1–2 s; K spread 169.7–183.6 earlier, so noise); TextEdit cold f6 17.27 / 17.35, f7 17.33 / 17.61 s; warm f6 16.03 /
+15.70, f7 16.49 / 16.23 s; fork / exec / `sh -c` loops the same (34.6–36.1 / 43.9–46.9 / 205–214 ms).
+
+**Result: f7 is correct but not faster.** On top of f6 the pair costs ~0.5 s on 9.2.2 (disjoint ranges) and is
+flat-to-worse on 8.6 and OS X, so it fails the bar. **Not installed**; the kit stays f6 `895b2ae2`. Both patches stay
+in `patches/jit` (switchable by cfg 0xC0); re-time once round 18 lands, as above.
