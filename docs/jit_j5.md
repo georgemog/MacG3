@@ -4323,3 +4323,8 @@ OS X 10.1 (MiSTer2, chain o4 `f6 f7 f7 f6`, rig as above): Dock after bootr f6 1
 **Result: f7 is correct but not faster.** On top of f6 the pair costs ~0.5 s on 9.2.2 (disjoint ranges) and is
 flat-to-worse on 8.6 and OS X, so it fails the bar. **Not installed**; the kit stays f6 `895b2ae2`. Both patches stay
 in `patches/jit` (switchable by cfg 0xC0); re-time once round 18 lands, as above.
+
+**Off by default (2026-12-16, user: "Do step 1, 2 & 3").** Because f7 was 0.56 % slower than f6 on 9.2.2, jit/0274
+and jit/0275 moved from `patches/jit` to `patches/jit-pending`; the default series ends at jit/0284 again, the same series
+as f6 (`895b2ae2`). jit/0280–0284 apply without them (f6 was built that way). To try them again, move
+both back into `patches/jit` (they apply on top of 0270, before 0280).
