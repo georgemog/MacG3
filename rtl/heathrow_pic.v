@@ -40,6 +40,11 @@
  * 8/9 audio out/in; group 2: 0/1 Ethernet tx/rx). Each sets a latched
  * level that is ORed into the source lines and stays until IntClear
  * writes that bit (not the Mac OS clear-all), as DingusPPC clear_dma_int.
+ * Each pulse also latches an event directly. Without that, a pulse in the
+ * same clock as the driver's IntClear of that bit kept the level at 1 while
+ * the event was cleared: no edge ever followed, so in native mode that DMA
+ * interrupt was dead until reset (OS X BMacEnet rx fell back to its 500 ms
+ * watchdog after ~0.5M frames; docs/net_wget_stress.md).
  */
 module heathrow_pic (
     input  wire        clk,
@@ -74,9 +79,13 @@ wire [31:0] lines1 = src1 | {21'h0, dma1_lvl};
 wire [31:0] lines2 = src2 | {30'h0, dma2_lvl};
 wire        clr1 = we && addr[7:2] == 6'h0A && !(int_mode && wv[31]);
 wire        clr2 = we && addr[7:2] == 6'h06;
-/* new events this clock: rising edges, plus falling edges in Mac OS mode */
-wire [31:0] new1 = (lines1 & ~lvl1_q) | ({32{int_mode}} & ~lines1 & lvl1_q);
-wire [31:0] new2 = (lines2 & ~lvl2_q) | ({32{int_mode}} & ~lines2 & lvl2_q);
+/* new events this clock: rising edges, plus falling edges in Mac OS mode,
+ * plus every DMA set pulse (see header: a pulse is an event in its own
+ * right, so it is not lost to a coincident IntClear or a level already high) */
+wire [31:0] new1 = (lines1 & ~lvl1_q) | ({32{int_mode}} & ~lines1 & lvl1_q) |
+                   {21'h0, dma1_set};
+wire [31:0] new2 = (lines2 & ~lvl2_q) | ({32{int_mode}} & ~lines2 & lvl2_q) |
+                   {30'h0, dma2_set};
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
