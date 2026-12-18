@@ -1,0 +1,136 @@
+# OS X network stress test (wget, 100 MB) and the PIC DMA race
+
+2026-12-18, MiSTer2, Mac OS X 10.1 (Puma prof image `MacOSPuma2_prof.img`),
+kit core 2b948b7c (main RTL before the fix), macg3_net on eth0.
+Same method as the Amiga A2065 test: repeated 100 MB `wget` pulls of
+`100MB.bin` (md5 2f282b84e7e608d5852449ed940bfc51) from the tool server
+(192.168.1.80), each checked by md5, with board/guest health watched.
+
+## Tooling
+
+- **wget 1.8.2** (GNU, 2002, last release that builds unmodified on 10.1's
+  gcc 2.95 / cc) built in the guest from source fetched over the guest
+  network: `configure --prefix=/Users/Shared/wg/inst` 833 s, `make` 1099 s,
+  binary 198,636 bytes. Needs the 10.1 Developer Tools (installed from the CD
+  image via Developer.mpkg).
+- `stress.sh` (guest): `wget -O file --progress=dot:mega --tries=1
+  --timeout=60`, wall time, `openssl md5`, `netstat -s -p tcp` before/after.
+- `stream.sh` (guest): `wget -q -O - | openssl md5`: same pull with no disk
+  writes, to separate network from g3disk/IDE.
+- Board, read-only: `stalldet.py` (5 ms poll of the BMac host window at LW
+  0xFF223000, RX_PUT/RX_GET/STATE, logs rx stalls > 100 ms), `bmpoll.py`
+  (1 ms), `pcap.py` (AF_PACKET eth0 capture), macg3_net 60 s stats.
+  Scripts and evidence: side-session-notes `wget-net/`.
+
+## Results before the fix (kit core 2b948b7c)
+
+| Test | Rate | md5 | Notes |
+|---|---|---|---|
+| Amiga A2065 reference | ~505 KB/s | 15/15 OK | 75 min continuous, zero variance |
+| OS X wget to disk (ts100, ts100b) | 769-833 KB/s | 12/12 OK | runs 1-6 of each chain |
+| OS X stream, no disk (st100) | 930-1066 KiB/s | 5/5 OK | runs 1-5 |
+| curl, 640 MB ISO | 931 KiB/s | OK | |
+| After the trip (see below) | 17-41 KB/s | OK | ping 0.1-1 s |
+
+Healthy OS X is 1.6-2x the Amiga figure. While healthy: no wget retries, ring
+full <= 106 frames over a run, core drop 9; but 71,893 TCP out-of-order
+packets (~15 %) and eth0 `rx_dropped` 1746 (kernel side, before macg3_net).
+With disk writes g3disk takes ~73 % of the Linux CPU.
+
+**Every chain tripped:** ts100 and ts100b at run 7, st100 in run 6 (no disk
+involved), at ~414k, 460k and 514k rx frames since boot. After the trip
+throughput falls to 20-40 KB/s and stays there until the guest restarts.
+
+## Diagnosis
+
+- pcap: tool server sends a 32 KB window, guest is silent, ACKs come in
+  bursts with gaps of 0.48/0.98/1.48/1.98 s (500 ms quantised).
+- BMac poll: RX_PUT advances (core has frames), RX_GET stops (guest rx
+  DBDMA not taking them) and resumes only on x.122 / x.622 s ticks: the
+  OS X BMacEnet 500 ms watchdog servicing rx. So the rx DMA interrupt is gone.
+- Cause, `rtl/heathrow_pic.v`: DBDMA interrupts are one-clock pulses
+  (`dma2_set`) that set a latched level `dma2_lvl`, ORed into the source
+  lines. In native mode (OS X, IntMode 0) an event latches on a rising edge
+  only. The driver's IntClear2 write clears the event and the level bit.
+  If a new rx pulse lands in the same clock as that write, the set wins:
+  level stays 1, the event is cleared, no rising edge ever follows, and the
+  rx DMA interrupt is dead until reset. A one-clock window per interrupt
+  matches a random trip after ~0.5M frames.
+- Same code path for every DBDMA source (group 1: MESH, floppy, IDE, ESCC,
+  audio). In Mac OS mode the race also drops the event but heals on the
+  next falling edge / NanoKernel clear-all.
+
+## Fix (branch claude/pic-dma-race, c450c26)
+
+Each `dma1_set` / `dma2_set` pulse is ORed into the new-event term, so a
+DMA completion is an event in its own right: it survives a coincident
+IntClear and still requests when the level is already high.
+`sim/tb/pic/tb_pic_race.v` (iverilog): both groups, both modes, the
+coincident clear+pulse case, plus a 20,000-step random pulse/clear run
+checking that no pulse is left unrequested. Fixed RTL: PASS. Old RTL: fails
+the coincident case in both modes and ~16k random steps.
+
+Core build (box `MacG3-picrace`): md5 924dd139, 29,981 ALMs, setup slack
++0.392 ns, hold +0.233 ns. Tested on MiSTer2 from its own folder
+(`/media/fat/macg3/picrace/picrace.mgl`, IDE 0 = MGL `index="1"`); kit
+core untouched.
+
+## Results after the fix (core 924dd139, one boot, 15:03-15:59)
+
+| Test | Runs | Rate | md5 |
+|---|---|---|---|
+| Stream, no disk (fix_st) | 15 | 1125-1190 KiB/s (one run 664) | 15/15 OK |
+| wget to disk (fix_ts) | 10 | 758-862 KB/s | 10/10 OK |
+| wget random 100 MB from the Mac (fix_rand) | 3 | 771-806 KB/s | 3/3 OK |
+
+- 2.13M rx frames in one boot (old core tripped by 0.41-0.51M): stalldet
+  0 rx stalls > 100 ms over the whole chain.
+- macg3_net: tx 599,011, rx 2,128,957, ring full 14, core drop 0.
+- Guest TCP: 0 retransmit timeouts, 0 data packets retransmitted.
+- Stream rate is ~10 % up on the healthy pre-fix runs (930-1066 KiB/s):
+  some interrupts were probably already being lost and healed by the next
+  pulse before the latch-up.
+- vs Amiga A2065 (~505 KB/s): 2.3x streaming, 1.6x writing to disk.
+
+## Still open
+
+- ~10 % of TCP segments arrive out of order (213,309 of 2,092,453) with no
+  retransmit timeouts and only +1,339 eth0 `rx_dropped` on the board over
+  the chain: segments are lost somewhere between the wire and the guest
+  and recovered by fast retransmit. Not explained yet.
+- An idle OS X guest stopped all network traffic ~25 min after the last
+  test (display black, CPU heartbeat running): most likely Energy Saver
+  system sleep; not investigated.
+- Mac OS mode: the same race also dropped events there but healed on the
+  next falling edge / clear-all; the fix covers it; Mac OS 8/9 not yet booted on the fixed core (see Test incident).
+
+## iperf (core 924dd139)
+
+iperf 1.7.0 (2003) built in the guest (`make` 455 s, a `_warn` duplicate
+symbol warning only); peer is iperf 2.2.1 on the Mac (192.168.1.28).
+
+| Test | Result |
+|---|---|
+| TCP guest -> Mac, 30 s | 14.8 Mbit/s |
+| TCP Mac -> guest, 30 s | 13.4 Mbit/s |
+| UDP Mac -> guest 10 Mbit/s, 15 s | 10.4 Mbit/s received, 0.84 % lost |
+| UDP 20 Mbit/s | 4.5 Mbit/s received, 79 % lost |
+| UDP 40 Mbit/s | 5.5 Mbit/s received, 87 % lost |
+
+The UDP loss above 10 Mbit/s is in the guest, not the network path:
+macg3_net passed every frame of the 20 Mbit/s run to the core (rx +26,315,
+ring full +0) and OS X counts the loss as "dropped due to full socket
+buffers". The iperf 1.7 receiver is CPU-bound, and delivered throughput
+falls under overload (receive livelock), as expected on a 2001 stack. (The
+iperf 2 client's server report is garbled against a 1.7 server; the
+figures are from the guest side.)
+
+## Test incident
+
+The planned Mac OS 8.6 smoke test of the fixed core did not run. At
+16:13 `picrace86.mgl` was loaded while `stalldet.py` (5 ms `/dev/mem`
+poll of the LW bridge) was still running: the kill had hit the nohup
+wrapper's PID, and the script's "core changed" guard can't fire when the
+new core is also MacG3. MiSTer2 hung (no ARP) and needs a power cycle.
+Bridge access during a core load is a known hang. Kill samplers by name
+and confirm with `ps` before any load.
