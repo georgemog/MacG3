@@ -102,7 +102,7 @@ core untouched.
   test (display black, CPU heartbeat running): most likely Energy Saver
   system sleep; not investigated.
 - Mac OS mode: the same race also dropped events there but healed on the
-  next falling edge / clear-all; the fix covers it; Mac OS 8/9 not yet booted on the fixed core (see Test incident).
+  next falling edge / clear-all; the fix covers it; Mac OS 8.6 boots on the combined core (see below).
 
 ## iperf (core 924dd139)
 
@@ -131,6 +131,59 @@ The planned Mac OS 8.6 smoke test of the fixed core did not run. At
 16:13 `picrace86.mgl` was loaded while `stalldet.py` (5 ms `/dev/mem`
 poll of the LW bridge) was still running: the kill had hit the nohup
 wrapper's PID, and the script's "core changed" guard can't fire when the
-new core is also MacG3. MiSTer2 hung (no ARP) and needs a power cycle.
+new core is also MacG3. MiSTer2 hung (no ARP) and the user power-cycled it.
 Bridge access during a core load is a known hang. Kill samplers by name
 and confirm with `ps` before any load.
+
+## Same race in two more latches: VIA IFR and MESH int_stat
+
+A coordinator review (user: "Interrupt race fixes") found the same
+lost-set pattern in two more interrupt latches. Both are fixed on this
+branch (84e4b58):
+
+- **cuda_via IFR.** T1 (ifr[6]), T2 (ifr[5]) and Cuda SR (ifr[2]) flags
+  set on a via_tick were dropped when the same clock carried an ack: an IFR
+  write, a T1CL/T2CL read, a T1LH write or an SR access. The bus
+  assignment came later in the always block. All IFR sets and acks of a
+  clock are now merged once: `ifr <= ((ifr & ~ack) | set) & ~arm`. A timer
+  re-arm write (T1CH, T2CH) still clears unconditionally, because the new
+  count makes an expiry of the old count stale.
+- **mesh int_stat.** An InterruptStatus ack write overrode a
+  CMD_DONE/EXCEPTION, and the exc bits, that the engine raised in the same
+  clock: selection timeout or OK, phase mismatch, completion. The ack now
+  keeps those sets. Sequence writes keep command-wins: a new command or
+  ResetMesh supersedes the previous one, and the driver issues it only
+  after the previous CMD_DONE.
+- **Reviewed and unchanged:**
+  - SWIM3 `intr` and BMac `stat` already merge as `(clr ? 0 : x) | set`.
+  - ATA/ATAPI `intrq`: the status-read clear precedes the done sets in
+    the block; the other clears are command start and SRST.
+  - DBDMA `ok` guard: a step that collides with a CPU control write is
+    redone on the next pick, not dropped.
+
+Testbenches (iverilog, `sim/tb/pic/`; Verilator lint clean):
+
+| Testbench | New RTL | Old RTL |
+|---|---|---|
+| tb_pic_race | PASS | fails coincident case, both modes |
+| tb_via_ifr_race | PASS | 6/6 same-clock cases fail |
+| tb_mesh_int_race | PASS | 2/2 same-clock cases fail |
+
+### Combined core (pic2, PIC + VIA + MESH)
+
+Box build: md5 8646d031, 29,981 ALMs. clk_sys setup +0.546 ns, worst
+setup +0.394 ns (HDMI PLL), worst hold +0.155 ns (clk_sys). All above
++0.2 ns, so no seed sweep.
+
+The MiSTer2 tests use scripted `run_main.sh` sessions started the same
+way as the launcher (`/media/fat/macg3/picrace/run/ab.sh`). The board's
+OSD setting 0x1550 forces "Mac OS: X", so an MGL alone can't boot 8/9.
+
+| Test | Result |
+|---|---|
+| Mac OS 8.6, SCSI 0 (MESH) | Finder in 47 s (kit core: 42-48 s) |
+| Mac OS 9.2.2 | not checked on MiSTer2: its only 9.2.2 image (`old/macos922_osd.img`) also hangs at "Starting Up" on the kit core 2b948b7c (same screen, guest mmio flat), so the image is at fault, not the core |
+| OS X 10.1, IDE 0 + Developer Tools ISO as SCSI CD (ID 3, MESH) | Dock |
+| 3 md5 passes over every file on the SCSI CD (1184 files, 224 MB), in parallel with the wget streams | identical lists in all passes; g3disk cd 86,929 req / 1.32M sectors |
+| 8 x 100 MB wget streams, in parallel with the CD passes | 8/8 md5 OK, 432-656 KiB/s (CPU shared with the CD md5) |
+| Network over the boot | 637k rx frames, past the old trip point; ring full 5, core drop 0, 0 retransmit timeouts |
