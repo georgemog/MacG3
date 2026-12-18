@@ -1,0 +1,79 @@
+--- a/sw/g3cpu/platform/baremetal/mmu.c
++++ b/sw/g3cpu/platform/baremetal/mmu.c
+@@ -50,6 +50,9 @@
+ 	map(l1, G3_MBOX_BASE & 0xFFF00000u, 0x100000, MEM_NC);
+ 	map(l1, G3_RAM_BASE, G3_RAM_SIZE_MAX, MEM_WBWA | SEC_XN);
+ 	map(l1, G3_JIT_BASE, G3_JIT_SIZE, MEM_WBWA);	/* jit/0176: RWX */
++	/* jit/0286: guest RAM again at G3_RAM_VA_REAL (VA != PA), same attributes */
++	for (uint32_t o = 0; o < G3_RAM_SIZE_MAX; o += 0x100000)
++		l1[(G3_RAM_VA_REAL + o) >> 20] = (G3_RAM_BASE + o) | MEM_WBWA | SEC_XN;
+ 	/*
+ 	 * Devices: only the MPCore private page 0xFFFEC000 (SCU, GIC CPU
+ 	 * interface, global timer, private timer/watchdog), privileged
+@@ -95,8 +98,14 @@
+ 
+ 	dsb();
+ 	uint32_t zero = 0;
+-	__asm__ volatile("mcr p15, 0, %0, c2, c0, 2" :: "r"(zero));		/* TTBCR = 0 */
++	/*
++	 * jit/0287 (round 18.3): TTBCR.N = 3, TTBR0 translates VA 0 - 0x1FFFFFFF, TTBR1 the rest. Both start on this
++	 * table (it maps nothing below 0x20000000: Linux RAM); the JIT points TTBR0 at its shadow tables (guest EA,
++	 * cpu_jitc_armv7/jitc.cc) and never has to switch for C code.
++	 */
++	__asm__ volatile("mcr p15, 0, %0, c2, c0, 2" :: "r"(3u));		/* TTBCR.N = 3 */
+ 	__asm__ volatile("mcr p15, 0, %0, c2, c0, 0" :: "r"((uint32_t)l1 | TTB_FLAGS));	/* TTBR0 */
++	__asm__ volatile("mcr p15, 0, %0, c2, c0, 1" :: "r"((uint32_t)l1 | TTB_FLAGS));	/* TTBR1 */
+ 	__asm__ volatile("mcr p15, 0, %0, c3, c0, 0" :: "r"(0x55555555u));	/* DACR: client */
+ 	__asm__ volatile("mcr p15, 0, %0, c13, c0, 1" :: "r"(zero));		/* CONTEXTIDR */
+ 	__asm__ volatile("mcr p15, 0, %0, c8, c7, 0" :: "r"(zero));		/* TLBIALL */
+--- a/sw/g3cpu/platform/baremetal/memmap.h
++++ b/sw/g3cpu/platform/baremetal/memmap.h
+@@ -44,6 +44,9 @@
+ #define G3_RAM_BASE		0x28000000	/* guest RAM (same as g3mem) */
+ #define G3_RAM_SIZE_DEFAULT	G3_MB(64)
+ #define G3_RAM_SIZE_MAX		G3_MB(256)
++/* jit/0286: core #1's host table also maps guest RAM at VA G3_RAM_VA_REAL + guest PA (loads translated in real
++   mode read through it, jitc.h JITC_REAL_VA); no PA behind it is new */
++#define G3_RAM_VA_REAL		0x40000000
+ /*
+  * JIT translation cache (Track C). jit/0176: 32 MB right after the largest
+  * guest RAM (was 16 MB at 0x26000000). Free DDR with the MacG3 core: only
+--- a/sw/g3cpu/platform/baremetal/start.S
++++ b/sw/g3cpu/platform/baremetal/start.S
+@@ -242,8 +242,35 @@
+ vec_dabt:
+ 	sub	lr, lr, #8
+ 	push	{r0-r12, lr}
+-	mov	r0, #G3FAULT_DABT
++	/*
++	 * jit/0287 (round 18.3): a translated load missed its shadow page table
++	 * (cpu_jitc_armv7/jitc.cc). jitcShadowAbort(pc, DFAR, DFSR) returns the
++	 * pc to resume at, 0 = a host fault. Weak: firmware without the JIT has
++	 * none. VFP caller-saved registers kept (translated code's FP state).
++	 */
++	ldr	r3, =jitcShadowAbort
++	cmp	r3, #0
++	beq	1f
++	mov	r0, lr
++	mrc	p15, 0, r1, c6, c0, 0	@ DFAR
++	mrc	p15, 0, r2, c5, c0, 0	@ DFSR
++	vpush	{d0-d7}
++	vpush	{d16-d31}
++	vmrs	r5, fpscr
++	mov	r4, sp
++	bic	sp, sp, #7
++	blx	r3
++	mov	sp, r4
++	vmsr	fpscr, r5
++	vpop	{d16-d31}
++	vpop	{d0-d7}
++	cmp	r0, #0
++	beq	1f
++	str	r0, [sp, #52]		@ resume pc
++	ldmfd	sp!, {r0-r12, pc}^
++1:	mov	r0, #G3FAULT_DABT
+ 	b	fault_common
++	.weak	jitcShadowAbort
+ #ifdef MACG3_JIT_PROF
+ /* profiling firmware: private-timer sample (prof.cc); r8 = the running
+    JIT segment's page offset, passed along */

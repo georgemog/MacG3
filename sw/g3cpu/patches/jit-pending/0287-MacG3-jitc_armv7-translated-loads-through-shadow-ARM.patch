@@ -1,0 +1,386 @@
+From 199dad4f292b8c5173270f6077f050c68944b048 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 09:02:18 +0000
+Subject: [PATCH 287/290] MacG3 jitc_armv7: translated loads through shadow ARM
+ page tables (TTBR0, guest EA < 512 MB), data-abort fill from the soft-TLB
+ walk (round 18.3, Phase A)
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    | 231 +++++++++++++++++++++++++++++-
+ src/cpu/cpu_jitc_armv7/jitc.h     |   5 +
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc |  39 ++++-
+ 3 files changed, 272 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index d7357c7..5d808f0 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -613,6 +613,218 @@ static JitcAs *jitcAsOfTlb(const JitcTlbEntry *t, int *p)
+ 	return NULL;
+ }
+ 
++#ifdef JITC_SHADOW
++/*
++ * jit/0287 (round 18.3, docs/arm_mmu_design.md section 6 step 4, Phase A): translated loads read guest memory
++ * through the A9 MMU. TTBCR.N = 3 (platform/baremetal/mmu.c): TTBR0 translates VA 0 - 0x1fffffff, TTBR1 (the host
++ * table, which maps nothing there) the rest, so a shadow L1 is 512 entries (2 KB) and holds guest EA = VA for the
++ * EAs below 512 MB, with no host window to carve out. TTBR0 + CONTEXTIDR always hold the shadow of the current
++ * soft-TLB (gJitcTlb, jitcAsSelect), in C code too: nothing on core #1 touches VA < 0x20000000 but these loads, so
++ * no JIT entry or exit switches tables. One shadow per soft-TLB table: 0 = DR = 0 (static: 1 MB sections EA = PA
++ * over guest RAM), 1 = the null table (empty), 2 + 2 n + PR = gJitcAs[n].tlb[PR]; ASID = index + 1, shadow entries
++ * nG, host entries global.
++ *
++ * A shadow mirrors its soft-TLB's read entries: a 4 KB page is in the shadow only while the soft-TLB slot of the
++ * page holds it with tag_r (jitcTlbFillR of a guest RAM page sets it; every tag_r invalidation drops it: tlbie class
++ * slots, context reset / retarget, a write fill with another mapping), so the soft-TLB's invalidation rules
++ * (jit/0153-0251) stay the only ones. Pages are privileged read-only, XN: stores keep the soft-TLB path.
++ *
++ * gen_ls loads: "lsrs r2, r0, #29; bne slow; ldr t, [r0, r2]". A miss in the shadow is a data abort; start.S
++ * calls jitcShadowAbort, which fills from the guest MMU walk (ppc_effective_to_physical, no exception) and retries
++ * the load, or resumes at the slow path the bne before the load names (I/O, ROM, DSI, page crossing into
++ * 0x20000000): the slow path does what it did before (jitcLsFast, the interpreter, a precise DSI). jitcTlbFillR
++ * from the slow path fills the shadow too.
++ */
++#define JS_N (2 * JITC_AS_N + 2)
++#define JS_L1N 512
++#define JS_L2N 2048
++#define JS_NONE 0xffffffffu
++#define JS_TTB_FLAGS 0x6Au
++/* small page: XN, B, C, AP 01 + AP2 (privileged read-only), TEX 001 (normal WBWA), S, nG */
++#define JS_PTE (1u | 2u | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 11))
++/* section: XN, B, C, AP 01 + AP2, TEX 001, S, nG */
++#define JS_SEC (2u | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 10) | (1u << 12) | (1u << 15) | (1u << 16) | (1u << 17))
++struct JitcShadow {
++	uint32 *l1;
++	uint32 n;                      /* pages mapped */
++	uint32 l2map[JS_L1N / 32];     /* L1 entries that point to an L2 table */
++	uint32 slot[JITC_TLB_ENTRIES]; /* EA page per soft-TLB slot, JS_NONE = none */
++};
++static JitcShadow gJs[JS_N];
++static uint32 *gJsL2Free[JS_L2N];
++static uint32 gJsL2FreeN = 0;
++static int gJsCur = -1;
++static uint32 gJsTcLo = 0, gJsTcSize = 0;   /* the translation cache */
++extern "C" { uint32 gJsStat[6]; }   /* aborts filled, aborts to the slow path, fills, drops, clears, switches */
++
++static inline void js_clean(const void *p)
++{
++	__asm__ volatile("mcr p15, 0, %0, c7, c11, 1" :: "r"(p) : "memory");   /* DCCMVAU */
++}
++static inline void js_sync()
++{
++	__asm__ volatile("dsb\n\tisb" ::: "memory");
++}
++
++static int jitcShadowOf(const JitcTlbEntry *t)
++{
++	if (t == gJitcTlbReal) return 0;
++	if (!t || t == gJitcTlbNull) return 1;
++	int p;
++	JitcAs *a = jitcAsOfTlb(t, &p);
++	return a ? 2 + 2 * (int)(a - gJitcAs) + p : 1;
++}
++
++static void jitcShadowUse(int k)
++{
++	if (k == gJsCur || !gJs[0].l1) return;
++	gJsCur = k;
++	gJsStat[5]++;
++	uint32 z = 0;
++	__asm__ volatile("mcr p15, 0, %0, c13, c0, 1\n\tisb" :: "r"(z) : "memory");   /* ASID 0: no shadow's */
++	__asm__ volatile("mcr p15, 0, %0, c2, c0, 0\n\tisb" :: "r"((uint32)(uintptr_t)gJs[k].l1 | JS_TTB_FLAGS) : "memory");
++	__asm__ volatile("mcr p15, 0, %0, c13, c0, 1\n\tisb" :: "r"((uint32)k + 1) : "memory");
++}
++
++static void jitcShadowDropSlot(int k, uint32 s)
++{
++	JitcShadow &h = gJs[k];
++	uint32 pg = h.slot[s];
++	if (pg == JS_NONE) return;
++	h.slot[s] = JS_NONE;
++	h.n--;
++	gJsStat[3]++;
++	uint32 *l2 = (uint32 *)(uintptr_t)(h.l1[pg >> 20] & ~0x3ffu);
++	uint32 *e = &l2[(pg >> 12) & 255];
++	*e = 0;
++	js_clean(e);
++	__asm__ volatile("dsb\n\tmcr p15, 0, %0, c8, c7, 1" :: "r"(pg | (uint32)(k + 1)) : "memory");   /* TLBIMVA */
++	js_sync();
++}
++
++static void jitcShadowClear(int k)
++{
++	if (k < 2) return;
++	JitcShadow &h = gJs[k];
++	bool any = false;
++	for (int w = 0; w < JS_L1N / 32; w++) {
++		for (uint32 m = h.l2map[w]; m; m &= m - 1) {
++			int i = 32 * w + __builtin_ctz(m);
++			gJsL2Free[gJsL2FreeN++] = (uint32 *)(uintptr_t)(h.l1[i] & ~0x3ffu);
++			h.l1[i] = 0;
++			js_clean(&h.l1[i]);
++			any = true;
++		}
++		h.l2map[w] = 0;
++	}
++	if (!any && !h.n) return;
++	gJsStat[4]++;
++	memset(h.slot, 0xff, sizeof h.slot);
++	h.n = 0;
++	__asm__ volatile("dsb\n\tmcr p15, 0, %0, c8, c7, 2" :: "r"((uint32)(k + 1)) : "memory");   /* TLBIASID */
++	js_sync();
++}
++
++/* slot s of table t now holds EA page ea (tag_r) at host page host (guest RAM), or nothing (host = 0) */
++static void jitcShadowSet(const JitcTlbEntry *t, uint32 s, uint32 ea, uint32 host)
++{
++	int k = jitcShadowOf(t);
++	if (k < 2) return;
++	JitcShadow &h = gJs[k];
++	if (h.slot[s] != JS_NONE) jitcShadowDropSlot(k, s);
++	if (!host || ea >= 0x20000000u) return;
++	uint32 i = ea >> 20;
++	if (!(h.l1[i] & 1)) {
++		if (!gJsL2FreeN)
++			for (int j = 2; j < JS_N; j++) jitcShadowClear(j);   /* out of L2 tables: start again */
++		uint32 *l2 = gJsL2Free[--gJsL2FreeN];
++		memset(l2, 0, 1024);
++		for (int o = 0; o < 1024; o += 32) js_clean((byte *)l2 + o);
++		h.l1[i] = (uint32)(uintptr_t)l2 | 1;
++		js_clean(&h.l1[i]);
++		h.l2map[i >> 5] |= 1u << (i & 31);
++	}
++	uint32 *l2 = (uint32 *)(uintptr_t)(h.l1[i] & ~0x3ffu);
++	uint32 *e = &l2[(ea >> 12) & 255];
++	*e = (host & 0xfffff000u) | JS_PTE;
++	js_clean(e);
++	__asm__ volatile("dsb" ::: "memory");
++	h.slot[s] = ea & 0xfffff000u;
++	h.n++;
++	gJsStat[2]++;
++}
++
++static inline void jitcShadowDropTlbSlot(const JitcTlbEntry *t, uint32 s)
++{
++	int k = jitcShadowOf(t);
++	if (k >= 2) jitcShadowDropSlot(k, s);
++}
++
++static inline void jitcShadowClearTlb(const JitcTlbEntry *t)
++{
++	jitcShadowClear(jitcShadowOf(t));
++}
++
++static void *jitcAllocAligned(uint32 size, uint32 align)
++{
++	uintptr_t p = (uintptr_t)jitcAlloc(size + align);
++	return (void *)((p + align - 1) & ~(uintptr_t)(align - 1));
++}
++
++static void jitcShadowInit()
++{
++	for (int k = 0; k < JS_N; k++) {
++		JitcShadow &h = gJs[k];
++		h.l1 = (uint32 *)jitcAllocAligned(JS_L1N * 4, JS_L1N * 4);
++		memset(h.l1, 0, JS_L1N * 4);
++		memset(h.l2map, 0, sizeof h.l2map);
++		memset(h.slot, 0xff, sizeof h.slot);
++		h.n = 0;
++	}
++	byte *pool = (byte *)jitcAllocAligned(JS_L2N * 1024, 1024);
++	for (int i = 0; i < JS_L2N; i++) gJsL2Free[i] = (uint32 *)(pool + 1024 * (JS_L2N - 1 - i));
++	gJsL2FreeN = JS_L2N;
++	/* DR = 0: EA = PA over guest RAM */
++	for (uint32 o = 0; o < gMemorySize && o < 0x20000000u; o += 0x100000)
++		gJs[0].l1[o >> 20] = ((uint32)(uintptr_t)gMemory + o) | JS_SEC;
++	for (int k = 0; k < JS_N; k++)
++		for (int o = 0; o < JS_L1N * 4; o += 32) js_clean((byte *)gJs[k].l1 + o);
++	__asm__ volatile("dsb\n\tmcr p15, 0, %0, c8, c7, 0" :: "r"(0) : "memory");   /* TLBIALL */
++	js_sync();
++}
++
++/*
++ * start.S vec_dabt (abort mode, IRQs off, VFP caller-saved registers saved): a data abort at host pc. Return the
++ * pc to resume at (the load again, or its slow path), 0 = not a shadow load: a host fault.
++ */
++extern "C" uint32 jitcShadowAbort(uint32 pc, uint32 dfar, uint32 dfsr)
++{
++	if (!gJs[0].l1 || !gJitcTlb) return 0;
++	if (pc - gJsTcLo >= gJsTcSize || pc - gJsTcLo < 4) return 0;
++	uint32 b = *(const uint32 *)(uintptr_t)(pc - 4);
++#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++	b = __builtin_bswap32(b);   /* BE8: instructions are little-endian in memory */
++#endif
++	if ((b & 0xff000000u) != 0x1a000000u) return 0;   /* not "bne slow; ldr" */
++	uint32 slow = pc + 4 + (uint32)((sint32)(b << 8) >> 6);
++	uint32 fs = (dfsr & 0xf) | ((dfsr >> 6) & 0x10), pa;
++	if (dfar < 0x20000000u && (fs == 5 || fs == 7) && gJsCur >= 2 &&
++	    ppc_effective_to_physical(*gCPU, dfar, PPC_MMU_READ | PPC_MMU_NO_EXC, pa) == PPC_MMU_OK) {
++		jitcTlbFillR(dfar, pa);
++		if (gJsCur >= 2 && gJs[gJsCur].slot[(dfar >> 12) & (JITC_TLB_ENTRIES - 1)] == (dfar & 0xfffff000u)) {
++			gJsStat[0]++;
++			return pc;
++		}
++	}
++	gJsStat[1]++;
++	return slow;
++}
++#else
++static inline void jitcShadowSet(const JitcTlbEntry *, uint32, uint32, uint32) {}
++static inline void jitcShadowDropTlbSlot(const JitcTlbEntry *, uint32) {}
++static inline void jitcShadowClearTlb(const JitcTlbEntry *) {}
++#endif
++
+ static inline void jitcAsNoteIb(JitcAs *a, uint32 k)
+ {
+ 	uint32 n = a->nib;
+@@ -651,6 +863,7 @@ static void jitcAsTlbReset(JitcAs *a, int p)
+ {
+ 	JitcTlbEntry *t = a->tlb[p];
+ 	a->tlbsegs[p] = 0;   /* jit/0194 */
++	jitcShadowClearTlb(t);   /* jit/0287 */
+ 	if (a->ntlb[p] > JITC_AS_TLOG) {
+ 		JP_ASLOG(3);
+ 		jitcTlbClear(t);
+@@ -695,6 +908,7 @@ static void jitcIocDropSegs(JitcTlbEntry *t, uint32 diff);
+ static void jitcAsTlbDropSegs(JitcAs *a, int p, uint32 diff)
+ {
+ 	JitcTlbEntry *t = a->tlb[p];
++	if (diff & 3) jitcShadowClearTlb(t);   /* jit/0287: the shadow holds segments 0 and 1 */
+ 	if (a->tlbsegs[p] & diff) {
+ 		uint32 n = a->ntlb[p] > JITC_AS_TLOG ? JITC_TLB_ENTRIES : a->ntlb[p];
+ 		for (uint32 i = 0; i < n; i++) {
+@@ -833,6 +1047,9 @@ static void jitcAsSelect(uint32 msr)
+ {
+ 	JitcAs *a = gJitcAsCur;
+ 	gJitcTlb = !(msr & MSR_DR) ? gJitcTlbReal : a ? a->tlb[(msr & MSR_PR) ? 1 : 0] : gJitcTlbNull;
++#ifdef JITC_SHADOW
++	jitcShadowUse(jitcShadowOf(gJitcTlb));   /* jit/0287 */
++#endif
+ 	gJitcIbHash = !(msr & MSR_IR) ? gJitcIbReal : a ? a->ib : gJitcIbNull;
+ 	if (gCPU) gCPU->jit_ib_hash = (uint32)(uintptr_t)gJitcIbHash;   /* jit/0216 */
+ 	gJitcItlb = a ? a->itlb : gJitcItlbNull;
+@@ -1197,6 +1414,7 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 				 * cache line; 16 per table cost ~1/3 of tlbie) */
+ 				for (uint32 m = a.tlbslot[p][cl]; m; m &= m - 1) {
+ 					uint32 i = cl + 64 * __builtin_ctz(m);
++					jitcShadowDropTlbSlot(t, i);   /* jit/0287 */
+ 					t[i].tag_r = JITC_TLB_INVALID;
+ 					t[i].tag_w = JITC_TLB_INVALID;
+ 					t[i].tag_x = JITC_TLBX_INVALID;
+@@ -1386,6 +1604,8 @@ void jitcTlbFillR(uint32 ea, uint32 pa)
+ 	if (e->addend != addend) e->tag_x = JITC_TLBX_INVALID;
+ 	e->addend = addend;
+ 	e->tag_r = JITC_TLB_TAG(ea);
++	/* jit/0287: guest RAM pages into the shadow, anything else out */
++	jitcShadowSet(gJitcTlb, (ea >> 12) & (JITC_TLB_ENTRIES - 1), ea, host == gMemory + (pa & 0xfffff000) ? (uint32)(uintptr_t)host : 0);
+ }
+ 
+ void jitcTlbFillW(uint32 ea, uint32 pa)
+@@ -1399,6 +1619,7 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ 		/* jit/0167: tag_x lets jitcLsFast do the next stores to this page */
+ 		JPROF_LSOUT(JP_LSOUT_CODEW, pa);
+ 		if (e->addend != addend) {
++			jitcShadowDropTlbSlot(gJitcTlb, (ea >> 12) & (JITC_TLB_ENTRIES - 1));   /* jit/0287 */
+ 			e->tag_r = JITC_TLB_INVALID;
+ 			e->tag_w = JITC_TLB_INVALID;
+ 		}
+@@ -1412,7 +1633,10 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ 	gJpR16Seg[1][gJitcTlb == gJitcTlbReal ? 16 : ea >> 28]++;   /* jit/0269 */
+ #endif
+ 	if (e->tag_w != JITC_TLB_INVALID && e->tag_w != JITC_TLB_TAG(ea)) JPROF(JP_TLB_CONFLICT);
+-	if (e->addend != addend) e->tag_r = JITC_TLB_INVALID;
++	if (e->addend != addend) {
++		jitcShadowDropTlbSlot(gJitcTlb, (ea >> 12) & (JITC_TLB_ENTRIES - 1));   /* jit/0287 */
++		e->tag_r = JITC_TLB_INVALID;
++	}
+ 	if (e->addend != addend) e->tag_x = JITC_TLBX_INVALID;
+ 	e->addend = addend;
+ 	e->tag_w = JITC_TLB_TAG(ea);
+@@ -2955,6 +3179,11 @@ bool JITC::init(uint maxClientPages, uint32 tcSize)
+ 		}
+ 		gJitcIbNull = (JitcIbEntry *)jitcAlloc(isz);
+ 		jitcIbClear(gJitcIbNull);
++#ifdef JITC_SHADOW
++		gJsTcLo = (uint32)(uintptr_t)translationCache;   /* jit/0287 */
++		gJsTcSize = tcSize;
++		jitcShadowInit();
++#endif
+ 		gJitcIbReal = (JitcIbEntry *)jitcAlloc(isz);   /* last: jitcMmuContext's "ready" flag */
+ 		jitcIbClear(gJitcIbReal);
+ 	}
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index aeb9599..6216769 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -640,6 +640,11 @@ struct JitcTlbEntry {
+ /* jit/0286: VA of guest PA 0 in the bare-metal host table (platform/baremetal/memmap.h G3_RAM_VA_REAL), used by
+  * loads translated in real mode */
+ #define JITC_REAL_VA 0x40000000u
++/* jit/0287: translated loads through shadow ARM page tables (jitc.cc, round 18.3); bare metal only,
++ * MACG3_JIT_NO_SHADOW: off */
++#if defined(MACG3_BAREMETAL) && !defined(MACG3_JIT_NO_SHADOW)
++#define JITC_SHADOW 1
++#endif
+ #define JITC_TLB_INVALID 0xffffffffu   /* jit/0227: tag_r / tag_w (was 0xff0) */
+ #define JITC_TLB_TAG(ea) ((uint32)(ea) >> 12)
+ #define JITC_TLBX_INVALID 0xff0u       /* tag_x */
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 9e27196..996309a 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2415,14 +2415,49 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+      * r2 = JITC_REAL_VA as the addend. Bare metal, power-of-two RAM only; MACG3_JIT_NO_REALDIRECT: off.
+      */
+     bool realDirect = false;
+-#if defined(MACG3_BAREMETAL) && !defined(MACG3_JIT_NO_REALDIRECT)
++#if defined(MACG3_BAREMETAL) && !defined(MACG3_JIT_NO_REALDIRECT) && !defined(JITC_SHADOW)
+     int ramLog2 = 0;
+     while (ramLog2 < 32 && (1u << ramLog2) < gMemorySize) ramLog2++;
+     realDirect = !store && !(gCPU->msr & MSR_DR) && ramLog2 >= 20 && ramLog2 <= 28 && (1u << ramLog2) == gMemorySize;
+ #endif
+     NativeAddress toSlow;
++#ifdef JITC_SHADOW
++    /*
++     * jit/0287 (round 18.3): a load with an EA below 0x20000000 reads the guest EA itself through the shadow page
++     * table (TTBR0, jitc.cc); a higher EA (TTBR1 is the host's) keeps the soft-TLB probe (g6: Mac OS 9 runs most
++     * loads at 0x68/0x69 MB, sending them to the slow path cost 2x):
++     *     lsrs r2, r0, #29; beq 1f; ubfx r1; add r1; ldr r2, [r1]; (add r3); teq r2, rX, lsr #12; ldreq r2, [r1, #8]
++     *  1: bne slow; ldr t, [r0, r2]
++     * Low EA: r2 = 0 and Z set, so the bne falls through. A shadow miss aborts into jitcShadowAbort, which fills
++     * and retries the load or resumes at the bne's target. The bne must stay right before the load.
++     */
++    if (!store) {
++        jitc.emitAssure(64);   /* bne and ldr in one fragment: jitcShadowAbort reads the bne before the load */
++#ifdef MACG3_JIT_PROF
++        /* jprof_ls reads the slot in r1 */
++        jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
++        jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
++#endif
++        jitc.emit32(arm_lsr_imm(ARM_CC_AL, 1, REG_r2, REG_r0, 29));
++        NativeAddress toLow = jitc.asmBccFixup(CC_EQ);
++#ifndef MACG3_JIT_PROF
++        jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
++        jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
++#endif
++        jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 0));
++        if (size > 1) {
++            jitc.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r3, REG_r0, size - 1));
++            jitc.emit32(arm_teq_reg(ARM_CC_AL, REG_r2, REG_r3, ARM_SHIFT_LSR, 12));
++        } else {
++            jitc.emit32(arm_teq_reg(ARM_CC_AL, REG_r2, REG_r0, ARM_SHIFT_LSR, 12));
++        }
++        jitc.emit32(arm_ldr_imm(ARM_CC_EQ, REG_r2, REG_r1, 8));
++        jitc.asmResolveFixup(toLow);
++        toSlow = jitc.asmBccFixup(CC_NE);
++    } else
++#endif
+     if (realDirect) {
+-#if defined(MACG3_BAREMETAL) && !defined(MACG3_JIT_NO_REALDIRECT)
++#if defined(MACG3_BAREMETAL) && !defined(MACG3_JIT_NO_REALDIRECT) && !defined(JITC_SHADOW)
+ #ifdef MACG3_JIT_PROF
+         /* jprof_ls reads the slot in r1 */
+         jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
+-- 
+2.54.0 (Apple Git-157)
+

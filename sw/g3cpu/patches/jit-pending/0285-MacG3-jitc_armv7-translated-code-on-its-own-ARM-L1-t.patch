@@ -1,0 +1,68 @@
+From c1b109c435c8e22074c2352fce91f9cf30a432ae Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 06:15:57 +0000
+Subject: [PATCH 285/290] MacG3 jitc_armv7: translated code on its own ARM L1
+ table, TTBR0 switched at every exit and re-entry (round 18.1)
+
+---
+ src/cpu/cpu_jitc_armv7/jitc_mmu.S | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index 998f073..65d0290 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -54,6 +54,26 @@
+ #endif
+ 	.endm
+ 
++
++/*
++ * jit/0285 (round 18.1, docs/arm_mmu_design.md section 3.1): translated code runs on its own ARM L1 table (the
++ * shadow, platform/baremetal/mmu.c; for now a copy of the host table), C on the host table. Every exit to the
++ * dispatcher or ppc_link_c switches TTBR0 to the host table, every jump into translated code back to the shadow.
++ * Helper calls (jitcCallMap, jitcLsStore_asm, direct blx) stay on the shadow: their memory is in the host window.
++ * Bare metal only; MACG3_JIT_NO_SHADOW builds without the switches. ra is clobbered.
++ */
++#if defined(MACG3_BAREMETAL) && !defined(MACG3_JIT_NO_SHADOW)
++#define JITC_SHADOW 1
++#endif
++	.macro ttbr_to which, ra
++#ifdef JITC_SHADOW
++	ldr	\ra, =\which
++	ldr	\ra, [\ra]
++	mcr	p15, 0, \ra, c2, c0, 0		@ TTBR0
++	isb
++#endif
++	.endm
++
+ /* jit/0253: ++gJpOpExit[k] (MACG3_JIT_OPCNT profiling builds), ra/rb clobbered */
+ 	.macro opcnt_exit k, ra, rb
+ #if defined(MACG3_JIT_OPCNT) && defined(MACG3_BAREMETAL) && defined(MACG3_JIT_PROF)
+@@ -140,6 +160,7 @@ jitc_exit_asm:
+  * stub arguments; r2, r3 are free.
+  */
+ 	.macro exit_site
++	ttbr_to gJitcTtbrHost, r2	@ jit/0285
+ 	map_store			@ jit/0238
+ 	ldr	r2, [lr]
+ 	ldr	r3, =gJitcExitOfs
+@@ -188,6 +209,7 @@ ppc_no_fpu_exception_asm:
+ 	ldr	r10, [r10]
+ 	ldr	r8, =gJitcSeg		@ jit/0121: segment entry for the counts
+ 	ldr	r8, [r8]		@ (jit/0216: + 4 * budget)
++	ttbr_to gJitcTtbrShadow, r1	@ jit/0285
+ 	bx	r0
+ 
+ /*
+@@ -201,6 +223,7 @@ ppc_no_fpu_exception_asm:
+ 	.type   ppc_link_asm, %function
+ ppc_link_asm:
+ 	opcnt_exit 4, r2, r3
++	ttbr_to gJitcTtbrHost, r2	@ jit/0285
+ 	map_store			@ jit/0238
+ 	ldr	r3, =gJitcSeg
+ 	str	r8, [r3]
+-- 
+2.54.0 (Apple Git-157)
+

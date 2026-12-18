@@ -4201,6 +4201,7 @@ The r17 prof session's `profdrain` (polling the prof ring in HPS DDR every 100 m
 the Mac killed it only after "job done": likeliest trigger with a MacG3 → MacG3 reload (16b's probe: MiSTer_MacG3
 re-execs in ~1 s and `/tmp/CORENAME` never changes, so `run_main`'s wait cannot see the reload). `session17.sh` now
 kills `profdrain` before the guest Shut Down.
+
 ## 39. Round 16 follow-up: `icbi` inline (jit/0274) and call-out runs (jit/0275) built and timed (2026-12-14)
 
 On the coordinator's ask, after round 16 (§37) stopped 16.1–16.3 at their bounds: build 16.1 and 16.2 anyway, each
@@ -4328,3 +4329,234 @@ in `patches/jit` (switchable by cfg 0xC0); re-time once round 18 lands, as above
 and jit/0275 moved from `patches/jit` to `patches/jit-pending`; the default series ends at jit/0284 again, the same series
 as f6 (`895b2ae2`). jit/0280–0284 apply without them (f6 was built that way). To try them again, move
 both back into `patches/jit` (they apply on top of 0270, before 0280).
+
+## 40. Round 18 step 1: shadow page tables go/no-go — A9 abort and TTBR0 switch timed (2026-12-15)
+
+Round 18 of `docs/ptolemy_plan.md` ("Round 18 onwards"), step 1 of `arm_mmu_design.md` §6: time the A9 data abort and
+the TTBR0 switch on the board, then apply §37's arithmetic. Branch `claude/jit-speed18-mmu` (from main 9155d5d).
+(§39 is round 16b's section on `claude/jit-speed16b`.) No product change.
+
+### Tool
+
+`platform/baremetal/selftest.cc` test 5 (`g3core run g3cpu_fw_selftest.bin --flavour selftest --cfg 0x88=5`, log with
+`g3core log`, then `g3core stop`): installs its own vector table (VBAR, restored afterwards) whose data-abort handler
+either skips the faulting load or writes the 1 MB section for DFAR into the L1 table (`dsb; isb`) and retries it.
+Everything else is in the firmware's own tables: a second L1 table (copy of the first, plus an `nG` section) for the
+switches. Global-timer ticks (5 ns), 100,000 iterations, min of 7, L1/L2 warm. Build `~/w/s18/st` (f6 tree + this
+file), `g3cpu_fw_selftest.bin` `b819ed50`, board copy `/media/fat/macg3/s18/st18.bin`, logs `s18/r/`.
+
+### Results (Cortex-A9 800 MHz; MiSTer2 once, MiSTer1 twice: identical to 0.01 ns)
+
+| case | ns |
+|---|---:|
+| load, mapped, warm (loop baseline) | 6.25 |
+| **data abort round trip** (handler counts, skips the load, `subs pc, lr`) | **87.5** (~70 cycles) |
+| map by store + `dsb; isb`, load (walk), unmap (`str 0; dsb; TLBIMVAA; dsb; isb`), no fault | 138.75 |
+| fault, handler maps the section, retry, unmap | 256.25 |
+| ⇒ fault + fill + retry over a plain walk | **~120–140** |
+| 2 × `isb` | 28.75 |
+| **TTBR0 pair** (`mcr TTBR0; isb` × 2, same ASID) | **52.5** |
+| TTBR0 pair + one load through each table | 60.0 |
+| TTBR0 + CONTEXTIDR (ASID) pair, `isb` after each write | 168.75 |
+| **TTBR0 + ASID pair, one `isb` per switch** | **117.5** |
+
+All 1.4 M faults were counted by the handler (7 × 100,000 per faulting case).
+
+### Go/no-go arithmetic (§37 counts; product boots 9.2.2 ~87 s, 8.6 ~42 s)
+
+| term | 9.2.2 | 8.6 |
+|---|---:|---:|
+| gross: inline soft-TLB probe → `LDR` + `REV` (§29/§37 estimate, all ld/st) | ≤6–8 % | ≤6–8 % |
+| **Phase A (loads only)**: loads are 70 % / 67 % of ld/st | 4.2–5.6 % | 4.0–5.4 % |
+| fills × ~140 ns (compulsory 0.5 M / 0.1 M … today's 1.98 M / 0.75 M) | −0.08 … −0.32 % | −0.03 … −0.25 % |
+| exits × pair (dispatcher + program + links 4.6 M / 2.1 M; 52.5 … 117.5 ns) | −0.28 … −0.62 % | −0.26 … −0.59 % |
+| **net, helpers and slow paths in the host window (no switch)** | **+3.3 … +5.2 %** | **+3.2 … +5.1 %** |
+| exits if every helper call and slow path also switches (41.4 M / 23.6 M) | −2.5 … −5.6 % | −2.9 … −6.6 % |
+| net with switching helpers | ≈ −1 … +3 % | ≈ −2.6 … +2.5 % |
+
+OS X 10.1: ~2,000 SR-set switches a second (§37) × 117.5 ns ≈ 0.02 %; 5.8 k context misses per boot are negligible
+with generation-based flushes. The abort and switch costs do not decide OS X; its interpreted `mtmsr`/`mtsr` do.
+
+### Verdict: narrow GO, with conditions
+
+The ≥3 % bar is met on both 9.2.2 and 8.6 only if:
+1. helper calls and the load/store slow paths run with the shadow table live (the host window mapped in both tables,
+   `arm_mmu_design.md` §3.2), so only dispatcher, program-exception and link exits switch;
+2. the switch keeps one ASID change per direction with one `isb` (117.5 ns pair) or, better, no ASID change at all
+   (52.5 ns): host entries global, shadow entries `nG`;
+3. the gross figure holds. It is §29's estimate, not a measurement: the low end (3.2–3.3 %) has no margin.
+
+So the first build step must produce a measured number early: **18.2's real-mode shadow** (static, no abort handler)
+gives the `LDR` + `REV` load path for DR = 0 code, a direct check of condition 3 on the code it covers. 18.1 (host
+window + table switch, no guest change, gate: flat) is the prerequisite. Stop the shadow-table work if 18.1 costs more
+than ~0.6 % or if 18.2's per-load saving, scaled to all loads, points below 3 %.
+
+### Next
+
+1. 18.1: host window (reserved segment 9, 12 or 13, §37) + second TTBR switched at JIT entry/exit only; helpers in the
+   window. Gate: flat on 9.2.2 / 8.6 (and the §37 exit counts × 52.5–117.5 ns as the expected cost).
+2. 18.2: real-mode shadow (DR = 0), loads only; measure the per-load saving.
+3. Item 13 (`mtmsr`/`mtsr` inline) for OS X stays separate (`jit_speed_options.md`).
+
+### 18.1: TTBR0 switch at every JIT exit and re-entry (jit/0285), timed
+
+jit/0285 (`jitc_mmu.S` macro `ttbr_to`): the five exit stubs to C (`ppc_new_pc_asm`, `_rel`, program, no-FPU,
+`ppc_link_asm`) write the host table to TTBR0 + `isb`; `.Ljump` writes the shadow table before `bx r0`. Helper calls
+(`jitcCallMap`, `jitcLsStore_asm`, direct `blx`) do not switch. `platform/baremetal/mmu.c` builds the shadow L1 as a
+copy of the host table at `G3_PT_BASE + 0x8000` (`gJitcTtbrHost` / `gJitcTtbrShadow`), so nothing changes in what is
+mapped: this measures the switch cost alone. Window = the carve-out where it already is (segments 2–3), no relink.
+`MACG3_JIT_NO_SHADOW` builds without it; Linux builds never have it. g1: product `a4f3f214`, ls `cf80a96f`, prof
+`b904c6c2` (`~/w/s18/g1`, `build_s18.sh`).
+
+Gates: check_series cs1 11/11 + bcl/div/smc, J1-U 364, fpu 60000/0, 81 warnings (= kit); smoke boots 9.2.2 and 8.6
+clean; all 16 chain boots clean (Cuda POWER_DOWN, AXI 0). (Linux diffi does not run 0285's code; lock-step and OS X
+not run: g1 is a cost probe, not a candidate.)
+
+Chain `K g1 g1 K g1 K K g1`, K = kit f6 `895b2ae2`, FINDER2 s after OF ok:
+
+| OS | K mean (range) | g1 mean (range) | Δ |
+|---|---|---|---|
+| 9.2.2 (MiSTer1) | 88.80 (88.5–89.2) | 89.38 (89.1–89.7) | **+0.58 s, +0.65 %** (ranges touch) |
+| 8.6 (MiSTer2) | 42.08 (41.7–42.4) | 42.25 (41.8–42.7) | +0.18 s, +0.4 %: flat |
+
+9.2.2's 4.6 M dispatcher / program / link exits (§37) at +0.58 s is **~125 ns per switch pair**, over twice the
+selftest's 52.5 ns: in a real boot each switch also costs the refills after it (micro-TLB, branch predictor), which the
+tight loop hides. The cost sits at the top of step 1's range (0.28–0.62 %), right at the stop line of ~0.6 %.
+
+Revised Phase A net with the measured switch cost: 9.2.2 4.2–5.6 % − 0.08–0.32 % (fills) − 0.65 % = **+3.2 … +4.9 %**;
+8.6 (switch flat, take 0.4 %) +3.3 … +4.9 %. Still at or above the 3 % bar at the low end only if the §29 gross holds.
+Ways to cut the switch: drop it for exits that go straight back into translated code (link and `new_pc` hits that
+return to a block without touching guest-EA host data), or need no TTBR at all for real-mode code (guest RAM at EA
+0–256 MB lies in segments 0–0x0F where the host maps nothing but Linux RAM, which core #1 never touches: a real-mode
+shadow can live in the host table itself).
+
+### 18.2 measured first: how much time runs translated with DR = 0
+
+From round 16's prof boots (`s16/r/922_n1_0pp1`, `86_m1_0pp1`, 2 kHz samples, each with the guest MSR), samples from
+OF ok to FINDER2:
+
+| | 9.2.2 (119.9 s, 239,800 samples) | 8.6 (56.7 s, 113,400) |
+|---|---:|---:|
+| translated code, DR = 1 | 59.1 % | 63.6 % |
+| translated code, **DR = 0** | **11.3 %** | **2.1 %** |
+| C, DR = 1 / DR = 0 | 27.5 % / 2.1 % | 33.5 % / 0.7 % |
+| top DR = 0 pages | `001d3000` 6.6 %, `001cc000` 1.4 %, `001cd000`–`001df000` ~3 % | `000d0000` 1.1 %, rest ≤0.3 % |
+
+(Translated DR = 0 code is all IR = 0 too.) Scaling §29's inline-probe share (9–12 % of all time, ~15 % of translated
+time) to the DR = 0 part and taking about half of it back with a guarded direct load: **18.2's bound is ~0.8 % on
+9.2.2 and ~0.15 % on 8.6.** So 18.2 can check the per-load saving only on 9.2.2, on about a ninth of the time, and
+the code is shared between contexts (one translation per physical page), so a real-mode direct load still needs a
+run-time guard (DR = 0 and EA below the RAM size), which eats part of the saving. Real-mode loads need no table switch
+(guest RAM at EA 0–256 MB falls in VA the host table leaves unmapped), so 18.2 would not need jit/0285.
+
+### 18.2 built, not timed (jit/0286)
+
+jit/0286: loads translated with MSR[DR] = 0 skip the soft-TLB probe and read guest RAM through a host-table window
+(`G3_RAM_VA_REAL`), guarded at run time by `(MSR & DR) | (EA of the last byte >> log2 RAM)`; jit/0285's switch off by
+default (`MACG3_JIT_SHADOW_TTBR`). g2 product `89121559` built; the user went straight to 18.3, so g2 was never timed.
+
+### 18.3: Phase A, translated loads through shadow page tables (jit/0287–0289) — dropped
+
+**Design (jit/0287), a change to `arm_mmu_design.md` §3.1/3.2.** TTBCR.N = 3: TTBR0 translates VA below
+0x20000000 (where the host maps only Linux RAM, which core #1 never touches) and TTBR1 is the host table. A shadow L1
+is then 2 KB (512 entries), needs no host window, and TTBR0 + CONTEXTIDR always hold the current soft-TLB's shadow,
+in C code too: no switch at JIT entry or exit (18.1's 0.65 % gone). One shadow per soft-TLB table (34): 0 = DR = 0
+(static 1 MB sections, EA = PA over guest RAM), 1 = empty, 2 + 2n + PR = `gJitcAs[n].tlb[PR]`; ASID = index + 1;
+shadow pages 4 KB, nG, privileged read-only, XN. Load template `lsrs r2, r0, #29; bne slow; ldr t, [r0, r2]`
+(r2 = 0). A shadow miss is a data abort: `start.S` `vec_dabt` calls the weak `jitcShadowAbort(pc, DFAR, DFSR)`,
+which fills from the guest MMU walk and retries the load, or resumes at the `bne` target (the old slow path: I/O,
+ROM, DSI stay precise). Stores keep the soft-TLB path.
+
+**Bugs found on the way.** g3 (`86870297`) host-faulted at JIT start on both boards: the handler read the `bne`
+with a data load and BE8 code is little-endian in memory (fix: `bswap`). g4 (`1cd7d325`) host-faulted later at
+fragment starts (pc `0x39798000`, `0x38d2e000`): `emitAssure` split the `bne` and the `ldr` across 4 KB code
+fragments, so the handler did not recognise the load (fix: `emitAssure` before the pair).
+
+**Results** (one boot each per build, `s18/r/*_sm*`; all clean: Cuda POWER_DOWN, AXI 0; check_series cs3/cs5/cs6
+11/11 + bcl/div/smc, J1-U 364, fpu 60000/0, 81 warnings = kit). FINDER2 s after OF ok, K = kit f6 `895b2ae2`:
+
+| build | change | 9.2.2 | 8.6 |
+|---|---|---|---|
+| K (same chains) | — | 88.5–88.8 | 41.7–42.2 |
+| g5 `0c82ea73` | 0287 as designed | 159.2 (×1.8) | 90.7 (×2.15) |
+| g6 `e6b96bf0` | EA ≥ 0x20000000 keeps the inline soft-TLB probe | 93.9 (+6.1 %) | 44.0 (+5.5 %) |
+| g7 `d8c9557a` | + shadow pages independent of soft-TLB slots (0289) | 92.8 (+4.6 %) | 43.7 (+3.6 %) |
+
+**g5: the high EAs.** Prof boot (`s18/r/922_pf_0pg5` vs `922_pf_1pK`, FINDER2 243.8 vs 119.9 s): soft-TLB fills
+252.6 M vs 3.33 M. 9.2.2's hot code and much of its data are at EA 0x68xxxxxx / 0x69xxxxxx; every such load took
+the slow path, which translates and refills each time (C 58.8 % vs 29.8 %: `jprof_ls` 13.0, `jitcTlbFillR` 10.5,
+`jitcLsFast` 7.3, `ppc_effective_to_physical` 6.9 %). g6's template: `lsrs r2, r0, #29; beq 1f; ubfx; add;
+ldr tag; [add r3]; teq; ldreq addend; 1: bne slow; ldr t, [r0, r2]` (low EAs: r2 = 0, Z set, the `bne` falls
+through, so the handler's "bne right before the load" rule holds).
+
+**g6: aborts.** Prof (`922_pf6_0pg6`, `86_pf6_*`): the whole loss is in translated-code time (9.2.2 +4.6 s,
+8.6 +1.3 s), C flat, soft-TLB fills = kit. The abort handler runs with IRQs masked, so its samples land on the
+retried load. Aborts 1.52 M (9.2.2) / 0.49 M (8.6): with the mirror rule a shadow page went whenever its soft-TLB
+slot was refilled, including by a high-EA page with the same index, and came back through an abort.
+
+**Measured first for g7** (jit/0288, prof-only counters, `*_cnt_0pg7c`, whole run): loads through the template
+9.2.2 955 M, 31 % at EA ≥ 0x20000000 (low 663 M); 8.6 458 M, 38 % high (low 284 M). Bound with aborts gone (low
+load −3 cycles, high load +1.5, ASID switch pair ~125 ns): ~1.0 % (9.2.2), ~1.1 % (8.6) to FINDER2, at the bar.
+
+**g7 (jit/0289).** A shadow page now stays when its slot is refilled; it goes on a tlbie (its congruence class,
+EA bits 12–17, in every shadow, from per-class lists of 32 pages, oldest out when full), a context reset or
+retarget of segments 0–1, a write fill with another mapping, or a fill of a non-RAM page. Aborts **−73 %**
+(9.2.2 1.52 M → 0.41 M, 8.6 0.49 M → 0.10 M), but FINDER2 moved only ~1 s (93.9 → 92.8 s): an abort costs about
+1 µs, not the 2.7 µs g6's profile suggested. So **~3–4 s of the remaining 4–5 % on 9.2.2 is the shadow hit path
+itself**, not aborts.
+
+Where the hit path loses is measured by jit/0290 (`-DMACG3_PMU`, measurement only: A9 PMU totals of data
+micro-TLB refills, data main-TLB and micro-TLB miss stall cycles, D-cache stall cycles, load/store and renamed
+instructions), g7 + PMU (`g7p` `4565fa4b`) against the same tree built with the shadow off (`kp` `8d19b265`: kit load
+path), one boot each, whole run (`s18/r/*_pmu_*`; FINDER2 9.2.2 93.2 vs 89.4 s, 8.6 43.8 vs 41.9 s, all clean):
+
+| A9 PMU, whole run | 9.2.2 g7p | 9.2.2 kp | Δ | 8.6 g7p | 8.6 kp | Δ |
+|---|---:|---:|---:|---:|---:|---:|
+| cycles | 169.1 s | 162.8 s | **+6.26 s** | 98.7 s | 97.7 s | **+0.95 s** |
+| data micro-TLB refills (0x05) | 119.3 M | 24.6 M | +94.7 M | 35.4 M | 9.1 M | +26.3 M |
+| data main-TLB miss stall cycles (0x83) | 333 M | 49 M | +0.36 s | 134 M | 9 M | +0.16 s |
+| data micro-TLB miss stall cycles (0x85) | 231 M | 23 M | +0.26 s | 68 M | 7 M | +0.08 s |
+| D-cache dependent stall cycles (0x61) | 11.61 G | 11.75 G | −0.18 s | 4.66 G | 4.90 G | −0.29 s |
+| load/store instructions (0x72) | 19.54 G | 20.22 G | −3.3 % | 10.79 G | 11.22 G | −3.8 % |
+| instructions renamed (0x68) | 97.5 G | 98.0 G | −0.5 % | 76.7 G | 78.2 G | −1.9 % |
+
+**The data TLB is not the main cost.** The shadow's 4 KB pages do multiply data micro-TLB refills by ~5 and main-TLB
+miss stalls by ~7–14, but together that is 0.6 s of 9.2.2's 6.3 s (0.24 of 8.6's 0.95 s). g7 runs 3–4 % fewer
+loads/stores and fewer instructions, with less D-cache stall, as designed. The rest is in costs these events do not
+show: the 0.41 M aborts (~0.4 s at ~1 µs), 4.5 M TTBR0/CONTEXTIDR switches with three `isb` each (~0.5 s at §40's
+~125 ns a pair, more with refills), and TLB maintenance (`dsb`; `TLBIMVA`) on 0.44 M drops; instruction-side
+main-TLB / I-cache stalls and branch mispredicts after the context writes were not counted (the A9 has six event
+counters; a second set, 0x82 / 0x84 / 0x60 / 0x10 / 0x0B, would place them).
+
+**Verdict: dropped.** Three implementations, all slower than the kit; the measured-first bound was at the 1 % bar
+even before the remaining loss. jit/0285–0290 and the platform pieces (`mmu.c` TTBCR.N = 3 and the 0286 window,
+`memmap.h`, `start.S` `vec_dabt`: `patches/jit-pending/0285-0290-platform-shadow.diff`) are in `jit-pending/`; the
+default series ends at jit/0284 (kit f6). What would be needed to make shadow tables pay: no
+per-context switch on the hot path (one ASID change per context switch is 4.5 M a 9.2.2 boot), no aborts in steady
+state, and coverage of all EAs (the host out of the low 2 GB, TTBR0 over 2 GB), so no load pays a second test; larger
+pages would cut the data-TLB part (0.6 s). A redesign, not a round item.
+
+**OS X 10.1 check (user's ask, 2026-12-16).** OS X switches address spaces most, so g7 (`d8c9557a`) was also run
+against the kit (K, f6 `895b2ae2`) on MiSTer2 in one chain `K g7 g7 K g7 K K g7`, round 16b's rig
+(`MacOSPuma2_prof.img`, kit core, net on; guest stamps from the BootStamp startup item, then guest loops over ssh:
+30 s of `fork`, `exec /usr/bin/true`, `sh -c true`, and a cold and a warm TextEdit launch). Boot times are seconds
+after `0 bootr`. Cell: mean [min–max], n = 4 per side. All 8 boots ended in a clean guest Shut Down (152–157 s,
+Cuda POWER_DOWN).
+
+| OS X 10.1, MiSTer2 | K | g7 | Δ |
+|---|---:|---:|---:|
+| kernel start (`kern.boottime`) | 21.3 [20.7–21.7] | 19.3 [18.6–19.5] | −2.1 s (disjoint) |
+| auto-login (wtmp) | 152.6 [149.7–156.6] | 155.0 [152.6–158.4] | +2.4 s (overlap) |
+| Dock / SystemUIServer seen by ps | 180.0 [178.5–182.9] | 182.9 [180.2–186.5] | +2.9 s, +1.6 % (overlap) |
+| guest settled | 197.6 [190.7–201.7] | 204.0 [199.6–211.5] | +6.4 s (overlap) |
+| `fork` | 38.2 [35.0–46.0] ms | 38.7 [38.3–39.3] ms | flat (K 35–36 ms but for one boot) |
+| `exec` | 45.2 [44.6–45.9] ms | 49.0 [48.3–49.8] ms | **+8.4 % (disjoint)** |
+| `sh -c` | 213.8 [201.3–240.0] ms | 242.0 [236.2–247.9] ms | +13 % (one K boot overlaps) |
+| TextEdit cold launch | 17.20 [16.84–17.98] s | 18.17 [18.02–18.34] s | **+5.6 % (disjoint)** |
+| TextEdit warm launch | 16.12 [15.15–17.03] s | 17.41 [17.21–17.64] s | **+8.0 % (disjoint)** |
+
+**g7 is slower on OS X too**, by more than on the classic OSes where it matters most: process creation and app
+launch, the MMU-heavy work, lose 6–13 %; boot to the Dock is +1.6 % (within noise). Only the part before the
+kernel starts (Open Firmware / BootX, little address-space switching) is faster, by 2 s. This confirms the drop.
+Rig and logs: Mac scratchpad `ox18/runs/s18x_<i><arm>/` (guest.txt, t0.txt, progress.txt) and `abx_x.log`; board
+`/media/fat/macg3/s16b/ox/s18x_*`; boot phases by `tests/osxprof/analyse.py <rundir> --split 99`.

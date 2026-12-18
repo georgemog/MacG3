@@ -1,0 +1,65 @@
+From 737be64a42a9fac078b136f30e9b1cbdda363cb7 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 12:50:37 +0000
+Subject: [PATCH 290/290] MacG3 jitc_armv7: -DMACG3_PMU: Cortex-A9 PMU totals
+ (data TLB / cache stall cycles) for a run, measurement only (round 18.3)
+
+---
+ src/cpu/cpu_jitc_armv7/ppc_cpu.cc | 39 +++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+index 994da14..c3bb500 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_cpu.cc
+@@ -307,8 +307,47 @@ void ppc_dec_write(uint32 v)
+ /* jit/0160: read by the isync fast path (jitc.cc) */
+ extern "C" { uint32 gBusIrqSeen = 0; }
+ 
++#if defined(MACG3_PMU) && defined(MACG3_BAREMETAL)
++/*
++ * jit/0290 (measurement only, -DMACG3_PMU): Cortex-A9 PMU totals for the run, 64-bit, read from memory after it
++ * (gPmu): [0..5] events 0x05 data micro-TLB refills, 0x83 data main-TLB miss stall cycles, 0x85 data micro-TLB
++ * miss stall cycles, 0x61 data-cache dependent stall cycles, 0x72 load/store instructions, 0x68 instructions
++ * renamed; [6] cycles / 64. Sampled every 64th dispatcher poll (32-bit counters cannot wrap in between).
++ */
++extern "C" { uint64 gPmu[8]; }
++static uint32 gPmuPrev[7], gPmuTick;
++static const uint32 kPmuEv[6] = { 0x05, 0x83, 0x85, 0x61, 0x72, 0x68 };
++static void ppc_pmu_sample()
++{
++	if (!gPmuTick++) {
++		__asm__ volatile("mcr p15, 0, %0, c9, c12, 0" :: "r"(1u | 2u | 4u | 8u));   /* PMCR: E, P, C, D (/64) */
++		for (uint32 i = 0; i < 6; i++) {
++			__asm__ volatile("mcr p15, 0, %0, c9, c12, 5\n\tisb" :: "r"(i));   /* PMSELR */
++			__asm__ volatile("mcr p15, 0, %0, c9, c13, 1" :: "r"(kPmuEv[i]));   /* PMXEVTYPER */
++		}
++		__asm__ volatile("mcr p15, 0, %0, c9, c12, 1\n\tisb" :: "r"(0x8000003fu));   /* PMCNTENSET */
++		gPmu[7] = 0x504d5531;   /* "PMU1": counting */
++		return;
++	}
++	if (gPmuTick & 63) return;
++	uint32 v[7];
++	for (uint32 i = 0; i < 6; i++) {
++		__asm__ volatile("mcr p15, 0, %0, c9, c12, 5\n\tisb" :: "r"(i));
++		__asm__ volatile("mrc p15, 0, %0, c9, c13, 2" : "=r"(v[i]));   /* PMXEVCNTR */
++	}
++	__asm__ volatile("mrc p15, 0, %0, c9, c13, 0" : "=r"(v[6]));   /* PMCCNTR */
++	for (uint32 i = 0; i < 7; i++) {
++		gPmu[i] += (uint32)(v[i] - gPmuPrev[i]);
++		gPmuPrev[i] = v[i];
++	}
++}
++#endif
++
+ extern "C" void ppc_cpu_poll_timer()
+ {
++#if defined(MACG3_PMU) && defined(MACG3_BAREMETAL)
++	ppc_pmu_sample();
++#endif
+ 	if (gTimebaseHost && (sint64)(bus_platform_gt_read() - gDecDeadline) >= 0) {
+ 		gDecDeadline += 0x100000000ULL * GT_PER_TB;
+ 		ppc_cpu_atomic_raise_dec_exception(*gCPU);
+-- 
+2.54.0 (Apple Git-157)
+

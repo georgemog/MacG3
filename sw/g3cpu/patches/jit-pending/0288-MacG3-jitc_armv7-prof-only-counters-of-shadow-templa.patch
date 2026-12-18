@@ -1,0 +1,71 @@
+From e1ea6c5bf43f26cbb69b64fc9c3535eaea361603 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 12:09:23 +0000
+Subject: [PATCH 288/290] MacG3 jitc_armv7: prof-only counters of
+ shadow-template loads and of those with EA >= 0x20000000 (round 18.3 measure
+ first, gJsStat[6..7])
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc    |  2 +-
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 22 ++++++++++++++++++++++
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index 5d808f0..a8d8ee0 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -655,7 +655,7 @@ static uint32 *gJsL2Free[JS_L2N];
+ static uint32 gJsL2FreeN = 0;
+ static int gJsCur = -1;
+ static uint32 gJsTcLo = 0, gJsTcSize = 0;   /* the translation cache */
+-extern "C" { uint32 gJsStat[6]; }   /* aborts filled, aborts to the slow path, fills, drops, clears, switches */
++extern "C" { uint32 gJsStat[8]; }   /* aborts filled, aborts to the slow path, fills, drops, clears, switches; prof: loads, loads >= 0x20000000 (jit/0288) */
+ 
+ static inline void js_clean(const void *p)
+ {
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 996309a..e5df75f 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2358,6 +2358,20 @@ int ppc_opc_dss(PPC_CPU_State &aCPU)
+  *   interpreter fallback (continues in the block unless npc changed)
+  * done:
+  */
++
++#if defined(MACG3_JIT_PROF) && defined(JITC_SHADOW)
++/* jit/0288: ++*(uint32 *)a in translated code, r2/r3 clobbered, flags kept (r1 = soft-TLB slot preserved) */
++extern "C" uint32 gJsStat[];
++static void jitcJsCount(JITC &jitc, uint32 a)
++{
++    jitc.emit32(arm_movw(ARM_CC_AL, REG_r3, (uint16)a));
++    jitc.emit32(arm_movt(ARM_CC_AL, REG_r3, (uint16)(a >> 16)));
++    jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r3, 0));
++    jitc.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r2, REG_r2, 1));
++    jitc.emit32(arm_str_imm(ARM_CC_AL, REG_r2, REG_r3, 0));
++}
++#endif
++
+ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store, bool sext,
+                        bool update, bool xform, bool brev = false)
+ {
+@@ -2437,9 +2451,17 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+         /* jprof_ls reads the slot in r1 */
+         jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
+         jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
++#endif
++#ifdef MACG3_JIT_PROF
++        /* jit/0288 (measure first): gJsStat[6] = shadow-template loads run, [7] = of those with EA >= 0x20000000 */
++        jitc.emitAssure(64 + 40);
++        jitcJsCount(jitc, (uint32)(uintptr_t)&gJsStat[6]);
+ #endif
+         jitc.emit32(arm_lsr_imm(ARM_CC_AL, 1, REG_r2, REG_r0, 29));
+         NativeAddress toLow = jitc.asmBccFixup(CC_EQ);
++#ifdef MACG3_JIT_PROF
++        jitcJsCount(jitc, (uint32)(uintptr_t)&gJsStat[7]);   /* r2, r3 only, flags kept */
++#endif
+ #ifndef MACG3_JIT_PROF
+         jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
+         jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
+-- 
+2.54.0 (Apple Git-157)
+

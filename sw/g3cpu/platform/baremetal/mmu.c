@@ -26,6 +26,14 @@
 /* TTBR0 walk attributes as Linux SMP: IRGN WBWA, S, NOS, RGN WBWA */
 #define TTB_FLAGS	0x6Au
 
+/*
+ * jit/0285 (round 18.1): TTBR0 values (table | walk attributes) for C code (host) and for translated code (shadow,
+ * docs/arm_mmu_design.md section 3.1). The shadow is a copy of the host table for now: the JIT switches between
+ * them at every exit and re-entry (jitc_mmu.S ttbr_to) with no change in what is mapped.
+ */
+uint32_t gJitcTtbrHost, gJitcTtbrShadow;
+#define G3_PT_SHADOW	(G3_PT_BASE + 0x8000)	/* 16 KB aligned, after the host L1 and its L2 */
+
 static void map(uint32_t *l1, uint32_t pa, uint32_t size, uint32_t attr)
 {
 	for (uint32_t a = pa; a - pa < size; a += 0x100000)
@@ -79,6 +87,11 @@ void mmu_enable(void)
 	 */
 	map(l1, G3_H2F_BASE, G3_H2F_SIZE, MEM_SO);
 	map(l1, G3_DEV_LWH2F_BASE, 0x100000, MEM_SO);
+
+	uint32_t *sh = (uint32_t *)G3_PT_SHADOW;
+	for (int i = 0; i < 4096; i++) sh[i] = l1[i];
+	gJitcTtbrHost = (uint32_t)l1 | TTB_FLAGS;
+	gJitcTtbrShadow = (uint32_t)sh | TTB_FLAGS;
 
 	dsb();
 	uint32_t zero = 0;

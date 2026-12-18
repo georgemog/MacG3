@@ -1,0 +1,288 @@
+From 4b07da2f8efa49684e0516d926f29f21169ef5b5 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 12:26:28 +0000
+Subject: [PATCH 289/290] MacG3 jitc_armv7: shadow pages independent of
+ soft-TLB slots: dropped on tlbie class, context reset and remap only (round
+ 18.3 g7)
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.cc | 146 +++++++++++++++++++++++++--------
+ 1 file changed, 110 insertions(+), 36 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.cc b/src/cpu/cpu_jitc_armv7/jitc.cc
+index a8d8ee0..eee885a 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.cc
++++ b/src/cpu/cpu_jitc_armv7/jitc.cc
+@@ -624,10 +624,13 @@ static JitcAs *jitcAsOfTlb(const JitcTlbEntry *t, int *p)
+  * over guest RAM), 1 = the null table (empty), 2 + 2 n + PR = gJitcAs[n].tlb[PR]; ASID = index + 1, shadow entries
+  * nG, host entries global.
+  *
+- * A shadow mirrors its soft-TLB's read entries: a 4 KB page is in the shadow only while the soft-TLB slot of the
+- * page holds it with tag_r (jitcTlbFillR of a guest RAM page sets it; every tag_r invalidation drops it: tlbie class
+- * slots, context reset / retarget, a write fill with another mapping), so the soft-TLB's invalidation rules
+- * (jit/0153-0251) stay the only ones. Pages are privileged read-only, XN: stores keep the soft-TLB path.
++ * A shadow holds its soft-TLB's read translations of guest RAM pages (jitcTlbFillR sets them). jit/0289 (g7): a page
++ * stays when its soft-TLB slot is refilled with another page (a slot conflict changes no translation; g5/g6 dropped
++ * it there and paid a data abort to get it back, 1.5 M a 9.2.2 boot). It goes on what changes translations, the
++ * soft-TLB's own invalidations: a tlbie drops its congruence class (EA bits 12-17) in every shadow, from per-class
++ * lists (JS_CCAP pages a class, oldest out when full), a context reset / retarget of segments 0-1 clears the
++ * shadow, a write fill with another mapping drops the page. Pages are privileged read-only, XN: stores keep the
++ * soft-TLB path.
+  *
+  * gen_ls loads: "lsrs r2, r0, #29; bne slow; ldr t, [r0, r2]". A miss in the shadow is a data abort; start.S
+  * calls jitcShadowAbort, which fills from the guest MMU walk (ppc_effective_to_physical, no exception) and retries
+@@ -644,11 +647,13 @@ static JitcAs *jitcAsOfTlb(const JitcTlbEntry *t, int *p)
+ #define JS_PTE (1u | 2u | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 6) | (1u << 9) | (1u << 10) | (1u << 11))
+ /* section: XN, B, C, AP 01 + AP2, TEX 001, S, nG */
+ #define JS_SEC (2u | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 10) | (1u << 12) | (1u << 15) | (1u << 16) | (1u << 17))
++#define JS_CCAP 32   /* g7: pages per shadow per tlbie congruence class (EA bits 12-17) */
+ struct JitcShadow {
+ 	uint32 *l1;
+ 	uint32 n;                      /* pages mapped */
+ 	uint32 l2map[JS_L1N / 32];     /* L1 entries that point to an L2 table */
+-	uint32 slot[JITC_TLB_ENTRIES]; /* EA page per soft-TLB slot, JS_NONE = none */
++	uint8 cn[64], cpos[64];        /* per class: pages listed, next victim when full */
++	uint32 cpg[64][JS_CCAP];       /* per class: EA pages mapped (a tlbie drops its class's list) */
+ };
+ static JitcShadow gJs[JS_N];
+ static uint32 *gJsL2Free[JS_L2N];
+@@ -665,6 +670,10 @@ static inline void js_sync()
+ {
+ 	__asm__ volatile("dsb\n\tisb" ::: "memory");
+ }
++static inline void js_tlbimva(uint32 pg, int k)
++{
++	__asm__ volatile("mcr p15, 0, %0, c8, c7, 1" :: "r"(pg | (uint32)(k + 1)) : "memory");   /* TLBIMVA */
++}
+ 
+ static int jitcShadowOf(const JitcTlbEntry *t)
+ {
+@@ -686,20 +695,45 @@ static void jitcShadowUse(int k)
+ 	__asm__ volatile("mcr p15, 0, %0, c13, c0, 1\n\tisb" :: "r"((uint32)k + 1) : "memory");
+ }
+ 
+-static void jitcShadowDropSlot(int k, uint32 s)
++/* the small-page descriptor of EA page pg in shadow h, NULL = no L2 table there */
++static inline uint32 *js_pte(const JitcShadow &h, uint32 pg)
++{
++	uint32 d = h.l1[pg >> 20];
++	if (!(d & 1)) return NULL;
++	return &((uint32 *)(uintptr_t)(d & ~0x3ffu))[(pg >> 12) & 255];
++}
++
++/* unmap page pg of shadow k (no list update); true if it was mapped. Caller syncs (dsb; isb). */
++static inline bool js_unmap(int k, uint32 pg)
+ {
+ 	JitcShadow &h = gJs[k];
+-	uint32 pg = h.slot[s];
+-	if (pg == JS_NONE) return;
+-	h.slot[s] = JS_NONE;
+-	h.n--;
+-	gJsStat[3]++;
+-	uint32 *l2 = (uint32 *)(uintptr_t)(h.l1[pg >> 20] & ~0x3ffu);
+-	uint32 *e = &l2[(pg >> 12) & 255];
++	uint32 *e = js_pte(h, pg);
++	if (!e || !*e) return false;
+ 	*e = 0;
+ 	js_clean(e);
+-	__asm__ volatile("dsb\n\tmcr p15, 0, %0, c8, c7, 1" :: "r"(pg | (uint32)(k + 1)) : "memory");   /* TLBIMVA */
++	__asm__ volatile("dsb" ::: "memory");
++	js_tlbimva(pg, k);
++	h.n--;
++	gJsStat[3]++;
++	return true;
++}
++
++/* drop EA page pg from shadow k: unmapped and off its class list */
++static void jitcShadowDropPage(int k, uint32 pg)
++{
++	if (k < 2 || pg >= 0x20000000u) return;
++	pg &= 0xfffff000u;
++	if (!js_unmap(k, pg)) return;
+ 	js_sync();
++	JitcShadow &h = gJs[k];
++	uint32 cl = (pg >> 12) & 63, n = h.cn[cl];
++	for (uint32 i = 0; i < n; i++)
++		if (h.cpg[cl][i] == pg) {
++			h.cpg[cl][i] = h.cpg[cl][n - 1];
++			h.cn[cl] = n - 1;
++			if (h.cpos[cl] >= n - 1) h.cpos[cl] = 0;
++			break;
++		}
+ }
+ 
+ static void jitcShadowClear(int k)
+@@ -717,23 +751,29 @@ static void jitcShadowClear(int k)
+ 		}
+ 		h.l2map[w] = 0;
+ 	}
++	memset(h.cn, 0, sizeof h.cn);
++	memset(h.cpos, 0, sizeof h.cpos);
+ 	if (!any && !h.n) return;
+ 	gJsStat[4]++;
+-	memset(h.slot, 0xff, sizeof h.slot);
+ 	h.n = 0;
+ 	__asm__ volatile("dsb\n\tmcr p15, 0, %0, c8, c7, 2" :: "r"((uint32)(k + 1)) : "memory");   /* TLBIASID */
+ 	js_sync();
+ }
+ 
+-/* slot s of table t now holds EA page ea (tag_r) at host page host (guest RAM), or nothing (host = 0) */
+-static void jitcShadowSet(const JitcTlbEntry *t, uint32 s, uint32 ea, uint32 host)
++/*
++ * g7: table t's context reads EA page ea at host page host (guest RAM; 0 = not guest RAM: out of the shadow). The page
++ * stays mapped when the soft-TLB slot is later refilled with another page (a conflict is no change of translation):
++ * it goes on a tlbie of its class, a context reset / retarget of segments 0-1, a write fill with another mapping, or
++ * as its class list's oldest entry.
++ */
++static void jitcShadowSet(const JitcTlbEntry *t, uint32 ea, uint32 host)
+ {
+ 	int k = jitcShadowOf(t);
+-	if (k < 2) return;
++	if (k < 2 || ea >= 0x20000000u) return;
++	uint32 pg = ea & 0xfffff000u;
++	if (!host) { jitcShadowDropPage(k, pg); return; }
+ 	JitcShadow &h = gJs[k];
+-	if (h.slot[s] != JS_NONE) jitcShadowDropSlot(k, s);
+-	if (!host || ea >= 0x20000000u) return;
+-	uint32 i = ea >> 20;
++	uint32 i = pg >> 20;
+ 	if (!(h.l1[i] & 1)) {
+ 		if (!gJsL2FreeN)
+ 			for (int j = 2; j < JS_N; j++) jitcShadowClear(j);   /* out of L2 tables: start again */
+@@ -744,20 +784,51 @@ static void jitcShadowSet(const JitcTlbEntry *t, uint32 s, uint32 ea, uint32 hos
+ 		js_clean(&h.l1[i]);
+ 		h.l2map[i >> 5] |= 1u << (i & 31);
+ 	}
+-	uint32 *l2 = (uint32 *)(uintptr_t)(h.l1[i] & ~0x3ffu);
+-	uint32 *e = &l2[(ea >> 12) & 255];
+-	*e = (host & 0xfffff000u) | JS_PTE;
++	uint32 *e = js_pte(h, pg);
++	uint32 v = (host & 0xfffff000u) | JS_PTE;
++	if (*e == v) return;
++	if (*e) {   /* mapped elsewhere (cannot happen without a tlbie): remap */
++		*e = v;
++		js_clean(e);
++		__asm__ volatile("dsb" ::: "memory");
++		js_tlbimva(pg, k);
++		js_sync();
++		return;
++	}
++	uint32 cl = (pg >> 12) & 63;
++	if (h.cn[cl] < JS_CCAP) {
++		h.cpg[cl][h.cn[cl]++] = pg;
++	} else {
++		uint32 c = h.cpos[cl];
++		if (js_unmap(k, h.cpg[cl][c])) js_sync();
++		h.cpg[cl][c] = pg;
++		h.cpos[cl] = (uint8)((c + 1) % JS_CCAP);
++	}
++	*e = v;
+ 	js_clean(e);
+ 	__asm__ volatile("dsb" ::: "memory");
+-	h.slot[s] = ea & 0xfffff000u;
+ 	h.n++;
+ 	gJsStat[2]++;
+ }
+ 
+-static inline void jitcShadowDropTlbSlot(const JitcTlbEntry *t, uint32 s)
++/* g7: a tlbie of class cl (EA bits 12-17) drops the class's pages in every shadow, like the soft-TLB's class slots */
++static void jitcShadowTlbie(uint32 cl)
+ {
+-	int k = jitcShadowOf(t);
+-	if (k >= 2) jitcShadowDropSlot(k, s);
++	bool any = false;
++	for (int k = 2; k < JS_N; k++) {
++		JitcShadow &h = gJs[k];
++		uint32 n = h.cn[cl];
++		if (!n) continue;
++		for (uint32 i = 0; i < n; i++) any |= js_unmap(k, h.cpg[cl][i]);
++		h.cn[cl] = 0;
++		h.cpos[cl] = 0;
++	}
++	if (any) js_sync();
++}
++
++static inline void jitcShadowDropEA(const JitcTlbEntry *t, uint32 ea)
++{
++	jitcShadowDropPage(jitcShadowOf(t), ea);
+ }
+ 
+ static inline void jitcShadowClearTlb(const JitcTlbEntry *t)
+@@ -778,7 +849,8 @@ static void jitcShadowInit()
+ 		h.l1 = (uint32 *)jitcAllocAligned(JS_L1N * 4, JS_L1N * 4);
+ 		memset(h.l1, 0, JS_L1N * 4);
+ 		memset(h.l2map, 0, sizeof h.l2map);
+-		memset(h.slot, 0xff, sizeof h.slot);
++		memset(h.cn, 0, sizeof h.cn);
++		memset(h.cpos, 0, sizeof h.cpos);
+ 		h.n = 0;
+ 	}
+ 	byte *pool = (byte *)jitcAllocAligned(JS_L2N * 1024, 1024);
+@@ -811,7 +883,8 @@ extern "C" uint32 jitcShadowAbort(uint32 pc, uint32 dfar, uint32 dfsr)
+ 	if (dfar < 0x20000000u && (fs == 5 || fs == 7) && gJsCur >= 2 &&
+ 	    ppc_effective_to_physical(*gCPU, dfar, PPC_MMU_READ | PPC_MMU_NO_EXC, pa) == PPC_MMU_OK) {
+ 		jitcTlbFillR(dfar, pa);
+-		if (gJsCur >= 2 && gJs[gJsCur].slot[(dfar >> 12) & (JITC_TLB_ENTRIES - 1)] == (dfar & 0xfffff000u)) {
++		const uint32 *e = gJsCur >= 2 ? js_pte(gJs[gJsCur], dfar & 0xfffff000u) : NULL;
++		if (e && *e) {
+ 			gJsStat[0]++;
+ 			return pc;
+ 		}
+@@ -820,8 +893,9 @@ extern "C" uint32 jitcShadowAbort(uint32 pc, uint32 dfar, uint32 dfsr)
+ 	return slow;
+ }
+ #else
+-static inline void jitcShadowSet(const JitcTlbEntry *, uint32, uint32, uint32) {}
+-static inline void jitcShadowDropTlbSlot(const JitcTlbEntry *, uint32) {}
++static inline void jitcShadowSet(const JitcTlbEntry *, uint32, uint32) {}
++static inline void jitcShadowTlbie(uint32) {}
++static inline void jitcShadowDropEA(const JitcTlbEntry *, uint32) {}
+ static inline void jitcShadowClearTlb(const JitcTlbEntry *) {}
+ #endif
+ 
+@@ -1391,6 +1465,7 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 	if (!gJitcIbReal) return;
+ 	JPROF(JP_TLBIE_PAGE);
+ 	uint32 cl = (ea >> 12) & 63, epg = ea & 0xfffff000;
++	jitcShadowTlbie(cl);   /* jit/0287 g7 */
+ 	/* page-table walks of this tlbie, shared by the contexts (Mac OS X:
+ 	 * the kernel's segments are in every kernel context) */
+ 	struct { uint32 sr, pg, pa, where; } memo[16];
+@@ -1414,7 +1489,6 @@ extern "C" void jitcTlbInvalidatePage(uint32 ea)
+ 				 * cache line; 16 per table cost ~1/3 of tlbie) */
+ 				for (uint32 m = a.tlbslot[p][cl]; m; m &= m - 1) {
+ 					uint32 i = cl + 64 * __builtin_ctz(m);
+-					jitcShadowDropTlbSlot(t, i);   /* jit/0287 */
+ 					t[i].tag_r = JITC_TLB_INVALID;
+ 					t[i].tag_w = JITC_TLB_INVALID;
+ 					t[i].tag_x = JITC_TLBX_INVALID;
+@@ -1605,7 +1679,7 @@ void jitcTlbFillR(uint32 ea, uint32 pa)
+ 	e->addend = addend;
+ 	e->tag_r = JITC_TLB_TAG(ea);
+ 	/* jit/0287: guest RAM pages into the shadow, anything else out */
+-	jitcShadowSet(gJitcTlb, (ea >> 12) & (JITC_TLB_ENTRIES - 1), ea, host == gMemory + (pa & 0xfffff000) ? (uint32)(uintptr_t)host : 0);
++	jitcShadowSet(gJitcTlb, ea, host == gMemory + (pa & 0xfffff000) ? (uint32)(uintptr_t)host : 0);
+ }
+ 
+ void jitcTlbFillW(uint32 ea, uint32 pa)
+@@ -1619,7 +1693,7 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ 		/* jit/0167: tag_x lets jitcLsFast do the next stores to this page */
+ 		JPROF_LSOUT(JP_LSOUT_CODEW, pa);
+ 		if (e->addend != addend) {
+-			jitcShadowDropTlbSlot(gJitcTlb, (ea >> 12) & (JITC_TLB_ENTRIES - 1));   /* jit/0287 */
++			jitcShadowDropEA(gJitcTlb, ea);   /* jit/0287 */
+ 			e->tag_r = JITC_TLB_INVALID;
+ 			e->tag_w = JITC_TLB_INVALID;
+ 		}
+@@ -1634,7 +1708,7 @@ void jitcTlbFillW(uint32 ea, uint32 pa)
+ #endif
+ 	if (e->tag_w != JITC_TLB_INVALID && e->tag_w != JITC_TLB_TAG(ea)) JPROF(JP_TLB_CONFLICT);
+ 	if (e->addend != addend) {
+-		jitcShadowDropTlbSlot(gJitcTlb, (ea >> 12) & (JITC_TLB_ENTRIES - 1));   /* jit/0287 */
++		jitcShadowDropEA(gJitcTlb, ea);   /* jit/0287 */
+ 		e->tag_r = JITC_TLB_INVALID;
+ 	}
+ 	if (e->addend != addend) e->tag_x = JITC_TLBX_INVALID;
+-- 
+2.54.0 (Apple Git-157)
+

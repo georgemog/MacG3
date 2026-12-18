@@ -1,0 +1,102 @@
+From 46e97de6edc7c6db90dc4606d569a291d5ce8e5f Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:36:31 +0000
+Subject: [PATCH 286/290] MacG3 jitc_armv7: loads translated in real mode read
+ guest RAM through a host-table window, no soft-TLB probe (round 18.2);
+ jit/0285's TTBR switch off by default
+
+---
+ src/cpu/cpu_jitc_armv7/jitc.h     |  3 +++
+ src/cpu/cpu_jitc_armv7/jitc_mmu.S |  5 +++--
+ src/cpu/cpu_jitc_armv7/ppc_mmu.cc | 36 ++++++++++++++++++++++++++++++-
+ 3 files changed, 41 insertions(+), 3 deletions(-)
+
+diff --git a/src/cpu/cpu_jitc_armv7/jitc.h b/src/cpu/cpu_jitc_armv7/jitc.h
+index 975ab6c..aeb9599 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc.h
++++ b/src/cpu/cpu_jitc_armv7/jitc.h
+@@ -637,6 +637,9 @@ struct JitcTlbEntry {
+ 	uint32 tag_x;    /* jit/0167: EA page | JITC_TLBX_CODE_W for jitcLsFast, else JITC_TLBX_INVALID */
+ };
+ #define JITC_TLB_ENTRIES 1024
++/* jit/0286: VA of guest PA 0 in the bare-metal host table (platform/baremetal/memmap.h G3_RAM_VA_REAL), used by
++ * loads translated in real mode */
++#define JITC_REAL_VA 0x40000000u
+ #define JITC_TLB_INVALID 0xffffffffu   /* jit/0227: tag_r / tag_w (was 0xff0) */
+ #define JITC_TLB_TAG(ea) ((uint32)(ea) >> 12)
+ #define JITC_TLBX_INVALID 0xff0u       /* tag_x */
+diff --git a/src/cpu/cpu_jitc_armv7/jitc_mmu.S b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+index 65d0290..eda69c7 100644
+--- a/src/cpu/cpu_jitc_armv7/jitc_mmu.S
++++ b/src/cpu/cpu_jitc_armv7/jitc_mmu.S
+@@ -60,9 +60,10 @@
+  * shadow, platform/baremetal/mmu.c; for now a copy of the host table), C on the host table. Every exit to the
+  * dispatcher or ppc_link_c switches TTBR0 to the host table, every jump into translated code back to the shadow.
+  * Helper calls (jitcCallMap, jitcLsStore_asm, direct blx) stay on the shadow: their memory is in the host window.
+- * Bare metal only; MACG3_JIT_NO_SHADOW builds without the switches. ra is clobbered.
++ * Bare metal only, and since jit/0286 only with -DMACG3_JIT_SHADOW_TTBR. ra is clobbered.
+  */
+-#if defined(MACG3_BAREMETAL) && !defined(MACG3_JIT_NO_SHADOW)
++/* jit/0286: off unless MACG3_JIT_SHADOW_TTBR (18.1 cost probe; real-mode direct loads need no switch) */
++#if defined(MACG3_BAREMETAL) && defined(MACG3_JIT_SHADOW_TTBR)
+ #define JITC_SHADOW 1
+ #endif
+ 	.macro ttbr_to which, ra
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+index 2e965ff..9e27196 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_mmu.cc
+@@ -2407,6 +2407,39 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+      * lwz/lwzu/lwzx at 2-byte alignment: about 60 M slow-path fallbacks in
+      * the 9.2.2 boot.
+      */
++    /*
++     * jit/0286 (round 18.2, docs/arm_mmu_design.md section 6 step 3): a load translated while MSR[DR] = 0 reads
++     * guest RAM through the host table's real-mode window (platform/baremetal/mmu.c: VA JITC_REAL_VA + PA ->
++     * guest RAM) instead of the soft-TLB: guard r2 = (MSR & DR) | (EA of the last byte >> log2 RAM size), any bit
++     * set -> the slow path (translated code is shared between contexts, so DR is checked at run time), else
++     * r2 = JITC_REAL_VA as the addend. Bare metal, power-of-two RAM only; MACG3_JIT_NO_REALDIRECT: off.
++     */
++    bool realDirect = false;
++#if defined(MACG3_BAREMETAL) && !defined(MACG3_JIT_NO_REALDIRECT)
++    int ramLog2 = 0;
++    while (ramLog2 < 32 && (1u << ramLog2) < gMemorySize) ramLog2++;
++    realDirect = !store && !(gCPU->msr & MSR_DR) && ramLog2 >= 20 && ramLog2 <= 28 && (1u << ramLog2) == gMemorySize;
++#endif
++    NativeAddress toSlow;
++    if (realDirect) {
++#if defined(MACG3_BAREMETAL) && !defined(MACG3_JIT_NO_REALDIRECT)
++#ifdef MACG3_JIT_PROF
++        /* jprof_ls reads the slot in r1 */
++        jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
++        jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
++#endif
++        jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r11, offsetof(PPC_CPU_State, msr)));
++        jitc.emit32(arm_and_imm(ARM_CC_AL, 0, REG_r2, REG_r2, MSR_DR));
++        NativeReg last = REG_r0;
++        if (size > 1) {
++            jitc.emit32(arm_add_imm(ARM_CC_AL, 0, REG_r3, REG_r0, size - 1));
++            last = REG_r3;
++        }
++        jitc.emit32(arm_orr_reg(ARM_CC_AL, 1, REG_r2, REG_r2, last, ARM_SHIFT_LSR, ramLog2));
++        toSlow = jitc.asmBccFixup(CC_NE);
++        jitc.asmMOV(REG_r2, JITC_REAL_VA);
++#endif
++    } else {
+     jitc.asmUBFXw(REG_r1, REG_r0, 12, 10);
+     jitc.emit32(arm_add_reg(ARM_CC_AL, 0, REG_r1, REG_r10, REG_r1, ARM_SHIFT_LSL, 4));
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, store ? 4 : 0));
+@@ -2417,8 +2450,9 @@ static JITCFlow gen_ls(JITC &jitc, ppc_opc_function slow, int size, bool store,
+     } else {
+         jitc.emit32(arm_teq_reg(ARM_CC_AL, REG_r2, REG_r0, ARM_SHIFT_LSR, 12));
+     }
+-    NativeAddress toSlow = jitc.asmBccFixup(CC_NE);
++    toSlow = jitc.asmBccFixup(CC_NE);
+     jitc.emit32(arm_ldr_imm(ARM_CC_AL, REG_r2, REG_r1, 8));
++    }
+     if (store) {
+         /* jit/0239: a mapped rS stored from its register */
+         NativeReg v = jitc.asmSrc_cpu(REG_r3, GPR_OFS(rD));
+-- 
+2.54.0 (Apple Git-157)
+
