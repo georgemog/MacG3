@@ -154,6 +154,7 @@ localparam [1:0] TAIL_ZERO = 2'd0, TAIL_PRAM = 2'd1, TAIL_I2C = 2'd2;
 /* ------------------------------------------------------------------ */
 reg [7:0]  orb, ora, ddrb, ddra, sr, acr, pcr, ier;
 reg [6:0]  ifr;
+reg [6:0]  ifr_set, ifr_ack, ifr_arm;   /* per-clock IFR sets / acks / re-arms (merged at the end of the clock) */
 reg [15:0] t1_cnt, t1_latch, t2_cnt;
 reg [7:0]  t2_latch_lo;
 reg        t1_armed, t2_armed;
@@ -726,6 +727,14 @@ always @(posedge clk or negedge rst_n) begin
         for (i = 0; i < 32; i = i + 1) in_buf[i] = 8'h00;
     end else begin
         ack <= 1'b0;
+        /* IFR: every set and clear of this clock is collected and merged once,
+           after the bus access: ifr <= ((ifr & ~ack) | set) & ~arm. A flag set
+           in the same clock as an ack (IFR write, T1CL/T2CL read, T1LH write,
+           SR access) survives, so the interrupt is not lost (it was: the bus
+           assignment came last and won). A timer re-arm write (T1CH, T2CH)
+           still clears unconditionally: it loads a new count, so an expiry of
+           the old count in the same clock is stale. */
+        ifr_set = 7'h00; ifr_ack = 7'h00; ifr_arm = 7'h00;
 
         /* ---------------- VIA clock ---------------- */
         via_div <= via_tick ? VIA_DIV[7:0] - 8'd1 : via_div - 8'd1;
@@ -733,14 +742,14 @@ always @(posedge clk or negedge rst_n) begin
         if (via_tick) begin
             /* T1 */
             if (t1_cnt == 16'h0000) begin
-                if (t1_armed) ifr[6] <= 1'b1;
+                if (t1_armed) ifr_set[6] = 1'b1;
                 if (acr[6]) t1_cnt <= t1_latch;
                 else begin t1_cnt <= 16'hFFFF; t1_armed <= 1'b0; end
             end else
                 t1_cnt <= t1_cnt - 16'd1;
             /* T2 (timed mode) */
             if (t2_cnt == 16'h0000) begin
-                if (t2_armed && !acr[5]) ifr[5] <= 1'b1;
+                if (t2_armed && !acr[5]) ifr_set[5] = 1'b1;
                 t2_armed <= 1'b0;
             end
             if (!acr[5]) t2_cnt <= t2_cnt - 16'd1;
@@ -765,7 +774,7 @@ always @(posedge clk or negedge rst_n) begin
 
             /* Cuda timers */
             if (sr_timer != 8'd0) begin
-                if (sr_timer == 8'd1 && !cuda_dead) ifr[2] <= 1'b1;
+                if (sr_timer == 8'd1 && !cuda_dead) ifr_set[2] = 1'b1;
                 sr_timer <= sr_timer - 8'd1;
             end
             if (treq_timer != 8'd0) begin
@@ -900,7 +909,7 @@ always @(posedge clk or negedge rst_n) begin
                 4'h2: begin if (re) rdata <= {24'h0, ddrb}; if (we) ddrb <= wdata[7:0]; end
                 4'h3: begin if (re) rdata <= {24'h0, ddra}; if (we) ddra <= wdata[7:0]; end
                 4'h4: begin                     /* T1CL */
-                    if (re) begin rdata <= {24'h0, t1_cnt[7:0]}; ifr[6] <= 1'b0; end
+                    if (re) begin rdata <= {24'h0, t1_cnt[7:0]}; ifr_ack[6] = 1'b1; end
                     if (we) t1_latch[7:0] <= wdata[7:0];
                 end
                 4'h5: begin                     /* T1CH */
@@ -909,7 +918,7 @@ always @(posedge clk or negedge rst_n) begin
                         t1_latch[15:8] <= wdata[7:0];
                         t1_cnt   <= {wdata[7:0], t1_latch[7:0]};
                         t1_armed <= 1'b1;
-                        ifr[6]   <= 1'b0;
+                        ifr_arm[6] = 1'b1;
                     end
                 end
                 4'h6: begin
@@ -918,10 +927,10 @@ always @(posedge clk or negedge rst_n) begin
                 end
                 4'h7: begin
                     if (re) rdata <= {24'h0, t1_latch[15:8]};
-                    if (we) begin t1_latch[15:8] <= wdata[7:0]; ifr[6] <= 1'b0; end
+                    if (we) begin t1_latch[15:8] <= wdata[7:0]; ifr_ack[6] = 1'b1; end
                 end
                 4'h8: begin                     /* T2CL */
-                    if (re) begin rdata <= {24'h0, t2_cnt[7:0]}; ifr[5] <= 1'b0; end
+                    if (re) begin rdata <= {24'h0, t2_cnt[7:0]}; ifr_ack[5] = 1'b1; end
                     if (we) t2_latch_lo <= wdata[7:0];
                 end
                 4'h9: begin                     /* T2CH */
@@ -929,19 +938,19 @@ always @(posedge clk or negedge rst_n) begin
                     if (we) begin
                         t2_cnt   <= {wdata[7:0], t2_latch_lo};
                         t2_armed <= 1'b1;
-                        ifr[5]   <= 1'b0;
+                        ifr_arm[5] = 1'b1;
                     end
                 end
                 4'hA: begin                     /* SR */
                     if (re) rdata <= {24'h0, sr};
                     if (we) sr <= wdata[7:0];
-                    ifr[2] <= 1'b0;
+                    ifr_ack[2] = 1'b1;
                 end
                 4'hB: begin if (re) rdata <= {24'h0, acr}; if (we) acr <= wdata[7:0]; end
                 4'hC: begin if (re) rdata <= {24'h0, pcr}; if (we) pcr <= wdata[7:0]; end
                 4'hD: begin                     /* IFR */
                     if (re) rdata <= {24'h0, irq_any, ifr};
-                    if (we) ifr <= ifr & ~wdata[6:0];
+                    if (we) ifr_ack = ifr_ack | wdata[6:0];
                 end
                 4'hE: begin                     /* IER */
                     if (re) rdata <= {24'h0, 1'b1, ier[6:0]};
@@ -953,6 +962,7 @@ always @(posedge clk or negedge rst_n) begin
                 default: if (re) rdata <= 32'h0;
             endcase
         end
+        ifr <= ((ifr & ~ifr_ack) | ifr_set) & ~ifr_arm;
 
         /* ---------------- Cuda handshake ---------------- */
         if (cuda_live && !cuda_dead && (new_tip != old_tip || new_ack != old_ack)) begin

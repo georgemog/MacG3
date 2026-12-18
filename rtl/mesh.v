@@ -236,6 +236,7 @@ reg [63:0] q;
 reg [3:0]  qn;
 reg [4:0]  fc;
 reg        pop_cpu;
+reg [7:0]  ist_set, exc_set;     /* int_stat / exc bits set by the engine this clock */
 integer    i;
 
 always @(posedge clk or negedge rst_n) begin
@@ -277,6 +278,9 @@ always @(posedge clk or negedge rst_n) begin
         t_out_rd  <= 1'b0;
         fc = fcnt;
         pop_cpu = 1'b0;
+        /* engine sets of this clock, so an InterruptStatus ack write in the
+           same clock clears only the bits it saw (set wins; see 0xA below) */
+        ist_set = 8'h0; exc_set = 8'h0;
 
         /* selection */
         if (sel_timer != 16'h0) begin
@@ -284,6 +288,7 @@ always @(posedge clk or negedge rst_n) begin
             if (sel_timer == 16'h1) begin
                 exc      <= exc | EXC_SEL_TO;
                 int_stat <= int_stat | INT_EXCEPTION | INT_CMD_DONE;
+                exc_set = exc_set | EXC_SEL_TO; ist_set = ist_set | INT_EXCEPTION | INT_CMD_DONE;
             end
         end
         if (selok_timer != 16'h0) begin
@@ -291,6 +296,7 @@ always @(posedge clk or negedge rst_n) begin
             if (selok_timer == 16'h1) begin
                 t_sel    <= 1'b1;
                 int_stat <= int_stat | INT_CMD_DONE;
+                ist_set = ist_set | INT_CMD_DONE;
             end
         end
 
@@ -341,12 +347,14 @@ always @(posedge clk or negedge rst_n) begin
                 if (!(t_out_rd || t_in_wr)) begin
                     exc      <= exc | EXC_PHASE_MM;
                     int_stat <= int_stat | INT_EXCEPTION | INT_CMD_DONE;
+                    exc_set = exc_set | EXC_PHASE_MM; ist_set = ist_set | INT_EXCEPTION | INT_CMD_DONE;
                     act      <= 1'b0;
                 end
             end else if (cnt == 17'h0 && !t_out_rd && !t_in_wr) begin
                 if (k_out || kind == 4'h4 || kind == 4'h8 ||
                     (kind == 4'h6 && (kdma ? dqn == 4'h0 : fcnt == 5'h0))) begin
                     int_stat <= int_stat | INT_CMD_DONE;
+                    ist_set = ist_set | INT_CMD_DONE;
                     act      <= 1'b0;
                     if (kind == 4'h8) ack_held <= 1'b1;
                 end
@@ -467,9 +475,14 @@ always @(posedge clk or negedge rst_n) begin
                         end
                     end
                     4'h9: int_mask <= wb;
-                    4'hA: begin
-                        int_stat <= int_stat & ~(wb & (INT_CMD_DONE | INT_EXCEPTION | INT_ERROR));
-                        if (wb & INT_EXCEPTION) exc <= 8'h0;
+                    4'hA: begin                         /* InterruptStatus: write 1s to ack */
+                        /* set wins: a CMD_DONE/EXCEPTION (and its exc bits) that the
+                           engine raises in this same clock is kept, not lost. The
+                           Sequence writes above keep command-wins on purpose: a new
+                           command (or ResetMesh) supersedes the previous one, and the
+                           driver issues it only after that one's CMD_DONE. */
+                        int_stat <= (int_stat & ~(wb & (INT_CMD_DONE | INT_EXCEPTION | INT_ERROR))) | ist_set;
+                        if (wb & INT_EXCEPTION) exc <= exc_set;
                     end
                     4'hB: src_id   <= wb;
                     4'hC: dst_id   <= wb;
