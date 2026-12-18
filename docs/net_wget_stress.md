@@ -188,6 +188,6 @@ OSD setting 0x1550 forces "Mac OS: X", so an MGL alone can't boot 8/9.
 | 8 x 100 MB wget streams, in parallel with the CD passes | 8/8 md5 OK, 432-656 KiB/s (CPU shared with the CD md5) |
 | Network over the boot | 637k rx frames, past the old trip point; ring full 5, core drop 0, 0 retransmit timeouts |
 
-MiSTer1 was left as found: kit core loaded, no session, board.lock free.
+MiSTer1 was left at Menu with board.lock free (the coordinator asked for Menu).
 The pic2 9.2.2 session was stopped hard at the Finder, as a core load
 does, so the next 9.2.2 boot there may run a disk check.
