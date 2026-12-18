@@ -182,8 +182,12 @@ OSD setting 0x1550 forces "Mac OS: X", so an MGL alone can't boot 8/9.
 | Test | Result |
 |---|---|
 | Mac OS 8.6, SCSI 0 (MESH) | Finder in 47 s (kit core: 42-48 s) |
-| Mac OS 9.2.2 | not checked on MiSTer2: its only 9.2.2 image (`old/macos922_osd.img`) also hangs at "Starting Up" on the kit core 2b948b7c (same screen, guest mmio flat), so the image is at fault, not the core |
+| Mac OS 9.2.2 (MiSTer1, user OK) | Finder in 94 s (kit core: 97-107 s), with the 9.2.2 CD mounted from the SCSI CD-ROM (MESH); `macos922.img` with the launcher's own settings. MiSTer2's only 9.2.2 image (`old/macos922_osd.img`) hangs at "Starting Up" on the kit core 2b948b7c too (guest mmio flat): the image is at fault, not the core |
 | OS X 10.1, IDE 0 + Developer Tools ISO as SCSI CD (ID 3, MESH) | Dock |
 | 3 md5 passes over every file on the SCSI CD (1184 files, 224 MB), in parallel with the wget streams | identical lists in all passes; g3disk cd 86,929 req / 1.32M sectors |
 | 8 x 100 MB wget streams, in parallel with the CD passes | 8/8 md5 OK, 432-656 KiB/s (CPU shared with the CD md5) |
 | Network over the boot | 637k rx frames, past the old trip point; ring full 5, core drop 0, 0 retransmit timeouts |
+
+MiSTer1 was left as found: kit core loaded, no session, board.lock free.
+The pic2 9.2.2 session was stopped hard at the Finder, as a core load
+does, so the next 9.2.2 boot there may run a disk check.
