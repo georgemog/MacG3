@@ -135,6 +135,10 @@ disk); launcher booted OS X from IDE 0 with the saved `MacG3.CFG` 0x1550.
   taking keys). A user test of OSD **Power key** on 9.2.2 would tell.
 - **Area guess:** OSD/launcher + input (ADB power key / Return timing): `run_main.sh` TERM trap and
   `macg3_launch.sh shutdown`/`power`; 9.2.2-specific (OSD follow-ups showed clean Shut Downs on 8.6 and OS X).
+- **2026-12-18 (launcher fixes session):** not reproduced: 9.2.2 (`macos922_osd.img`) Shut Downs through run_main.sh
+  on MiSTer1 were clean four times (26, 25, 47, 42 s; `launcher_fixes_test.sh`), each a minute or two after the
+  Finder. The failing case was a session up ~88 min; a long-idle 9.2.2 (screen saver, sleep?) is the next thing to
+  try. No change made.
 
 
 ### UT-3 — MiSTer2 reboot loop: 8.6 disk on IDE 0 boots as OS X, restarts forever
@@ -178,6 +182,21 @@ on the CD & HDD page, and the main page's `Mac OS:` line says what Auto will boo
 `Mac OS 8/9 on SCSI 0 (Auto)`, MiSTer1 2026-12-14), so a Mac OS 8/9 image on IDE 0 now shows as `Mac OS X on IDE 0`
 before the boot. Launcher bugs 1 (no disk/OS check) and 2 (endless restarts, `MAXBOOTS=1000`) are **still open**:
 the launcher and `run_main.sh` were not changed for them. Status stays confirmed.
+
+**Launcher fix (2026-12-18, branch `claude/launcher-fixes`, not installed yet; `docs/osd_menu.md` §2 "Disk check",
+§7.5):**
+1. Disk check: `g3ossniff.py` reads each mounted hard disk's blessed folder (HFS+ `CoreServices` = OS X, another =
+   8/9). Mac OS Auto leaves out a disk on the wrong bus (8/9 on IDE 0, X on SCSI 0) or with no system; nothing left,
+   or a forced OS with the other OS's disk: no boot, reason in `logs/launch.log` and `macg3_launch.sh status`. The
+   UT-3 setup (8.6 on IDE 0 alone, Auto) now does not boot at all; with an 8/9 disk on SCSI 0 too, that one boots.
+2. Boot loop stop in `run_main.sh`: 3 guest Restarts in a row, each < 60 s after its boot's start, end the session
+   as a Shut Down (core #1 stopped, HDMI blank, `boot loop:` line in progress.txt).
+- Checked on MiSTer1 (9.2.2 image on IDE 0: refused with Auto and with X; forced loop via OF `reset-all`: stopped
+  after 3 restarts in 27 s). Found on the way: 9.2.2 on IDE 0 booted as OS X does **not** loop (OF boots its Mac OS
+  ROM file). Not rerun: the original 8.6-on-IDE 0 loop on MiSTer2 (board busy).
+- Still open: no OSD message (the launcher cannot write to the OSD; needs a MiSTer_MacG3 change), and the OSD's
+  `Mac OS:` line does not sniff, so with Auto it can name a disk the launcher then leaves out.
+- **Status:** fixed on the branch (pending install).
 
 ### UT-4 — How to unmount ("unselect") a disk is not documented
 
