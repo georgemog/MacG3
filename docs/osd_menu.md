@@ -496,8 +496,11 @@ in a user session), core built from main + the fix (box `~/Development/MacG3-ide
 | OS X 10.1 installer from `puma101.iso` on IDE1 (BOOT=cd) | "Select Language", 6044-6070 CD requests | **"Select Language"** at ~150 s, 6057 CD requests (d1) |
 | OS X 10.1 from IDE 0 with the Puma CD on IDE1 | - | boots, clean Shut Down (d1 first attempt, BOOT=hd by mistake) |
 
-Timing: the fixed RTL missed setup at fitter seed 1 (−0.440 ns) and seed 2 (−0.109 ns, the build tested above);
-see the seed note in HANDOFF for the build to install. Test images: `macos922_ide1.img` (new copy of
+Timing: the fixed RTL missed setup at fitter seeds 1-4 (−0.440, −0.109, −0.460, −0.373 ns; the rows above are the
+seed 2 build `35d6823d`). **Seed 5 meets timing: core `47b41a0f`, 29,672 ALMs (71 %), setup +0.203 ns, hold +0.189 ns,
+recovery +3.812 ns, removal +0.913 ns** (box `~/Development/MacG3-ide922c/fpga/MacG3_seed5.rbf`, on MiSTer1 as
+`/media/fat/macg3/ide922/MacG3_ec5.rbf`). Re-checked on it: 9.2.2 + CD on IDE1 Finder 98 s, clean Shut Down (f1);
+8.6 + CD on IDE1 Finder 42 s, clean Shut Down (f2). This is the build to install. Test images: `macos922_ide1.img` (new copy of
 `macos922.img.pristine`, now holds the copied files), `MacOSPuma2_osdfu.img` (written by the OS X boot), copy-on-write
 for the rest. Workaround no longer needed once installed: the CD can stay on IDE1 for Mac OS 9.
 

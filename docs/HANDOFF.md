@@ -246,9 +246,9 @@ Open, in order:
    bus = SCSI ID 3 for Mac OS 9. **Fixed 2026-12-19** (`rtl/atapi_cd.v`: IDENTIFY DEVICE answered with the
    IDENTIFY PACKET data; cause = 9.2.2's Iomega Driver DriveIdentify deadlocking the Heathrow ATA plugin on the
    ATAPI abort; `docs/cdrom_boot.md` §3, results `docs/osd_menu.md` §7.3). 9.2.2 Finder 98 s with the CD on IDE1,
-   CD files md5-identical; 9.2.2 SCSI CD, 8.6 + IDE1 CD, OS X IDE1 installer unchanged. Needs a seed that meets
-   timing (seeds 1/2: −0.440/−0.109 ns; sweep on the box `~/Development/MacG3-ide922c/fpga/seeds.txt`), then user OK
-   to merge/install. Also seen: launcher sessions boot 9.2.2 from the NVRAM template when no
+   CD files md5-identical; 9.2.2 SCSI CD, 8.6 + IDE1 CD, OS X IDE1 installer unchanged. Core to install: `47b41a0f`
+   (fitter seed 5, setup +0.203 ns, hold +0.189 ns; seeds 1-4 missed setup), box
+   `~/Development/MacG3-ide922c/fpga/MacG3_seed5.rbf`. Awaiting user OK to merge/install. Also seen: launcher sessions boot 9.2.2 from the NVRAM template when no
    `nvram_<image>.bin` exists (+3 s vs the saved `nvram_922.bin`), and Restart Mac can lose `board.lock` to a queued
    job.
 2. **Release repo refresh** after that kit change (scrub script, firmware rebuilt from the release tree on the box;
