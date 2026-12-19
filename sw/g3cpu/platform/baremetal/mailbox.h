@@ -60,7 +60,7 @@
 #define G3MB_CFG_NVRAM		0x094	/* mister: PA of an 8 KB NVRAM image to preload, 0 = none */
 #define G3MB_CFG_IRQ_MODE	0x098	/* mister: 0 = ACP-mirrored word at G3_CTRL_BASE, 1 = poll seam STATUS */
 #define G3MB_CFG_PROF_HZ	0x09C	/* profiling firmware: sample rate, 0 = off */
-#define G3MB_CFG_RING		0x0A0	/* mister: 1 = device access ring on (bus_bm.cc) */
+#define G3MB_CFG_RING		0x0A0	/* mister: 1 = device access ring on; 2 = ring 2 IDE1/ch12 only; 3 = as 2 with physical pc + LR (bus_bm.cc) */
 #define G3MB_CFG_IDE_EMPTY	0x0A4	/* mister: 1 = IDE status 0 reads as 0x7F (experiment) */
 #define G3MB_CFG_JIT_HEAT	0x0A8	/* JIT (jit/0174): 0 = default; n > 0: interpret new code on SMC-hit pages n - 1 times; | 1<<31: every RAM page (test) */
 #define G3MB_CFG_IDE1_NOSIG	0x0AC	/* mister: 1 = no reset signature on the empty IDE1 bus (bus_bm.cc; OF waits 30 s) */

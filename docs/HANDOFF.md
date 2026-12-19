@@ -243,7 +243,12 @@ Open, in order:
    (stock Main: 9.2.2 −2.45 s, 8.6 −0.9 s, Main_MiSTer 28-30 % → 1.5-2 % CPU; skipped by itself under `[MacG3]`,
    where MiSTer_MacG3's built-in idle is slightly faster still). **New open item:** Mac OS 9.2.2 hangs on "Starting
    Up…" with any CD on IDE1 (ATAPI), on this core and on `0704cd22` (not a regression, not the launcher); use CD-ROM
-   bus = SCSI ID 3 for Mac OS 9. Also seen: launcher sessions boot 9.2.2 from the NVRAM template when no
+   bus = SCSI ID 3 for Mac OS 9. **Fixed 2026-12-19** (`rtl/atapi_cd.v`: IDENTIFY DEVICE answered with the
+   IDENTIFY PACKET data; cause = 9.2.2's Iomega Driver DriveIdentify deadlocking the Heathrow ATA plugin on the
+   ATAPI abort; `docs/cdrom_boot.md` §3, results `docs/osd_menu.md` §7.3). 9.2.2 Finder 98 s with the CD on IDE1,
+   CD files md5-identical; 9.2.2 SCSI CD, 8.6 + IDE1 CD, OS X IDE1 installer unchanged. Needs a seed that meets
+   timing (seeds 1/2: −0.440/−0.109 ns; sweep on the box `~/Development/MacG3-ide922c/fpga/seeds.txt`), then user OK
+   to merge/install. Also seen: launcher sessions boot 9.2.2 from the NVRAM template when no
    `nvram_<image>.bin` exists (+3 s vs the saved `nvram_922.bin`), and Restart Mac can lose `board.lock` to a queued
    job.
 2. **Release repo refresh** after that kit change (scrub script, firmware rebuilt from the release tree on the box;

@@ -22,9 +22,20 @@
  *     interrupt reason IO|CoD, DRDY, ERR + error = sense key << 4 on CHECK
  *     CONDITION, INTRQ.
  *   A1 IDENTIFY PACKET DEVICE (512 bytes PIO), 08 DEVICE RESET and 90
- *   EXECUTE DIAGNOSTIC (signature), EF / E0-E7 / 00 accepted, EC IDENTIFY
- *   DEVICE aborts with the ATAPI signature (count 1, sector 1, cylinder
- *   0xEB14), anything else aborts.
+ *   EXECUTE DIAGNOSTIC (signature), EF / E0-E7 / 00 accepted, anything
+ *   else aborts.
+ *   EC IDENTIFY DEVICE returns the same 512 bytes as A1 (word 0 = 0x85C0,
+ *   an ATAPI device) instead of the ATA/ATAPI-4 abort with the signature.
+ *   Mac OS 9.2.2's Iomega Driver 6.0.8 INIT asks the ATA Manager for
+ *   DriveIdentify on every ATA unit at startup; for this one the Heathrow
+ *   ATA plugin sends EC, and on the abort its error path dequeues the
+ *   request but leaves its Time Manager timeout armed without completing
+ *   it. The INIT waits synchronously, so the blue task never runs again,
+ *   the timeout never fires and the Mac hangs on "Starting Up" (MiSTer1,
+ *   2026-12-19, docs/cdrom_boot.md). With the identify data the request
+ *   completes (Iomega Driver finds no Iomega drive and moves on). Drivers
+ *   classify the drive by the reset signature (ROM, OF, 8.6/9.2.2 and
+ *   OS X send A1 for EB14), which is unchanged.
  * The drive is on the bus whenever en = 1 (CD-ROM routed to IDE1), with or
  * without a disc; en = 0: an empty bus as before (everything reads 0).
  */
@@ -346,14 +357,10 @@ always @(posedge clk or negedge rst_n) begin
                 r_stat  <= S_DRDY | S_DSC | S_DRQ;
                 w       <= W_PKT;
             end
-            8'hA1: begin
+            8'hA1, 8'hEC: begin                     /* EC: as A1, not the ATAPI abort (header) */
                 ik     <= 8'h0;
                 r_stat <= S_BSY | S_DRDY | S_DSC;
                 w      <= W_IDENT;
-            end
-            8'hEC: begin
-                signature;
-                done(S_DRDY | S_DSC | S_ERR, E_ABRT);
             end
             8'h08, 8'h90: begin
                 signature;
