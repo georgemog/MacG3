@@ -300,3 +300,65 @@ mode, `_Computer/MacG3.rbf` = release rbf): `KIT=/media/fat/macg3/release OS=922
 `bye`, **FINDER at 93 s**, Shut Down via ADB power key -> **Cuda POWER_DOWN after 21 s**, core #1 STOPPED, AXI 0.
 Log `macg3/release/rel_922.out`. Not tested from the release folder: 8.6 / OS X, OSD `maxcpus=1`, hires modes.
 **Not pushed** (waiting for the user's OK).
+
+## 12. Refresh to main 3203b37 (2026-12-19): interrupt races, launcher fixes, JIT f6
+
+Release repo branch `refresh-20261219` commit **`d9efac7`** on top of pushed `f66628b` (**not pushed**).
+
+- Tree: `git archive 3203b37` -> script below -> `rsync -a --delete` (same keeps as §11, plus `.claude/`). The script
+  is §11's plus: `docs/ref/` and `docs/jit_speed_redesign_prompt.md` dropped (rel14), a real board MAC in
+  `osd_menu.md` / `user_testing.md` / `osxprof.sh`, the author's mac.com patch e-mail (jit-pending/0274-0275), a
+  bare `192.168.1` subnet and Claude scratchpad paths (`tests/s16b/osx`). Checked: applied to `a219f3d` it gives
+  release `f66628b`'s tree exactly.
+- `releases/`: core `MacG3_20261219.rbf` **`8646d031`** (= kit core; `rtl/`, `fpga/` equal at 3203b37),
+  `macg3_launch.sh` `6c8cd433`, new `g3ossniff.py` `9ab68907`, `run_main.sh` `2adc675a`, MGLs repointed;
+  MiSTer_MacG3, g3core, g3disk, macg3_net, lowmem, mmidle.so unchanged.
+- Firmware: **`jitrom.bin` `07716759`**, built on the box from the release `sw/g3cpu` (`~/w/rel19/build_rel19.sh`,
+  `/tmp/macg3`, 0 warnings, 0 path strings). Patched PearPC tree identical (`diff -r`) to kit f6 `~/w/s17/f6`
+  (`895b2ae2`); `platform/baremetal` differs by the round 16/18 mailbox switches and 18.1's inert mmu.c code, 88
+  bytes longer. Smoke on MiSTer1 (`macg3/rel19/smoke.sh 922`, FW override from `main/`): Finder 102 s, Shut Down
+  21 s, AXI 0, STOPPED; board back at Menu.
+- Audit: no IPs/subnets, `/Volumes`, `/home/<user>`, username, personal e-mail, board MACs, scratch paths; `.bin`
+  only `jitrom.bin`, `nvram_ab_false.bin`, `xpram_beige.bin` (+ tools copies); only the rbf and MiSTer_MacG3 > 1 MB;
+  no path / Apple / IP strings in the shipped binaries.
+
+### release_scrub.py as used for 12
+
+```python
+import os, re, sys
+root = sys.argv[1]
+EXCL_DIRS = ('.agents/', '.claude/', '.codegraph/', 'docs/phase5a/', 'docs/ref/')
+EXCL_RE = re.compile(r'^docs/(HANDOFF[^/]*|HANDOVER_[^/]*|PROGRESS_[^/]*|STATUS_[^/]*|coordinator_handover|handover_boot_disk|release_repo|jit_speed_redesign_prompt)\.md$')
+NOREPLY = 'georgemog@users.noreply.github.com'
+subs = [
+    (re.compile(r'<(nigel\.shearman@googlemail\.com|nshearman@mac\.com|macg3@localhost)>'), '<' + NOREPLY + '>'),
+    (re.compile(r'nshearman@192\.168\.1\.65'), '<user>@<build-host>'),
+    (re.compile(r"`quartus` \(192\.168\.1\.65\)"), '(<build-host>)'),
+    (re.compile(r'192\.168\.1\.65'), '<build-host>'),
+    (re.compile(r'root@mister2\b'), 'root@<board2>'),
+    (re.compile(r'\(router 192\.168\.1\.1\)'), '(router <router>)'),
+    (re.compile(r'192\.168\.1\.1\b(?!\d)'), '<router>'),
+    (re.compile(r'192\.168\.\d+\.\d+'), '<lan-ip>'),
+    (re.compile(r'192\.168\.\d+\b'), '<lan-subnet>'),
+    (re.compile(r'/private/tmp/claude-\d+/[^/\s]+/[0-9a-f-]{36}/scratchpad'), '<scratch>'),
+    (re.compile(r'/home/nshearman\b'), '/home/<user>'),
+    (re.compile(r'/Volumes/Home/nigelshearman/'), '~/'),
+    (re.compile(r'aa:4b:55:2b:47:6c'), 'aa:bb:cc:dd:ee:ff'),
+    (re.compile(r'2b:47:6c'), 'dd:ee:ff'),
+    (re.compile(r'02:47:33:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}'), '02:47:33:xx:xx:xx'),
+]
+removed = changed = 0
+for dp, dn, fn in os.walk(root):
+    for f in fn:
+        p = os.path.join(dp, f); rel = os.path.relpath(p, root)
+        if rel.startswith(EXCL_DIRS) or EXCL_RE.match(rel) or rel.endswith(('.png', '.webp')) and rel.startswith('docs/'):
+            os.remove(p); removed += 1; continue
+        try: s = open(p, encoding='utf-8').read()
+        except (UnicodeDecodeError, IsADirectoryError): continue
+        t = s
+        for r, w in subs: t = r.sub(w, t)
+        if t != s: open(p, 'w', encoding='utf-8').write(t); changed += 1
+for dp, dn, fn in os.walk(root, topdown=False):
+    if not os.listdir(dp): os.rmdir(dp)
+print(f'removed {removed}, scrubbed {changed}')
+```
