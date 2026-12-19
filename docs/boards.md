@@ -1080,3 +1080,13 @@ Fix (branch `claude/jovial-turing-646636`):
   was already shut down, files and md5s fine); the user then picked Computer -> MacG3 from the menu.
   10:42: user menu pick -> MacG3 (maxcpus=1): `MiSTer_MacG3` at 8.0 s with the three slot images open (UT-1 fixed on
   MiSTer2 too), launcher booting OS X from IDE 0 (CFG 0x1550 kept).
+- 2026-12-19 both boards: kit core 2b948b7c -> 8646d031 (user 'Merge and install'; main 876b0a5, PIC DMA + VIA IFR +
+  MESH int_stat interrupt race fixes, `docs/net_wget_stress.md`). `_Computer/MacG3.rbf` replaced (old kept as
+  `_Computer/MacG3.rbf.2b948b7c`), `main/MacG3_8646d031.rbf` added, kit MGLs repointed `MacG3_2b948b7c` ->
+  `MacG3_8646d031` (MiSTer1 `macg3_main_922`; MiSTer2 `macg3_main_86`, `macg3_main_osx`, `macg3_boot_osx`); old MGLs in
+  `macg3/backup/kitcore_20261219/`, line in `macg3/backup/README.txt`. `main/MacG3_2b948b7c.rbf`, Main, launcher and
+  scripts unchanged. Rollback: copy `MacG3.rbf.2b948b7c` back and restore the MGLs while another core is loaded.
+  Check (Computer -> MacG3 equivalent, `load_core _Computer/MacG3` MGL, launcher auto-boot): MiSTer1 9.2.2 Finder 95 s
+  (CD mounted), clean Shut Down 21 s; MiSTer2 OS X 10.1 Dock (Developer Tools CD mounted; display was in the screen
+  saver at 600 s, woken by ADB), clean Shut Down 31 s. MiSTer2's previous scripted OS X session (15 h idle) ignored
+  the launcher Shut Down and was stopped unclean after 600 s (likely asleep). Both left at Menu, board.lock free.

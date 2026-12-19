@@ -191,3 +191,12 @@ OSD setting 0x1550 forces "Mac OS: X", so an MGL alone can't boot 8/9.
 MiSTer1 was left at Menu with board.lock free (the coordinator asked for Menu).
 The pic2 9.2.2 session was stopped hard at the Finder, as a core load
 does, so the next 9.2.2 boot there may run a disk check.
+
+## Merged and installed (2026-12-19)
+
+User "Merge and install" (no push): claude/pic-dma-race merged into main
+(876b0a5). Core 8646d031 is now the kit core on both boards:
+`_Computer/MacG3.rbf` (old 2b948b7c kept as `MacG3.rbf.2b948b7c`) and
+`main/MacG3_8646d031.rbf` for the kit MGLs (details in `docs/boards.md`).
+Launcher auto-boot check on the kit path: MiSTer1 9.2.2 Finder in 95 s,
+MiSTer2 OS X 10.1 to the Dock; both shut down clean and left at Menu.
