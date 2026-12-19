@@ -227,7 +227,7 @@ the launcher and `run_main.sh` were not changed for them. Status stays confirmed
 - **Expected:** "Ethernet" (built-in) in Connect via, DHCP lease from the router (as 9.2.2 and OS X get).
 - **Actual:** only "AppleTalk (MacIP)" offered; no Ethernet.
 - **Severity:** wrong behaviour (no networking on 8.6).
-- **Status:** confirmed, changed 2026-12-13 (port now present after the user added extensions; no DHCP lease). Partly known: 8.6 networking was never tested. Every 8.6 run so far logged
+- **Status:** works on kit core 8646d031 (re-test 2026-12-19 below: lease + 22/23 md5-checked 10 MB transfers); changed 2026-12-13 (port now present after the user added extensions; no DHCP lease). Partly known: 8.6 networking was never tested. Every 8.6 run so far logged
   "8.6 sends no frames (OT not on Ethernet)" (`docs/phase2.md:649,653`, `docs/boards.md:552`,
   `docs/coordinator_handover.md:110`), read then as a setting, not a missing port.
 
@@ -288,6 +288,33 @@ no trailing STAT read), so after a ring's worth of frames (~20) it waits for a c
 Fix session: trace 8.6's tx DBDMA program and BMac register accesses (sim or board cardlog-style trace of
 +0x11000 / +0x8200, `docs/phase2.md` §12–13), compare with BMacEnet's, and complete the missing status/interrupt.
 Files: `rtl/bmac.v`, `rtl/dbdma.v`, `sw/g3cpu` `macg3_net` / seam `G3NET_*`. One fix session.
+
+**Re-test 2026-12-19 (session ut5, MiSTer2, kit core `8646d031` = main 876b0a5 with the PIC DMA / VIA IFR / MESH
+int_stat race fixes, jitrom `895b2ae2`, macg3_net `b301dd39`): 8.6 networking works; no RTL change needed.**
+Disk: a byte-identical copy of the user's `macos86_full_speedo.img` (md5 `5dab96c8…`) as `ut5_86.img.pristine`,
+booted `RESTORE=cow` (writes to g3disk's RAM overlay; the user's image and NVRAM untouched), 256 MB, NET=1. Job
+folder `/media/fat/macg3/ut5/` (run.sh, sniff.py eth0 sniffer, insp.sh, logs).
+- **The "tx stuck at 20" was a misreading.** A sniff from boot shows the burst is AppleTalk Phase 2 only (10 AARP
+  probes, 6 ZIP, 3 RTMP, 4 NBP, 23 frames by 83 s), after which AppleTalk is quiet with no router: normal. Open
+  Transport's TCP/IP is load-on-demand, so opening TCP/IP or changing + saving it sends nothing (tried: 0 frames,
+  the same as the 13:21 capture). Chooser > AppleShare then sent NBP lookups every 0.8 s: tx was never wedged.
+- **DHCP lease as soon as a TCP client starts** (Browse the Internet -> IE 4.5): DISCOVER -> OFFER 3.5 s ->
+  REQUEST -> ACK, 192.168.1.178, ARP, DNS, HTTP to Apple. So for the user: the port needs a TCP app (browser,
+  Fetch...) to bring TCP/IP up; the panel alone shows `<will be supplied by server>` until then.
+- 8.6's tx program (tx ring dump at the stop): one `OUTPUT_LAST` (no wait/interrupt bits) + `STOP` + `NOP`
+  branch back, one frame at a time; INTDISABLE `FCFF` (FrameSent + TxUnderrun enabled), PIC mask2 `80000402` (BMac
+  42 + rx DMA 33; tx DMA 32 masked): completion comes from STAT FrameSent via PIC 42, which the model gives.
+- Transfers: ping from a LAN Mac 300 x 1472 B and 200 x 56 B, 0 % loss. IE downloaded `10MB.bin` from the tool
+  server (~150 KB/s, to disk); 8.6 Web Sharing served it back to the Mac 23 times (230 MB guest tx, ~330-385 KB/s):
+  **22/23 md5 OK** (`f1c9645d…` = source). The one failure (chain 1 pull 6) was a short read (7.1 of 10 MB in 98 s):
+  the guest kept retransmitting full segments with TCP backoff (0.8 .. 20.8 s gaps) until the server gave up, so
+  ACKs were lost somewhere; the board sniffer drops frames under load and the Mac can't capture (no bpf access), so
+  the side is unknown. Chain 2 (10 pulls, stalldet 5 ms rx-stall poller + eth0 capture): 10/10 OK, 0 rx stalls,
+  core drop 0, ring full 5 in the whole run. Clean Shut Down after 2,577 s: tx 179,256, rx 123,133, AXI errors 0.
+- 9.2.2 / OS X: not re-run (no core, firmware or daemon change; OS X wget stress on 8646d031 in
+  `docs/net_wget_stress.md`).
+- **Status:** works on 8646d031. Open (minor): one stalled 8.6 HTTP serve in 23; re-test if it recurs with a
+  capture taken off the board (e.g. a switch mirror or a Mac with tcpdump rights).
 
 ### UT-6 — Request: OSD in the Minimig layout
 
