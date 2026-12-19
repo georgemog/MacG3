@@ -25,6 +25,7 @@
 #      settled (2026-12-09, MiSTer2 10-boot A/B, docs/osx_boot_timing.md); 922/86 and PVR=: g3core's default, a 7400 G4), RAM (default 128 MB), PRAM (default pram.bin; PRAM= skips PRAM/RTC),
 #      DFA (default 1: dismiss the finished Disk First Aid alert, below; DFAPY: its checker, default ./dfa_alert.py),
 #      FLOPPY (opt-in, off by default: a raw 1.44 MB or 720 KB floppy image for the SWIM3 drive, below),
+#      FASTSECS/FASTMAX (boot loop stop, default 60 s / 3: below), LOADWAIT (core load wait, default 60 s: below),
 #      FINDEREND=n (OS 8/9, opt-in: end the run n s after the FINDER line instead of at SECS; polls every 5 s),
 #      CD (a CD-ROM image for SCSI ID 3, below), BOOT (hd|cd, default: the OSD "Boot from"), CDHOLD (default 20), CDREP (default 2),
 #      CDBUS (scsi|ide1, default: the OSD "CD-ROM bus"; ide1 = the CD image as an ATAPI drive on IDE1, seam >= v3.11,
@@ -104,6 +105,11 @@
 # cores); a Main_MiSTer that already has the shim is kept. Same arguments as the running one, so no FPGA reprogram;
 # the lock fd is closed so Main_MiSTer never holds board.lock. MMIDLE=0 does not undo an earlier MMIDLE run: restart
 # Main_MiSTer (or the board) for the stock behaviour.
+# Boot loop (UT-3, 2026-12-18): FASTMAX (3) guest Restarts in a row that each come < FASTSECS (60) s after their
+# boot's start end the run ("boot loop: ..." in progress.txt): core #1 stopped, chipset held in reset, as a Shut Down.
+# A disk the OS choice cannot start (a Mac OS 8/9 image booted as OS X) did that every ~30 s with MAXBOOTS=1000.
+# Core load (2026-12-18): the script waits for /tmp/CORENAME to be rewritten (its mtime) by the new Main_MiSTer, then
+# 5 s, before any bridge access; a MacG3 -> MacG3 reload used to pass at once on the old CORENAME (fixed sleeps only).
 # Old logs (tty.N.log, run.N.log, progress.txt) move to logs/<date>/ at the start. Killing the script kills its
 # background readers (EXIT/INT/TERM trap), so none keeps holding board.lock.
 # Clean Shut Down (SHUTDOWN=1, default): every run ends with the guest shut down the way a user would, so the next
@@ -282,8 +288,17 @@ mmidle() {   # MMIDLE: restart Main_MiSTer under the shim (header); never fatal
 }
 MMIDLE=${MMIDLE:-20}; [ "$MMIDLE" -gt 0 ] 2>/dev/null && mmidle
 if [ -z "$NOLOAD" ]; then
+  # Wait for this load, not the CORENAME of the core already there (MacG3 -> MacG3 reload: it says MacG3 all along).
+  # The new Main_MiSTer writes /tmp/CORENAME (user_io.cpp SetUARTMode) after the FPGA reprogram, so its mtime (ns on
+  # tmpfs) changing marks the end of the load; then CORENAME + 5 s before any LW / H2F bridge access (devmem,
+  # g3core, ttyS1): bridge access during a load hangs the board. No access at all if it never changes (LOADWAIT s).
+  cn0=$(stat -c %y /tmp/CORENAME 2>/dev/null); lt=$(date +%s)
   echo "load_core $KIT/$MGL" > /dev/MiSTer_cmd
-  sleep 3; i=0; while [ "$(cat /tmp/CORENAME)" != MacG3 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+  i=0; while [ "$(stat -c %y /tmp/CORENAME 2>/dev/null)" = "$cn0" ] && [ $i -lt $(( ${LOADWAIT:-60} * 5 )) ]; do sleep 0.2; i=$((i+1)); done
+  if [ "$(stat -c %y /tmp/CORENAME 2>/dev/null)" = "$cn0" ]; then
+    echo "core load: /tmp/CORENAME not rewritten ${LOADWAIT:-60} s after load_core (load failed or still going), no bridge access, exiting"; exit 1
+  fi
+  echo "core load: /tmp/CORENAME = $(cat /tmp/CORENAME) rewritten $(( $(date +%s) - lt )) s after load_core, waiting 5 s"
   sleep 5
 fi
 [ "$(cat /tmp/CORENAME)" = MacG3 ] || { echo "MacG3 core not loaded"; exit 1; }
@@ -297,7 +312,8 @@ stty -F /dev/ttyS1 115200 raw -echo -crtscts
 if ls tty.*.log run.*.log progress.txt >/dev/null 2>&1; then   # keep the previous run's logs
   L=logs/$(date +%Y%m%d_%H%M%S); mkdir -p $L && mv -f tty.*.log run.*.log progress.txt disk.log disk.req net.log netframes.log $L/ 2>/dev/null
 fi
-T0=$(date +%s); CAT=; LW=; DW=; boots=0; NVS=-; [ "$NVSAVE" = 1 ] && NVS=$NVF
+T0=$(date +%s); CAT=; LW=; DW=; boots=0; fast=0; NVS=-; [ "$NVSAVE" = 1 ] && NVS=$NVF
+FASTSECS=${FASTSECS:-60}; FASTMAX=${FASTMAX:-3}   # boot loop (UT-3): FASTMAX guest restarts in a row < FASTSECS s after boot start
 # background children inherit the flock fd: never leave them; then the clean Shut Down of a guest still up
 trap 'kill $CAT $LW $DW $HK 2>/dev/null; [ -n "$HK" ] && $G3CORE adb up 0x08 > /dev/null 2>&1; [ -n "$UP" ] && guest_off; cow_off; net_off' EXIT
 trap 'exit 130' INT; trap 'exit 143' TERM
@@ -462,8 +478,16 @@ while [ $(( $(UT) - U0 )) -lt $SECS ]; do
         fi ;;
     10) UP=; rm -f $GSTATE; log "guest Shut Down: Cuda POWER_DOWN, board idle"; nvsave $NVS
         devmem 0xFF200008 32 1; break ;;   # nvram save took the chipset out of reset
-    11) UP=; rm -f $GSTATE; log "guest Restart: Cuda RESTART_SYSTEM"; nvsave $NVS
+    11) UP=; rm -f $GSTATE; tr=$(( $(date +%s) - TB )); log "guest Restart: Cuda RESTART_SYSTEM ${tr}s after boot $boots start"; nvsave $NVS
         [ $boots -ge $MAXBOOTS ] && { log "MAXBOOTS $MAXBOOTS reached, stopping"; break; }
+        # UT-3: a disk the chosen OS cannot start (an 8/9 image booted as OS X: OF "no bootable HFS partition", then
+        # Cuda RESTART_SYSTEM ~23 s after 0 bootr) restarts for ever; stop instead, as after a Shut Down (core #1
+        # stopped, chipset held in reset, HDMI blank)
+        if [ $tr -lt $FASTSECS ]; then fast=$((fast + 1)); else fast=0; fi
+        if [ $fast -ge $FASTMAX ]; then
+          log "boot loop: $fast guest restarts in a row, each < ${FASTSECS}s after boot start: $IMG does not start Mac OS $OS? stopping (core #1 stopped, board idle)"
+          $G3CORE stop > /dev/null 2>&1; devmem 0xFF200008 32 1; break
+        fi
         boot ;;
     *)  UP=; rm -f $GSTATE; log "powerwatch exit $rc"; break ;;
   esac

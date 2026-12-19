@@ -62,7 +62,8 @@ MacG3
   Mac OS = 8 / 9 → SCSI 0, X → IDE 0, Auto → the hard disk mounted, both → the one mounted last (newer
   `config/MacG3.sN`); "from CD-ROM" when Boot from = CD-ROM. Warnings: `Mac OS: X? IDE 0 is empty`,
   `Mac OS: 8/9? SCSI 0 empty`, `Mac OS: X? no CD-ROM`, `Mac OS: none, no hard disk`. It does not look inside the
-  image, so an 8.6 disk on IDE 0 (UT-3) still reads "X on IDE 0"; that check would be the launcher's.
+  image, so an 8.6 disk on IDE 0 (UT-3) still reads "X on IDE 0". The launcher does look (§2, disk check, since
+  2026-12-18): with Auto it then boots the other disk or nothing, so this line can disagree with what boots.
 - **ROM / JIT** lines (stage 2): `../p1/beige.rom` and `jitrom.bin` next to MiSTer_MacG3, with the first 8 hex digits of
   their md5 (as the kit names files), or "missing". The md5 is cached until the file changes.
 - The three info lines are CONF_STR text lines (`-,Mac OS:;`, `P2-,ROM:;`, `P2-,JIT:;`) that MiSTer_MacG3 fills in;
@@ -155,6 +156,26 @@ last three bytes when it is created, so the guest's MAC is the same from run to 
 rewrites `config/MacG3.sN` at each mount, from the OSD or an MGL, so an MGL that mounts one disk picks its OS). **CPU = Auto**: run_main.sh's default
 (OS X a G3 750, 8/9 a G4 7400). A Mac OS 8/9 disk on IDE 0 is not supported by the launcher.
 
+**Disk check (UT-3, 2026-12-18).** Before a boot the launcher runs `g3ossniff.py` (in the launcher folder, python3,
+reads a few KB, ~0.5 s per 4 GB image on the board) on each mounted hard disk image: Apple partition map, HFS / HFS+
+volume header, blessed folder (`finderInfo[0]`) and its name from the catalog B-tree. `osx` = an HFS+ volume whose
+blessed folder is `CoreServices` (BootX), `89` = another blessed folder (a System Folder), `none` = no blessed
+folder, `?` = cannot tell. Checked on every image on both boards (`MacOSPuma2*.img` osx; `macos922*.img`,
+`macos86_scsi.img` (HFS), `macos86_full_speedo.img` 89).
+- Auto leaves out a disk on the wrong bus (`osx` on SCSI 0, `89` on IDE 0) or with no system (`none`), and logs it
+  ("Mac OS Auto: IDE 0 x.img is Mac OS 8/9, left out"); with nothing left it does not boot:
+  `Power key: Mac OS Auto: IDE 0 macos922_osd.img is Mac OS 8/9 (Mac OS 8/9 boots from SCSI 0, Mac OS X from IDE 0), not booting`.
+- Mac OS = 8 / 9 or X with a disk for the other OS (or none): not booted, the same kind of line.
+- `?` (no `g3ossniff.py`, no python3, not an HFS disk): booted as before.
+- The reason is in `logs/launch.log` and in `macg3_launch.sh status` ("no session: <why>"). There is no OSD
+  message yet: the launcher has no way to write to the OSD (a MiSTer_MacG3 change, not done).
+- **Boot loop stop** (run_main.sh, for whatever the check lets through): 3 guest Restarts in a row, each within 60 s
+  of its boot's start (`FASTMAX`, `FASTSECS`), end the session as a Shut Down does (core #1 stopped, chipset held in
+  reset, HDMI blank; `boot loop: ...` in progress.txt). UT-3's loop restarted every ~30 s with `MAXBOOTS=1000`.
+- Seen 2026-12-18 on MiSTer1: a 9.2.2 image on IDE 0 forced through `0 bootr` (OS=osx) did **not** loop: OF booted
+  its Mac OS ROM file and Mac OS shut down cleanly 25 s after a power key. Only 8.6 disks (no Mac OS ROM file)
+  loop. The launcher still refuses 8/9 on IDE 0 (not tested beyond that boot).
+
 ## 2. How Mac OS starts and stops
 
 ```
@@ -167,9 +188,11 @@ MiSTer_MacG3 (this core only)     user_io_init: mounts config/MacG3.s0-s3 again
                                      session = own process group, holds board.lock
 OSD: Power key                    -> macg3_launch.sh power: mouse wiggle + ADB power key (Mac OS Shut Down
                                      dialog; Return = Shut Down), or boot when Mac OS is off
-OSD: Restart Mac                  -> macg3_launch.sh restart: core #1 stopped, boot again
+OSD: Restart Mac                  -> macg3_launch.sh restart: core #1 stopped, run_main.sh killed; the session's
+                                     wrapper runs it again with the new settings, board.lock never let go
 Mac OS: Shut Down                 run_main.sh ends (Cuda POWER_DOWN, chipset held in reset): Power key boots again
-Mac OS: Restart                   run_main.sh boots again (MAXBOOTS 1000)
+Mac OS: Restart                   run_main.sh boots again (MAXBOOTS 1000; 3 in a row < 60 s after boot = boot
+                                     loop: stopped as a Shut Down)
 OSD: any core / MGL / menu.rbf,   MiSTer_MacG3: fpga_load_rbf / reboot / app_restart -> macg3_launch.sh stop
      load_core, MacG3 again          (synchronous, before anything touches the FPGA or the bridges): PRAM saved,
                                      core #1 stopped, the session group killed; then the load goes on. The next
@@ -181,11 +204,18 @@ minutes for a Shut Down), so it saves PRAM and stops core #1. Disk writes alread
 writes through), but Mac OS did not unmount: 9.2.2 runs Disk First Aid at its next boot (run_main.sh's DFA
 watcher dismisses the alert), OS X fsck's. Shut Mac OS down first (OSD Power key, Return).
 
-**No bridge access during a core load.** The stop runs inside Main_MiSTer before the load starts. Main_MiSTer
+**No bridge access during a core load.** (Scripted run_main.sh loads: below.) The stop runs inside Main_MiSTer before the load starts. Main_MiSTer
 does nothing else meanwhile, so no LW access can overlap the load. The start runs 3 s after the MiSTer_MacG3
 process started. A process starts only once a load has finished (every core load re-executes Main_MiSTer), so the
 "CORENAME + 5 s" guess is not needed. After its stop, MiSTer_MacG3 never touches the core again (`left` flag).
 This matters because CORENAME is still MacG3 until the new process starts.
+
+**run_main.sh's own core load (scripted runs, fixed 2026-12-18).** It used to wait for `/tmp/CORENAME` to read
+MacG3, which on a MacG3 -> MacG3 reload is true before the load even starts, and then relied on fixed sleeps (3 + 5
+s). It now records the file's mtime (ns, tmpfs) before `load_core` and waits for it to change: the new Main_MiSTer
+writes CORENAME in `user_io_init` (SetUARTMode), after the FPGA reprogram and the exec. Then 5 s, then the first
+bridge access. No change in `LOADWAIT` (60) s: exit with no bridge access. MiSTer1 2026-12-18: rewritten 1 s after
+`load_core` (MacG3 -> MacG3), Menu -> MacG3 < 1 s.
 
 **`MacG3.txt` keeps working.** Picking the `.rbf` reboots Linux with `maxcpus=1` as before; the stop runs first
 (the hook is at the top of `fpga_load_rbf`, before the `.txt` reboot path). MGL and `load_core` loads do not reboot.
@@ -219,12 +249,17 @@ then sends the power key, so one OSD press always brings up the dialog (2026-12-
 the first press). As on a real Mac the dialog waits for the user: Return (or a click on Shut Down) shuts down,
 Restart restarts.
 
-**Restart Mac and a waiting job.** `restart` kills the session (which frees `board.lock`) and then takes the lock
-again for the new boot. A scripted job already blocked in `flock board.lock` can win that gap; the launcher then
-logs "board.lock held (...)" and the Mac stays off (seen 2026-12-10 21:07 on MiSTer2, another session's queued
-job). Only matters while scripted jobs are queued on the board. It happened twice more on MiSTer2 on 2026-12-11
-(another session's `ati_job.sh` queue), which is why the OS X CD runs of §7.3 moved to MiSTer1. A fix (restart
-keeps the lock: kill the guest and re-exec run_main.sh inside the same session) is not done.
+**Restart Mac and a waiting job (fixed 2026-12-18).** `restart` used to kill the session (which freed
+`board.lock`) and then take the lock again for the new boot. A scripted job already blocked in `flock board.lock`
+could win that gap; the launcher then logged "board.lock held (...)" and the Mac stayed off (MiSTer2 2026-12-10
+21:07, twice more on 2026-12-11 with another session's `ati_job.sh` queue). Now the session is a wrapper shell
+that holds the lock fd and runs run_main.sh as its child, again while `state/restart.req` exists. `restart`:
+PRAM saved, the new settings read (session.env; no bootable disk now -> the session ends, reason logged),
+`restart.req` written, core #1 stopped, run_main.sh and its children frozen (SIGSTOP until the list stops
+growing) and killed; the wrapper starts run_main.sh again. Same session pid, same lock, same session log
+("Restart Mac: run_main.sh again, board.lock kept"). `shutdown` sends TERM to run_main.sh, not to the wrapper.
+Checked on MiSTer1 (2026-12-18, `launcher_fixes_test.sh restart`, §7.5): a job queued on the session's lock
+stayed blocked through the Restart and the Finder after it, and got the lock right after `shutdown`.
 
 **Scripted runs (kit checks, JIT chains) alongside the menu.** Without the `[MacG3]` section nothing changes: stock
 Main_MiSTer, run_main.sh over ssh as before. With it:
@@ -280,7 +315,7 @@ Minimig-style one-page drive list with eject/insert keys was also not done: the 
 Folder `/media/fat/macg3/main` (the kit), or a test folder:
 
 1. `MiSTer_MacG3` (built from `sw/main_mister/*.patch`, §5), `macg3_launch.sh`, the updated `run_main.sh`, plus the
-   kit files (`g3core`, `g3disk`, `macg3_net`, `g3mem.ko`, `lowmem`, `dfa_alert.py`, `jitrom.bin`,
+   kit files (`g3core`, `g3disk`, `macg3_net`, `g3mem.ko`, `lowmem`, `dfa_alert.py`, `g3ossniff.py`, `jitrom.bin`,
    `nvram_ab_false.bin`, `nvram_osx.bin`, `xpram_beige.bin`, `pram.bin`); the ROM at `../p1/beige.rom`.
 2. The core as `_Computer/MacG3.rbf`, with `MacG3.txt` (`maxcpus=1`) next to it.
 3. `/media/fat/MiSTer.ini`, an extra section (MiSTer.ini sections match the core name, so this affects only MacG3):
@@ -492,7 +527,34 @@ md5s in `docs/boards.md`.
 | UT-1: Linux reboot, menu pick Computer -> MacG3 (`MacG3.txt` maxcpus=1 boot), OSD CD & HDD page | MiSTer1 | **fixed**: `MiSTer_MacG3` starts at 7.4 s (waits for usb0; was 2.8 s), all four slot images open, names shown (`img/osd_stage2/ut1_reboot_cdhdd.png`); 9.2.2 boots from SCSI 0 |
 | UT-1, same check | MiSTer2 | **fixed**: `MiSTer_MacG3` at 8.0 s, the three mounted images open (floppy slot empty); OS X boots from IDE 0 with the saved config 0x1550 |
 | UT-4: eject | both | `Eject: Enter then Backspace` line on the CD & HDD page; §1 |
-| UT-3: 8/9 image on IDE 0 with Mac OS Auto | - | OSD side only: drive headers name the OS, the main page's `Mac OS:` line shows what Auto will boot; the launcher's disk check and restart limit are still open (`docs/user_testing.md` UT-3) |
+| UT-3: 8/9 image on IDE 0 with Mac OS Auto | - | OSD side only: drive headers name the OS, the main page's `Mac OS:` line shows what Auto will boot; launcher disk check and restart limit added 2026-12-18 (§2, §7.5) |
 | 9.2.2 launcher shutdown (UT-2 path) | MiSTer1 | clean twice today (84 s, 20 s); UT-2 not reproduced, still open |
 | OS X 10.1 launcher shutdown | MiSTer2 | clean (31 s) |
 
+
+### 7.5 Launcher fixes: UT-3 disk check + boot loop stop, scripted core reload wait, Restart keeps the lock (2026-12-18)
+
+Branch `claude/launcher-fixes`, MiSTer1 (kit core `2b948b7c`, f6 jitrom), from a private folder
+`/media/fat/macg3/lfix` (copy of the kit files + this branch's `macg3_launch.sh`, `run_main.sh`, `g3ossniff.py`,
+`launcher_fixes_test.sh`) under the real `board.lock`; the launcher ran with its own `LOCK=lfix/test.lock`,
+fake slot files (`CFG=lfix/cfg`) and `OSDO` (OSD value, no bridge read), so the live launcher, `config/` and the OSD
+were not touched. Images: `macos922_osd.img` (8/9), `MacOSPuma2_osdfu.img` (X). Not installed in `main/`.
+
+| Test (`launcher_fixes_test.sh <t>`) | Result |
+|---|---|
+| `sniff` (both boards, every image) | 89 / osx as expected, 0.3-0.9 s per image |
+| `auto`: 8/9 image on IDE 0 alone, Mac OS Auto, then X | "not booting" with the reason, no session; `status` = "no session: <reason>" |
+| `auto`: X image on IDE 0 + 8/9 on SCSI 0 (mounted last) | boots 8/9 from SCSI 0 |
+| `loop` with `LOOPOF=reset-all` (OF restarts at once) | restarts 9, 8, 9 s after boot start; `boot loop: 3 guest restarts ...` at 27 s, core #1 STOPPED |
+| `loop` with the 9.2.2 image on IDE 0 as OS X (the UT-3 setup with 9.2.2) | no loop: OF booted the disk's Mac OS ROM file, clean Shut Down 25 s at the end (§2 disk check). The 8.6 case (MiSTer2) not rerun: board busy |
+| `reload` (MacG3 -> MacG3, `macg3_main_922.mgl`) | "core load: /tmp/CORENAME = MacG3 rewritten 1 s after load_core, waiting 5 s", then the first `devmem`; Finder 131 s, Shut Down 26 s |
+| `restart`: session up, job blocked on the session's lock, `restart` | 2 s, same session pid, new run_main.sh, job still blocked through the Finder (94 s after the restart); `shutdown` clean (42 s), job got the lock at once |
+
+The first `restart` run took 22 s: one `/proc` scan forked `sed`+`cut` per process; now shell built-ins (0.12 s).
+
+**Installed 2026-12-19** in `/media/fat/macg3/main` (`macg3_launch.sh`, `run_main.sh`, `g3ossniff.py`, each written
+to a temp name and renamed, so a running `run_main.sh` keeps its old copy) by `/media/fat/macg3/lfix_install/lfix_install.sh`
+under `board.lock`. Old files in `main/bak_launcher_20261219/`; undo: `flock /media/fat/macg3/board.lock sh
+/media/fat/macg3/lfix_install/lfix_install.sh undo`. MiSTer1 08:46; its next boot (picrace `kit_boot.sh`, 08:48)
+ran under the new session wrapper with "disk: 89". MiSTer2: queued on its `board.lock` (a long guest held it),
+installs when the lock frees; `lfix_install/install.log` says when.
