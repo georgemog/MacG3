@@ -558,3 +558,18 @@ under `board.lock`. Old files in `main/bak_launcher_20261219/`; undo: `flock /me
 /media/fat/macg3/lfix_install/lfix_install.sh undo`. MiSTer1 08:46; its next boot (picrace `kit_boot.sh`, 08:48)
 ran under the new session wrapper with "disk: 89". MiSTer2: queued on its `board.lock` (a long guest held it),
 installs when the lock frees; `lfix_install/install.log` says when.
+
+**After the merge (main `6d758fb`, kit core `8646d031`, 2026-12-19)**: both boards' `main/` match main (MiSTer2's
+queued install landed 08:58). Normal core load from Menu (launcher session, live `board.lock`, the boards' own OSD
+disks), then an OSD-style `restart`, then `shutdown`, then Menu:
+
+| Board | Boot | Restart Mac | Shut Down |
+|---|---|---|---|
+| MiSTer1, 9.2.2 SCSI 0 | Finder 94 s | 6 s, same session keeps the lock; Finder 99 s | clean, 54 s; lock free |
+| MiSTer2, X 10.1 (Puma) IDE 0 | Dock (screenshot 5 min) | 2 s (6 s on a first run), same session; Dock | clean, 46 s (174 s on the first run); lock free |
+
+MiSTer2, 8.6 image (`disks/macos86_scsi.img`) on IDE 0, private folder under `board.lock`: `auto` refuses it with
+Mac OS Auto and with X ("not booting", `status` gives the reason); booted as OS X by `run_main.sh` directly it **no
+longer loops on core 8646d031** (no restart in 261 s, clean Shut Down), so the UT-3 loop does not reproduce on the
+new core; the backstop with OF `reset-all` stops at 3 restarts, 28 s, core #1 STOPPED. Test folders removed;
+`lfix_install/` kept for undo. Both boards left at Menu, lock free.
