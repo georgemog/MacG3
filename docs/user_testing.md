@@ -130,7 +130,7 @@ disk); launcher booted OS X from IDE 0 with the saved `MacG3.CFG` 0x1550.
   9.2.2 boot will see an unclean disk (Disk First Aid).
 - **Severity:** wrong behaviour (same path as the OSD **Power key** and as stopping the session before another core
   loads, so an unclean 9.2.2 disk is likely whenever it misfires).
-- **Status:** new, needs-info (screen not seen: dialog may have not appeared, or appeared and Return went
+- **Status:** closed 2026-12-19, not reproduced: four clean 9.2.2 Shut Downs from the launcher on MiSTer1 (launcher-fixes session, osd_menu.md §7.5). Was: new, needs-info (screen not seen: dialog may have not appeared, or appeared and Return went
   elsewhere, e.g. a Finder window or a CD window had the keys — `docs/speedometer.md` notes the 9.2.2 CD window
   taking keys). A user test of OSD **Power key** on 9.2.2 would tell.
 - **Area guess:** OSD/launcher + input (ADB power key / Return timing): `run_main.sh` TERM trap and
@@ -196,7 +196,7 @@ the launcher and `run_main.sh` were not changed for them. Status stays confirmed
   ROM file). Not rerun: the original 8.6-on-IDE 0 loop on MiSTer2 (board busy).
 - Still open: no OSD message (the launcher cannot write to the OSD; needs a MiSTer_MacG3 change), and the OSD's
   `Mac OS:` line does not sniff, so with Auto it can name a disk the launcher then leaves out.
-- **Status:** fixed; installed on MiSTer1 2026-12-19, MiSTer2 queued on its board.lock (osd_menu.md §7.5).
+- **Status:** fixed; installed on both boards 2026-12-19 (MiSTer2 08:58), merged in main 6d758fb, in release d9efac7 (osd_menu.md §7.5).
 
 ### UT-4 — How to unmount ("unselect") a disk is not documented
 
@@ -325,7 +325,7 @@ folder `/media/fat/macg3/ut5/` (run.sh, sniff.py eth0 sniffer, insp.sh, logs).
   Save configuration with configs named from their contents, e.g. `020/AGA/P/HD 2M+256M HRT` + `A1200.47.115.rom`,
   a Startup config, `< EMPTY >` slots; Reset) and asked for a MacG3 OSD written the same way.
 - **Severity:** feature request (usability; also covers UT-1, UT-3 and UT-4 in the UI).
-- **Status:** design written: `docs/osd_minimig_layout.md` (page mock-ups, config naming
+- **Status:** done: built as OSD stage 1 + 2 (core 2b948b7c, MiSTer_MacG3 1e1a00de), on both boards and in release f66628b (osd_menu.md §1, §7.4). Was: design written: `docs/osd_minimig_layout.md` (page mock-ups, config naming
   `<CPU>/<OS>/<boot drive> <RAM> <net>` + image name, what needs stock CONF_STR vs MiSTer_MacG3 code, order, open
   questions). Not built. User review 2026-12-13: all drives (floppy at the top) on the CD & HDD page, 8 config slots, no presets.
 - **Build (2026-12-13/14, session osd-build `local_aa669261`, branch `claude/sad-brattain-bebb8f`, last 416d447):**
