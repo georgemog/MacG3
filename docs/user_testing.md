@@ -196,7 +196,7 @@ the launcher and `run_main.sh` were not changed for them. Status stays confirmed
   ROM file). Not rerun: the original 8.6-on-IDE 0 loop on MiSTer2 (board busy).
 - Still open: no OSD message (the launcher cannot write to the OSD; needs a MiSTer_MacG3 change), and the OSD's
   `Mac OS:` line does not sniff, so with Auto it can name a disk the launcher then leaves out.
-- **Status:** fixed on the branch (pending install).
+- **Status:** fixed; installed on MiSTer1 2026-12-19, MiSTer2 queued on its board.lock (osd_menu.md §7.5).
 
 ### UT-4 — How to unmount ("unselect") a disk is not documented
 

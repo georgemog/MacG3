@@ -551,3 +551,10 @@ were not touched. Images: `macos922_osd.img` (8/9), `MacOSPuma2_osdfu.img` (X). 
 | `restart`: session up, job blocked on the session's lock, `restart` | 2 s, same session pid, new run_main.sh, job still blocked through the Finder (94 s after the restart); `shutdown` clean (42 s), job got the lock at once |
 
 The first `restart` run took 22 s: one `/proc` scan forked `sed`+`cut` per process; now shell built-ins (0.12 s).
+
+**Installed 2026-12-19** in `/media/fat/macg3/main` (`macg3_launch.sh`, `run_main.sh`, `g3ossniff.py`, each written
+to a temp name and renamed, so a running `run_main.sh` keeps its old copy) by `/media/fat/macg3/lfix_install/lfix_install.sh`
+under `board.lock`. Old files in `main/bak_launcher_20261219/`; undo: `flock /media/fat/macg3/board.lock sh
+/media/fat/macg3/lfix_install/lfix_install.sh undo`. MiSTer1 08:46; its next boot (picrace `kit_boot.sh`, 08:48)
+ran under the new session wrapper with "disk: 89". MiSTer2: queued on its `board.lock` (a long guest held it),
+installs when the lock frees; `lfix_install/install.log` says when.
