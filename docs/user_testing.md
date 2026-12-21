@@ -155,8 +155,9 @@ disk); launcher booted OS X from IDE 0 with the saved `MacG3.CFG` 0x1550.
 - **Actual:** OF `0 bootr` (OS X path, `nvram_osx.bin`), OF prints "no bootable HFS partition" repeatedly, Cuda
   RESTART_SYSTEM ~23 s after `0 bootr`, run_main.sh boots again every ~32 s; `MAXBOOTS=1000`, so it never stops.
 - **Severity:** **crash/hang** (endless loop), high: easy to reach from the OSD.
-- **Status:** confirmed (logs). Known limitation in part: `docs/osd_menu.md` §1 says "A Mac OS 8/9 disk on IDE 0 is
-  not supported by the launcher", but nothing in the OSD or launcher stops or warns about it.
+- **Status:** fixed (loop stop + disk check, 2026-12-18/19) and **8/9 on IDE 0 supported since 2026-12-21** for disks
+  with an ATA driver partition (see the last two parts below). Was: confirmed (logs); `docs/osd_menu.md` §1 then said
+  "A Mac OS 8/9 disk on IDE 0 is not supported by the launcher", and nothing in the OSD or launcher stopped it.
 
 **Evidence (MiSTer2 `/media/fat/macg3/main/logs/session_20261212_141619/142359/142728.log`, tty.N.log, dmesg):**
 - Each session: `export OS='osx'`, `core MacG3 seam 0x0003000C OS osx`, `g3disk: .../macos86_*.img on IDE0,
@@ -198,6 +199,28 @@ the launcher and `run_main.sh` were not changed for them. Status stays confirmed
 - Still open: no OSD message (the launcher cannot write to the OSD; needs a MiSTer_MacG3 change), and the OSD's
   `Mac OS:` line does not sniff, so with Auto it can name a disk the launcher then leaves out.
 - **Status:** fixed; installed on both boards 2026-12-19 (MiSTer2 08:58), merged in main 6d758fb, in release d9efac7 (osd_menu.md §7.5).
+
+**Mac OS 8/9 from IDE 0 (2026-12-21, main 219bbc2, installed on both boards; `docs/osd_menu.md` §1, §7.8):** the
+original request ("Mac OS 8.6 boots") now works for the right kind of disk.
+- Why it could not boot before: the launcher sent every IDE 0 disk down the OS X path (OF `0 bootr`; 8.6 has no
+  Mac OS ROM file, so OF cannot start it), and `run_main.sh` served 8/9 disks only as SCSI 0. The core was never the
+  blocker: through `bye` the Mac ROM boots an ATA disk itself.
+- What the ROM needs: the disk's own ATA driver partition (`Apple_Driver_ATA`, as on a disk initialised by Drive
+  Setup on an ATA Mac). `macos86_full.img` (one of the UT-3 images) has it; the kit `macos86_scsi.img` has only the
+  SCSI driver (`Apple_Driver43`), and on IDE 0 the ROM reads one sector and shows the flashing "?" disk.
+- Change: `run_main.sh HDBUS=ide0` (g3disk serves the disk as the ATA drive on IDE0; with a disc in the drive the
+  startup device is the ATA disk), `g3ossniff.py --ata` (driver present: yes / no), `macg3_launch.sh` boots an 8/9
+  disk on IDE 0 with Mac OS Auto or 8 / 9 when it has the driver, and refuses it otherwise ("is Mac OS 8/9 with no
+  ATA driver ... put it on SCSI 0"). Both disks mounted: the one mounted last (Auto); Mac OS 8 / 9 takes SCSI 0 first.
+  Mac OS X on IDE 0 unchanged.
+- Checked on MiSTer2 (core `47b41a0f`): copy of `macos86_full.img` alone on IDE 0 -> 8.6 desktop (user saw it),
+  clean Shut Down 21 s; launcher decision test `launcher_fixes_test.sh ide89` 9/9 PASS; real launcher boot from
+  IDE 0 with a CD in the drive: Finder 74 s, clean Shut Down 21 s, AXI 0. Kit smokes after the install: MiSTer1 9.2.2
+  (SCSI 0) Finder 95 s, MiSTer2 OS X (IDE 0), both clean.
+- So the UT-3 setup itself (8.6 `macos86_full.img` on IDE 0, Mac OS Auto) now boots Mac OS 8.6. `macos86_scsi.img`
+  on IDE 0 is refused with the reason (put it on SCSI 0).
+- Still open: the OSD drive header still says `IDE 0 (Mac OS X)` and the main page's `Mac OS:` line does not sniff
+  (both MiSTer_MacG3); no OSD message when the launcher refuses a disk (launch log / `status` only).
 
 ### UT-4 — How to unmount ("unselect") a disk is not documented
 
