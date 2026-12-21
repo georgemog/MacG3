@@ -615,7 +615,7 @@ folder (`macg3/ide86`, OSD slots s0/s2 emptied for the run):
 | t2 | `macos86_scsi.img` (partition map: `Apple_Driver43` only) | flashing "?" disk; the ROM read 1 sector; no Mac OS, Shut Down impossible |
 | t3 | copy of `old/macos86_full.img` (`Apple_Driver43` x2 + `Apple_Driver_ATA` x2, `Apple_FWDriver`, `Apple_Patches`) | Mac OS 8.6 desktop (user saw it), 6502 ATA reads, clean Shut Down 21 s, AXI 0 |
 
-run_main.sh's Finder mark (low-memory `app=Finder`) did not fire on that disk; not looked into. Launcher
+run_main.sh's Finder mark (low-memory `app=Finder`) did not fire on t3: the private folder was staged without the `lowmem` binary and `./lowmem 2>/dev/null` failed silently on every poll (2026-12-21 loose-ends; the disk is not the cause, the launcher boot of the same copy from the kit logged it). run_main.sh now takes `LOWMEM` (default `./lowmem`) and logs "no ./lowmem, no FINDER mark" instead of staying silent. Launcher
 (`launcher_fixes_test.sh ide89`, private folder `macg3/ide86L`, fake slot files, OSDO): 9/9 PASS (ATA disk alone:
 Auto and 8/9 boot it from IDE 0, X refused; SCSI-only 8.6 disk alone on IDE 0: refused "no ATA driver" with Auto and
 8/9; both disks: the one mounted last, 8/9 forced takes SCSI 0; OS X image alone on IDE 0: X as before).

@@ -29,6 +29,7 @@
 #      FLOPPY (opt-in, off by default: a raw 1.44 MB or 720 KB floppy image for the SWIM3 drive, below),
 #      FASTSECS/FASTMAX (boot loop stop, default 60 s / 3: below), LOADWAIT (core load wait, default 60 s: below),
 #      FINDEREND=n (OS 8/9, opt-in: end the run n s after the FINDER line instead of at SECS; polls every 5 s),
+#      LOWMEM (low-memory reader for the FINDER mark and DFA, default ./lowmem in KIT: copy it into private folders),
 #      CD (a CD-ROM image for SCSI ID 3, below), BOOT (hd|cd, default: the OSD "Boot from"), CDHOLD (default 20), CDREP (default 2),
 #      CDBUS (scsi|ide1, default: the OSD "CD-ROM bus"; ide1 = the CD image as an ATAPI drive on IDE1, seam >= v3.11,
 #      rtl/atapi_cd.v; written to seam CFG bit 0 at every boot).
@@ -150,7 +151,7 @@
 KIT=${KIT:-/media/fat/macg3/main}; cd $KIT || exit 1
 OS=${OS:-922}; FW=${FW:-jitrom.bin}; G3CORE=${G3CORE:-./g3core}; SECS=${SECS:-3600}; MAXBOOTS=${MAXBOOTS:-5}
 RAMENV=$RAM; BOOTENV=$BOOT; CDBUSENV=$CDBUS; XPRAM=${XPRAM:-xpram_beige.bin}; CDHOLD=${CDHOLD:-20}; CDREP=${CDREP:-2}; HK=; MGL=${MGL:-macg3_main_$OS.mgl}; PRAM=${PRAM-pram.bin}; DFA=${DFA:-1}
-DFAPY=${DFAPY:-./dfa_alert.py}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
+DFAPY=${DFAPY:-./dfa_alert.py}; LOWMEM=${LOWMEM:-./lowmem}; SHUTDOWN=${SHUTDOWN:-1}; SDNVSAVE=${SDNVSAVE:-0}; GSTATE=/tmp/macg3_guest
 G3DISK=${G3DISK:-./g3disk}; G3DNICE=${G3DNICE:--10}; GD=; DISK=${DISK:-ddr}
 MACG3_NET=${MACG3_NET:-./macg3_net}; NET=${NET:-1}; ND=
 PVRD=
@@ -374,13 +375,15 @@ else   # link down even if an earlier daemon died with it up (BMac window CTRL, 
 fi
 
 lowwatch() {   # OS 8/9: first "app=Finder mbar=20" after the menu bar has been away (old guest RAM survives reloads)
-  seen=; while :; do sleep 5; L=$(./lowmem 2>/dev/null)
+  [ -x "$LOWMEM" ] || { log "boot $boots: no $LOWMEM, no FINDER mark (copy lowmem into a private KIT folder)"; return; }
+  seen=; while :; do sleep 5; L=$($LOWMEM 2>/dev/null)
     echo "$L" | grep -q 'mbar=20' || seen=1
     if [ -n "$seen" ] && echo "$L" | grep -q 'app=Finder mbar=20'; then log "FINDER at $(( $(date +%s) - TB ))s after boot $boots start"; break; fi
   done; }
 
 dfawatch() {   # OS 8/9: press Return on the finished Disk First Aid alert (dfa_alert.py), once, before the menu bar
-  d0=; seen=; while [ $(( $(date +%s) - TB )) -lt 900 ]; do sleep 3; L=$(./lowmem 2>/dev/null)
+  [ -x "$LOWMEM" ] || return   # lowwatch logs it
+  d0=; seen=; while [ $(( $(date +%s) - TB )) -lt 900 ]; do sleep 3; L=$($LOWMEM 2>/dev/null)
     if echo "$L" | grep -q 'mbar=20'; then [ -n "$seen" ] && break; else seen=1; fi   # old RAM: as lowwatch
     d=$(devmem 0xFF20002C 32); [ "$d" = "$d0" ] || { d0=$d; continue; }   # the alert waits with the disk idle
     if python3 $DFAPY; then $G3CORE adb tap 0x24; log "DFA alert dismissed (Return) at $(( $(date +%s) - TB ))s after boot $boots start"; break; fi
