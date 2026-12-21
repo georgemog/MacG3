@@ -12,6 +12,10 @@
 #            restarts, core #1 stopped (core MacG3 loaded, no load; LOOPOF=reset-all: OS=922 with that OF command)
 #   reload   MacG3 -> MacG3 core reload by run_main.sh (OS=86, kit MGL): "core load: /tmp/CORENAME ... rewritten",
 #            CORENAME mtime vs first devmem time; SECS=60 then clean Shut Down
+#   ide89    2026-12-21 Mac OS 8/9 from IDE 0 (HDBUS=ide0): I89A = an 8/9 image with Apple_Driver_ATA (env, needed):
+#            Auto/forced 8/9 with it alone on IDE 0 -> "booting Mac OS 89 from IDE 0"; I86 (no ATA driver) alone on IDE 0
+#            -> "no ATA driver ... not booting"; forced X with I89A -> refused; both disks: the one mounted last; IX alone
+#            on IDE 0 -> X. Each boot is stopped 5 s after it starts (OSDO: no bridge access for the choice)
 #   restart  launcher session (8/9 on SCSI 0), dummy job blocked on test.lock, OSD-style `restart`: same session pid
 #            keeps test.lock, new run_main.sh, dummy still waiting; then `shutdown` and the dummy gets the lock
 T=$(cd "$(dirname "$0")" && pwd); cd $T || exit 1
@@ -57,6 +61,34 @@ case $1 in
     grep -E "core load|seam" logs/t_reload.log; say "CORENAME after: $(stat -c %y /tmp/CORENAME)"
     grep -q "core load: /tmp/CORENAME = MacG3 rewritten" logs/t_reload.log || fail "no reload wait"
     grep -E "OF ok|FINDER|shutdown" progress.txt; say PASS ;;
+  ide89)
+    [ -n "$I89A" ] && [ -f "$I89A" ] || fail "set I89A to an 8/9 image with an ATA driver"
+    [ "$(python3 g3ossniff.py --ata "$I89A")" = yes ] || fail "$I89A: no Apple_Driver_ATA"
+    [ "$(python3 g3ossniff.py --ata "$I86")" = no ] || fail "$I86 has an ATA driver: pick a SCSI-only 8/9 image"
+    rm -f state/last_error
+    chk() {   # chk <name> <osd> <regex>: L power, last launch.log line must match, then stop any session
+      OSDO=$2; export OSDO; L power; m=$(tail -1 logs/launch.log); say "$1 (OSD $2): $(echo "$m" | cut -c21-220)"
+      echo "$m" | grep -qE "$3" || fail "$1"
+      if echo "$m" | grep -q booting && ! echo "$m" | grep -q "not booting"; then
+        sleep 5; grep -q "export HDBUS=" state/session.env || fail "$1: no HDBUS in session.env"
+        say "  session.env: $(grep -E 'OS=|HDBUS=|IMGOVR=' state/session.env | tr '\n' ' ')"; L stop; sleep 2
+      fi
+    }
+    rm -f $C/MacG3.s*; slot 0 ""; slot 1 "$I89A"
+    chk ata-auto 0 "booting Mac OS 89 from IDE 0"
+    chk ata-89 0x200 "booting Mac OS 89 from IDE 0"
+    chk ata-x 0x400 "Mac OS X chosen but IDE 0 .* is Mac OS 8/9.*not booting"
+    slot 1 "$I86"
+    chk noata-auto 0 "no ATA driver.*not booting"
+    chk noata-89 0x200 "no ATA driver.*not booting"
+    slot 0 "$I86"; sleep 1; slot 1 "$I89A"
+    chk both-ide-last 0 "booting Mac OS 89 from IDE 0"
+    slot 1 "$I89A"; sleep 1; slot 0 "$I86"
+    chk both-scsi-last 0 "booting Mac OS 89 from SCSI 0"
+    chk both-89 0x200 "booting Mac OS 89 from SCSI 0"
+    slot 0 ""; slot 1 "$IX"
+    chk x-auto 0 "booting Mac OS osx from IDE 0"
+    L status | grep -q "^no session" || fail "session left"; say PASS ;;
   restart)
     rm -f $C/MacG3.s*; slot 0 "$I86"; slot 1 ""; OSDO=0; rm -f state/restart.req
     L power; waitre progress.txt "boot 1: bye sent" 120 || fail "no boot"; p=$(cat state/session.pid)
@@ -73,5 +105,5 @@ case $1 in
     say "dummy job still waiting; shutdown"; L shutdown
     i=0; while kill -0 $DJ 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
     cat logs/t_dummy.log; kill -0 $DJ 2>/dev/null && { kill $DJ; fail "dummy job never got the lock"; }; say PASS ;;
-  *) echo "usage: $0 sniff|auto|loop|reload|restart [img86] [imgosx]"; exit 1 ;;
+  *) echo "usage: $0 sniff|auto|loop|reload|restart|ide89 [img86] [imgosx]"; exit 1 ;;
 esac

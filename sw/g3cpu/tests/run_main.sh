@@ -17,7 +17,9 @@
 # the OSD (KIT = the launcher's folder).
 # RTCSET=0 (launcher, right after a Linux boot before NTP has set the clock): keep the guest clock saved in PRAM
 # instead of setting it from Linux (which would say 1970).
-# env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), OFCMD (tests: OF command line instead of bye / 0 bootr), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
+# env: OS (default 922), IMGOVR (another disk image for OS, e.g. a test copy; the MGL must mount it), HDBUS (scsi|ide0:
+#      the hard disk's bus; default scsi for 86/922 (SCSI ID 0), ide0 for osx; HDBUS=ide0 with 86/922 = Mac OS 8/9 from
+#      the ATA disk on IDE0 via `bye`, the ROM's own boot, startup device the ATA disk when a disc is in the drive), OFCMD (tests: OF command line instead of bye / 0 bootr), MGL (default macg3_main_$OS.mgl; NOLOAD=1 keeps the loaded core), FW (default jitrom.bin),
 #      G3CORE (default ./g3core), SECS (watch time, default 3600), MAXBOOTS (default 5), RESTORE=1 (copy the image back
 #      from <img>.pristine first; stops the guest first and always reloads the core; RESTORE=cow: overlay, below), BARGS (osx: extra boot args, e.g.
 #      -v), G3X (more g3core run args), PVR (CPU PVR for g3core --pvr; OS=osx default 0x00080202, the Beige G3's
@@ -248,7 +250,9 @@ if [ "${tmpk:-0}" -gt 65536 ] || [ "${avk:-0}" -lt 163840 ]; then   # /tmp is RA
   [ "$RESTORE" = 1 ] && { echo "RESTORE=1 refused: free /tmp first (keep dumps under /media/fat)"; exit 1; }
 fi
 [ -n "$RESTORE" ] && { [ -e $IMG.pristine ] || { echo "no $IMG.pristine"; exit 1; }; }
-GDU=-s; [ "$OS" = osx ] && GDU=-a   # g3disk unit: osx ATA IDE0; 86/922 SCSI ID 0
+HDBUS=${HDBUS:-$([ "$OS" = osx ] && echo ide0 || echo scsi)}
+case $HDBUS in scsi|ide0) ;; *) echo "HDBUS must be scsi or ide0"; exit 1 ;; esac
+GDU=-s; [ "$HDBUS" = ide0 ] && GDU=-a   # g3disk unit: IDE0 (osx default) or SCSI ID 0 (86/922 default)
 [ "$RESTORE" = cow ] && { [ -x $G3DISK ] || { echo "RESTORE=cow: no $G3DISK"; exit 1; }; }
 DDRWHY=; [ "$DISK" = ddr ] && [ ! -x $G3DISK ] && { DDRWHY="no $G3DISK"; DISK=hps; }   # logged after the core load
 if [ "$RESTORE" = cow ]; then :
@@ -425,7 +429,8 @@ boot() {
       if [ -e "$XPRAM" ]; then dd if=$XPRAM of=$NV bs=256 seek=$((0x13)) count=1 conv=notrunc 2> /dev/null
       else log "boot $boots: no $XPRAM: blank xPRAM, the ROM may boot the CD whatever BOOT says"; fi
     fi
-    if [ "$BOOTDEV" != cd ]; then printf '\000\000\377\337'; elif [ "$CDBUS" = ide1 ]; then printf '\001\000\040\000'
+    if [ "$BOOTDEV" != cd ] && [ "$HDBUS" = ide0 ]; then printf '\000\000\040\000'   # ATA disk, bus 0 (as ATAPI's record)
+    elif [ "$BOOTDEV" != cd ]; then printf '\000\000\377\337'; elif [ "$CDBUS" = ide1 ]; then printf '\001\000\040\000'
     else printf '\000\000\377\334'; fi | \
       dd of=nvram_boot.bin bs=1 seek=$((0x1378)) conv=notrunc 2> /dev/null
     [ -n "$SDREC" ] && printf "$(echo $SDREC | sed 's/../\\x&/g')" | dd of=nvram_boot.bin bs=1 seek=$((0x1378)) conv=notrunc 2> /dev/null   # tests: raw 4-byte record (hex)

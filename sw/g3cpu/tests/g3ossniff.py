@@ -6,6 +6,9 @@ Prints one word and exits 0:
   89    an HFS / HFS+ volume with another blessed folder (a Mac OS 8/9 System Folder), none with Mac OS X
   none  HFS volumes, none blessed (no system)
   ?     not readable as an Apple partition map / HFS disk (the launcher then boots as before)
+--ata <image>: prints yes / no: does the Apple partition map have an Apple_Driver_ATA partition (the ATA driver
+  the Mac ROM loads to start a Mac OS 8/9 disk on IDE; a disk set up for SCSI only has Apple_Driver43 and shows the
+  flashing "?" disk there).
 -v: one line per volume on stderr. Reads a few KB (partition map, volume headers, a catalog B-tree path), read only.
 Standard library only (the board has python3, no extras).
 """
@@ -145,12 +148,36 @@ def sniff(path):
     return "?"
 
 
+def has_ata_driver(path):
+    with open(path, "rb") as f:
+        if f.read(512)[0:2] != b"ER":
+            return False
+        n, maxn = 1, 64
+        while n <= maxn:
+            f.seek(n * 512)
+            e = f.read(512)
+            if e[0:2] != b"PM":
+                break
+            maxn = min(64, struct.unpack(">I", e[4:8])[0])
+            if e[48:80].split(b"\0")[0] == b"Apple_Driver_ATA":
+                return True
+            n += 1
+    return False
+
+
 def main(argv):
     global VERBOSE
     args = [a for a in argv[1:] if a != "-v"]
     VERBOSE = len(args) != len(argv) - 1
+    if len(args) == 2 and args[0] == "--ata":
+        try:
+            print("yes" if has_ata_driver(args[1]) else "no")
+        except OSError as e:
+            note("error: %s" % e)
+            print("no")
+        return 0
     if len(args) != 1:
-        sys.stderr.write("usage: g3ossniff.py [-v] <image>\n")
+        sys.stderr.write("usage: g3ossniff.py [-v] <image> | --ata <image>\n")
         return 2
     try:
         print(sniff(args[0]))

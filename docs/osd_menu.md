@@ -154,7 +154,12 @@ last three bytes when it is created, so the guest's MAC is the same from run to 
 **Mac OS = Auto**: SCSI 0 mounted → Mac OS 8/9 (OF `bye`; the ROM boots the SCSI disk). IDE 0 mounted → Mac OS X
 (OF `0 bootr` with `nvram_osx.bin`, boot-device `ide0/disk@0:3`). Both mounted → the one mounted last (Main_MiSTer
 rewrites `config/MacG3.sN` at each mount, from the OSD or an MGL, so an MGL that mounts one disk picks its OS). **CPU = Auto**: run_main.sh's default
-(OS X a G3 750, 8/9 a G4 7400). A Mac OS 8/9 disk on IDE 0 is not supported by the launcher.
+(OS X a G3 750, 8/9 a G4 7400). **Mac OS 8/9 on IDE 0** (2026-12-21): a Mac OS 8/9 disk on IDE 0 boots through
+the ROM (OF `bye`, run_main.sh `HDBUS=ide0`: g3disk serves the image as the ATA disk on IDE0) when its partition map
+has an ATA driver partition (`Apple_Driver_ATA`, as a Drive Setup disk initialised on an ATA Mac has); a disk set up
+for SCSI only (`Apple_Driver43` alone, e.g. the kit `macos86_scsi.img`) shows the flashing "?" disk there (the ROM
+reads sector 0 and finds no driver it can load) and the launcher refuses it. Mac OS = 8 / 9 boots SCSI 0 first, else
+IDE 0.
 
 **Disk check (UT-3, 2026-12-18).** Before a boot the launcher runs `g3ossniff.py` (in the launcher folder, python3,
 reads a few KB, ~0.5 s per 4 GB image on the board) on each mounted hard disk image: Apple partition map, HFS / HFS+
@@ -162,7 +167,8 @@ volume header, blessed folder (`finderInfo[0]`) and its name from the catalog B-
 blessed folder is `CoreServices` (BootX), `89` = another blessed folder (a System Folder), `none` = no blessed
 folder, `?` = cannot tell. Checked on every image on both boards (`MacOSPuma2*.img` osx; `macos922*.img`,
 `macos86_scsi.img` (HFS), `macos86_full_speedo.img` 89).
-- Auto leaves out a disk on the wrong bus (`osx` on SCSI 0, `89` on IDE 0) or with no system (`none`), and logs it
+- `g3ossniff.py --ata <image>`: `yes` / `no`, an `Apple_Driver_ATA` partition in the map (for `89` on IDE 0).
+- Auto leaves out a disk on the wrong bus (`osx` on SCSI 0, `89` with no ATA driver on IDE 0) or with no system (`none`), and logs it
   ("Mac OS Auto: IDE 0 x.img is Mac OS 8/9, left out"); with nothing left it does not boot:
   `Power key: Mac OS Auto: IDE 0 macos922_osd.img is Mac OS 8/9 (Mac OS 8/9 boots from SCSI 0, Mac OS X from IDE 0), not booting`.
 - Mac OS = 8 / 9 or X with a disk for the other OS (or none): not booted, the same kind of line.
@@ -598,3 +604,22 @@ Mac OS Auto and with X ("not booting", `status` gives the reason); booted as OS 
 longer loops on core 8646d031** (no restart in 261 s, clean Shut Down), so the UT-3 loop does not reproduce on the
 new core; the backstop with OF `reset-all` stops at 3 restarts, 28 s, core #1 STOPPED. Test folders removed;
 `lfix_install/` kept for undo. Both boards left at Menu, lock free.
+
+### 7.8 Mac OS 8/9 from IDE 0 (2026-12-21, branch claude/ide86-boot)
+
+MiSTer2, core `47b41a0f`, kit firmware. run_main.sh `OS=86 HDBUS=ide0 RESTORE=cow NOLOAD=1 MGL=-` from a private
+folder (`macg3/ide86`, OSD slots s0/s2 emptied for the run):
+
+| Run | Disk on IDE 0 (alone) | Result |
+|---|---|---|
+| t2 | `macos86_scsi.img` (partition map: `Apple_Driver43` only) | flashing "?" disk; the ROM read 1 sector; no Mac OS, Shut Down impossible |
+| t3 | copy of `old/macos86_full.img` (`Apple_Driver43` x2 + `Apple_Driver_ATA` x2, `Apple_FWDriver`, `Apple_Patches`) | Mac OS 8.6 desktop (user saw it), 6502 ATA reads, clean Shut Down 21 s, AXI 0 |
+
+run_main.sh's Finder mark (low-memory `app=Finder`) did not fire on that disk; not looked into. Launcher
+(`launcher_fixes_test.sh ide89`, private folder `macg3/ide86L`, fake slot files, OSDO): 9/9 PASS (ATA disk alone:
+Auto and 8/9 boot it from IDE 0, X refused; SCSI-only 8.6 disk alone on IDE 0: refused "no ATA driver" with Auto and
+8/9; both disks: the one mounted last, 8/9 forced takes SCSI 0; OS X image alone on IDE 0: X as before).
+Real launcher boot (`macg3_launch.sh power`, private folder, fake slot files: the ATA-driver 8.6 copy alone on IDE 0,
+Mac OS Auto, a CD in the drive so the startup device is the ATA disk record `00 00 20 00`): booted 8.6 from IDE 0,
+FINDER at 74 s after boot start, `macg3_launch.sh shutdown` clean in 21 s, ata R 6507 req, AXI errors 0.
+Open: the OSD drive label still says `IDE 0 (Mac OS X)` (MiSTer_MacG3 build).
