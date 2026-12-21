@@ -252,4 +252,12 @@ One 1 ms sampler alone does not cause it now. No fix: if it comes back,
 - run_main's `guest_off` (TERM) on the sleeping guest: wiggle, power key,
   Return -> clean Shut Down (Cuda POWER_DOWN) in 32 s. So a ~25 min idle
   and system sleep do not reproduce the 15 h case of 12-19.
-- The prof image shuts down in 152-153 s every time (kit image 32 s).
+- 3 h idle (s7, prof copy, runner stopped): the guest went to sleep at
+  ~2000 s uptime (ping down, DBDMA counter frozen, `ring full` climbing
+  as broadcast frames queue) and stayed asleep 2.7 h. `guest_off` (TERM
+  at 11845 s): clean Shut Down (Cuda POWER_DOWN) in 31 s. So 3 h of
+  system sleep does not reproduce the 15 h case either; `guest_off`
+  needs no change. Still open: only a run of 15 h+ can test it further.
+- The 152-153 s prof Shut Down earlier was the test runner: it traps
+  HUP/TERM, so OS X waits for its kill timeout. With the runner stopped
+  (s7) the prof image shuts down in 31 s, like the kit image.
