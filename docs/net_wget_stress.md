@@ -97,10 +97,11 @@ core untouched.
 - ~10 % of TCP segments arrive out of order (213,309 of 2,092,453) with no
   retransmit timeouts and only +1,339 eth0 `rx_dropped` on the board over
   the chain: segments are lost somewhere between the wire and the guest
-  and recovered by fast retransmit. Not explained yet.
+  and recovered by fast retransmit. **Does not reproduce on kit core
+  47b41a0f (2026-12-21, below).**
 - An idle OS X guest stopped all network traffic ~25 min after the last
-  test (display black, CPU heartbeat running): most likely Energy Saver
-  system sleep; not investigated.
+  test (display black, CPU heartbeat running): Energy Saver system sleep
+  (confirmed 2026-12-21, below).
 - Mac OS mode: the same race also dropped events there but healed on the
   next falling edge / clear-all; the fix covers it; Mac OS 8.6 boots on the combined core (see below).
 
@@ -200,3 +201,55 @@ User "Merge and install" (no push): claude/pic-dma-race merged into main
 `main/MacG3_8646d031.rbf` for the kit MGLs (details in `docs/boards.md`).
 Launcher auto-boot check on the kit path: MiSTer1 9.2.2 Finder in 95 s,
 MiSTer2 OS X 10.1 to the Dock; both shut down clean and left at Menu.
+
+## Loose ends (2026-12-21, kit core 47b41a0f, branch claude/loose-ends-55535e)
+
+MiSTer2, private folder `macg3/le_osx` under board.lock, kit firmware and
+kit run_main.sh flow (`sw/g3cpu/tests/osxprof/runner/le_run.sh`). Guest
+disk: a throwaway copy of `MacOSPuma2_prof.img` on the SD card, its rc hook
+patched in place to run a polling runner (`osxprof/runner/README.md`; the
+old guest ssh key is no longer on the Mac). `macg3_net` from this branch
+(adds `sock drop`: frames the AF_PACKET socket drops on a full receive
+buffer, which no eth0 counter shows).
+
+### TCP out-of-order: not reproduced
+
+Where a frame could be lost or reordered on the RX path:
+
+- **Core BMac rx** (`rtl/bmac.v`): a 4-slot ring served strictly in order
+  (`rx_get`); a posted frame waits until the guest's rx DBDMA takes it, and
+  the only drop (RxMACEnable off / RXRST) is counted in RX_DROP. It cannot
+  reorder or drop silently.
+- **macg3_net**: one thread, frames written in socket order; ring full
+  (core ring at 4) is counted. New: socket drops.
+- **Linux**: eth0 `rx_dropped`, and the packet socket's receive buffer
+  (`rmem_default` 180 KB, ~70 full frames; not set by macg3_net).
+
+| Test (guest counters from `netstat -s -p tcp`) | Segments in | Out-of-order | Dup packets | Board |
+|---|---|---|---|---|
+| curl 100 MB -> openssl md5, 161 s | 72,772 | 0 | 0 | ring full +2, sock drop 0 |
+| wget 1.8.2 stream 100 MB -> md5, 92 s (1.09 MB/s, the 12-19 st100 rate) | 76,060 | 0 | 0 | ring full +1, sock drop 0 |
+| wget 100 MB to disk, 151 s | 74,059 | 0 | 0 | ring full 0, sock drop 0 |
+| wget stream with a 1 ms `/dev/mem` sampler on the BMac window (`bmpoll_le.py`), 92 s | 75,566 | 0 | 0 | sock drop 0 |
+| UDP bursts from the Mac, 40 x 1400 B back-to-back: 12,000 at 4.5 Mbit/s, 24,000 at ~13 Mbit/s | all reached macg3_net | - | - | ring full 0, sock drop 0 / 1, eth0 drops flat; the guest answered ~every datagram (ICMP unreachable) |
+
+All md5s matched; guest `Ierrs` 0; `netstat -m` no denied requests. So on
+the current core and firmware the RX path loses nothing at full TCP
+rate. The 12-19 figure came from core 924dd139 (before the VIA IFR / MESH
+race fixes of 8646d031) with several board-side samplers running
+(stalldet 5 ms, bmpoll 1 ms, an AF_PACKET pcap) and g3disk at ~73 % CPU;
+the likeliest loss point then is the packet socket, which nothing counted.
+One 1 ms sampler alone does not cause it now. No fix: if it comes back,
+`sock drop` in the macg3_net stats line says whether it is the socket
+(then `--rcvbuf` raises SO_RCVBUFFORCE for a test).
+
+### OS X idle sleep vs Shut Down
+
+- Kit disk `MacOSPuma2.img` (RESTORE=cow), left idle: the guest goes to
+  system sleep ~20 min after boot (stops answering ping, DBDMA counter
+  frozen, CPU heartbeat on). One ADB mouse wiggle (`g3core adb mouse 8 0`,
+  then -8 0) wakes it (ping back in 15 s). It slept again 5 min later.
+- run_main's `guest_off` (TERM) on the sleeping guest: wiggle, power key,
+  Return -> clean Shut Down (Cuda POWER_DOWN) in 32 s. So a ~25 min idle
+  and system sleep do not reproduce the 15 h case of 12-19.
+- The prof image shuts down in 152-153 s every time (kit image 32 s).

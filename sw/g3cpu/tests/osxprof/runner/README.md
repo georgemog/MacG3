@@ -18,5 +18,5 @@ checking each matched `../macg3_rchook.sh` byte for byte.
 - `burst.py N B GAP`: N bursts of B x 1400-byte UDP datagrams to the guest's discard port, GAP s apart.
 - `bmpoll_le.py S`: 1 ms read-only poll of the BMac host window for S s (load test).
 
-Avoid `sysctl` in commands for now: after a few `sysctl <name>` reads the runner stopped reporting (it was the rc
-process-group kill above in at least some of those boots; not separated).
+An early suspicion that `sysctl` reads stall the guest was this process-group kill (same 1.5-4 min timing); the
+HUP-immune runner ran sysctl-free commands only, so it was not re-tested.
