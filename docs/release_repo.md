@@ -145,6 +145,8 @@ Mac OS install on a disk image.
 2. Copy the kit (`jitrom.bin`, `g3core`, `nvram_ab_false.bin`, `run_main.sh`) and a `g3mem.ko` built for your
    MiSTer kernel (see Build) to `/media/fat/macg3/main/`. Put your ROM at `/media/fat/macg3/p1/beige.rom`.
 3. Put the disk image under `/media/usb0/games/MacG3/` and select it in the OSD (SCSI ID 0 or IDE0).
+   To take a disk off a drive: OSD → CD & HDD, Enter on its file line, then Backspace (the line reads
+   `* no disk *`; it stays empty after the next core load).
 4. Start: `cd /media/fat/macg3/main && OS=922 sh run_main.sh` (OS=86, OS=osx). At the Open Firmware `ok`
    prompt the script types `bye` (OS 8/9) or `0 bootr` (OS X).
 

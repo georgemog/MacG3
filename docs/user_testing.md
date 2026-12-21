@@ -236,7 +236,10 @@ original request ("Mac OS 8.6 boots") now works for the right kind of disk.
   (seen on MiSTer1 2026-12-14, `docs/img/osd_stage2/ut1_reboot_cdhdd.png`), and `docs/osd_menu.md` §1 documents it.
   An empty slot shows `* no disk *`. Status: fixed (docs + OSD hint); the release README gets the same line.
 - **Severity:** cosmetic (docs).
-- **Status:** confirmed (code read; not tried on a board).
+- **Status:** fixed (docs). Tried 2026-12-21 on MiSTer2 (core `47b41a0f`): Enter then Backspace on IDE 0, CD-ROM,
+  floppy and SCSI 0 each gave `* no disk *` and rewrote `config/MacG3.sN` at once (first byte NUL). Written up in
+  `docs/osd_menu.md` §1 "Mounting and unmounting disks" and the release README draft (`docs/release_repo.md` §6).
+  Config files and board restored, MiSTer2 left at Menu.
 - **Note:** an empty slot is also how to steer Mac OS = Auto (UT-3): the stored name is cleared
   (`config/MacG3.sN`), so the launcher should then ignore that slot. Worth one line in the docs next to the Auto rule.
 - **Area:** OSD/docs: add the hint to the Disks section of `docs/osd_menu.md` (§1) and to the release README.
