@@ -16,11 +16,14 @@
 # The session is run_main.sh (NOLOAD=1 MGL=- MMIDLE=0) with the settings from the OSD (seam OSD register 0x94) and the
 # disks Main_MiSTer mounted (config/MacG3.s0-s3): SCSI 0 = s0, IDE 0 = s1, CD-ROM = s2 (the floppy, s3, is served by
 # Main_MiSTer itself). OSD "Mac OS": Auto = SCSI 0 mounted -> Mac OS 8/9 (OF `bye`, the ROM boots the SCSI disk),
-# IDE 0 mounted -> Mac OS X (OF `0 bootr`, nvram_osx.bin), both -> the one mounted last (OSD or MGL: an MGL that
-# mounts one disk picks its OS); "8 / 9" and "X" force it. Disk check (UT-3, g3ossniff.py in this folder): each
-# mounted hard disk image is sniffed (HFS+ blessed folder CoreServices = Mac OS X, another blessed folder = 8/9); Auto
-# skips a disk whose OS cannot boot from its bus (an 8/9 image on IDE 0, an X image on SCSI 0, a disk with no system)
-# and a forced choice with such a disk is not booted (launch.log says why; `status` repeats it). Unknown (no python3,
+# IDE 0 mounted -> Mac OS X (OF `0 bootr`, nvram_osx.bin) or, for a Mac OS 8/9 disk with an ATA driver partition
+# (Apple_Driver_ATA), Mac OS 8/9 from IDE 0 (OF `bye`, run_main.sh HDBUS=ide0: the ROM boots the ATA disk); both ->
+# the one mounted last (OSD or MGL: an MGL that mounts one disk picks its OS); "8 / 9" and "X" force it (8 / 9: SCSI 0
+# first, else IDE 0). Disk check (UT-3, g3ossniff.py in this folder): each mounted hard disk image is sniffed (HFS+
+# blessed folder CoreServices = Mac OS X, another blessed folder = 8/9; `--ata`: ATA driver present); a disk whose OS
+# cannot boot from its bus (an X image on SCSI 0, an 8/9 image with no ATA driver on IDE 0: the ROM shows the
+# flashing "?" disk, a disk with no system) is left out by Auto and not booted when forced (launch.log says why;
+# `status` repeats it). Unknown (no python3,
 # not an HFS disk): booted as before, and run_main.sh stops a boot loop (3 guest restarts in a row, each < 60 s).
 # OSD "CPU": Auto = run_main's
 # default (OS X: G3 750, 8/9: G4 7400). The session holds board.lock (it stands down when the lock is held: scripted
@@ -69,6 +72,9 @@ rmpid() {   # run_main.sh in session $1 (the wrapper's child)
 sniff() {   # Mac OS on image $1 (g3ossniff.py: osx / 89 / none / ?); ? when it cannot tell
   r=; [ -f $L/g3ossniff.py ] && r=$(python3 $L/g3ossniff.py "$1" 2>/dev/null); echo ${r:-?}
 }
+ata() {   # yes / no: image $1 has an Apple_Driver_ATA partition (g3ossniff.py --ata)
+  r=; [ -f $L/g3ossniff.py ] && r=$(python3 $L/g3ossniff.py --ata "$1" 2>/dev/null); echo ${r:-no}
+}
 
 kill_session() {   # core #1 first (no more chipset/bridge traffic from the guest), then run_main and its daemons
   p=$(running) || return 0
@@ -92,30 +98,43 @@ mkenv() {   # $1: why. Settings from the OSD, disks from Main_MiSTer's slot file
   else V=$(devmem 0xFF200004 32); O=0; [ $((V)) -ge $((0x0003000A)) ] && O=$(($(devmem 0xFF200094 32))); fi
   S0=$(slot 0); S1=$(slot 1); S2=$(slot 2)
   K0=; K1=; [ -n "$S0" ] && K0=$(sniff "$S0"); [ -n "$S1" ] && K1=$(sniff "$S1")   # UT-3 disk check (header)
-  SK=   # what Auto skipped, for the log
-  case $(( (O >> 9) & 3 )) in
-    1) OSK=89 ;; 2) OSK=osx ;;
-    *) # Auto: SCSI 0 boots 8/9, IDE 0 boots X; a disk that cannot (the other OS or no system) is left out
-       A0=$S0; case $K0 in osx|none) SK="SCSI 0 $(basename "$S0") is $([ $K0 = osx ] && echo 'Mac OS X' || echo 'not bootable')"; A0= ;; esac
-       A1=$S1; case $K1 in 89|none) SK="$SK${SK:+; }IDE 0 $(basename "$S1") is $([ $K1 = 89 ] && echo 'Mac OS 8/9' || echo 'not bootable')"; A1= ;; esac
-       OSK=; [ -n "$A0" ] && OSK=89; [ -z "$OSK" ] && [ -n "$A1" ] && OSK=osx
-       # both mounted: the one mounted last (Main_MiSTer rewrites config/MacG3.sN at each OSD or MGL mount)
-       [ -n "$A0" ] && [ -n "$A1" ] && [ $(stat -c %Y $CFG/MacG3.s1) -gt $(stat -c %Y $CFG/MacG3.s0) ] && OSK=osx
-       if [ -z "$OSK" ] && [ -n "$SK" ]; then
-         why "$1: Mac OS Auto: $SK (Mac OS 8/9 boots from SCSI 0, Mac OS X from IDE 0), not booting"; return 1
+  AT1=; [ "$K1" = 89 ] && AT1=$(ata "$S1")   # 8/9 on IDE 0: the ROM needs the disk's ATA driver (header)
+  SK=   # what cannot boot, for the log
+  B0=; [ -n "$S0" ] && case $K0 in   # B0 / B1: the Mac OS this slot can boot from its bus (89 / osx), empty if none
+    osx|none) SK="SCSI 0 $(basename "$S0") is $([ $K0 = osx ] && echo 'Mac OS X' || echo 'not bootable')" ;;
+    *) B0=89 ;; esac
+  B1=; [ -n "$S1" ] && case $K1:$AT1 in
+    none:*) SK="$SK${SK:+; }IDE 0 $(basename "$S1") is not bootable" ;;
+    89:yes) B1=89 ;;
+    89:*) SK="$SK${SK:+; }IDE 0 $(basename "$S1") is Mac OS 8/9 with no ATA driver (Apple_Driver_ATA; a SCSI-only disk: put it on SCSI 0)" ;;
+    *) B1=osx ;; esac
+  case $(( (O >> 9) & 3 )) in   # HB: the disk that boots, s0 (SCSI 0) or s1 (IDE 0)
+    1) OSK=89; HB=; [ "$B0" = 89 ] && HB=s0; [ -z "$HB" ] && [ "$B1" = 89 ] && HB=s1
+       if [ -z "$HB" ]; then
+         if [ -z "$S0$S1" ]; then why "$1: Mac OS 8/9 needs an image on SCSI 0 (or a disk with an ATA driver on IDE 0) (OSD Disks), not booting"
+         else why "$1: Mac OS 8/9 chosen but ${SK:-no Mac OS 8/9 disk mounted} (Mac OS 8/9 boots from SCSI 0, or IDE 0 with an ATA driver; Mac OS X from IDE 0), not booting"; fi
+         return 1
+       fi ;;
+    2) OSK=osx; HB=s1
+       [ -n "$S1" ] || { why "$1: Mac OS X needs an image on IDE 0 (OSD Disks), not booting"; return 1; }
+       [ "$B1" = osx ] || { why "$1: Mac OS X chosen but IDE 0 $(basename "$S1") is $([ "$K1" = 89 ] && echo 'Mac OS 8/9' || echo 'not bootable') (Mac OS X boots from IDE 0), not booting"; return 1; } ;;
+    *) # Auto: whichever slot can boot; both: the one mounted last (Main_MiSTer rewrites config/MacG3.sN at each
+       # OSD or MGL mount)
+       HB=; [ -n "$B0" ] && HB=s0; [ -z "$HB" ] && [ -n "$B1" ] && HB=s1
+       [ -n "$B0" ] && [ -n "$B1" ] && [ $(stat -c %Y $CFG/MacG3.s1) -gt $(stat -c %Y $CFG/MacG3.s0) ] && HB=s1
+       if [ -z "$HB" ]; then
+         if [ -n "$SK" ]; then why "$1: Mac OS Auto: $SK (Mac OS 8/9 boots from SCSI 0, or IDE 0 with an ATA driver; Mac OS X from IDE 0), not booting"
+         else why "$1: no hard disk image mounted on SCSI 0 or IDE 0 (OSD Disks), not booting"; fi
+         return 1
        fi
+       OSK=89; [ $HB = s1 ] && OSK=$B1
        [ -n "$SK" ] && log "$1: Mac OS Auto: $SK, left out" ;;
   esac
-  case $OSK in
-    89)  IMG=$S0; ROS=922; U="SCSI 0"; K=$K0 ;;
-    osx) IMG=$S1; ROS=osx; U="IDE 0"; K=$K1 ;;
-    *)   why "$1: no hard disk image mounted on SCSI 0 or IDE 0 (OSD Disks), not booting"; return 1 ;;
+  case $HB in
+    s0) IMG=$S0; U="SCSI 0"; K=$K0; HDB=scsi ;;
+    s1) IMG=$S1; U="IDE 0"; K=$K1; HDB=ide0 ;;
   esac
-  [ -n "$IMG" ] || { why "$1: Mac OS $OSK needs an image on $U (OSD Disks), not booting"; return 1; }
-  case $OSK:$K in   # forced choice, disk for the other OS (it would restart for ever: UT-3) or with no system
-    89:osx|osx:89) why "$1: Mac OS $([ $OSK = osx ] && echo X || echo 8/9) chosen but $U $(basename "$IMG") is Mac OS $([ $K = osx ] && echo X || echo 8/9) (Mac OS 8/9 boots from SCSI 0, Mac OS X from IDE 0), not booting"; return 1 ;;
-    *:none) why "$1: $U $(basename "$IMG") has no blessed system folder (not a startup disk), not booting"; return 1 ;;
-  esac
+  ROS=922; [ $OSK = osx ] && ROS=osx
   rm -f $S/last_error
   NVN="nvram_$(basename "$IMG" | sed 's/\.[^.]*$//' | tr -c 'A-Za-z0-9_.\n-' _).bin"
   if [ $(( (O >> 15) & 1 )) = 1 ]; then   # OSD PRAM / NVRAM = Reset at boot (Cmd-Opt-P-R): boot from blank Cuda PRAM
@@ -125,7 +144,7 @@ mkenv() {   # $1: why. Settings from the OSD, disks from Main_MiSTer's slot file
     : > $S/pram_reset.done; log "$1: OSD PRAM / NVRAM reset: pram.bin and $NVN moved to *.reset-bak"
   fi
   q() { printf "export %s='%s'\n" "$1" "$(echo "$2" | sed "s/'/'\\\\''/g")"; }   # one quoted export line
-  { q OS $ROS; q IMGOVR "$IMG"; q NVF "$NVN"
+  { q OS $ROS; q IMGOVR "$IMG"; q NVF "$NVN"; q HDBUS $HDB
     case $(( (O >> 11) & 3 )) in 1) q PVR 0x00080202 ;; 2) q PVR "" ;; esac
     case $(( (O >> 18) & 3 )) in   # OSD Ethernet: eth0 / eth1 / tun / Off; not possible here -> Off (as Minimig)
       1) if [ -e /sys/class/net/eth1 ]; then q NETIF eth1; else q NET 0; fi ;;
