@@ -80,7 +80,6 @@ Open **CD & HDD** (OSD → CD & HDD). Each drive is a header line and, under it,
 - **Unmount (eject):** move to the file line, press **Enter** (the file browser opens), then **Backspace** with
   nothing typed in the filter (gamepad: hold B + A). "Unmounting the image" shows for a second, the browser closes
   and the line reads `* no disk *`. The page's last text line, `Eject: Enter then Backspace`, is the reminder.
-  Esc in the browser leaves the disk as it was.
 - **What is stored:** every mount or unmount rewrites that slot's file `config/MacG3.s0` (SCSI 0), `.s1` (IDE 0),
   `.s2` (CD-ROM), `.s3` (floppy), so an empty slot stays empty after the next core load; nothing else to save.
   An emptied file starts with a NUL byte (old text may follow it: the launcher reads only the first line).
