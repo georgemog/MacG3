@@ -1,0 +1,532 @@
+From 0dda0334e6d44f98de07981d1df25f90586192b5 Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 12:59:00 +0000
+Subject: [PATCH] MacG3: OSD follows the launcher's disk check: IDE 0 label,
+ Mac OS line sniffs the disks, refused boot shown
+
+- IDE 0 drive header: ' IDE 0   (X, 8/9 ATA driver)' (the old CONF_STR text of kit cores up to 47b41a0f is
+  rewritten): since 2026-12-21 the launcher boots a Mac OS 8/9 disk from IDE 0 when it has Apple_Driver_ATA.
+- Mac OS line: g3ossniff.py ported to C++ (partition map, HFS/HFS+ blessed folder, Apple_Driver_ATA), cached per
+  image (path, mtime, size); same rule as macg3_launch.sh mkenv, reading the slot files as the launcher does.
+  Refusals read 'No boot: <reason>'. Saved configs record 3 = 8/9 on IDE 0.
+- A boot the launcher refuses (state/last_error after start / Power key / Restart Mac / Load configuration) is
+  shown as an OSD message ('No boot'), and as ' ! Mac OS was not started' under Restart Mac until the next boot.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ support/macg3/macg3.cpp | 411 +++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 383 insertions(+), 28 deletions(-)
+
+diff --git a/support/macg3/macg3.cpp b/support/macg3/macg3.cpp
+index 2fe1b2b..c33cc59 100644
+--- a/support/macg3/macg3.cpp
++++ b/support/macg3/macg3.cpp
+@@ -42,6 +42,9 @@
+ #define BIT_SAVE_CFG  22     // CONF_STR R[22] Save configuration
+ #define OPT_PRAM_RESET "[15]" // CONF_STR O[15] PRAM / NVRAM: Keep / Reset at boot (one-shot, see pram_reset_poll)
+ #define PRAM_POLL_MS  1000
++// CD & HDD page, IDE 0 drive header (CONF_STR "P1-,IDE 0   (Mac OS X);" up to kit core 47b41a0f): since
++// 2026-12-21 the launcher also boots a Mac OS 8/9 disk from IDE 0 when it has an ATA driver partition
++#define IDE0_LABEL    " IDE 0   (X, 8/9 ATA driver)"
+ 
+ static int macg3_type = 0;
+ static int left = 0;          // macg3_leave ran: never touch the core (or start the launcher) again
+@@ -103,8 +106,11 @@ static pid_t run(const char *cmd)
+ 	_exit(127);
+ }
+ 
++static void refuse_watch();
++
+ static void run_async(const char *cmd)
+ {
++	if (strcmp(cmd, "stop")) refuse_watch();   // start / power / restart may boot, or refuse to
+ 	// double fork: the launcher is re-parented to init and never left as a zombie of Main_MiSTer
+ 	pid_t pid = fork();
+ 	if (pid < 0) return;
+@@ -147,10 +153,12 @@ static void pram_reset_poll()
+ 	printf("MacG3: PRAM / NVRAM reset done, OSD option back to Keep\n");
+ }
+ 
++static void refuse_poll();
++
+ void macg3_poll()
+ {
+ 	if (left || !is_macg3()) return;
+-	if (started) { pram_reset_poll(); return; }
++	if (started) { pram_reset_poll(); refuse_poll(); return; }
+ 	if (!t_start) t_start = now_ms();
+ 	if (now_ms() - t_start < SETTLE_MS) return;
+ 	started = 1;
+@@ -221,7 +229,8 @@ struct cfg_file
+ {
+ 	uint32_t magic;
+ 	uint8_t  status[16];        // status[127:0], byte n = bits 8n+7..8n
+-	uint8_t  os;                // Mac OS = Auto resolved at save time: 1 = 8/9 (SCSI 0), 2 = X (IDE 0), 0 = none
++	uint8_t  os;                // what booted at save time (BOOT_*): 1 = 8/9 (SCSI 0), 2 = X (IDE 0), 3 = 8/9
++	                            // (IDE 0, ATA driver; since 2026-12-21), 0 = none
+ 	uint8_t  pad[11];
+ 	char     path[SLOT_FILES][PATH_LEN];
+ };
+@@ -248,24 +257,247 @@ static time_t slot_mtime(int i)
+ 	return stat(full, &st) ? 0 : st.st_mtime;
+ }
+ 
+-static int full_exists(const char *path)   // a slot path may be absolute or relative to /media/fat
++// ---------------------------------------------------------------------------------------------------------------
++// Disk check: the launcher's g3ossniff.py in C++ (macg3_launch.sh mkenv, docs/osd_menu.md s2 "Disk check"), so the
++// OSD "Mac OS:" line names what the launcher will really boot. Apple partition map, HFS / HFS+ volume header,
++// blessed folder (finderInfo[0]) and its name from the catalog B-tree; Apple_Driver_ATA in the map. Reads a few KB;
++// cached per image (path, mtime, size), so a page draw costs a stat() per disk.
++enum { SNIFF_UNKNOWN, SNIFF_OSX, SNIFF_89, SNIFF_NONE };
++
++static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]; }
++static uint16_t be16(const uint8_t *p) { return (p[0] << 8) | p[1]; }
++
++static int rd(FILE *f, uint64_t off, void *buf, size_t n)
++{
++	return !fseeko(f, (off_t)off, SEEK_SET) && fread(buf, 1, n, f) == n;
++}
++
++struct hfsp_vol
++{
++	FILE *f;
++	uint64_t base;
++	uint32_t bs;
++	uint32_t ext[8][2];   // catalog file: first 8 extents (start block, block count)
++};
++
++static int cat_read(hfsp_vol *v, uint64_t off, void *buf, size_t n)
+ {
+-	if (!path[0]) return 0;
+-	return FileExists(path, 0) || FileExists(getFullPath(path), 0);
++	for (int i = 0; i < 8; i++)
++	{
++		uint64_t size = (uint64_t)v->ext[i][1] * v->bs;
++		if (off < size) return rd(v->f, v->base + (uint64_t)v->ext[i][0] * v->bs + off, buf, n);
++		off -= size;
++	}
++	return 0;
+ }
+ 
+-// the launcher's rule (macg3_launch.sh boot): Mac OS 8/9 = SCSI 0, X = IDE 0; Auto: the one mounted, both: the one
+-// mounted last (newer config/MacG3.sN)
+-static int resolve_os(uint32_t osd, int s0, int s1, time_t t0, time_t t1)
++// name of folder cnid from its thread record: 1 = "CoreServices", 2 = another name, 0 = not found / unreadable
++static int folder_kind(hfsp_vol *v, uint32_t cnid)
+ {
+-	int os = (osd >> 9) & 3;
+-	if (os == 1 || os == 2) return os;
+-	if (s0 && s1) return (t1 > t0) ? 2 : 1;
+-	if (s0) return 1;
+-	if (s1) return 2;
++	uint8_t hdr[512];
++	if (!cat_read(v, 0, hdr, sizeof(hdr))) return 0;
++	uint32_t node = be32(hdr + 16);
++	uint32_t nsz = be16(hdr + 32);
++	if (nsz < 512 || nsz > 32768) return 0;
++	static uint8_t d[32768];
++	for (int depth = 0; depth < 16; depth++)
++	{
++		if (!cat_read(v, (uint64_t)node * nsz, d, nsz)) return 0;
++		int8_t kind = (int8_t)d[8];
++		uint32_t nrec = be16(d + 10);
++		if (2 * nrec + 14 > nsz) return 0;
++		if (kind != -1 && kind != 0) return 0;
++		uint32_t child = 0;
++		int have = 0;
++		for (uint32_t i = 0; i < nrec; i++)
++		{
++			uint32_t o = be16(d + nsz - 2 * (i + 1));
++			if (o + 8 > nsz) return 0;
++			uint32_t klen = be16(d + o), pid = be32(d + o + 2), nlen = be16(d + o + 6);
++			uint32_t r = o + 2 + klen;
++			if (kind == -1)   // leaf: the thread record (key: parentID = cnid, empty name)
++			{
++				if (pid != cnid || nlen) continue;
++				if (r + 10 > nsz) return 0;
++				uint32_t rtype = be16(d + r), ln = be16(d + r + 8);
++				if (rtype != 3 && rtype != 4) continue;   // folder / file thread
++				if (r + 10 + 2 * ln > nsz) return 0;
++				static const char cs[] = "CoreServices";
++				if (ln != 12) return 2;
++				for (int k = 0; k < 12; k++) if (d[r + 10 + 2 * k] || d[r + 11 + 2 * k] != (uint8_t)cs[k]) return 2;
++				return 1;
++			}
++			if (pid < cnid || (pid == cnid && !nlen))   // index: last key <= (cnid, "")
++			{
++				if (r + 4 > nsz) return 0;
++				child = be32(d + r);
++				have = 1;
++			}
++			else break;
++		}
++		if (kind == -1 || !have) return 0;
++		node = child;
++	}
+ 	return 0;
+ }
+ 
++// the HFS / HFS+ volume at byte base: SNIFF_* or -1 (not a volume)
++static int sniff_volume(FILE *f, uint64_t base, int depth)
++{
++	uint8_t h[512];
++	if (depth > 2 || !rd(f, base + 1024, h, sizeof(h))) return -1;
++	if (h[0] == 'B' && h[1] == 'D')   // HFS; an HFS+ volume may be embedded in it (the HFS wrapper)
++	{
++		if (h[0x7C] == 'H' && h[0x7D] == '+')
++			return sniff_volume(f, base + be16(h + 0x1C) * 512ULL + (uint64_t)be16(h + 0x7E) * be32(h + 0x14), depth + 1);
++		return be32(h + 0x5C) ? SNIFF_89 : SNIFF_NONE;   // drFndrInfo[0]
++	}
++	if (h[0] != 'H' || (h[1] != '+' && h[1] != 'X')) return -1;
++	uint32_t blessed = be32(h + 0x50);
++	if (!blessed) return SNIFF_NONE;
++	hfsp_vol v;
++	v.f = f;
++	v.base = base;
++	v.bs = be32(h + 0x28);
++	for (int i = 0; i < 8; i++) { v.ext[i][0] = be32(h + 0x120 + 8 * i); v.ext[i][1] = be32(h + 0x124 + 8 * i); }
++	int k = folder_kind(&v, blessed);
++	return (k == 1) ? SNIFF_OSX : (k == 2) ? SNIFF_89 : SNIFF_UNKNOWN;
++}
++
++// Mac OS on the image (as g3ossniff.py: osx > 89 > ? > none over its HFS partitions) and its ATA driver (--ata)
++static void sniff_image(const char *path, int *os, int *ata)
++{
++	*os = SNIFF_UNKNOWN;
++	*ata = 0;
++	FILE *f = fopen(path, "rb");
++	if (!f) return;
++	uint8_t b[512];
++	int found[4] = {};
++	if (rd(f, 0, b, sizeof(b)))
++	{
++		if (b[0] == 'E' && b[1] == 'R')   // Apple partition map, 512-byte blocks
++		{
++			uint32_t maxn = 64;
++			for (uint32_t n = 1; n <= maxn; n++)
++			{
++				if (!rd(f, n * 512ULL, b, sizeof(b)) || b[0] != 'P' || b[1] != 'M') break;
++				maxn = be32(b + 4);
++				if (maxn > 64) maxn = 64;
++				char type[33];
++				memcpy(type, b + 48, 32);
++				type[32] = 0;
++				if (!strcmp(type, "Apple_Driver_ATA")) *ata = 1;
++				if (!strcmp(type, "Apple_HFS"))
++				{
++					int r = sniff_volume(f, be32(b + 8) * 512ULL, 0);
++					if (r >= 0) found[r] = 1;
++				}
++			}
++		}
++		else
++		{
++			int r = sniff_volume(f, 0, 0);
++			if (r >= 0) found[r] = 1;
++		}
++	}
++	fclose(f);
++	*os = found[SNIFF_OSX] ? SNIFF_OSX : found[SNIFF_89] ? SNIFF_89 : found[SNIFF_UNKNOWN] ? SNIFF_UNKNOWN :
++		found[SNIFF_NONE] ? SNIFF_NONE : SNIFF_UNKNOWN;
++}
++
++static const char *slot_full(const char *path)   // as the launcher's slot(): absolute or relative to /media/fat
++{
++	if (!path[0]) return NULL;
++	static char full[2][PATH_MAX];
++	static int n = 0;
++	char *p = full[n ^= 1];
++	if (path[0] == '/') snprintf(p, PATH_MAX, "%s", path);
++	else snprintf(p, PATH_MAX, "%s", getFullPath(path));
++	struct stat st;
++	return (!stat(p, &st) && S_ISREG(st.st_mode)) ? p : NULL;
++}
++
++static void sniff_cached(const char *path, int *os, int *ata)
++{
++	struct cache { char path[PATH_MAX]; time_t mtime; off_t size; int os, ata; };
++	static cache c[4];
++	static int next = 0;
++	struct stat st;
++	if (stat(path, &st)) { *os = SNIFF_UNKNOWN; *ata = 0; return; }
++	for (int i = 0; i < 4; i++)
++		if (!strcmp(c[i].path, path) && c[i].mtime == st.st_mtime && c[i].size == st.st_size)
++		{
++			*os = c[i].os;
++			*ata = c[i].ata;
++			return;
++		}
++	sniff_image(path, os, ata);
++	cache *e = &c[next];
++	next = (next + 1) % 4;
++	snprintf(e->path, sizeof(e->path), "%s", path);
++	e->mtime = st.st_mtime;
++	e->size = st.st_size;
++	e->os = *os;
++	e->ata = *ata;
++}
++
++// The launcher's rule (macg3_launch.sh mkenv): Mac OS 8/9 boots from SCSI 0, or from IDE 0 with an ATA driver;
++// Mac OS X from IDE 0. A disk that cannot boot from its bus (X on SCSI 0, 8/9 with no ATA driver on IDE 0, no
++// system) is left out by Auto and not booted when forced; unknown ("?") boots as before. Auto with both: the one
++// mounted last (newer config/MacG3.sN); 8 / 9 forced: SCSI 0 first.
++// Returns the disk that boots (BOOT_*), or BOOT_NONE with *why: a short reason (at most 18 characters), "" when no
++// hard disk is mounted.
++enum { BOOT_NONE = 0, BOOT_SCSI89 = 1, BOOT_IDEX = 2, BOOT_IDE89 = 3 };   // = cfg_file.os
++
++static int boot_pick(uint32_t osd, const char *p0, const char *p1, time_t t0, time_t t1, const char **why)
++{
++	const char *f0 = slot_full(p0), *f1 = slot_full(p1);
++	int k0 = SNIFF_UNKNOWN, k1 = SNIFF_UNKNOWN, a0, a1 = 0;
++	if (f0) sniff_cached(f0, &k0, &a0);
++	if (f1) sniff_cached(f1, &k1, &a1);
++	const char *w0 = NULL, *w1 = NULL;   // why a mounted disk cannot boot
++	int b0 = 0, b1 = 0;                  // what it can boot: BOOT_*
++	if (f0)
++	{
++		if (k0 == SNIFF_OSX) w0 = "SCSI 0 is Mac OS X";
++		else if (k0 == SNIFF_NONE) w0 = "SCSI 0 no system";
++		else b0 = BOOT_SCSI89;
++	}
++	if (f1)
++	{
++		if (k1 == SNIFF_NONE) w1 = "IDE 0 no system";
++		else if (k1 == SNIFF_89 && a1) b1 = BOOT_IDE89;
++		else if (k1 == SNIFF_89) w1 = "IDE 0 8/9, no ATA";
++		else b1 = BOOT_IDEX;
++	}
++	*why = "";
++	switch ((osd >> 9) & 3)
++	{
++	case 1:   // 8 / 9
++		if (b0) return b0;
++		if (b1 == BOOT_IDE89) return b1;
++		if (f0 || f1) *why = (w0 && w1) ? "no 8/9 disk" : w0 ? w0 : w1 ? w1 : "no 8/9 disk";
++		return BOOT_NONE;
++	case 2:   // X
++		if (b1 == BOOT_IDEX) return b1;
++		if (f1) *why = (k1 == SNIFF_89) ? "IDE 0 is 8/9" : "IDE 0 no system";
++		return BOOT_NONE;
++	default:  // Auto
++		if (b0 && b1) return (t1 > t0) ? b1 : b0;
++		if (b0) return b0;
++		if (b1) return b1;
++		if (w0 && w1) *why = "no bootable disk";
++		else if (w0 || w1) *why = w0 ? w0 : w1;
++		return BOOT_NONE;
++	}
++}
++
++static int resolve_os(uint32_t osd, const char *p0, const char *p1, time_t t0, time_t t1)
++{
++	const char *why;
++	return boot_pick(osd, p0, p1, t0, t1, &why);
++}
++
+ static const char *base_name(const char *p)
+ {
+ 	const char *b = strrchr(p, '/');
+@@ -280,9 +512,9 @@ static void cfg_name(char *l1, char *l2, const uint8_t *st, int os, char path[SL
+ 	int cpu = (o >> 11) & 3;
+ 	const char *c = (cpu == 1) ? "750" : (cpu == 2) ? "7400" : (os == 2) ? "750" : "7400";
+ 	int cd = (o >> 5) & 1;
+-	const char *boot = cd ? "CD" : (os == 1) ? "SCSI" : (os == 2) ? "IDE" : "-";
+-	sprintf(l1, "%s/%s/%s %s %s", c, (os == 1) ? "8-9" : (os == 2) ? "X" : "-", boot, ram[(o >> 6) & 3], net[(o >> 18) & 3]);
+-	const char *img = cd ? path[2] : (os == 1) ? path[0] : (os == 2) ? path[1] : "";
++	const char *boot = cd ? "CD" : (os == 1) ? "SCSI" : (os >= 2) ? "IDE" : "-";
++	sprintf(l1, "%s/%s/%s %s %s", c, (os == 1 || os == 3) ? "8-9" : (os == 2) ? "X" : "-", boot, ram[(o >> 6) & 3], net[(o >> 18) & 3]);
++	const char *img = cd ? path[2] : (os == 1) ? path[0] : (os >= 2) ? path[1] : "";
+ 	strcpy(l2, img[0] ? base_name(img) : "* no disk *");
+ }
+ 
+@@ -295,7 +527,7 @@ static int cfg_read(int n, cfg_file *c)
+ 	{
+ 		FileLoadConfig(user_io_create_config_name(1), c->status, sizeof(c->status));   // no file: defaults (0)
+ 		for (int i = 0; i < SLOT_FILES; i++) slot_path(c->path[i], i);
+-		c->os = resolve_os(c->status[1] << 8, full_exists(c->path[0]), full_exists(c->path[1]), slot_mtime(0), slot_mtime(1));
++		c->os = resolve_os(c->status[1] << 8, c->path[0], c->path[1], slot_mtime(0), slot_mtime(1));
+ 		c->magic = CFG_MAGIC;
+ 		return 1;
+ 	}
+@@ -335,7 +567,7 @@ void macg3_cfg_save(int n)
+ 		c.status[i] = user_io_status_get(opt);
+ 	}
+ 	for (int i = 0; i < SLOT_FILES; i++) slot_path(c.path[i], i);
+-	c.os = resolve_os(c.status[1] << 8, full_exists(c.path[0]), full_exists(c.path[1]), slot_mtime(0), slot_mtime(1));
++	c.os = resolve_os(c.status[1] << 8, c.path[0], c.path[1], slot_mtime(0), slot_mtime(1));
+ 	char name[64];
+ 	cfg_bin_name(name, n);
+ 	FileSaveConfig(name, &c, sizeof(c));
+@@ -385,7 +617,7 @@ void macg3_cfg_load(int n)
+ 		if (c.path[0][0] && c.path[1][0] && c.os)
+ 		{
+ 			char name[64], full[300];
+-			slot_file_name(name, c.os == 2 ? 0 : 1);
++			slot_file_name(name, c.os >= 2 ? 0 : 1);   // the other one: mounted earlier
+ 			snprintf(full, sizeof(full), "%s/%s", getFullPath(CONFIG_DIR), name);
+ 			struct utimbuf t;
+ 			t.actime = t.modtime = time(NULL) - 2;
+@@ -435,28 +667,151 @@ static const char *md5_8(const char *path)   // first 8 hex digits of the file's
+ 
+ static void os_line(char *s, int len)
+ {
+-	int s0 = get_image_name(0) != NULL, s1 = get_image_name(1) != NULL;
++	// the slot files, as the launcher reads them (an ejected slot starts with a NUL)
++	static char p0[PATH_LEN], p1[PATH_LEN], p2[PATH_LEN];
++	slot_path(p0, 0);
++	slot_path(p1, 1);
+ 	// user_io_status_get() reads at most a 16-bit window (two bytes): status[31:0] a byte at a time
+ 	uint32_t o = user_io_status_get("[7:0]") | (user_io_status_get("[15:8]") << 8) |
+ 		(user_io_status_get("[23:16]") << 16) | (user_io_status_get("[31:24]") << 24);
+-	int os = resolve_os(o, s0, s1, slot_mtime(0), slot_mtime(1));
++	const char *why;
++	int b = boot_pick(o, p0, p1, slot_mtime(0), slot_mtime(1), &why);
+ 	int forced = (o >> 9) & 3;
+ 	int cd = (o >> 5) & 1;
+ 	// at most 28 characters with the leading space (an OSD line)
+-	const char *v = (os == 1) ? "8/9" : "X";
+-	if (!os) snprintf(s, len, " Mac OS: none, no hard disk");
+-	else if (os == 1 && !s0) snprintf(s, len, " Mac OS 8/9? SCSI 0 empty");
+-	else if (os == 2 && !s1) snprintf(s, len, " Mac OS X? IDE 0 is empty");
+-	else if (cd && !get_image_name(2)) snprintf(s, len, " Mac OS %s? no CD-ROM", v);
++	const char *v = (b == BOOT_IDEX) ? "X" : "8/9";
++	if (b == BOOT_NONE)
++	{
++		if (why[0]) snprintf(s, len, " No boot: %s", why);
++		else if (forced == 1) snprintf(s, len, " Mac OS 8/9? SCSI 0 empty");
++		else if (forced == 2) snprintf(s, len, " Mac OS X? IDE 0 is empty");
++		else snprintf(s, len, " Mac OS: none, no hard disk");
++	}
++	else if (cd && (slot_path(p2, 2), !slot_full(p2))) snprintf(s, len, " Mac OS %s? no CD-ROM", v);
+ 	else if (cd) snprintf(s, len, " Mac OS %s from CD-ROM", v);
+-	else snprintf(s, len, " Mac OS %s on %s%s", v, (os == 1) ? "SCSI 0" : "IDE 0", forced ? "" : " (Auto)");
++	else snprintf(s, len, " Mac OS %s on %s%s", v, (b == BOOT_SCSI89) ? "SCSI 0" : "IDE 0", forced ? "" : " (Auto)");
++}
++
++// ---------------------------------------------------------------------------------------------------------------
++// A boot the launcher refused (macg3_launch.sh why(): "<date> <time> <cause>: <reason>, not booting" in
++// state/last_error, removed at the next boot): shown as an OSD message after start / Power key / Restart Mac /
++// Load configuration, and as a line under Restart Mac on the main page until the next boot.
++#define REFUSE_WATCH_MS 90000   // the launcher may wait up to 60 s for the Linux clock before it decides
++#define REFUSE_POLL_MS  250
++#define REFUSE_SHOW_MS  10000
++
++static unsigned long long refuse_until = 0, refuse_next = 0;
++static time_t refuse_since = 0;
++static char refuse_msg[512];
++
++static const char *last_error_path()
++{
++	static char path[PATH_MAX];
++	snprintf(path, sizeof(path), "%sstate/last_error", kit_dir());
++	return path;
+ }
+ 
++static void refuse_watch()   // a launcher command that may boot was started now
++{
++	refuse_since = time(NULL) - 1;
++	refuse_until = now_ms() + REFUSE_WATCH_MS;
++	refuse_next = 0;
++	refuse_msg[0] = 0;
++}
++
++// word-wrap src into lines of at most w characters, at most maxl lines; 0 if it does not fit
++static int wrap(char *dst, size_t dlen, const char *src, int w, int maxl)
++{
++	size_t n = 0;
++	int lines = 1, col = 0;
++	dst[0] = 0;
++	while (*src)
++	{
++		while (*src == ' ') src++;
++		if (!*src) break;
++		int wl = strcspn(src, " ");
++		while (wl > 0)
++		{
++			int sp = col ? 1 : 0;
++			if (col + sp + wl > w && col)   // next line
++			{
++				if (++lines > maxl || n + 1 >= dlen) return 0;
++				dst[n++] = '\n';
++				col = 0;
++				continue;
++			}
++			int take = (wl > w) ? w : wl;   // a word longer than a line (a file name) is cut
++			if (n + sp + take + 1 >= dlen) return 0;
++			if (sp) dst[n++] = ' ';
++			memcpy(dst + n, src, take);
++			n += take;
++			dst[n] = 0;
++			col += sp + take;
++			src += take;
++			wl -= take;
++		}
++	}
++	return 1;
++}
++
++static void refuse_poll()
++{
++	if (refuse_msg[0] && !menu_present())   // shown once the OSD is free (no menu page, no other message)
++	{
++		InfoMessage(refuse_msg, REFUSE_SHOW_MS, "No boot");   // title: at most 9 characters show
++		refuse_msg[0] = 0;
++		return;
++	}
++	if (!refuse_until || now_ms() < refuse_next) return;
++	if (now_ms() > refuse_until) { refuse_until = 0; return; }
++	refuse_next = now_ms() + REFUSE_POLL_MS;
++
++	struct stat st;
++	if (stat(last_error_path(), &st) || st.st_mtime < refuse_since) return;
++	char line[1024] = {};
++	FILE *f = fopen(last_error_path(), "r");
++	if (!f) return;
++	if (!fgets(line, sizeof(line), f)) line[0] = 0;
++	fclose(f);
++	refuse_until = 0;
++	line[strcspn(line, "\n")] = 0;
++	// drop "<date> <time> <cause>: " and ", not booting"
++	char *m = line;
++	for (int i = 0; i < 2 && strchr(m, ' '); i++) m = strchr(m, ' ') + 1;
++	char *c = strstr(m, ": ");
++	if (c) m = c + 2;
++	size_t l = strlen(m);
++	if (l > 13 && !strcmp(m + l - 13, ", not booting")) m[l - 13] = 0;
++	// 7 lines of 28 under the title; too long: the "(...)" explanations dropped from the end until it fits
++	while (!wrap(refuse_msg, sizeof(refuse_msg), m, 28, 7))
++	{
++		char *lp = strrchr(m, '('), *rp = lp ? strchr(lp, ')') : NULL;
++		if (!rp)
++		{
++			wrap(refuse_msg, sizeof(refuse_msg), "See logs/launch.log in the MacG3 folder", 28, 7);
++			break;
++		}
++		while (lp > m && lp[-1] == ' ') lp--;
++		memmove(lp, rp + 1, strlen(rp + 1) + 1);
++	}
++	printf("MacG3: launcher refused the boot: %s\n", m);
++}
++
++static int status_line = 0;   // the next blank text line is the one under "Restart Mac" (after "Mac OS:")
++
+ void macg3_text_line(char *s, int len)
+ {
+ 	if (!is_macg3() || len < 29) return;
+ 	char path[PATH_MAX];
+-	if (!strcmp(s, " Mac OS:")) os_line(s, 29);
++	if (!strcmp(s, " Mac OS:")) { os_line(s, 29); status_line = 1; return; }
++	if (status_line && !strcmp(s, " "))
++	{
++		status_line = 0;
++		if (!access(last_error_path(), F_OK)) snprintf(s, 29, " ! Mac OS was not started");
++		return;
++	}
++	status_line = 0;
++	if (!strcmp(s, " IDE 0   (Mac OS X)")) snprintf(s, 29, "%s", IDE0_LABEL);   // kit cores up to 47b41a0f
+ 	else if (!strcmp(s, " ROM:"))
+ 	{
+ 		snprintf(path, sizeof(path), "%s../p1/beige.rom", kit_dir());
+-- 
+2.54.0 (Apple Git-157)
+
