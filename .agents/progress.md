@@ -3718,3 +3718,4 @@ session no board collision with its MiSTer2 custom-Main test windows.
 2026-12-11 jit-speed13: merged + installed (main f43ea54, a26002f; full install record in main's progress.md). Learned: the MacG3 launcher boots whichever slot was mounted last, so a scripted OS X smoke leaves MiSTer2 booting OS X; touch config/MacG3.s0 before reloading the kit core. Main not pushed (asked user).
 2026-12-11 jit-speed13: user 'Push main' -> pushed main da6867f..a26002f (round 13 merge + i7 install record).
 Deleted (tips, recoverable via reflog): osx-boot-speed2-b351ae 82e23a1, jit-speed13-621c6d fb33bcd, ragepro-3d-a11bcf acd7ec5 (contained in ragepro-3d-rave). Kept ragepro-3d-rave-a4edad (only unmerged branch).
+2026-12-19 coordinator: user 'Yes, push main': pushed main d40c32e..01e1efd.
