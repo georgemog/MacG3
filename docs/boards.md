@@ -1122,4 +1122,10 @@ Fix (branch `claude/jovial-turing-646636`):
   `backup/README.txt`. Core 47b41a0f, firmware, launcher unchanged. Smoke (core-browser load of
   `_Computer/MacG3.rbf`, launcher auto-boot, no wrapper lock: a smoke that holds board.lock itself makes the launcher
   stand down): MiSTer_MacG3 a53dd9fd running as Main, 9.2.2 from SCSI 0 FINDER at 94 s, clean Shut Down 21 s, AXI
-  errors 0, back to Menu. MiSTer2: pending (board busy with the loose-ends OS X idle test).
+  errors 0, back to Menu.
+- 2026-12-21 MiSTer2: same install (osd6kit, 20:22, after the loose-ends idle test freed the board): `main/MiSTer_MacG3`
+  1e1a00de -> a53dd9fd, old one in `macg3/backup/osd6_20261221/`. Smoke: a53dd9fd as Main, OS X from IDE 0 running
+  at 240 s (derr 0), clean Shut Down 31 s, AXI errors 0, back to Menu. The smoke booted `le_osx/le_prof.img`: the
+  loose-ends session had left `config/MacG3.s1` on its test copy (17:03). s1 put back to the default
+  `../usb0/games/MacG3/MacOSPuma2.img` (old s1 in `macg3/backup/MacG3.s1.le_prof_20261221`); s0, s2, s3, CFG 0x1150
+  untouched.
