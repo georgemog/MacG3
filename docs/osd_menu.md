@@ -19,7 +19,7 @@ MacG3
                                       * no disk *                       slot 3, raw 1.44 MB / 720 KB
                                    SCSI 0  (Mac OS 8 / 9)
                                       macos922.img                      slot 0, hard disk, SCSI ID 0
-                                   IDE 0   (Mac OS X)
+                                   IDE 0   (X, 8/9 ATA driver)
                                       MacOSPuma2.img                    slot 1, hard disk, ATA IDE0
                                    CD-ROM
                                       puma101.iso                       slot 2
@@ -46,9 +46,11 @@ MacG3
  Reset settings
 ```
 
-- The drives: each one is a text line with its name and which Mac OS belongs on it (UT-3: an 8.6 image on IDE 0
-  boots the OS X way), then the slot line with only the file name, indented. Under MiSTer_MacG3 an empty slot reads
+- The drives: each one is a text line with its name and which Mac OS belongs on it (UT-3), then the slot line with only the file name, indented. Under MiSTer_MacG3 an empty slot reads
   `* no disk *` (before: `-`). Under the stock Main the slot line shows the stock text (`SCSI 0: *.IMG`).
+  IDE 0 reads `IDE 0   (X, 8/9 ATA driver)` since 2026-12-21 (§7.9): Mac OS X, or a Mac OS 8/9 disk with an ATA
+  driver partition. Kit cores up to `47b41a0f` still carry the old CONF_STR text `IDE 0   (Mac OS X)`, which
+  MiSTer_MacG3 (patch 0006) rewrites; `fpga/MacG3.sv` has the new text for the next core build.
 - Eject (UT-4): Enter on a drive opens the file browser; Backspace there ejects the disk (stock Main_MiSTer).
 - **PRAM / NVRAM = Reset at boot** (bit 15, new): at the next boot the launcher sets aside `pram.bin` (Cuda PRAM +
   clock) and the image's `nvram_<image>.bin` (Mac OS settings in xPRAM, OF settings) as `*.reset-bak`, so the Mac
@@ -58,12 +60,24 @@ MacG3
 - **Reset settings** (R[20], new): opens Main_MiSTer's own "Reset settings?" page (yes = all options to their
   defaults and saved; the disks stay mounted). Same as System page (Main_MiSTer's, right arrow) → Reset settings.
   Does nothing under the stock Main.
-- **Mac OS:** line (stage 2): what the launcher would boot now, by the launcher's own rule (`macg3_launch.sh boot`):
-  Mac OS = 8 / 9 → SCSI 0, X → IDE 0, Auto → the hard disk mounted, both → the one mounted last (newer
-  `config/MacG3.sN`); "from CD-ROM" when Boot from = CD-ROM. Warnings: `Mac OS: X? IDE 0 is empty`,
-  `Mac OS: 8/9? SCSI 0 empty`, `Mac OS: X? no CD-ROM`, `Mac OS: none, no hard disk`. It does not look inside the
-  image, so an 8.6 disk on IDE 0 (UT-3) still reads "X on IDE 0". The launcher does look (§2, disk check, since
-  2026-12-18): with Auto it then boots the other disk or nothing, so this line can disagree with what boots.
+- **Mac OS:** line (stage 2): what the launcher would boot now, by the launcher's own rule (`macg3_launch.sh`
+  mkenv, §2 disk check), since 2026-12-21 (patch 0006, §7.9) with the same disk check: MiSTer_MacG3 has
+  `g3ossniff.py` in C++ (partition map, HFS / HFS+ blessed folder, `Apple_Driver_ATA`; a few KB read, cached per
+  image by path, mtime and size, so a page draw costs a `stat()` per disk) and reads the slot files
+  (`config/MacG3.s0`/`s1`) as the launcher does. Lines: `Mac OS 8/9 on SCSI 0 (Auto)`, `Mac OS 8/9 on IDE 0`,
+  `Mac OS X on IDE 0 (Auto)` ("(Auto)" when Mac OS = Auto), "from CD-ROM" when Boot from = CD-ROM. A disk the
+  launcher leaves out is left out here too; when nothing can boot: `No boot: SCSI 0 is Mac OS X`, `No boot: SCSI 0
+  no system`, `No boot: IDE 0 no system`, `No boot: IDE 0 8/9, no ATA`, `No boot: IDE 0 is 8/9` (Mac OS = X),
+  `No boot: no 8/9 disk`, `No boot: no bootable disk`; with no disk: `Mac OS 8/9? SCSI 0 empty`,
+  `Mac OS X? IDE 0 is empty`, `Mac OS: none, no hard disk`; `Mac OS X? no CD-ROM`. Before 2026-12-21 it went by
+  slot order only, so an 8.6 disk on IDE 0 (UT-3) read "X on IDE 0".
+- **Refused boot** (patch 0006): when the launcher refuses a boot (its reason in `state/last_error`), MiSTer_MacG3
+  shows it: after `start` (core load), Power key, Restart Mac or Load configuration it watches `state/last_error`
+  for 90 s (the launcher may wait up to 60 s for the Linux clock first); a new one is shown as an OSD message titled
+  `No boot` for 10 s, once the OSD is free (the reason without the date, cause and ", not booting"; the `(...)`
+  explanations dropped from the end until it fits 7 lines of 28). The main page shows ` ! Mac OS was not started`
+  on the blank line under Restart Mac while `state/last_error` exists (the launcher deletes it at the next boot).
+  Pictures `docs/img/osd_followups2/`.
 - **ROM / JIT** lines (stage 2): `../p1/beige.rom` and `jitrom.bin` next to MiSTer_MacG3, with the first 8 hex digits of
   their md5 (as the kit names files), or "missing". The md5 is cached until the file changes.
 - The three info lines are CONF_STR text lines (`-,Mac OS:;`, `P2-,ROM:;`, `P2-,JIT:;`) that MiSTer_MacG3 fills in;
@@ -173,8 +187,9 @@ folder, `?` = cannot tell. Checked on every image on both boards (`MacOSPuma2*.i
   `Power key: Mac OS Auto: IDE 0 macos922_osd.img is Mac OS 8/9 (Mac OS 8/9 boots from SCSI 0, Mac OS X from IDE 0), not booting`.
 - Mac OS = 8 / 9 or X with a disk for the other OS (or none): not booted, the same kind of line.
 - `?` (no `g3ossniff.py`, no python3, not an HFS disk): booted as before.
-- The reason is in `logs/launch.log` and in `macg3_launch.sh status` ("no session: <why>"). There is no OSD
-  message yet: the launcher has no way to write to the OSD (a MiSTer_MacG3 change, not done).
+- The reason is in `logs/launch.log` and in `macg3_launch.sh status` ("no session: <why>"), and (since
+  2026-12-21, MiSTer_MacG3 patch 0006) on the OSD: an OSD message and a line on the main page (§1, Refused boot).
+  The OSD's `Mac OS:` line runs the same check (C++ port), so it names what the launcher will boot.
 - **Boot loop stop** (run_main.sh, for whatever the check lets through): 3 guest Restarts in a row, each within 60 s
   of its boot's start (`FASTMAX`, `FASTSECS`), end the session as a Shut Down does (core #1 stopped, chipset held in
   reset, HDMI blank; `boot loop: ...` in progress.txt). UT-3's loop restarted every ~30 s with `MAXBOOTS=1000`.
@@ -363,9 +378,9 @@ run_main.sh's own `progress.txt`, `tty.N.log`, `run.N.log`.
 
 ## 5. Building MiSTer_MacG3
 
-Main_MiSTer Release 20261203 (`5aed6c8`) plus `sw/main_mister/0001-*.patch` to `0004-*.patch` (0003: Ethernet
+Main_MiSTer Release 20261203 (`5aed6c8`) plus `sw/main_mister/0001-*.patch` to `0006-*.patch` (0003: Ethernet
 modes; 0004: OSD stage 1, `* no disk *`, Reset settings, one-shot PRAM reset; 0005: stage 2, Load / Save
-configuration and the Mac OS / ROM / JIT lines). The patches add
+configuration and the Mac OS / ROM / JIT lines; 0006: IDE 0 label, the Mac OS line's disk check, refused boot shown). The patches add
 the module `support/macg3/macg3.{h,cpp}` and one-line hooks in `fpga_io.cpp` (load/reboot/restart), `user_io.cpp`
 (poll), `input.cpp` (poll timeout), `file_io.cpp` (seek), `menu.cpp` (T/R entries, disk labels) and `support.h`.
 Local branch: `macg3-main` in `~/Development/Main_MiSTer` (worktree `~/Development/Main_MiSTer_macg3`).
@@ -622,4 +637,52 @@ Auto and 8/9 boot it from IDE 0, X refused; SCSI-only 8.6 disk alone on IDE 0: r
 Real launcher boot (`macg3_launch.sh power`, private folder, fake slot files: the ATA-driver 8.6 copy alone on IDE 0,
 Mac OS Auto, a CD in the drive so the startup device is the ATA disk record `00 00 20 00`): booted 8.6 from IDE 0,
 FINDER at 74 s after boot start, `macg3_launch.sh shutdown` clean in 21 s, ata R 6507 req, AXI errors 0.
-Open: the OSD drive label still says `IDE 0 (Mac OS X)` (MiSTer_MacG3 build).
+The OSD side (drive label, Mac OS line, refused-boot message): §7.9.
+
+### 7.9 OSD follow-ups: IDE 0 label, Mac OS line disk check, refused boot shown (2026-12-21, branch claude/osd-followups-2-c7cf6d)
+
+MiSTer_MacG3 `a53dd9fd` (patch 0006 on 0001-0005, `macg3-main` 0dda033; box build, gcc 10.2, no warnings; osdbuf
+`0x1e4628`, osd_size `0x17c5d0`, as 0005), kit core `47b41a0f` (CONF_STR not rebuilt: the old IDE 0 text is
+rewritten by MiSTer_MacG3). MiSTer2, private folder `macg3/osdfu2` (kit files from `main/`, launcher with its own
+test lock while this test held the real `board.lock` throughout), `MiSTer.ini [MacG3] main=` pointed there for the
+test, slot files and `MacG3.CFG` written per case and the core reloaded (Main_MiSTer mounts them, launcher `start`).
+Not installed in `main/`.
+
+- **Sniff port**: the C++ code (built alone for ARM) against `g3ossniff.py` and `--ata` on every image on MiSTer2
+  (17 hard disk images, 7 ISOs: osx / 89 / none / ?, ATA yes / no): 24 / 24 the same.
+- **Mac OS line = launcher** (`decide`: mkenv of a copy of the launcher, same slot files and OSD value), 15 cases,
+  15 the same (`img/osd_followups2/lines_c.png`, `lines_d.png`):
+
+| Case (SCSI 0 / IDE 0, Mac OS) | OSD line | Launcher |
+|---|---|---|
+| - / MacOSPuma2, Auto | Mac OS X on IDE 0 (Auto) | osx from IDE 0 |
+| MacOSPuma2 / -, Auto | No boot: SCSI 0 is Mac OS X | refused |
+| - / macos86_scsi, X | No boot: IDE 0 is 8/9 | refused |
+| macos86_scsi / MacOSPuma2, Auto, IDE 0 last | Mac OS X on IDE 0 (Auto) | osx from IDE 0 |
+| same, SCSI 0 last | Mac OS 8/9 on SCSI 0 (Auto) | 89 from SCSI 0 |
+| - / Jaguar_Disc2.iso, Auto | No boot: IDE 0 no system | refused |
+| macos86_scsi / MacOSPuma2, 8/9 | Mac OS 8/9 on SCSI 0 | 89 from SCSI 0 |
+| - / -, Auto | Mac OS: none, no hard disk | refused |
+| MacOSPuma2 / macos86_scsi, Auto | No boot: no bootable disk | refused |
+| macos86_scsi / ATA 8.6 copy, Auto, IDE 0 last | Mac OS 8/9 on IDE 0 (Auto) | 89 from IDE 0 |
+| same, SCSI 0 last | Mac OS 8/9 on SCSI 0 (Auto) | 89 from SCSI 0 |
+| same, 8/9 | Mac OS 8/9 on SCSI 0 | 89 from SCSI 0 |
+| same, X | No boot: IDE 0 is 8/9 | refused |
+| - / ATA 8.6 copy, 8/9 | Mac OS 8/9 on IDE 0 | 89 from IDE 0 |
+| ATA 8.6 copy / macos86_scsi, Auto, IDE 0 last | Mac OS 8/9 on SCSI 0 (Auto) | 89 from SCSI 0 |
+
+- **8/9 ATA disk on IDE 0** (throwaway copy of `old/macos86_full.img`, alone, Auto, start at load): main page
+  `Mac OS 8/9 on IDE 0 (Auto)`, CD & HDD page `IDE 0   (X, 8/9 ATA driver)`; launcher booted 8.6 from IDE 0,
+  FINDER 73 s, Finder on screen, `macg3_launch.sh shutdown` clean in 21 s, ata R 6501 req, AXI errors 0; no
+  refused line (`ata86_ide0_main.png`, `ata86_ide0_finder.png`).
+- **`macos86_scsi.img` alone on IDE 0** (Auto): refused at core load and again from the OSD Power key; both times
+  the `No boot` message came up with the launcher's reason ("Mac OS Auto: IDE 0 macos86_scsi.img is Mac OS 8/9
+  with no ATA driver (Apple_Driver_ATA; a SCSI-only disk: put it on SCSI 0)"), the main page read `No boot: IDE 0
+  8/9, no ATA` and ` ! Mac OS was not started` (`refused_popup.png`, `refused_main.png`, `cdhdd_ide0_label.png`).
+  First build's title `Mac OS not started` was cut to 9 characters in the message's title bar: now `No boot`.
+- MiSTer2 put back: Menu core, `MiSTer.ini`, `config/MacG3.CFG` (0x1150), `MacG3.s0-s3` (SCSI 0
+  `macos86_scsi.img`, IDE 0 `MacOSPuma2.img`, CD `OS10.1_Developer_Tools.iso`; mtimes kept) md5 = before,
+  `main/` untouched (`MiSTer_MacG3` 1e1a00de, `pram.bin`), test folder and the throwaway image deleted, lock free.
+- Not tested: Restart Mac with a running session whose new settings are refused (same watch as Power key), Load
+  configuration of a refused config, the 90 s watch with a late Linux clock.
+

@@ -65,7 +65,7 @@ localparam CONF_STR = {
 	"P1SC3,IMGDSK,Floppy:;",
 	"P1-,SCSI 0  (Mac OS 8 / 9);",
 	"P1SC0,IMGVHDHDADSK,SCSI 0:;",
-	"P1-,IDE 0   (Mac OS X);",
+	"P1-,IDE 0   (X, 8/9 ATA driver);",
 	"P1SC1,IMGVHDHDADSK,IDE 0:;",
 	"P1-,CD-ROM;",
 	"P1SC2,ISOCDRTOAIMG,CD-ROM:;",

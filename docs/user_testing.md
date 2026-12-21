@@ -198,6 +198,7 @@ the launcher and `run_main.sh` were not changed for them. Status stays confirmed
   ROM file). Not rerun: the original 8.6-on-IDE 0 loop on MiSTer2 (board busy).
 - Still open: no OSD message (the launcher cannot write to the OSD; needs a MiSTer_MacG3 change), and the OSD's
   `Mac OS:` line does not sniff, so with Auto it can name a disk the launcher then leaves out.
+  (Both done 2026-12-21 in MiSTer_MacG3 patch 0006, see the end of this entry.)
 - **Status:** fixed; installed on both boards 2026-12-19 (MiSTer2 08:58), merged in main 6d758fb, in release d9efac7 (osd_menu.md §7.5).
 
 **Mac OS 8/9 from IDE 0 (2026-12-21, main 219bbc2, installed on both boards; `docs/osd_menu.md` §1, §7.8):** the
@@ -219,8 +220,11 @@ original request ("Mac OS 8.6 boots") now works for the right kind of disk.
   (SCSI 0) Finder 95 s, MiSTer2 OS X (IDE 0), both clean.
 - So the UT-3 setup itself (8.6 `macos86_full.img` on IDE 0, Mac OS Auto) now boots Mac OS 8.6. `macos86_scsi.img`
   on IDE 0 is refused with the reason (put it on SCSI 0).
-- Still open: the OSD drive header still says `IDE 0 (Mac OS X)` and the main page's `Mac OS:` line does not sniff
-  (both MiSTer_MacG3); no OSD message when the launcher refuses a disk (launch log / `status` only).
+- OSD side (2026-12-21, branch claude/osd-followups-2-c7cf6d, MiSTer_MacG3 patch 0006, tested on MiSTer2 from a
+  private folder, **not installed** on the kit yet; `docs/osd_menu.md` §7.9): IDE 0 header `IDE 0   (X, 8/9 ATA
+  driver)`; the `Mac OS:` line runs the launcher's disk check (C++ port of `g3ossniff.py`) and agreed with the
+  launcher in 15 / 15 cases; a refused boot shows an OSD message `No boot` with the reason and ` ! Mac OS was not
+  started` on the main page until the next boot.
 
 ### UT-4 — How to unmount ("unselect") a disk is not documented
 
