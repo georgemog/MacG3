@@ -1116,3 +1116,10 @@ Fix (branch `claude/jovial-turing-646636`):
   `backup/README.txt`. Core, firmware, MiSTer_MacG3 unchanged. An 8/9 disk with `Apple_Driver_ATA` on IDE 0 now boots
   (OF `bye`, ROM boots the ATA disk); a SCSI-only 8/9 disk there is refused with the reason. Rollback: copy the three
   back into `main/` while another core is loaded.
+- 2026-12-21 MiSTer1: OSD patch 0006 (user 'merge and install ut4 and osd 6'; main 44bb341, `docs/osd_menu.md` §7.9):
+  `sw/g3cpu/tests/osd6kit/osd6kit_install.sh` under board.lock (Menu core loaded) replaced `main/MiSTer_MacG3`
+  1e1a00de -> a53dd9fd (box build, `macg3-main` 0dda033); old one in `macg3/backup/osd6_20261221/`, line in
+  `backup/README.txt`. Core 47b41a0f, firmware, launcher unchanged. Smoke (core-browser load of
+  `_Computer/MacG3.rbf`, launcher auto-boot, no wrapper lock: a smoke that holds board.lock itself makes the launcher
+  stand down): MiSTer_MacG3 a53dd9fd running as Main, 9.2.2 from SCSI 0 FINDER at 94 s, clean Shut Down 21 s, AXI
+  errors 0, back to Menu. MiSTer2: pending (board busy with the loose-ends OS X idle test).
