@@ -14,7 +14,7 @@ Launch: MiSTer menu -> Computer -> MacG3 (MiSTer.ini `[MacG3] main=macg3/main/Mi
 
 Known before testing (not re-logged unless the user hits them):
 - 9.2.2 hangs at "Starting Up" with any CD on IDE1 (workaround: CD on SCSI ID 3). `docs/osd_menu.md` §7.3. Fixed in
-  `rtl/atapi_cd.v` 2026-12-19 (Iomega Driver IDENTIFY DEVICE deadlock); not installed yet.
+  `rtl/atapi_cd.v` 2026-12-19 (Iomega Driver IDENTIFY DEVICE deadlock); kit core 47b41a0f on both boards since 2026-12-21.
 - Speedometer KWhetstones maybe 5–8 % slower on JIT x1, cause not found. `docs/speedometer.md`.
 
 Severity: **crash/hang**, **wrong behaviour**, **cosmetic**. Status: new / confirmed / known / needs-info.

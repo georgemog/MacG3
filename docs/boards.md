@@ -1090,3 +1090,15 @@ Fix (branch `claude/jovial-turing-646636`):
   (CD mounted), clean Shut Down 21 s; MiSTer2 OS X 10.1 Dock (Developer Tools CD mounted; display was in the screen
   saver at 600 s, woken by ADB), clean Shut Down 31 s. MiSTer2's previous scripted OS X session (15 h idle) ignored
   the launcher Shut Down and was stopped unclean after 600 s (likely asleep). Both left at Menu, board.lock free.
+- 2026-12-21 both boards: kit core 8646d031 -> 47b41a0f (user 'Merge and install'; main 453f3da, `rtl/atapi_cd.v`
+  answers IDENTIFY DEVICE 0xEC with the IDENTIFY PACKET data: 9.2.2 + CD on IDE1 hang, `docs/cdrom_boot.md`; fitter
+  seed 5). `sw/g3cpu/tests/ide922kit/ide922kit_install.sh` under board.lock: `_Computer/MacG3.rbf` replaced,
+  `main/MacG3_47b41a0f.rbf` added, kit MGLs repointed `MacG3_8646d031` -> `MacG3_47b41a0f` (MiSTer1 `macg3_main_922`;
+  MiSTer2 `macg3_main_86`, `macg3_main_osx`, `macg3_boot_osx`); old rbf + MGLs in `macg3/backup/kitcore_20261221/`,
+  line in `macg3/backup/README.txt`. Firmware, Main, launcher, scripts unchanged. Rollback: copy
+  `backup/kitcore_20261221/MacG3_8646d031.rbf` to `_Computer/MacG3.rbf` and `mgl/*` to `main/` while another core is
+  loaded. MiSTer2 installed while its Maximig core was loaded (no core switch). Check on MiSTer1 (core-browser load of
+  `_Computer/MacG3.rbf`, launcher auto-boot): 8.6 (`cdb/macos86_scsi.img`, slots as the ide922 tests left them) Finder
+  61 s after boot start, Shut Down 21 s; then slot s0 restored to `macos922.img` (from `backup/osdstage2_20261214/`;
+  the ide922 s0/s2 kept in `backup/kitcore_20261221/slots/`): 9.2.2 Finder 100 s, CD read (82 req), Shut Down 26 s,
+  AXI errors 0. MiSTer1 left at Menu, lock free. MiSTer2 smoke boot not yet run.

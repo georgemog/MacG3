@@ -248,7 +248,7 @@ Open, in order:
    ATAPI abort; `docs/cdrom_boot.md` §3, results `docs/osd_menu.md` §7.3). 9.2.2 Finder 98 s with the CD on IDE1,
    CD files md5-identical; 9.2.2 SCSI CD, 8.6 + IDE1 CD, OS X IDE1 installer unchanged. Core to install: `47b41a0f`
    (fitter seed 5, setup +0.203 ns, hold +0.189 ns; seeds 1-4 missed setup), box
-   `~/Development/MacG3-ide922c/fpga/MacG3_seed5.rbf`. Awaiting user OK to merge/install. Also seen: launcher sessions boot 9.2.2 from the NVRAM template when no
+   `~/Development/MacG3-ide922c/fpga/MacG3_seed5.rbf`. Merged (main 453f3da) and installed as kit core on both boards 2026-12-21 (`docs/boards.md`). Also seen: launcher sessions boot 9.2.2 from the NVRAM template when no
    `nvram_<image>.bin` exists (+3 s vs the saved `nvram_922.bin`), and Restart Mac can lose `board.lock` to a queued
    job.
 2. **Release repo refresh** after that kit change (scrub script, firmware rebuilt from the release tree on the box;
