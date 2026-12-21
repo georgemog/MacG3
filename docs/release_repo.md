@@ -395,3 +395,24 @@ Release repo branch `refresh-20261221` commit **`14d5dc8`** on top of pushed `d9
   `docs/speedometer.md` hits `mac.com` only inside `lowendmac.com`.
 - **Pushed 2026-12-21** (user "Push both"): `git push origin refresh-20261221:main` from the release repo (fast-forward of
   `d9efac7`).
+
+## 14. Refresh to main 62e097c (2026-12-21): Mac OS 8/9 from IDE 0
+
+Release repo branch `refresh-20261221b` commit **`5efa69a`** on top of pushed `14d5dc8` (**not pushed**).
+
+- Tree: `git archive 62e097c` -> §12's `release_scrub.py` -> `rsync -a --delete` with §13's anchored excludes; the tree
+  outside the keeps equals the scrubbed 62e097c exactly. New: launcher / run_main / g3ossniff changes (merge 219bbc2),
+  `tests/ide86kit/`, `launcher_fixes_test.sh ide89`, docs (osd_menu §1 / §7.8, boards).
+- `releases/`: `macg3_launch.sh` **`f33d19cd`**, `run_main.sh` **`929d223e`** (`HDBUS=scsi|ide0`), `g3ossniff.py`
+  **`4deb77f0`** (`--ata`), raw copies of main's (the scrub does not touch them). Core `47b41a0f`, `jitrom.bin`
+  `6b22753b`, MiSTer_MacG3 and the other tools unchanged from §13. README: 8/9 on IDE 0 needs an `Apple_Driver_ATA`
+  disk (SCSI-only disks such as the kit `macos86_scsi.img` stay on SCSI 0), test line, md5 table.
+- Smoke, MiSTer1 (`flock board.lock sh macg3/rel21/smoke2.sh 922`; kit `main/` already holds these three files, md5
+  checked, so the kit run_main is the release one; FW = release jitrom): **Finder 97 s**, Cuda POWER_DOWN after
+  **21 s**, STOPPED, **AXI errors 0**, 87.8 MIPS; launcher stood down twice (lock held); board back at MENU, lock free.
+  Mac OS 8/9 from IDE 0 not re-run here (osd_menu §7.8 tests on the same files: 8.6 ATA disk Finder 74 s, 9/9 launcher
+  checks).
+- Audit of `5efa69a` (789 files): no IPs/subnets, `/Volumes`, `/home/<user>`, personal e-mail, board MACs, scratch paths
+  (new lines: none at all of these, no e-mail addresses); `.bin` set as §13; binaries unchanged from `14d5dc8`.
+- Push (after the user's OK): `git push origin refresh-20261221b:main` from the release repo (fast-forward of
+  `14d5dc8`).
