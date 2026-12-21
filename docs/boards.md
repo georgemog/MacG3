@@ -1101,4 +1101,11 @@ Fix (branch `claude/jovial-turing-646636`):
   `_Computer/MacG3.rbf`, launcher auto-boot): 8.6 (`cdb/macos86_scsi.img`, slots as the ide922 tests left them) Finder
   61 s after boot start, Shut Down 21 s; then slot s0 restored to `macos922.img` (from `backup/osdstage2_20261214/`;
   the ide922 s0/s2 kept in `backup/kitcore_20261221/slots/`): 9.2.2 Finder 100 s, CD read (82 req), Shut Down 26 s,
-  AXI errors 0. MiSTer1 left at Menu, lock free. MiSTer2 smoke boot not yet run.
+  AXI errors 0. MiSTer1 left at Menu, lock free. MiSTer2: first smoke (user's slots, OS X `old/MacOSPuma.img`) cut
+  off by OSD use on the board (Restart Mac, IDE 0 changed to an 8.6 disk, Linux reboot). User 'Update the default
+  settings to a known good setting': MiSTer2 Startup config set (Menu loaded, board.lock) to SCSI 0
+  `macos86_scsi.img`, IDE 0 `MacOSPuma2.img` (mounted last, so Mac OS Auto boots OS X; the 8.6 MGL still picks 8.6),
+  CD `OS10.1_Developer_Tools.iso` on IDE1, `MacG3.CFG` status 0x1150 (RAM 256 MB, CD on IDE1, Mac OS Auto, CPU 7400,
+  eth0, monitor as before); previous CFG + s0-s3 in `macg3/backup/osddefault_20261221/`. Smoke: OS X running at
+  240 s (derr 0), CD on IDE1 read (78 req), clean Shut Down 31 s, AXI errors 0, no reboot. MiSTer2 left at Menu, lock
+  free.
