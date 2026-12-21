@@ -50,6 +50,7 @@ MacG3
   boots the OS X way), then the slot line with only the file name, indented. Under MiSTer_MacG3 an empty slot reads
   `* no disk *` (before: `-`). Under the stock Main the slot line shows the stock text (`SCSI 0: *.IMG`).
 - Eject (UT-4): Enter on a drive opens the file browser; Backspace there ejects the disk (stock Main_MiSTer).
+  See "Mounting and unmounting disks" below.
 - **PRAM / NVRAM = Reset at boot** (bit 15, new): at the next boot the launcher sets aside `pram.bin` (Cuda PRAM +
   clock) and the image's `nvram_<image>.bin` (Mac OS settings in xPRAM, OF settings) as `*.reset-bak`, so the Mac
   boots from blank PRAM and the NVRAM template, as Cmd-Opt-P-R on a real Mac. It is one-shot: the launcher leaves
@@ -68,6 +69,28 @@ MacG3
   their md5 (as the kit names files), or "missing". The md5 is cached until the file changes.
 - The three info lines are CONF_STR text lines (`-,Mac OS:;`, `P2-,ROM:;`, `P2-,JIT:;`) that MiSTer_MacG3 fills in;
   under the stock Main they show only the label.
+
+### Mounting and unmounting disks
+
+Open **CD & HDD** (OSD → CD & HDD). Each drive is a header line and, under it, the image's file name:
+`Floppy`, `SCSI 0` (Mac OS 8 / 9), `IDE 0` (Mac OS X, or 8 / 9 with an ATA-driver disk), `CD-ROM`.
+
+- **Mount / change:** move to the file line, press **Enter**, pick an image in the file browser (Enter on a folder
+  opens it; type letters to filter), Enter on the image.
+- **Unmount (eject):** move to the file line, press **Enter** (the file browser opens), then **Backspace** with
+  nothing typed in the filter (gamepad: hold B + A). "Unmounting the image" shows for a second, the browser closes
+  and the line reads `* no disk *`. The page's last text line, `Eject: Enter then Backspace`, is the reminder.
+  Esc in the browser leaves the disk as it was.
+- **What is stored:** every mount or unmount rewrites that slot's file `config/MacG3.s0` (SCSI 0), `.s1` (IDE 0),
+  `.s2` (CD-ROM), `.s3` (floppy), so an empty slot stays empty after the next core load; nothing else to save.
+  An emptied file starts with a NUL byte (old text may follow it: the launcher reads only the first line).
+- Changing a disk applies at the next boot (Restart Mac). Take the disk off IDE 0 if you want **Mac OS = Auto**
+  to pick the SCSI 0 disk (an empty slot is ignored by the launcher's Auto rule, §2).
+- A launcher session already running keeps the disks it started with.
+
+Checked on MiSTer2, 2026-12-21 (MiSTer_MacG3 `main/` build, core `47b41a0f`): IDE 0, CD-ROM, floppy and SCSI 0 each
+ejected with Enter, Backspace; each line then read `* no disk *`, and its `MacG3.sN` was rewritten at once (first
+byte NUL). Pictures: `docs/img/osd_ut4/`.
 
 **Load / Save configuration** (stage 2, R[21] / R[22], as Minimig's Load config / Save config pages):
 
