@@ -22,3 +22,5 @@ sim/ragepro/*.ppm
 # sw/g3cpu/patched/ tree instead (sw/g3cpu/tools/mk_patched_tree.sh). Still tracked; to bump
 # the pin use: git add -f sw/g3cpu/pearpc
 sw/g3cpu/pearpc/
+# Generated read-only patched tree (sw/g3cpu/tools/mk_patched_tree.sh), for code search only
+sw/g3cpu/patched/
