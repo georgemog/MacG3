@@ -362,3 +362,36 @@ for dp, dn, fn in os.walk(root, topdown=False):
     if not os.listdir(dp): os.rmdir(dp)
 print(f'removed {removed}, scrubbed {changed}')
 ```
+
+## 13. Refresh to main 9ae39aa (2026-12-21): ATAPI IDE1 CD fix
+
+Release repo branch `refresh-20261221` commit **`14d5dc8`** on top of pushed `d9efac7` (**not pushed**).
+
+- Tree: `git archive 9ae39aa` -> §12's `release_scrub.py` unchanged -> `rsync -a --delete` with anchored excludes
+  (`/.git`, `/releases/`, `/README.md`, `/LICENSE`, `/.gitmodules`, `/sw/g3cpu/pearpc`, `/.claude/`). Checked first:
+  the script on `3203b37` gives `d9efac7`'s tree except `sw/g3cpu/tests/s16b/osx/README.md`, which §12's sync left out
+  (an unanchored `README.md` exclude, by the look of it); it is in this refresh (scrubbed, harmless). The `14d5dc8`
+  tree outside the keeps equals the scrubbed 9ae39aa exactly. New: `rtl/atapi_cd.v` fix, `tb_blocks.cpp` EC checks,
+  `bus_bm.cc` / `mailbox.h` opt-in ring modes 2/3, `tests/ide922kit/`, docs (cdrom_boot §3, osd_menu §7.3, boards,
+  user_testing).
+- `releases/`: core `MacG3_20261221.rbf` **`47b41a0f`** (= kit core, copied from MiSTer1
+  `main/MacG3_47b41a0f.rbf`; 29,672 ALMs, setup +0.203 ns, hold +0.189 ns), MGLs repointed; README: core bullet,
+  test line, IDE1 CD note in the top-level Status. Other tools unchanged.
+- Firmware: **`jitrom.bin` `6b22753b`** (242,972 bytes), built on the box from the release `sw/g3cpu`
+  (`~/w/rel21/build_rel21.sh` = rel19's with paths changed, `/tmp/macg3`, under `~/macg3-box.lock`, 0 warnings,
+  0 path strings). Patched PearPC tree identical (`diff -r`) to kit f6 `~/w/s17/f6` (`895b2ae2`); 344 bytes longer
+  (r16/r18 switches, 18.1 mmu.c code, the new ring modes). Kit firmware unchanged (f6).
+- Smoke, MiSTer1 (`macg3/rel21/smoke2.sh 922` run as `flock board.lock sh smoke2.sh 922`): the board was at the
+  Menu core, where `run_main.sh` refuses, so the script loads `main/macg3_main_922.mgl` through `/dev/MiSTer_cmd`
+  inside the lock (the launcher logged "board.lock held ..., not booting" twice and stood down), runs kit
+  `run_main.sh` with `FW=` the release jitrom, then loads `menu.rbf`. Core 47b41a0f + jitrom 6b22753b: **Finder 98 s**,
+  Cuda POWER_DOWN after **21 s**, STOPPED, **AXI errors 0**, 87.6 MIPS; board back at MENU, lock free. (§12's
+  `smoke.sh` nests `flock` and needs the MacG3 core already loaded; the first try here exited at once on "Menu core
+  loaded".) CD on SCSI in this smoke; the IDE1 CD path was tested on the same core with kit f6 (boards.md 2026-12-21).
+- Audit of `14d5dc8` (788 files): no IPs/subnets, `/Volumes`, `/home/<user>`, user name outside the copyright line
+  and one patch `From:`, personal e-mail (new lines: none), board MACs, scratch paths, keys; `.bin` only
+  `jitrom.bin`, `nvram_ab_false.bin`, `xpram_beige.bin` (+ tools copies); > 1 MB only the rbf and MiSTer_MacG3; no
+  path / IP strings in the shipped binaries (MiSTer_MacG3's Apple strings are upstream Main_MiSTer, binary unchanged).
+  `docs/speedometer.md` hits `mac.com` only inside `lowendmac.com`.
+- Push (after the user's OK): `git push origin refresh-20261221:main` from the release repo (fast-forward of
+  `d9efac7`).
