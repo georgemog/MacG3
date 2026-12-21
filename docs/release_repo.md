@@ -414,5 +414,5 @@ Release repo branch `refresh-20261221b` commit **`5efa69a`** on top of pushed `1
   checks).
 - Audit of `5efa69a` (789 files): no IPs/subnets, `/Volumes`, `/home/<user>`, personal e-mail, board MACs, scratch paths
   (new lines: none at all of these, no e-mail addresses); `.bin` set as §13; binaries unchanged from `14d5dc8`.
-- Push (after the user's OK): `git push origin refresh-20261221b:main` from the release repo (fast-forward of
+- **Pushed 2026-12-21** (user "push both"): `git push origin refresh-20261221b:main` from the release repo (fast-forward of
   `14d5dc8`).
