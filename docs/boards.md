@@ -1109,3 +1109,10 @@ Fix (branch `claude/jovial-turing-646636`):
   eth0, monitor as before); previous CFG + s0-s3 in `macg3/backup/osddefault_20261221/`. Smoke: OS X running at
   240 s (derr 0), CD on IDE1 read (78 req), clean Shut Down 31 s, AXI errors 0, no reboot. MiSTer2 left at Menu, lock
   free.
+- 2026-12-21 both boards: launcher for Mac OS 8/9 from IDE 0 (user 'Merge and install'; main 219bbc2,
+  `docs/osd_menu.md` §1 / §7.8): `sw/g3cpu/tests/ide86kit/ide86kit_install.sh` under board.lock replaced
+  `main/macg3_launch.sh` 6c8cd433 -> f33d19cd, `main/run_main.sh` 2adc675a -> 929d223e (`HDBUS`),
+  `main/g3ossniff.py` 9ab68907 -> 4deb77f0 (`--ata`); old ones in `macg3/backup/ide86launch_20261221/`, line in
+  `backup/README.txt`. Core, firmware, MiSTer_MacG3 unchanged. An 8/9 disk with `Apple_Driver_ATA` on IDE 0 now boots
+  (OF `bye`, ROM boots the ATA disk); a SCSI-only 8/9 disk there is refused with the reason. Rollback: copy the three
+  back into `main/` while another core is loaded.
