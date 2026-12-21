@@ -393,5 +393,5 @@ Release repo branch `refresh-20261221` commit **`14d5dc8`** on top of pushed `d9
   `jitrom.bin`, `nvram_ab_false.bin`, `xpram_beige.bin` (+ tools copies); > 1 MB only the rbf and MiSTer_MacG3; no
   path / IP strings in the shipped binaries (MiSTer_MacG3's Apple strings are upstream Main_MiSTer, binary unchanged).
   `docs/speedometer.md` hits `mac.com` only inside `lowendmac.com`.
-- Push (after the user's OK): `git push origin refresh-20261221:main` from the release repo (fast-forward of
+- **Pushed 2026-12-21** (user "Push both"): `git push origin refresh-20261221:main` from the release repo (fast-forward of
   `d9efac7`).
