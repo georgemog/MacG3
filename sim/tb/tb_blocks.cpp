@@ -1232,11 +1232,20 @@ int main()
         wr(ar(6), 0xB0, 1);
         CHECK(rd(ar(7), 1) == 0, "IDE1 slave: absent (status 0)");
         wr(ar(6), 0xA0, 1);
-        wr(ar(7), 0xEC, 1);
-        CHECK(wnb() == 0x51 && rd(ar(1), 1) == 0x04 && rd(ar(4), 1) == 0x14 && rd(ar(5), 1) == 0xEB,
-              "IDENTIFY DEVICE -> abort with the ATAPI signature");
         wr(0xF3000024, bswap((1u << 14) | (1u << 3)), 4);
         wr(ar(0x16), 0x08, 1);                             /* nIEN clear */
+        /* IDENTIFY DEVICE: the IDENTIFY PACKET data, not an abort (atapi_cd.v header: 9.2.2 Iomega Driver hang) */
+        wr(ar(7), 0xEC, 1);
+        CHECK(wnb() == 0x58 && sim_top_poll_irq(4) == 1 && rd(ar(4), 1) == 0x14 && rd(ar(5), 1) == 0xEB,
+              "IDENTIFY DEVICE -> DRQ, INTRQ on PIC 14, signature cylinders kept");
+        {
+            std::vector<uint16_t> ie(256);
+            for (int k = 0; k < 256; ++k) { uint32_t w = rd(ar(0), 2); ie[k] = (uint16_t)((w >> 8) | (w << 8)); }
+            CHECK(ie[0] == 0x85C0 && ie[49] == 0x0300 && (ie[27] >> 8) == 'M' && rd(ar(7), 1) == 0x50 &&
+                  !(bswap(rd(0xF300002C, 4)) & (1u << 14)), "IDENTIFY DEVICE data = IDENTIFY PACKET (word 0 %04x), "
+                  "then status 50, no INTRQ at the end", ie[0]);
+            wr(0xF3000028, bswap(1u << 14), 4);
+        }
         wr(ar(7), 0xA1, 1);
         CHECK(wnb() == 0x58 && sim_top_poll_irq(4) == 1, "IDENTIFY PACKET DEVICE -> DRQ, INTRQ on PIC 14");
         std::vector<uint16_t> id(256);

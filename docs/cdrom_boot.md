@@ -312,6 +312,51 @@ The same series on the seed 2 build (`5051faf7`, setup -0.163 ns) gave the same 
 cone (not the CD logic); `dev_ready` cannot simply be registered because the input path (E_XWR) writes the data
 captured at pick time without checking ready again. Seed sweep script: box `~/Development/MacG3-cdfu/seeds.sh`.
 
+### Mac OS 9.2.2 hang with a CD on IDE1: IDENTIFY DEVICE (2026-12-19, MiSTer1)
+
+Symptom (`docs/osd_menu.md` §7.3): 9.2.2 from SCSI 0 hangs on "Starting Up…" with any CD on IDE1, on every core since
+the ATAPI drive was added; 8.6 and OS X are fine, and so is 9.2.2 with the CD on SCSI ID 3.
+
+Re-test on kit core `8646d031` + kit firmware (k1; job `/media/fat/macg3/ide922`, copy-on-write of
+`macos922.img.pristine`, `Mac-OS-9.2.2.iso` on IDE1): still hangs, five extension icons (the fifth is Apple CD/DVD
+Driver), MMIO/DMA counters frozen from ~86 s. `g3core stop`: pc `0x1b9df8`, the NanoKernel idle loop
+(`mtmsr EE|POW; b .`), NK log clean. So the blue (68k) task is blocked, not crashed, and no external interrupt is
+taken again: the VIA interrupt stays pending because only the blue task services it.
+
+Tracing. The firmware's device ring (`bus_bm.cc`, `g3core run --cfg 0xa0=N`) now also logs IDE1 (kind 5, data
+register reads only counted) and DBDMA channel 12 (kind 6). `0xa0=2` keeps ring 2 for IDE1/ch12 only (the whole ATAPI
+history of a boot fits); `0xa0=3` also stores the physical address of the guest pc and the guest LR in those entries,
+so the driver code can be found in a RAM dump (`memdump 28000000 8000000`). Findings:
+- The drive works: ROM (IDENTIFY PACKET, TUR, READ CD), then at ~73 s the CD driver: IDENTIFY PACKET, INQUIRY, MODE
+  SENSE, READ DVD STRUCTURE (rejected, fine), SET FEATURES x2, SET CD SPEED, MODE SELECT, READ TOC, 22 READ(12) by DMA,
+  PREVENT. 8.6 runs the same driver sequence and then mounts the CD.
+- 5 s later the last I/O of the boot: IDENTIFY DEVICE (`0xEC`) to the drive, which aborted it as an ATAPI device must
+  (status `0x51`, error `0x04`, signature, INTRQ). The interrupt was serviced (PIC level bit 14, alternate status,
+  status); after that nothing.
+- The SCSI reads just before it are `System Folder:Extensions:Iomega Driver` (6.0.8, 1999; found by mapping the
+  sectors to the HFS+ catalog). Its 68k INIT calls the ATA Manager's DriveIdentify (function `0x13`) for each unit
+  and only on an error return falls back to ExecIO with IDENTIFY PACKET (`0xA1`), which never came.
+- The code that touched IDE1 is the Heathrow ATA bus plugin (a PEF fragment in RAM, imports `ATAFamIODone`,
+  `ATAFamBusEventForAIM`, `InsXTime`/`PrimeTime`). It sends `0xA1` for an identify request only when the request's
+  ATAPI flag is set, else `0xEC`; this one went out as `0xEC`. Its state in the hung RAM dump: no current request,
+  interrupt flags clear, but the request's timeout timer still armed (`'TIMR'`, the TMTask still in the Time Manager
+  queue). Its completion path cancels the timer before calling `ATAFamIODone`; after the abort the request was
+  dequeued without either. The caller waits synchronously, so the blue task never runs, so the Time Manager never
+  runs, so the timeout never completes it: deadlock.
+
+What does not matter (firmware experiments, each a full boot, all still hang): the abort's status value (`0x41` as
+QEMU, `0x01` as DingusPPC, device/head `0xA0` kept), and the timing (the command held back 1.5 ms with BSY reads).
+What does: passing the guest's `0xEC` on to the drive as `0xA1`, so it returns 512 bytes of IDENTIFY data, gives the
+Finder at 103 s with the CD mounted (k9), and the same with a write-through disk: two files copied from the CD to the
+hard disk in the Finder match the ISO by md5 (w1). The experiment switches were removed from the firmware afterwards.
+
+Fix (`rtl/atapi_cd.v`): IDENTIFY DEVICE returns the IDENTIFY PACKET DEVICE data (word 0 `0x85C0`, ATAPI CD-ROM), DRQ +
+INTRQ, no interrupt at the end of the data, instead of the ATA/ATAPI-4 abort. Drivers still see an ATAPI drive: the
+reset/diagnostic signature (`EB14`) is unchanged, and the ROM, OF 2.0f1, 8.6, 9.2.2's CD driver and OS X all identify
+it with `0xA1` after the signature (none of them sends `0xEC` in the traces). The DriveIdentify then succeeds; the
+Iomega INIT sees no Iomega drive and goes on. tb_blocks 474/474 (EC: DRQ, INTRQ, the IDENTIFY PACKET words, cylinders
+kept, status `0x50` after the data). Board results: `docs/osd_menu.md` §7.3.
+
 ## 4. Not done
 
 - OS X install CD: boots to the installer from the ATAPI CD (§3, core `0704cd22`, 5 of 5); installing OS X from it

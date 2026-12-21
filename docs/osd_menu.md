@@ -477,7 +477,32 @@ ide1`, `0 bootr`. Nothing to fix in the launcher or run_main for this path.
 So Mac OS 9.2.2 cannot start with any CD on the ATAPI drive, on this core and on the core that added ATAPI; 8.6
 with the 9.2.2 CD on IDE1 did boot (cdrom_boot.md s6). A guest/ATAPI interaction in 9.2.2's extension loading
 (ATA/ATAPI drivers), not the OSD path. Workaround: CD-ROM bus = SCSI ID 3 for Mac OS 9 (IDE1 is only needed for
-OS X CDs). Open item. (The killed 9.2.2 runs left `macos922_osd.img`, a test copy, unclean.)
+OS X CDs). Open item at the time; **fixed 2026-12-19, below**. (The killed 9.2.2 runs left `macos922_osd.img`, a test copy, unclean.)
+
+**Fixed 2026-12-19 (`rtl/atapi_cd.v`, branch `claude/amazing-bose-8772c1`, not installed).** Cause: 9.2.2's
+`Iomega Driver` 6.0.8 INIT sends ATA Manager DriveIdentify to the drive, which goes out as IDENTIFY DEVICE (`0xEC`);
+the drive's ATAPI abort runs an error path in the Heathrow ATA plugin that never completes the request (its
+Time Manager timeout stays armed while the blue task waits synchronously): deadlock at "Starting Up". The drive now
+answers `0xEC` with its IDENTIFY PACKET data (signature unchanged). Analysis: `docs/cdrom_boot.md` §3, "Mac OS 9.2.2
+hang with a CD on IDE1". Kit firmware `895b2ae2`, scripted runs from `/media/fat/macg3/ide922` (MiSTer1; MiSTer2 was
+in a user session), core built from main + the fix (box `~/Development/MacG3-ide922c`):
+
+| Test | Core 8646d031 (kit) | Fixed core |
+|---|---|---|
+| 9.2.2 (SCSI 0) + 9.2.2 CD on IDE1 | hangs on "Starting Up" (k1, MMIO flat from ~86 s) | **Finder 98 s**, CD "Mac OS 9.2.2" mounted, window opens (a1) |
+| CD reads, 9.2.2 Finder copy of the CD's `Utilities` folder to a write-through test disk, md5 vs the ISO | - | **About the Utilities, Drive Setup, Drive Setup Guide: 3/3 identical**; clean Shut Down |
+| 9.2.2 + the same CD on SCSI ID 3 | Finder 94-107 s | Finder 97 s, clean Shut Down (b1) |
+| 8.6 (SCSI 0) + 9.2.2 CD on IDE1 | Finder 42 s | Finder 42 s, CD mounted, clean Shut Down (c1) |
+| OS X 10.1 installer from `puma101.iso` on IDE1 (BOOT=cd) | "Select Language", 6044-6070 CD requests | **"Select Language"** at ~150 s, 6057 CD requests (d1) |
+| OS X 10.1 from IDE 0 with the Puma CD on IDE1 | - | boots, clean Shut Down (d1 first attempt, BOOT=hd by mistake) |
+
+Timing: the fixed RTL missed setup at fitter seeds 1-4 (−0.440, −0.109, −0.460, −0.373 ns; the rows above are the
+seed 2 build `35d6823d`). **Seed 5 meets timing: core `47b41a0f`, 29,672 ALMs (71 %), setup +0.203 ns, hold +0.189 ns,
+recovery +3.812 ns, removal +0.913 ns** (box `~/Development/MacG3-ide922c/fpga/MacG3_seed5.rbf`, on MiSTer1 as
+`/media/fat/macg3/ide922/MacG3_ec5.rbf`). Re-checked on it: 9.2.2 + CD on IDE1 Finder 98 s, clean Shut Down (f1);
+8.6 + CD on IDE1 Finder 42 s, clean Shut Down (f2). This is the build to install. Test images: `macos922_ide1.img` (new copy of
+`macos922.img.pristine`, now holds the copied files), `MacOSPuma2_osdfu.img` (written by the OS X boot), copy-on-write
+for the rest. Workaround no longer needed once installed: the CD can stay on IDE1 for Mac OS 9.
 
 **`mmidle.so` A/B.** `osdfu/chain.sh`: phase A with the `[MacG3]` section taken out of MiSTer.ini (stock Main;
 restored right after, md5 checked), paired `K x x K x K K x`: K = run_main.sh `MMIDLE=20` (kit default: Main_MiSTer

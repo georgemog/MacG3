@@ -22,6 +22,11 @@
 #include "io/bus/bus.h"
 #include "cpu/cpu.h"
 #include "seam.h"
+#ifdef MACG3_JITC
+#include "cpu/cpu_jitc_armv7/ppc_cpu.h"
+#include "cpu/cpu_jitc_armv7/ppc_mmu.h"
+extern PPC_CPU_State *gCPU;
+#endif
 
 static volatile uint32 gIrqNever = 0;
 static int gTraceLeft = 0;
@@ -123,11 +128,17 @@ static void mister_wr(uint32 pa, uint32 v, int size)
  * read of that register (a write to the register forgets it), so polling
  * loops do not wipe the history; writes are always logged. Entry (4 LE
  * words): info = [31] write, [30:24] kind (0 VIA reg, 1 PIC word, 2 IRQ
- * word, 3 MESH reg, 4 DBDMA ch0 word), [23:16] register, [15:0] reads
+ * word, 3 MESH reg, 4 DBDMA ch0 word, 5 IDE1 reg (pa >> 4; data-register reads are
+ * only counted in the fold), 6 DBDMA ch12 word; kinds 5/6 log the guest pc in the r24
+ * word), [23:16] register, [15:0] reads
  * folded since the previous entry (saturating); data; global timer >> 8
  * (1.28 us); guest r24 (the 68k PC in the NanoKernel emulator).
  * Header at G3_RING_BASE: magic, entries written (free-running), size.
- * Off unless the loader sets G3MB_CFG_RING (g3core --cfg 0xa0=1): it cost
+ * Off unless the loader sets G3MB_CFG_RING (g3core --cfg 0xa0=1; 0xa0=2: ring 2
+ * gets IDE1 and DBDMA ch12 only, for a whole ATAPI CD history; 0xa0=3: as 2,
+ * and in JIT builds the IDE1/ch12 entries hold the physical address of the
+ * pc in the timer word and the guest LR in the last word, to find the driver
+ * code in a RAM dump; docs/cdrom_boot.md, 9.2.2 hang): it cost
  * ~1.8 % of core #1 in the 9.2.2 boot (a global-timer read and uncached
  * stores per device access). The header is written either way.
  */
@@ -135,7 +146,8 @@ static void mister_wr(uint32 pa, uint32 v, int size)
 #define G3_RING_MAGIC	0x474E4952u	/* 'RING' */
 struct Ring { volatile uint32 *mem; uint32 size, n, fold; };
 /* 0: everything (4096); 1: Cuda only (VIA port B, SR, ACR, IER, DDRB, IFR
-   SR-bit changes; 16384); 2: disk only (MESH, DBDMA ch0; 16384). Each ring
+   SR-bit changes; 16384); 2: disk only (MESH, DBDMA ch0, IDE1, DBDMA ch12;
+   16384). Each ring
    has its own 16-byte header (magic, entries written, size). */
 static Ring gRings[4] = {
 	{ (volatile uint32 *)(G3_RING_BASE), 4096, 0, 0 },
@@ -145,6 +157,8 @@ static Ring gRings[4] = {
 };
 static uint32 gRingIrq = 2, gRingIfrSr = 2;
 static bool gRingOn = false;
+static bool gRingIde1 = false;	/* G3MB_CFG_RING = 2: ring 2 holds IDE1 and DBDMA ch12 only */
+static bool gRingPhys = false;	/* G3MB_CFG_RING = 3: as 2, IDE1/ch12 entries hold the physical pc and LR (JIT) */
 /* experiment (cfg G3MB_CFG_IDE_EMPTY): an IDE status read of 0 (the core's
    ata.v with no disk reads the task file as 0) returns 0x7F, what an empty
    IDE bus with the DD7 pull-down reads */
@@ -177,8 +191,8 @@ static inline void ide1_snoop(uint32 pa, uint32 v)
 	}
 }
 
-static uint32 gRingLast[5 * 64];
-static uint8 gRingValid[5 * 64];
+static uint32 gRingLast[7 * 64];
+static uint8 gRingValid[7 * 64];
 
 static inline void ring_wr(Ring &r, uint32 i, uint32 v) { r.mem[i] = le32_swap(v); }
 
@@ -250,8 +264,21 @@ static void ring_dev_log(uint32 pa, uint32 data, bool w)
 	else if (pa - 0xF3000010u < 0x20) { kind = 1; reg = (pa >> 2) & 15; }
 	else if (pa - 0xF3010000u < 0x100) { kind = 3; reg = (pa >> 4) & 15; }
 	else if (pa - 0xF3008000u < 0x100) { kind = 4; reg = (pa >> 2) & 63; }
+	else if (pa - 0xF3021000u < 0x1000) {	/* IDE1 (ATAPI CD) task file; data reads folded */
+		if (!w && (pa & 0xfff) == 0) { gRings[2].fold++; return; }
+		kind = 5; reg = (pa >> 4) & 63;
+	}
+	else if (pa - 0xF3008C00u < 0x100) { kind = 6; reg = (pa >> 2) & 63; }	/* DBDMA ch12 (IDE1) */
 	else return;
 	uint32 t = (uint32)(gt_read() >> 8), r24 = ppc_cpu_get_gpr(0, 24);
+	if (kind >= 5) r24 = ppc_cpu_get_pc(0);	/* IDE1: the guest pc (block level) instead of r24 */
+#ifdef MACG3_JITC
+	if (kind >= 5 && gRingPhys) {	/* ring mode 3: word 2 = physical pc (0 if unmapped), word 3 = LR */
+		uint32 ppa = 0;
+		if (ppc_effective_to_physical(*gCPU, r24, PPC_MMU_READ | PPC_MMU_CODE | PPC_MMU_NO_EXC, ppa) != PPC_MMU_OK) ppa = 0;
+		t = ppa; r24 = gCPU->lr;
+	}
+#endif
 	uint32 irq = *gBusIrqWord != 0;
 	if (irq != gRingIrq) { gRingIrq = irq; ring_put(gRings[0], 2u << 24, irq, t, r24); }
 	uint32 info = (w ? 0x80000000u : 0) | (kind << 24) | (reg << 16);
@@ -265,7 +292,7 @@ static void ring_dev_log(uint32 pa, uint32 data, bool w)
 		if (cuda && (w || reg == 13 || !gRingValid[reg] || gRingLast[reg] != data))
 			ring_put(gRings[1], info, data, t, r24);
 		else if (cuda) gRings[1].fold++;
-	} else if (kind >= 3) {
+	} else if (kind >= 3 && (kind >= 5 || !gRingIde1)) {
 		uint32 k = kind * 64 + reg;
 		if (w || !gRingValid[k] || gRingLast[k] != data) ring_put(gRings[2], info, data, t, r24);
 		else gRings[2].fold++;
@@ -284,6 +311,8 @@ static void ring_dev_log(uint32 pa, uint32 data, bool w)
 static void ring_init()
 {
 	gRingOn = mb_read(G3MB_CFG_RING) != 0;
+	gRingIde1 = mb_read(G3MB_CFG_RING) >= 2;
+	gRingPhys = mb_read(G3MB_CFG_RING) == 3;
 	gIdeEmpty = mb_read(G3MB_CFG_IDE_EMPTY) != 0;
 	gIde1SigOn = mb_read(G3MB_CFG_IDE1_NOSIG) == 0;
 	gIde1Sig = false;
