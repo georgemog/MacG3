@@ -227,9 +227,9 @@ Where a frame could be lost or reordered on the RX path:
 
 | Test (guest counters from `netstat -s -p tcp`) | Segments in | Out-of-order | Dup packets | Board |
 |---|---|---|---|---|
-| curl 100 MB -> openssl md5, 161 s | 72,772 | 0 | 0 | ring full +2, sock drop 0 |
-| wget 1.8.2 stream 100 MB -> md5, 92 s (1.09 MB/s, the 12-19 st100 rate) | 76,060 | 0 | 0 | ring full +1, sock drop 0 |
-| wget 100 MB to disk, 151 s | 74,059 | 0 | 0 | ring full 0, sock drop 0 |
+| curl 100 MB -> openssl md5, 161 s | 72,772 | 0 | 0 | ring full 4 over the boot's three pulls, sock drop 0 |
+| wget 1.8.2 stream 100 MB -> md5, 92 s (1.09 MB/s, the 12-19 st100 rate) | 76,060 | 0 | 0 | sock drop 0 |
+| wget 100 MB to disk, 151 s | 74,059 | 0 | 0 | sock drop 0 |
 | wget stream with a 1 ms `/dev/mem` sampler on the BMac window (`bmpoll_le.py`), 92 s | 75,566 | 0 | 0 | sock drop 0 |
 | UDP bursts from the Mac, 40 x 1400 B back-to-back: 12,000 at 4.5 Mbit/s, 24,000 at ~13 Mbit/s | all reached macg3_net | - | - | ring full 0, sock drop 0 / 1, eth0 drops flat; the guest answered ~every datagram (ICMP unreachable) |
 
