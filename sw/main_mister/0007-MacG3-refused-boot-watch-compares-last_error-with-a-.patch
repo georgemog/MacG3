@@ -1,0 +1,87 @@
+From 9d38becc434937641acda713662c74565f80d13e Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 16:00:47 +0000
+Subject: [PATCH] MacG3: refused-boot watch compares last_error with a snapshot
+ taken at the watch start, not with time()
+
+A backward clock step between the watch start and the launcher's why() gave
+the new last_error an mtime older than the watch, so the No boot message was
+not shown. Any change to the file (there now and not before, other inode,
+size, mtime or ctime) is now taken as the refusal.
+---
+ support/macg3/macg3.cpp | 43 ++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 36 insertions(+), 7 deletions(-)
+
+diff --git a/support/macg3/macg3.cpp b/support/macg3/macg3.cpp
+index c33cc59..376fe72 100644
+--- a/support/macg3/macg3.cpp
++++ b/support/macg3/macg3.cpp
+@@ -700,10 +700,6 @@ static void os_line(char *s, int len)
+ #define REFUSE_POLL_MS  250
+ #define REFUSE_SHOW_MS  10000
+ 
+-static unsigned long long refuse_until = 0, refuse_next = 0;
+-static time_t refuse_since = 0;
+-static char refuse_msg[512];
+-
+ static const char *last_error_path()
+ {
+ 	static char path[PATH_MAX];
+@@ -711,9 +707,40 @@ static const char *last_error_path()
+ 	return path;
+ }
+ 
++static unsigned long long refuse_until = 0, refuse_next = 0;
++static char refuse_msg[512];
++
++// last_error as it was when the watch started: a refusal is any change to it after that (written, rewritten,
++// replaced). Not compared with time(): a backward clock step between the watch start and the launcher's why() gave
++// the new file an mtime older than the watch (osd_menu.md s7.9)
++struct refuse_snap { int there; dev_t dev; ino_t ino; off_t size; struct timespec mtim, ctim; };
++static refuse_snap refuse_before;
++
++static void refuse_stat(refuse_snap *r)
++{
++	struct stat st;
++	memset(r, 0, sizeof(*r));
++	if (stat(last_error_path(), &st)) return;
++	r->there = 1;
++	r->dev = st.st_dev;
++	r->ino = st.st_ino;
++	r->size = st.st_size;
++	r->mtim = st.st_mtim;
++	r->ctim = st.st_ctim;
++}
++
++static int refuse_changed(const refuse_snap *a, const refuse_snap *b)
++{
++	if (!b->there) return 0;   // no refusal (yet), or removed: a boot
++	if (!a->there) return 1;
++	return a->dev != b->dev || a->ino != b->ino || a->size != b->size ||
++		a->mtim.tv_sec != b->mtim.tv_sec || a->mtim.tv_nsec != b->mtim.tv_nsec ||
++		a->ctim.tv_sec != b->ctim.tv_sec || a->ctim.tv_nsec != b->ctim.tv_nsec;
++}
++
+ static void refuse_watch()   // a launcher command that may boot was started now
+ {
+-	refuse_since = time(NULL) - 1;
++	refuse_stat(&refuse_before);
+ 	refuse_until = now_ms() + REFUSE_WATCH_MS;
+ 	refuse_next = 0;
+ 	refuse_msg[0] = 0;
+@@ -766,8 +793,10 @@ static void refuse_poll()
+ 	if (now_ms() > refuse_until) { refuse_until = 0; return; }
+ 	refuse_next = now_ms() + REFUSE_POLL_MS;
+ 
+-	struct stat st;
+-	if (stat(last_error_path(), &st) || st.st_mtime < refuse_since) return;
++	refuse_snap now;
++	refuse_stat(&now);
++	if (!refuse_changed(&refuse_before, &now)) return;
++	if (!now.size) return;   // being written: next poll
+ 	char line[1024] = {};
+ 	FILE *f = fopen(last_error_path(), "r");
+ 	if (!f) return;
+-- 
+2.54.0 (Apple Git-157)
+

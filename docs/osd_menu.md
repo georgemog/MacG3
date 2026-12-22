@@ -78,8 +78,8 @@ MacG3
   `No boot` for 10 s, once the OSD is free (the reason without the date, cause and ", not booting"; the `(...)`
   explanations dropped from the end until it fits 7 lines of 28). The main page shows ` ! Mac OS was not started`
   on the blank line under Restart Mac while `state/last_error` exists (the launcher deletes it at the next boot). Tested
-  for all four triggers (§7.9); a backward clock step of 2 s or more in the under-a-second window between the
-  command and the refusal hides the message (the line still shows; fix proposed in §7.9).
+  for all four triggers (§7.9). "New" means `last_error` changed since the watch started (there now and not before,
+  or another inode, size, mtime or ctime: patch 0007), not a time compare, so a clock step does not hide it.
   Pictures `docs/img/osd_followups2/`.
 - **ROM / JIT** lines (stage 2): `../p1/beige.rom` and `jitrom.bin` next to MiSTer_MacG3, with the first 8 hex digits of
   their md5 (as the kit names files), or "missing". The md5 is cached until the file changes.
@@ -402,9 +402,10 @@ run_main.sh's own `progress.txt`, `tty.N.log`, `run.N.log`.
 
 ## 5. Building MiSTer_MacG3
 
-Main_MiSTer Release 20261203 (`5aed6c8`) plus `sw/main_mister/0001-*.patch` to `0006-*.patch` (0003: Ethernet
+Main_MiSTer Release 20261203 (`5aed6c8`) plus `sw/main_mister/0001-*.patch` to `0007-*.patch` (0003: Ethernet
 modes; 0004: OSD stage 1, `* no disk *`, Reset settings, one-shot PRAM reset; 0005: stage 2, Load / Save
-configuration and the Mac OS / ROM / JIT lines; 0006: IDE 0 label, the Mac OS line's disk check, refused boot shown). The patches add
+configuration and the Mac OS / ROM / JIT lines; 0006: IDE 0 label, the Mac OS line's disk check, refused boot shown; 0007: the refused-boot watch is not fooled by a
+clock step). The patches add
 the module `support/macg3/macg3.{h,cpp}` and one-line hooks in `fpga_io.cpp` (load/reboot/restart), `user_io.cpp`
 (poll), `input.cpp` (poll timeout), `file_io.cpp` (seek), `menu.cpp` (T/R entries, disk labels) and `support.h`.
 Local branch: `macg3-main` in `~/Development/Main_MiSTer` (worktree `~/Development/Main_MiSTer_macg3`).
@@ -737,8 +738,18 @@ Not installed in `main/`.
       `clock_back_no_popup.png`); the main page ` ! Mac OS was not started` line still shows, since it goes by the
       file being there (`clock_back_main.png`). A backward step of 2 s or more landing in that window hides the
       message. The window is well under a second and ntpd steps a board clock forward after boot, so it is
-      unlikely in use. Proposed fix (not built, needs the user's OK): at watch start keep `last_error`'s state
-      (there or not, mtime, size, inode) and take any change as new, instead of comparing with `time()`.
+      unlikely in use. **Fixed** by patch 0007 (below).
+  - **Patch 0007** (`macg3-main` 9d38bec, MiSTer_MacG3 `8919314f`; box build, no warnings, osdbuf / osd_size
+    addresses as before; 0001-0007 on `5aed6c8` = the branch): the watch takes a snapshot of `last_error` at its start
+    (there or not, dev, inode, size, mtime and ctime with ns) and takes any change as the refusal (an empty file:
+    next poll). MiSTer2, private `osdfu3` again (same setup, this build in it, not in `main/`), ntpd stopped for the
+    steps: core load refused → shown; backward step −1 h inside the window (no `last_error` before) → shown;
+    **backward −5 s with an old `last_error` there** (rewritten in place) → shown (`clock_back_fixed_popup.png`);
+    no step, old file there → shown; no false message: a good Power key boot with an old `last_error` there (the
+    launcher deletes it) and a good Restart Mac of that session gave no message (osdbuf unchanged over 15-18 s),
+    FINDER 42 s both, ` ! ` line gone; refused Restart Mac (X, IDE 0 empty) → shown, lock free. MiSTer2 put back as
+    above (md5s = before, clock from the Mac, ntpd running, test folder and copy deleted, lock free). Not installed
+    in `main/` (the kit still has `a53dd9fd`).
   - Found: the launcher's refusal texts still say `(OSD Disks)` (`macg3_launch.sh` lines 114, 119, 127) for the
     page now named `CD & HDD`.
   - MiSTer2 put back: Menu core, `MiSTer.ini`, `MacG3.CFG`, `MacG3.s0-s3` (mtimes kept), `MacG3_cfg1/2.bin` md5 =
