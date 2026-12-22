@@ -1138,3 +1138,16 @@ Fix (branch `claude/jovial-turing-646636`):
   auto-boot): MiSTer1 9.2.2 from SCSI 0 FINDER at 95 s, clean Shut Down 22 s, AXI 0, net stop line `sock drop 0`;
   MiSTer2 OS X from IDE 0 `MacOSPuma2.img` running at 240 s (derr 0), clean Shut Down 31 s, AXI 0, `sock drop 0`.
   Both back at Menu, lock free.
+- 2026-12-22 MiSTer1: `install_macg3.sh` real-`/media/fat` test of the release bundle (BeigeMacG3_MiSTer `abf594f`
+  `releases/`, copied to `macg3/rel22inst/`; script `40dfe681`, bundle `765734c9`). Refusals, nothing written
+  (no `backup/install_*`, no `.install_*`, `jitrom.bin` unchanged): MacG3 core loaded -> "the MacG3 core is loaded";
+  Menu core with `board.lock` held by another process -> "board.lock is held". (A first lock test run inline over
+  ssh hit "MiSTer_MacG3 is running" instead: the installer's `ps w | grep` matched the ssh command line, which
+  contained that name; rerun from a script file.) Real install from Menu: 20 files (16 replaced, old ones in
+  `macg3/backup/install_20261222_130554/`), `KIT_MD5SUMS` check 0 failures, core 47b41a0f, MiSTer_MacG3 a53dd9fd,
+  jitrom 6b22753b, lowmem 6eaa1ba7, MiSTer.ini `[MacG3]` left as it was (1 section), no ROM / g3mem.ko TODO.
+  Smoke (core-browser load, launcher auto-boot): 9.2.2 from SCSI 0 FINDER at 100 s, clean Shut Down 20 s, AXI 0,
+  `sock drop 0`, back to Menu. Undo as the script's header says (backup folder copied back) plus removal of the 4 new
+  files (`KIT_MD5SUMS`, `MacG3_20261221.rbf`, `macg3_main_86.mgl`, `macg3_main_osx.mgl`): all 22 recorded kit files
+  back to their pre-install md5s (`rel22inst/pre_kit.md5`); smoke on the restored kit (jitrom 895b2ae2, lowmem
+  dd8f6fc6) FINDER at 99 s, clean Shut Down 21 s, AXI 0, Menu, lock free. Lines in `backup/README.txt`.

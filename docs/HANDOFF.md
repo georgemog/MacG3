@@ -227,7 +227,7 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.02 Current state and next steps (2026-12-22, `main` at `3a145f2`)
+### 6.02 Current state and next steps (2026-12-22, `main` at `4ee66b9`)
 
 This block is the current picture; 6.01 and older are dated history. Full install history: `docs/boards.md`; running
 log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
@@ -245,19 +245,25 @@ log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
 Boot times on the kit: 9.2.2 Finder ~95 s (SCSI 0), 8.6 Finder ~42 s (SCSI 0; IDE 0 ATA disk ~74 s), OS X Dock
 ~155-170 s (IDE 0). MiSTer2's OSD defaults: `MacG3.CFG` 0x1150 (256 MB, CD on IDE1, Mac OS Auto, CPU 7400, eth0),
 SCSI 0 `macos86_scsi.img`, IDE 0 `MacOSPuma2.img`, CD `OS10.1_Developer_Tools.iso`. Release repo
-`BeigeMacG3_MiSTer` pushed at `5efa69a`.
+`BeigeMacG3_MiSTer` pushed at `abf594f` (2026-12-22): release of `main` `3a145f2` (refresh #3, `875ea79`), README
+"The ROM" section, and `releases/` = `MacG3_20261221.rbf` (core `47b41a0f`) + `MacG3_kit_20261222.tar.gz`
+(`765734c9`, the release's own builds: `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7`) + `install_macg3.sh`. The dev
+repo has the same `releases/` layout with the boards' kit snapshot (bundle `6142d934`). Bundle steps for future
+refreshes: `docs/release_repo.md` §17.
 
 **Closed since 6.01:** UT-1 to UT-4 and UT-6 (UT-5 works); OSD stage 2 and follow-ups (0004-0006); 9.2.2 hang with a
 CD on IDE1 (`rtl/atapi_cd.v`); Mac OS 8/9 from IDE 0 (`docs/osd_menu.md` §7.8); JIT rounds 13-18 (kept in the
 default series up to `jit/0284`; rejected work in `patches/jit-pending/`, `docs/jit_j5.md` §34-§40); loose ends
 (missed FINDER mark = no `lowmem` in a private folder; TCP out-of-order not reproduced on `47b41a0f`; OS X Shut Down
-after 3 h of system sleep clean, `docs/net_wget_stress.md` "Loose ends").
+after 3 h of system sleep clean, `docs/net_wget_stress.md` "Loose ends"); release refresh #3 and the `releases/`
+bundle + installer (pushed 2026-12-22, `docs/release_repo.md` §15-§17).
 
 Open, in order:
 
-1. **Release refresh #3** (in progress 2026-12-22, release session): bring the release to `main` `3a145f2`
-   (MiSTer_MacG3 rebuilt with patch 0006 from the release tree, UT-4 unmount line in the release README, run_main.sh /
-   macg3_net). Push only on the user's OK.
+1. **`install_macg3.sh` on a real `/media/fat`: done 2026-12-22** (MiSTer1, release bundle): both refusals (MacG3
+   loaded, `board.lock` held) wrote nothing; real install 20 files, kit check clean, 9.2.2 FINDER 100 s, clean Shut
+   Down; undo from `macg3/backup/install_<date>/` restored the kit md5-exact (the undo leaves the 4 files that were new,
+   remove them by hand). `docs/boards.md` 2026-12-22.
 2. **OSD 0006 cases not yet tested** (`docs/osd_menu.md` §7.9): Restart Mac on a running session whose new settings
    are refused; Load configuration of a refused config; the 90 s refused-boot watch with a late Linux clock.
 3. **Next core build**: carries the new CONF_STR IDE 0 text `IDE 0   (X, 8/9 ATA driver)` (`fpga/MacG3.sv`;
