@@ -462,7 +462,7 @@ it"): `git push origin readme-rom-20261222:main` (fast-forward of `875ea79`).
 
 ## 17. releases/ as core + kit bundle + installer (2026-12-22)
 
-Release repo branch `releases-bundle-20261222` commit `abf594f` on top of `45ea42c` (**not pushed**). `releases/` now holds
+Release repo branch `releases-bundle-20261222` commit `abf594f` on top of `45ea42c` (**pushed 2026-12-22** as `45ea42c..abf594f` to `main`). `releases/` now holds
 `MacG3_20261221.rbf` (`47b41a0f`), `MacG3_kit_20261222.tar.gz` (`765734c9`: the release's own 17 kit files, paths
 under `/media/fat` = `_Computer/MacG3.txt` + `macg3/main/*`, with `macg3/main/KIT_MD5SUMS`; `jitrom.bin` `6b22753b`,
 `lowmem` `6eaa1ba7` as before), `install_macg3.sh` (same script as MacG3 `releases/`, release bundle MD5) and
