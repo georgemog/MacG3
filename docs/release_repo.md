@@ -452,3 +452,10 @@ Release repo branch `refresh-20261222` commit **`875ea79`** on top of pushed `5e
   set as §13; no path / IP strings in MiSTer_MacG3 or macg3_net.
 - **Pushed 2026-12-22** (user "push the release repo"): `git push origin refresh-20261222:main` from the release repo
   (fast-forward of `5efa69a` to `875ea79`), by the coordinator.
+
+## 16. README: The ROM (2026-12-22)
+
+Release repo branch `readme-rom-20261222` commit **`45ea42c`** on top of `875ea79`: the top-level README gets
+"The ROM" (as MacG3 README bfd426d: machine, size, checksum `79D68D63`, MD5/SHA-1, how to dump it from an owned
+Beige G3; no download links). README only, no tree or `releases/` change. **Pushed 2026-12-22** (user "Yes, push
+it"): `git push origin readme-rom-20261222:main` (fast-forward of `875ea79`).
