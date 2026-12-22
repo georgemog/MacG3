@@ -237,16 +237,26 @@ static void usage(void)
 	exit(2);
 }
 
+/* frames the packet socket dropped (receive buffer full) since the last call, which resets the kernel counter;
+   these never reach the eth0 counters */
+static unsigned long sock_drops(int sk, int tap)
+{
+	struct tpacket_stats st;
+	socklen_t l = sizeof st;
+	if (tap || getsockopt(sk, SOL_PACKET, PACKET_STATISTICS, &st, &l) < 0) return 0;
+	return st.tp_drops;
+}
+
 int main(int argc, char **argv)
 {
-	enum { O_SETMAC = 256, O_STATUS, O_POLL, O_SPIN, O_STATS, O_LOG, O_EXIT, O_LOGB, O_INJ, O_INJL };
+	enum { O_SETMAC = 256, O_STATUS, O_POLL, O_SPIN, O_STATS, O_LOG, O_EXIT, O_LOGB, O_INJ, O_INJL, O_RCVBUF };
 	static const struct option lo[] = {
 		{ "iface", 1, 0, 'i' }, { "mac", 1, 0, 'm' }, { "set-mac", 0, 0, O_SETMAC },
 		{ "status", 0, 0, O_STATUS }, { "poll-us", 1, 0, O_POLL }, { "spin-us", 1, 0, O_SPIN },
-		{ "stats", 1, 0, O_STATS }, { "log", 1, 0, O_LOG }, { "exit-after", 1, 0, O_EXIT }, { "log-bytes", 1, 0, O_LOGB }, { "inject", 1, 0, O_INJ }, { "inject-len", 1, 0, O_INJL }, { 0, 0, 0, 0 }
+		{ "stats", 1, 0, O_STATS }, { "log", 1, 0, O_LOG }, { "exit-after", 1, 0, O_EXIT }, { "log-bytes", 1, 0, O_LOGB }, { "inject", 1, 0, O_INJ }, { "inject-len", 1, 0, O_INJL }, { "rcvbuf", 1, 0, O_RCVBUF }, { 0, 0, 0, 0 }
 	};
 	const char *ifname = "eth0", *macarg = NULL, *logpath = NULL;
-	int want_setmac = 0, want_status = 0, stats_s = 60;
+	int want_setmac = 0, want_status = 0, stats_s = 60, rcvbuf = 0;
 	long poll_us = 10000, spin_us = 20000;
 	double exit_after = 0, inject_s = 0;
 	unsigned inject_len = 200, n_inj = 0;
@@ -264,6 +274,7 @@ int main(int argc, char **argv)
 	case O_LOGB: log_bytes = (unsigned)atoi(optarg); break;
 	case O_INJ: inject_s = atof(optarg); break;
 	case O_INJL: inject_len = (unsigned)atoi(optarg); break;
+	case O_RCVBUF: rcvbuf = atoi(optarg); break;
 	default: usage();
 	}
 	if (optind != argc) usage();
@@ -324,6 +335,8 @@ int main(int argc, char **argv)
 	sll.sll_protocol = htons(ETH_P_ALL);
 	sll.sll_ifindex = ifindex;
 	if (bind(sk, (struct sockaddr *)&sll, sizeof sll) < 0) die("bind %s: %s", ifname, strerror(errno));
+	if (rcvbuf > 0 && setsockopt(sk, SOL_SOCKET, SO_RCVBUFFORCE, &rcvbuf, sizeof rcvbuf) < 0)   /* tests: socket drops */
+		fprintf(stderr, "macg3_net: SO_RCVBUFFORCE %d: %s\n", rcvbuf, strerror(errno));
 	struct packet_mreq mr;
 	memset(&mr, 0, sizeof mr);
 	mr.mr_ifindex = ifindex;
@@ -364,7 +377,7 @@ bound:
 
 	uint8_t buf[2048];
 	uint32_t wbuf[512];
-	unsigned long n_tx = 0, n_rx = 0, n_rx_full = 0, n_rx_filt = 0, n_tx_err = 0;
+	unsigned long n_tx = 0, n_rx = 0, n_rx_full = 0, n_rx_filt = 0, n_tx_err = 0, n_sock_drop = 0;
 	t0 = now();
 	double t_core = t0, t_stat = t0, t_busy = 0, t_link = t0, t_inj = t0;
 	int core_gone = 0;
@@ -469,8 +482,8 @@ bound:
 		if (stats_s > 0 && t - t_stat >= stats_s) {
 			t_stat = t;
 			fprintf(stderr, "macg3_net: %.0f s: tx %lu (err %lu, core drop %u)  rx %lu (filtered %lu, ring full %lu, "
-				"core drop %u)\n", t - t0, n_tx, n_tx_err, rd(G3NET_TX_DROP), n_rx, n_rx_filt, n_rx_full,
-				rd(G3NET_RX_DROP));
+				"core drop %u, sock drop %lu)\n", t - t0, n_tx, n_tx_err, rd(G3NET_TX_DROP), n_rx, n_rx_filt, n_rx_full,
+				rd(G3NET_RX_DROP), n_sock_drop += sock_drops(sk, tap));
 		}
 		long nap = (t - t_busy) * 1e6 < spin_us ? 50 : poll_us;
 		struct pollfd pfd = { io, POLLIN, 0 };
@@ -479,7 +492,8 @@ bound:
 	}
 
 	if (!core_gone && core_ok()) wr(G3NET_CTRL, 0);
-	fprintf(stderr, "macg3_net: %s after %.0f s: tx %lu (err %lu)  rx %lu (filtered %lu, ring full %lu)\n",
-		core_gone ? "core changed, stopped" : "stopped", now() - t0, n_tx, n_tx_err, n_rx, n_rx_filt, n_rx_full);
+	n_sock_drop += sock_drops(sk, tap);
+	fprintf(stderr, "macg3_net: %s after %.0f s: tx %lu (err %lu)  rx %lu (filtered %lu, ring full %lu, sock drop %lu)\n",
+		core_gone ? "core changed, stopped" : "stopped", now() - t0, n_tx, n_tx_err, n_rx, n_rx_filt, n_rx_full, n_sock_drop);
 	return core_gone ? 3 : 0;
 }
