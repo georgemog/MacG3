@@ -238,7 +238,7 @@ log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
 |---|---|---|
 | Core (`_Computer/MacG3.rbf`, `main/MacG3_47b41a0f.rbf`) | `47b41a0f` (ATAPI IDENTIFY fix: 9.2.2 with a CD on IDE1; seed 5) | 2026-12-21 |
 | Firmware `jitrom.bin` | `895b2ae2` (f6, JIT round 17; default series ends at `jit/0284`) | 2026-12-15 |
-| `MiSTer_MacG3` | `a53dd9fd` (Main_MiSTer 20261203 + `sw/main_mister/0001-0006`) | 2026-12-21 |
+| `MiSTer_MacG3` | `8919314f` (Main_MiSTer 20261203 + `sw/main_mister/0001-0007`) | 2026-12-22 |
 | `macg3_launch.sh` / `g3ossniff.py` | `f33d19cd` / `4deb77f0` (Mac OS 8/9 from IDE 0 with `Apple_Driver_ATA`) | 2026-12-21 |
 | `run_main.sh` / `macg3_net` | `8e9d7fd4` (`HDBUS`, `LOWMEM`) / `b0a7191f` (`sock drop`) | 2026-12-22 |
 

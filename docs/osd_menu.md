@@ -748,8 +748,8 @@ Not installed in `main/`.
     no step, old file there → shown; no false message: a good Power key boot with an old `last_error` there (the
     launcher deletes it) and a good Restart Mac of that session gave no message (osdbuf unchanged over 15-18 s),
     FINDER 42 s both, ` ! ` line gone; refused Restart Mac (X, IDE 0 empty) → shown, lock free. MiSTer2 put back as
-    above (md5s = before, clock from the Mac, ntpd running, test folder and copy deleted, lock free). Not installed
-    in `main/` (the kit still has `a53dd9fd`).
+    above (md5s = before, clock from the Mac, ntpd running, test folder and copy deleted, lock free). Installed on both
+    boards' kits 2026-12-22 (user 'Install on kit'; `sw/g3cpu/tests/osd7kit/`, `docs/boards.md`).
   - Found: the launcher's refusal texts still say `(OSD Disks)` (`macg3_launch.sh` lines 114, 119, 127) for the
     page now named `CD & HDD`.
   - MiSTer2 put back: Menu core, `MiSTer.ini`, `MacG3.CFG`, `MacG3.s0-s3` (mtimes kept), `MacG3_cfg1/2.bin` md5 =
