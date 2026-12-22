@@ -760,3 +760,19 @@ Not installed in `main/`.
     clock set from the Mac and ntpd started again (`date` = Mac UTC), test folder and the throwaway image deleted,
     `board.lock` free.
 
+### 7.10 Launcher 9.2.2 NVRAM: template vs saved (2026-12-22)
+
+HANDOFF had "a launcher 9.2.2 boot with no `nvram_<image>.bin` uses the NVRAM template (+3 s)" from §7.4's L vs M note.
+Launcher sessions pass `NVF=nvram_<image>.bin` (`nvram_macos922.bin` on MiSTer1), which never exists: run_main.sh
+saves NVRAM only at Restart, not at Shut Down (`SDNVSAVE=0`, header), so every launcher boot uses
+`nvram_ab_false.bin`. A/B on MiSTer1, kit as of today (core 47b41a0f, MiSTer_MacG3 8919314f, launcher ea1de161),
+core-browser load + launcher auto-boot, 9.2.2 from SCSI 0, alternating T S T S T S (S = saved `nvram_922.bin` copied
+to `nvram_macos922.bin`, removed after; script `macg3/nvab/nvab.sh`):
+
+| NVRAM | OF ok | FINDER | Shut Down |
+|---|---|---|---|
+| T: template (as now) | 5 s, 5 s, 5 s | 94, 95, 100 s | 21, 20, 21 s |
+| S: saved `nvram_922.bin` | 8 s, 8 s, 8 s | 97, 97, 98 s | 26, 27, 26 s |
+
+The template is the faster one (OF 3 s sooner, Finder about the same or sooner, Shut Down 5 s sooner); the "+3 s"
+was the other way round. No launcher change. AXI errors 0 in all six; board back at Menu, lock free.

@@ -272,8 +272,11 @@ Open, in order:
    run on MiSTer2 can test it further.
 5. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear); UT-5's one stalled 8.6
    HTTP serve in 23 (re-test only if it recurs).
-6. **Launcher small items**: a launcher 9.2.2 boot with no `nvram_<image>.bin` uses the NVRAM template (+3 s vs the
-   saved one); Restart Mac can lose `board.lock` to a queued job.
+6. **Launcher small items: closed 2026-12-22, no change needed.** NVRAM template: launcher 9.2.2 sessions boot from
+   the template (no `nvram_<image>.bin`; Shut Down does not save, `SDNVSAVE=0`), and that is the faster one: A/B on
+   MiSTer1, 3 boots each alternating, template OF ok 5 s / FINDER 94-100 s (median 95) / Shut Down 20-21 s vs the saved
+   `nvram_922.bin` 8 s / 97-98 s (median 97) / 26-27 s (`docs/osd_menu.md` §7.10). Restart Mac losing `board.lock`
+   (2026-12-10): fixed 2026-12-18 (`79f810f`, the wrapper keeps the lock through the restart; §7.5 test).
 7. **Parked**: JIT x1's KWhetstones loss (cause not found: profile before any new speed round; next ideas in
    `docs/jit_j5.md` "Next", 18.1/18.2, and item 13 for OS X); OS X boot speed (guest-side or broad JIT work only);
    Rage Pro 3D (Phase 5b; branch `claude/ragepro-3d-rave-a4edad`, 7 commits, kept unmerged: RAVE never engages
