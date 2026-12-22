@@ -20,7 +20,12 @@
 #   ROOT=<dir>   install into <dir> instead of /media/fat (a dry run into an empty folder; skips the core checks)
 #   NOINI=1      leave MiSTer.ini alone
 #
-# Undo: copy the files in macg3/backup/install_<date>/ back to the same places under /media/fat (another core loaded).
+# Undo (another core loaded): copy the files in macg3/backup/install_<date>/ back to the same places under /media/fat,
+# then delete the files listed in macg3/backup/install_<date>/NEW_FILES.txt (they were not there before this install):
+#   cd /media/fat && B=macg3/backup/install_<date> && cp -a $B/_Computer $B/macg3 . 2>/dev/null; \
+#   [ -f $B/NEW_FILES.txt ] && xargs rm -f < $B/NEW_FILES.txt
+# If it added the [MacG3] section, the MiSTer.ini from before is in that folder too (copy it back by hand, or delete
+# the section, if you have not changed MiSTer.ini since).
 set -e
 RBF=MacG3_20261221.rbf;  RBF_MD5=47b41a0f28001a63c7becd3f9b6c3ada
 KIT=MacG3_kit_20261222.tar.gz; KIT_MD5=6142d934247c442c1f8042ec71194df7
@@ -68,9 +73,10 @@ mkdir -p "$T/_Computer"; cp "$RBF" "$T/_Computer/MacG3.rbf"
 
 # 4. back up what will be replaced, then install file by file (copy to .new, then rename)
 LIST=$(cd "$T" && find . -type f | sed 's#^\./##' | sort)
-n=0
+n=0; mkdir -p "$B"; : > "$B/NEW_FILES.txt"
 for f in $LIST; do
-	if [ -f "$ROOT/$f" ]; then mkdir -p "$B/$(dirname "$f")"; cp -p "$ROOT/$f" "$B/$f"; n=$((n+1)); fi
+	if [ -f "$ROOT/$f" ]; then mkdir -p "$B/$(dirname "$f")"; cp -p "$ROOT/$f" "$B/$f"; n=$((n+1))
+	else echo "$f" >> "$B/NEW_FILES.txt"; fi
 done
 for f in $LIST; do
 	mkdir -p "$ROOT/$(dirname "$f")"
@@ -81,7 +87,7 @@ done
 chmod 755 "$M/MiSTer_MacG3" "$M/g3core" "$M/g3disk" "$M/macg3_net" "$M/lowmem" "$M"/*.sh "$M"/*.py
 rm -rf "$T"
 mkdir -p "$ROOT/macg3/p1" "$M/logs"
-say "installed $(echo "$LIST" | wc -l) files ($n replaced; old ones in $B)"
+say "installed $(echo "$LIST" | wc -l) files ($n replaced, old ones in $B; $(wc -l < "$B/NEW_FILES.txt") new, listed in $B/NEW_FILES.txt)"
 
 # 5. MiSTer.ini: switch to MiSTer_MacG3 for this core only
 if [ -n "$NOINI" ]; then

@@ -4,7 +4,7 @@
 |---|---|---|
 | `MacG3_20261221.rbf` | `47b41a0f28001a63c7becd3f9b6c3ada` | FPGA core (built 2026-12-21: main 453f3da, Quartus 17.0, fitter seed 5, 29,672 ALMs, setup +0.203 ns, hold +0.189 ns; was named `MacG3_47b41a0f.rbf` on the boards) |
 | `MacG3_kit_20261222.tar.gz` | `6142d934247c442c1f8042ec71194df7` | everything else: `MiSTer_MacG3`, firmware, launcher, tools, templates, MGLs, `_Computer/MacG3.txt` (paths relative to `/media/fat`) |
-| `install_macg3.sh` | `df427b62ad329a2a6e7308a9e675c121` | installer: puts the core and the kit in place on the MiSTer |
+| `install_macg3.sh` | `eafd396c9ff7d775c021c86b7e13830f` | installer: puts the core and the kit in place on the MiSTer |
 
 ## Install
 
@@ -26,10 +26,21 @@ The script:
 4. creates `/media/fat/macg3/p1/` and lists what is still missing: the ROM (`p1/beige.rom`, see the top-level
    README "The ROM"), `g3mem.ko` built for your kernel, and `nvram_osx.bin` for Mac OS X.
 
-Every file it replaces is copied to `/media/fat/macg3/backup/install_<date>/` first (undo: copy them back with
-another core loaded). It does not touch `pram.bin`, `nvram_*.bin`, logs, the OSD settings or disk images.
+Every file it replaces is copied to `/media/fat/macg3/backup/install_<date>/` first, and the files it adds are listed
+there in `NEW_FILES.txt`. It does not touch `pram.bin`, `nvram_*.bin`, logs, the OSD settings or disk images.
 `ROOT=<dir> sh install_macg3.sh` installs into another folder instead (a dry run); `NOINI=1` leaves `MiSTer.ini`
 alone.
+
+Undo (another core loaded): copy the files in that folder back to the same places under `/media/fat`, then delete the
+files listed in its `NEW_FILES.txt` (they were not there before), e.g.
+
+```sh
+cd /media/fat && B=macg3/backup/install_<date>
+cp -a $B/_Computer $B/macg3 . 2>/dev/null
+xargs rm -f < $B/NEW_FILES.txt
+```
+
+If the installer added the `[MacG3]` section, the old `MiSTer.ini` is in that folder too.
 
 Then: ROM and `g3mem.ko` in place, disk images on the MiSTer, pick **Computer → MacG3** and mount a disk in the OSD
 (top-level `README.md`, "Installing on a MiSTer").

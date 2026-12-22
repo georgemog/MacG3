@@ -191,7 +191,7 @@ Steps (on the MiSTer, as root over ssh):
 
    (`waitmount` only when a USB drive is mounted: Main_MiSTer then waits for it before it mounts the saved disks.)
    Files it replaces go to `/media/fat/macg3/backup/install_<date>/` first; `pram.bin`, `nvram_*.bin`, the OSD
-   settings and disk images are left alone. At the end it lists what is still missing. Details:
+   settings and disk images are left alone. At the end it lists what is still missing. Details and how to undo it:
    [`releases/README.md`](releases/README.md).
 2. **`g3mem.ko`**: copy your build to `/media/fat/macg3/main/`.
 3. **ROM**: `/media/fat/macg3/p1/beige.rom` (see "The ROM").

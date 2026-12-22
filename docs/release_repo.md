@@ -473,3 +473,15 @@ IPs, user names, paths, Apple strings in the bundle, script or READMEs (the READ
 **Future refreshes:** rebuild the bundle from the refreshed kit files (stage `_Computer/` + `macg3/main/`, regenerate
 `KIT_MD5SUMS`, `tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 -czf`), then set `KIT_MD5` in `install_macg3.sh`
 and the MD5 table in `releases/README.md`; rename the core `MacG3_<build date>.rbf` and the MGLs' `<rbf>` with it.
+
+## 18. Installer undo: NEW_FILES.txt (2026-12-22)
+
+Release repo branch `installer-undo-20261222` commit `b68874e` on top of pushed `abf594f` (**not pushed**). Found in
+the real-`/media/fat` test (`docs/boards.md` 2026-12-22): the undo note ("copy the backup back") left the files the
+install had added (`KIT_MD5SUMS`, `MacG3_20261221.rbf`, two MGLs on MiSTer1). `install_macg3.sh` now writes
+`macg3/backup/install_<date>/NEW_FILES.txt` (one path per line, relative to `/media/fat`), its install line counts
+them, and the script header and `releases/README.md` give the full undo (copy `_Computer` and `macg3` back from the
+folder, `xargs rm -f < NEW_FILES.txt`; the old `MiSTer.ini` is there if the section was added). Same script in the dev
+repo (`eafd396c`; release copy `20299b12`, only `KIT_MD5` differs). Bundles unchanged. Tested on MiSTer1 into a
+scratch `ROOT`: fresh install lists 20 new / 0 backed up, undo leaves no files outside the backup folder; a second
+install over a changed `run_main.sh` lists 0 new, its undo brings the changed file back exactly.
