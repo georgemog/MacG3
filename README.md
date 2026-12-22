@@ -142,9 +142,32 @@ race testbenches.
 [`releases/README.md`](releases/README.md)). You also need:
 
 - a MiSTer (DE10-Nano; no SDRAM module needed) with a stock Main_MiSTer from 2024-03-25 or later (`main=` key);
-- your own 4 MB Beige G3 ROM image (`79D68D63`);
+- your own 4 MB Beige G3 ROM image (`79D68D63`, see "The ROM" below);
 - a disk image with Mac OS 8.6 / 9.x, or Mac OS X 10.1 plus its `nvram_osx.bin` (`docs/boards.md`, Mac OS X);
 - `g3mem.ko` built for your MiSTer's kernel: `sw/kernel/g3mem/build.sh <config.gz> <Linux-Kernel_MiSTer tree> <out>`.
+
+### The ROM
+
+The core runs Apple's own Old World ROM; there is no replacement firmware. It is tested with one image only:
+
+| | |
+|---|---|
+| Machine | Power Macintosh G3 desktop / minitower ("Beige G3", "Gossamer", 1997-99) |
+| Size | 4 MB (4,194,304 bytes), mapped at `0xFFC00000`; reset vector at offset `0x300100` |
+| Checksum (first 4 bytes of the image) | `79D68D63` (often named `79D68D63 - Power Mac G3 desktop.ROM`) |
+| MD5 | `b8612cc39a56d141feade9dc6361ba20` |
+| SHA-1 | `e7fc183f62addc6499350c727252d3348184955e` |
+
+The ROM is Apple's copyrighted software and is not, and will not be, in this repository or the release. Read it out
+of a Beige G3 you own:
+
+- **Linux on the Beige G3** (e.g. a PowerPC distribution booted with BootX): as root,
+  `dd if=/dev/mem of=beige.rom bs=1M skip=4092 count=4` (`0xFFC00000` = 4092 MiB), then check the MD5.
+- **Mac OS on the Beige G3**: any ROM-dump utility that saves the 4 MB at `0xFFC00000`; Mac emulators'
+  documentation (e.g. SheepShaver's or DingusPPC's) describes such tools.
+
+Another 4 MB Old World image may differ: the boot code, device tree and drivers come from the ROM, so a different
+revision is untested. Put the image at `/media/fat/macg3/p1/beige.rom`; the OSD's System page shows its MD5.
 
 Steps (paths on the MiSTer):
 
