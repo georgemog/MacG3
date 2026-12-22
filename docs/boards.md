@@ -1129,3 +1129,12 @@ Fix (branch `claude/jovial-turing-646636`):
   loose-ends session had left `config/MacG3.s1` on its test copy (17:03). s1 put back to the default
   `../usb0/games/MacG3/MacOSPuma2.img` (old s1 in `macg3/backup/MacG3.s1.le_prof_20261221`); s0, s2, s3, CFG 0x1150
   untouched.
+- 2026-12-22 both boards: loose ends (user 'merge and install the loose ends'; main 80b0127,
+  `docs/net_wget_stress.md` "Loose ends"): `sw/g3cpu/tests/lekit/lekit_install.sh` under board.lock (Menu core)
+  replaced `main/run_main.sh` 929d223e -> 8e9d7fd4 (`LOWMEM`, a missing lowmem is logged instead of a silent missed
+  FINDER mark) and `main/macg3_net` b301dd39 -> b0a7191f (box build, Linaro 6.5 static, no warnings: `sock drop` in
+  the stats and stop lines, `--rcvbuf` test option); old ones in `macg3/backup/lekit_20261222/`, line in
+  `backup/README.txt`. Core, firmware, MiSTer_MacG3 a53dd9fd, launcher unchanged. Smoke (core-browser load, launcher
+  auto-boot): MiSTer1 9.2.2 from SCSI 0 FINDER at 95 s, clean Shut Down 22 s, AXI 0, net stop line `sock drop 0`;
+  MiSTer2 OS X from IDE 0 `MacOSPuma2.img` running at 240 s (derr 0), clean Shut Down 31 s, AXI 0, `sock drop 0`.
+  Both back at Menu, lock free.
