@@ -418,3 +418,37 @@ Release repo branch `refresh-20261221b` commit **`5efa69a`** on top of pushed `1
   (new lines: none at all of these, no e-mail addresses); `.bin` set as §13; binaries unchanged from `14d5dc8`.
 - **Pushed 2026-12-21** (user "push both"): `git push origin refresh-20261221b:main` from the release repo (fast-forward of
   `14d5dc8`).
+
+## 15. Refresh to main 3a145f2 (2026-12-22): OSD patch 0006, unmount docs, loose ends
+
+Release repo branch `refresh-20261222` commit **`875ea79`** on top of pushed `5efa69a` (**not pushed**).
+
+- Tree: `git archive 3a145f2` -> §12's `release_scrub.py` -> `rsync -a --delete` with §13's excludes; outside the
+  keeps it equals the scrubbed 3a145f2 (the top-level `README.md` differs by design: MacG3's own README since
+  deaaa12, the release keeps its own). New: `sw/main_mister/0006-*.patch`, `fpga/MacG3.sv` CONF_STR text, run_main
+  LOWMEM, macg3_net sock drop / `--rcvbuf`, `.gitignore sw/g3cpu/patched/`, docs (osd_menu "Mounting and unmounting
+  disks", §7.9, net_wget_stress, user_testing, boards). The new `docs/img/osd_followups2/`, `osd_ut4/` PNGs are
+  dropped by the docs-PNG rule as before. Included, as other test tooling (`tests/s16b/osx` etc.):
+  `sw/g3cpu/tests/osxprof/runner/` (guest runner via the rc hook; scrubbed IPs, no keys; `srv.py` binds 0.0.0.0, a
+  Mac-side test server) and the install scripts `tests/osd6kit/`, `tests/lekit/` (like `ide922kit`, `ide86kit`).
+- `releases/`: `MiSTer_MacG3` **`a53dd9fd`** (kit binary, both boards), `run_main.sh` **`8e9d7fd4`**, `macg3_net`
+  **`b0a7191f`**. Core `47b41a0f` shipped as is (not rebuilt for the CONF_STR text: MiSTer_MacG3 0006 rewrites the
+  old IDE 0 header), `jitrom.bin` `6b22753b`, launcher, sniffer, other tools unchanged. README: MiSTer_MacG3 bullet
+  (0001-0006), run_main / macg3_net notes, test line, md5 table; top-level README step 6 gets the unmount line
+  (CD & HDD, Enter on the file line, Backspace; `* no disk *`, stays empty after the next core load).
+- Rebuilds from the release tree on the box: MiSTer_MacG3 (`~/w/rel22main`: `git archive 5aed6c8` of the Mac's
+  Main_MiSTer + `git apply` of the release `sw/main_mister/0001-0006`, gcc 10.2, `make -j2`, under
+  `~/macg3-box.lock`, 0 warnings) -> `92be6dff`, the same as `a53dd9fd` except 11 bytes (`$VER:` date and the
+  `__DATE__ __TIME__` strings; the patched source equals the box tree `~/Development/Main_MiSTer_macg3` that built
+  the kit binary). The tested kit binary is shipped, as in §11/§12-era refreshes. macg3_net (`~/w/rel22net`, Linaro
+  6.5 static, release Makefile) -> `b0a7191f`, identical to the kit's.
+- Smoke, MiSTer1 (`flock board.lock sh macg3/rel21/smoke2.sh 922`; kit `main/` = the release run_main, macg3_net,
+  launcher, sniffer, MiSTer_MacG3, md5 checked; FW = release jitrom): **Finder 97 s**, Cuda POWER_DOWN after
+  **20 s**, STOPPED, **AXI errors 0**, macg3_net `sock drop 0`, 87.4 MIPS; board back at MENU, lock free. The 0006
+  OSD itself (Mac OS line, refused boot) is not exercised by a scripted run: osd_menu §7.9 and the osd6kit installs
+  (boards.md) cover it.
+- Audit of `875ea79` (800 files): no IPs/subnets (only the 0.0.0.0 bind), `/Volumes`, `/home/<user>`, personal
+  e-mail (new: the 0006 patch's noreply `From:` and a Co-Authored-By noreply), board MACs, scratch paths, keys; `.bin`
+  set as §13; no path / IP strings in MiSTer_MacG3 or macg3_net.
+- Push (after the user's OK): `git push origin refresh-20261222:main` from the release repo (fast-forward of
+  `5efa69a`).
