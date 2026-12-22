@@ -476,7 +476,7 @@ and the MD5 table in `releases/README.md`; rename the core `MacG3_<build date>.r
 
 ## 18. Installer undo: NEW_FILES.txt (2026-12-22)
 
-Release repo branch `installer-undo-20261222` commit `b68874e` on top of pushed `abf594f` (**not pushed**). Found in
+Release repo branch `installer-undo-20261222` commit `b68874e` on top of pushed `abf594f` (**pushed 2026-12-22** as `abf594f..b68874e` to `main`). Found in
 the real-`/media/fat` test (`docs/boards.md` 2026-12-22): the undo note ("copy the backup back") left the files the
 install had added (`KIT_MD5SUMS`, `MacG3_20261221.rbf`, two MGLs on MiSTer1). `install_macg3.sh` now writes
 `macg3/backup/install_<date>/NEW_FILES.txt` (one path per line, relative to `/media/fat`), its install line counts
