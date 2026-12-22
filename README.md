@@ -138,8 +138,9 @@ race testbenches.
 
 ## Installing on a MiSTer
 
-[`releases/`](releases/) holds the kit installed on the author's boards (MD5s and sources in
-[`releases/README.md`](releases/README.md)). You also need:
+[`releases/`](releases/) holds the core `MacG3_20261221.rbf`, the kit bundle `MacG3_kit_20261222.tar.gz` (the
+files installed on the author's boards) and the installer `install_macg3.sh`; MD5s and sources are in
+[`releases/README.md`](releases/README.md). You also need:
 
 - a MiSTer (DE10-Nano; no SDRAM module needed) with a stock Main_MiSTer from 2024-03-25 or later (`main=` key);
 - your own 4 MB Beige G3 ROM image (`79D68D63`, see "The ROM" below);
@@ -169,16 +170,18 @@ of a Beige G3 you own:
 Another 4 MB Old World image may differ: the boot code, device tree and drivers come from the ROM, so a different
 revision is untested. Put the image at `/media/fat/macg3/p1/beige.rom`; the OSD's System page shows its MD5.
 
-Steps (paths on the MiSTer):
+Steps (on the MiSTer, as root over ssh):
 
-1. **Core**: copy `releases/MacG3_47b41a0f.rbf` to `/media/fat/_Computer/MacG3.rbf` and `releases/MacG3.txt` next
-   to it. Picking **Computer → MacG3** then reboots Linux with `maxcpus=1`, leaving CPU core #1 to the PowerPC.
-   To undo, delete `MacG3.txt`.
-2. **Kit**: copy every other file in `releases/` (and `MacG3_47b41a0f.rbf` again, under that name, for the MGLs) plus
-   your `g3mem.ko` to `/media/fat/macg3/main/`, and `chmod +x MiSTer_MacG3 g3core g3disk macg3_net lowmem *.sh`.
-   `pram.bin` and `nvram_<image>.bin` are written there at the first Shut Down. Mac OS X: put `nvram_osx.bin` there too.
-3. **ROM**: `/media/fat/macg3/p1/beige.rom`.
-4. **`/media/fat/MiSTer.ini`**: add, at the end,
+1. **Core and kit**: copy the three files from `releases/` to one folder on the MiSTer, load any core but MacG3 (the
+   menu is fine) and run the installer:
+
+   ```sh
+   cd /media/fat/macg3_install && sh install_macg3.sh
+   ```
+
+   It checks every MD5, puts the core in `/media/fat/_Computer/MacG3.rbf` (with `MacG3.txt`, so picking **Computer →
+   MacG3** reboots Linux with `maxcpus=1` and leaves CPU core #1 to the PowerPC) and the kit in
+   `/media/fat/macg3/main/`, and adds this section to `/media/fat/MiSTer.ini` if it has none:
 
    ```ini
    [MacG3]
@@ -186,8 +189,13 @@ Steps (paths on the MiSTer):
    waitmount=/media/usb0
    ```
 
-   so Main_MiSTer switches to `MiSTer_MacG3` for this core only. Keep `waitmount` only when the disk images are on
-   a USB drive (without it the OSD shows `* no disk *` after the `maxcpus=1` reboot).
+   (`waitmount` only when a USB drive is mounted: Main_MiSTer then waits for it before it mounts the saved disks.)
+   Files it replaces go to `/media/fat/macg3/backup/install_<date>/` first; `pram.bin`, `nvram_*.bin`, the OSD
+   settings and disk images are left alone. At the end it lists what is still missing. Details:
+   [`releases/README.md`](releases/README.md).
+2. **`g3mem.ko`**: copy your build to `/media/fat/macg3/main/`.
+3. **ROM**: `/media/fat/macg3/p1/beige.rom` (see "The ROM").
+4. **Mac OS X only**: `nvram_osx.bin` in `/media/fat/macg3/main/` (`docs/boards.md`, Mac OS X).
 5. **Disk images**, e.g. `/media/usb0/games/MacG3/`: Mac OS 8.6 / 9.x on **SCSI 0**, Mac OS X 10.1 on **IDE 0**; a
    Mac OS 8/9 disk with an ATA driver can also go on IDE 0. Edit the paths in the `macg3_main_*.mgl` files if you use
    them as named setups.

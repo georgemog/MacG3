@@ -1,36 +1,76 @@
-# MacG3 kit snapshot (2026-12-22)
+# MacG3 releases (2026-12-22)
 
-The files installed in `/media/fat/macg3/main/` on both of the author's boards (MiSTer1, MiSTer2) on 2026-12-22,
-copied from the boards, plus `MacG3.txt` from `/media/fat/_Computer/`. Install steps: the top-level `README.md`,
-"Installing on a MiSTer". History of every kit change: `docs/boards.md`.
+| File | MD5 | What |
+|---|---|---|
+| `MacG3_20261221.rbf` | `47b41a0f28001a63c7becd3f9b6c3ada` | FPGA core (built 2026-12-21: main 453f3da, Quartus 17.0, fitter seed 5, 29,672 ALMs, setup +0.203 ns, hold +0.189 ns; was named `MacG3_47b41a0f.rbf` on the boards) |
+| `MacG3_kit_20261222.tar.gz` | `6142d934247c442c1f8042ec71194df7` | everything else: `MiSTer_MacG3`, firmware, launcher, tools, templates, MGLs, `_Computer/MacG3.txt` (paths relative to `/media/fat`) |
+| `install_macg3.sh` | `df427b62ad329a2a6e7308a9e675c121` | installer: puts the core and the kit in place on the MiSTer |
+
+## Install
+
+Copy the three files to one folder on the MiSTer (e.g. `/media/fat/macg3_install/`), load any core but MacG3 (the
+menu is fine), and run as root over ssh:
+
+```sh
+cd /media/fat/macg3_install && sh install_macg3.sh
+```
+
+The script:
+
+1. checks the MD5 of the core, the bundle and every file in it (`macg3/main/KIT_MD5SUMS`), and refuses to run while
+   the MacG3 core or `MiSTer_MacG3` is loaded, a Mac OS session runs, or `macg3/board.lock` is held;
+2. copies the core to `/media/fat/_Computer/MacG3.rbf` and `/media/fat/macg3/main/MacG3_20261221.rbf` (the name the
+   MGLs load), `MacG3.txt` next to the first, and the kit to `/media/fat/macg3/main/`;
+3. adds the `[MacG3]` section to `/media/fat/MiSTer.ini` if there is none (`main=macg3/main/MiSTer_MacG3`, plus
+   `waitmount=/media/usb0` when a USB drive is mounted);
+4. creates `/media/fat/macg3/p1/` and lists what is still missing: the ROM (`p1/beige.rom`, see the top-level
+   README "The ROM"), `g3mem.ko` built for your kernel, and `nvram_osx.bin` for Mac OS X.
+
+Every file it replaces is copied to `/media/fat/macg3/backup/install_<date>/` first (undo: copy them back with
+another core loaded). It does not touch `pram.bin`, `nvram_*.bin`, logs, the OSD settings or disk images.
+`ROOT=<dir> sh install_macg3.sh` installs into another folder instead (a dry run); `NOINI=1` leaves `MiSTer.ini`
+alone.
+
+Then: ROM and `g3mem.ko` in place, disk images on the MiSTer, pick **Computer → MacG3** and mount a disk in the OSD
+(top-level `README.md`, "Installing on a MiSTer").
+
+Tested 2026-12-22 on MiSTer1 into a scratch folder (`ROOT=/tmp/...`): fresh install (20 files, MD5s right,
+`MiSTer.ini` section added once), re-run (20 replaced and backed up; `pram.bin`, `g3mem.ko` and `MiSTer.ini` kept;
+no TODO with ROM and module present), damaged bundle (refused before any change). The checks against a loaded
+MacG3 core run only for the real `/media/fat` and were not exercised.
+
+## Bundle contents
+
+The files installed in `/media/fat/macg3/main/` on both of the author's boards on 2026-12-22 (copied from the
+boards; the MGLs name the core `MacG3_20261221` instead of the boards' `MacG3_47b41a0f`). Kit change history:
+`docs/boards.md`.
+
+| File | MD5 | What | Source |
+|---|---|---|---|
+| `_Computer/MacG3.txt` | `41ed21518d5dd08bfe757ab1e0839336` | boot args next to the core (`maxcpus=1`: leaves CPU core #1 to the PowerPC) | kit |
+| `macg3/main/MiSTer_MacG3` | `a53dd9fd2a7f1a2d1ed6da1cedd1e539` | Main_MiSTer for this core only (`MiSTer.ini` `[MacG3] main=`) | Main_MiSTer Release 20261203 + `sw/main_mister/0001-0006`, Arm GNU 10.2 |
+| `macg3/main/macg3_launch.sh` | `f33d19cdd84215c20f7aaed12e504d94` | launcher: boots Mac OS from the OSD settings and mounted disks | `sw/g3cpu/tests/macg3_launch.sh` |
+| `macg3/main/run_main.sh` | `8e9d7fd4883b110833cef3bd51217ba8` | kit run script (launcher back end, scripted runs) | `sw/g3cpu/tests/run_main.sh` |
+| `macg3/main/g3ossniff.py` | `4deb77f00fd10c36fdb30b0a9174bc80` | disk OS check (`osx` / `89` / `none` / `?`; `--ata`) | `sw/g3cpu/tests/g3ossniff.py` |
+| `macg3/main/jitrom.bin` | `895b2ae285409c6146dbb3807654c75d` | core #1 bare-metal PowerPC 750 firmware (ARMv7 JIT, ROM flavour, BE8) | f6: PearPC 2e27a1f + `patches/` through jit/0284, Arm GNU 10.2 |
+| `macg3/main/g3core` | `281046e889af6c93bb0553e617083e3a` | core #1 loader / control CLI (also ADB input) | `sw/g3cpu/tools/g3core`, Linaro 6.5 static |
+| `macg3/main/g3disk` | `e7f62edb422af8004953c018d89dabaf` | disk server (SCSI, IDE, ATAPI CD, floppy) through the DDR block engine | `sw/g3cpu/tools/g3disk`, Linaro 6.5 static |
+| `macg3/main/macg3_net` | `b0a7191fb0d0784b31a7c36af51e2753` | BMac Ethernet bridge (eth0 / eth1 / tap0) | `sw/g3cpu/tools/macg3_net`, Linaro 6.5 static |
+| `macg3/main/lowmem` | `dd8f6fc6991926e6c93ef59a76a5359e` | guest low-memory reader (Finder detection) | `sw/g3cpu/tools/lowmem.c`, Linaro 6.5 static |
+| `macg3/main/mmidle.so` | `b0547a75c9afa67cf705506137c7edab` | idle shim for the stock Main_MiSTer (scripted runs without the `MiSTer.ini` section) | `sw/g3cpu/tools/mmprobe/mmidle.c` |
+| `macg3/main/dfa_alert.py` | `a4fc8a0d71518b0a1d36ef810506d4a1` | presses Return on the finished Disk First Aid alert | `sw/g3cpu/tests/dfa_alert.py` |
+| `macg3/main/nvram_ab_false.bin` | `ae483c19549431fadfceef6105a15a1d` | NVRAM template (Open Firmware block only, `auto-boot? false`) | `sw/g3cpu/tools/nvram_gen.py` |
+| `macg3/main/xpram_beige.bin` | `a985cde7807727dfaafd880b61339959` | Mac OS PRAM block used while a CD is in the drive (startup device) | `sw/g3cpu/tools/xpram_beige.bin` |
+| `macg3/main/macg3_main_922.mgl` | `d85254e0a6b87cc98011da823f3c7a6b` | MGL: Mac OS 9.2.2 disk on SCSI 0 (edit the path) | kit |
+| `macg3/main/macg3_main_86.mgl` | `e99683bc8b7f4fe3126cef385b79c819` | MGL: Mac OS 8.6 disk on SCSI 0 (edit the path) | kit |
+| `macg3/main/macg3_main_osx.mgl` | `2b5d71b89f84eb8cee5d52c609abcb59` | MGL: Mac OS X 10.1 disk on IDE 0 (edit the path) | kit |
 
 Not included: the Apple ROM, disk images, `pram.bin` / `nvram_<image>.bin` (written by the kit at Shut Down),
 `nvram_osx.bin` (holds Apple's Old World Open Firmware patch from your own Mac OS X disk; build it with
 `sw/g3cpu/tools/nvram_gen.py`, `docs/boards.md`) and `g3mem.ko` (kernel-specific: build it for your MiSTer kernel
 with `sw/kernel/g3mem/build.sh`).
 
-| File | MD5 | What | Source |
-|---|---|---|---|
-| `MacG3_47b41a0f.rbf` | `47b41a0f28001a63c7becd3f9b6c3ada` | FPGA core (copy to `_Computer/MacG3.rbf` and keep this name in `macg3/main/` for the MGLs) | main 453f3da, Quartus 17.0, fitter seed 5: 29,672 ALMs, setup +0.203 ns, hold +0.189 ns |
-| `MacG3.txt` | `41ed21518d5dd08bfe757ab1e0839336` | boot args next to the core (`maxcpus=1`: leaves CPU core #1 to the PowerPC) | kit |
-| `MiSTer_MacG3` | `a53dd9fd2a7f1a2d1ed6da1cedd1e539` | Main_MiSTer for this core only (`MiSTer.ini` `[MacG3] main=`) | Main_MiSTer Release 20261203 + `sw/main_mister/0001-0006`, Arm GNU 10.2 |
-| `macg3_launch.sh` | `f33d19cdd84215c20f7aaed12e504d94` | launcher: boots Mac OS from the OSD settings and mounted disks | `sw/g3cpu/tests/macg3_launch.sh` |
-| `run_main.sh` | `8e9d7fd4883b110833cef3bd51217ba8` | kit run script (launcher back end, scripted runs) | `sw/g3cpu/tests/run_main.sh` |
-| `g3ossniff.py` | `4deb77f00fd10c36fdb30b0a9174bc80` | disk OS check (`osx` / `89` / `none` / `?`; `--ata`) | `sw/g3cpu/tests/g3ossniff.py` |
-| `jitrom.bin` | `895b2ae285409c6146dbb3807654c75d` | core #1 bare-metal PowerPC 750 firmware (ARMv7 JIT, ROM flavour, BE8) | f6: PearPC 2e27a1f + `patches/` through jit/0284, Arm GNU 10.2 |
-| `g3core` | `281046e889af6c93bb0553e617083e3a` | core #1 loader / control CLI (also ADB input) | `sw/g3cpu/tools/g3core`, Linaro 6.5 static |
-| `g3disk` | `e7f62edb422af8004953c018d89dabaf` | disk server (SCSI, IDE, ATAPI CD, floppy) through the DDR block engine | `sw/g3cpu/tools/g3disk`, Linaro 6.5 static |
-| `macg3_net` | `b0a7191fb0d0784b31a7c36af51e2753` | BMac Ethernet bridge (eth0 / eth1 / tap0) | `sw/g3cpu/tools/macg3_net`, Linaro 6.5 static |
-| `lowmem` | `dd8f6fc6991926e6c93ef59a76a5359e` | guest low-memory reader (Finder detection) | `sw/g3cpu/tools/lowmem.c`, Linaro 6.5 static |
-| `mmidle.so` | `b0547a75c9afa67cf705506137c7edab` | idle shim for the stock Main_MiSTer (scripted runs without the `MiSTer.ini` section) | `sw/g3cpu/tools/mmprobe/mmidle.c` |
-| `dfa_alert.py` | `a4fc8a0d71518b0a1d36ef810506d4a1` | presses Return on the finished Disk First Aid alert | `sw/g3cpu/tests/dfa_alert.py` |
-| `nvram_ab_false.bin` | `ae483c19549431fadfceef6105a15a1d` | NVRAM template (Open Firmware block only, `auto-boot? false`) | `sw/g3cpu/tools/nvram_gen.py` |
-| `xpram_beige.bin` | `a985cde7807727dfaafd880b61339959` | Mac OS PRAM block used while a CD is in the drive (startup device) | `sw/g3cpu/tools/xpram_beige.bin` |
-| `macg3_main_922.mgl` | `c134e90859e5d61900a263f71af28a04` | MGL: Mac OS 9.2.2 disk on SCSI 0 (edit the path) | kit |
-| `macg3_main_86.mgl` | `1536f22f17dcd3035ec3103572263887` | MGL: Mac OS 8.6 disk on SCSI 0 (edit the path) | kit |
-| `macg3_main_osx.mgl` | `35c26b463143837f6f0bcabe23d54334` | MGL: Mac OS X 10.1 disk on IDE 0 (edit the path) | kit |
-
-Checked on both boards with exactly these files (2026-12-22, `docs/boards.md`): MiSTer1 Mac OS 9.2.2 from SCSI 0,
+Checked on both boards with these files (2026-12-22, `docs/boards.md`; the MGLs then named the core `MacG3_47b41a0f`): MiSTer1 Mac OS 9.2.2 from SCSI 0,
 Finder at 95 s, clean Shut Down; MiSTer2 Mac OS X 10.1 from IDE 0 running at 240 s, clean Shut Down; AXI errors 0.
 
 `jitrom.bin` is the board build and carries four build-path strings (`__FILE__`); the public release
