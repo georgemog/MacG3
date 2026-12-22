@@ -111,12 +111,12 @@ mkenv() {   # $1: why. Settings from the OSD, disks from Main_MiSTer's slot file
   case $(( (O >> 9) & 3 )) in   # HB: the disk that boots, s0 (SCSI 0) or s1 (IDE 0)
     1) OSK=89; HB=; [ "$B0" = 89 ] && HB=s0; [ -z "$HB" ] && [ "$B1" = 89 ] && HB=s1
        if [ -z "$HB" ]; then
-         if [ -z "$S0$S1" ]; then why "$1: Mac OS 8/9 needs an image on SCSI 0 (or a disk with an ATA driver on IDE 0) (OSD Disks), not booting"
+         if [ -z "$S0$S1" ]; then why "$1: Mac OS 8/9 needs an image on SCSI 0 (or a disk with an ATA driver on IDE 0) (OSD CD & HDD), not booting"
          else why "$1: Mac OS 8/9 chosen but ${SK:-no Mac OS 8/9 disk mounted} (Mac OS 8/9 boots from SCSI 0, or IDE 0 with an ATA driver; Mac OS X from IDE 0), not booting"; fi
          return 1
        fi ;;
     2) OSK=osx; HB=s1
-       [ -n "$S1" ] || { why "$1: Mac OS X needs an image on IDE 0 (OSD Disks), not booting"; return 1; }
+       [ -n "$S1" ] || { why "$1: Mac OS X needs an image on IDE 0 (OSD CD & HDD), not booting"; return 1; }
        [ "$B1" = osx ] || { why "$1: Mac OS X chosen but IDE 0 $(basename "$S1") is $([ "$K1" = 89 ] && echo 'Mac OS 8/9' || echo 'not bootable') (Mac OS X boots from IDE 0), not booting"; return 1; } ;;
     *) # Auto: whichever slot can boot; both: the one mounted last (Main_MiSTer rewrites config/MacG3.sN at each
        # OSD or MGL mount)
@@ -124,7 +124,7 @@ mkenv() {   # $1: why. Settings from the OSD, disks from Main_MiSTer's slot file
        [ -n "$B0" ] && [ -n "$B1" ] && [ $(stat -c %Y $CFG/MacG3.s1) -gt $(stat -c %Y $CFG/MacG3.s0) ] && HB=s1
        if [ -z "$HB" ]; then
          if [ -n "$SK" ]; then why "$1: Mac OS Auto: $SK (Mac OS 8/9 boots from SCSI 0, or IDE 0 with an ATA driver; Mac OS X from IDE 0), not booting"
-         else why "$1: no hard disk image mounted on SCSI 0 or IDE 0 (OSD Disks), not booting"; fi
+         else why "$1: no hard disk image mounted on SCSI 0 or IDE 0 (OSD CD & HDD), not booting"; fi
          return 1
        fi
        OSK=89; [ $HB = s1 ] && OSK=$B1

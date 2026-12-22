@@ -751,7 +751,9 @@ Not installed in `main/`.
     above (md5s = before, clock from the Mac, ntpd running, test folder and copy deleted, lock free). Installed on both
     boards' kits 2026-12-22 (user 'Install on kit'; `sw/g3cpu/tests/osd7kit/`, `docs/boards.md`).
   - Found: the launcher's refusal texts still say `(OSD Disks)` (`macg3_launch.sh` lines 114, 119, 127) for the
-    page now named `CD & HDD`.
+    page now named `CD & HDD`. Fixed 2026-12-22 (user 'fix the OSD disks text in the launcher'): the three texts say
+    `(OSD CD & HDD)` (launcher f33d19cd -> ea1de161; checked with `mkenv` on MiSTer2 from a `/tmp` copy with its own
+    slot files: the three refusals and an unchanged 8/9 boot). Not yet on the kits (they run f33d19cd).
   - MiSTer2 put back: Menu core, `MiSTer.ini`, `MacG3.CFG`, `MacG3.s0-s3` (mtimes kept), `MacG3_cfg1/2.bin` md5 =
     before, `MacG3_cfg3.bin` (test) deleted, `main/` untouched (`MiSTer_MacG3` a53dd9fd, `pram.bin` 1f04e49e),
     clock set from the Mac and ntpd started again (`date` = Mac UTC), test folder and the throwaway image deleted,

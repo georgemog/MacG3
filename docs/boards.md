@@ -382,7 +382,7 @@ loaded uncompressed with `insmod`.
   `[MacG3] main=macg3/main/MiSTer_MacG3` to `/media/fat/MiSTer.ini`. `osdkit_undo.sh` puts it all back and removes
   only the `[MacG3]` section. Untouched: jitrom, g3core, g3disk, g3mem.ko, lowmem, mmidle.so, NVRAM templates,
   `MacG3.txt`, `config/MacG3.*`. After it: Computer -> MacG3 boots the disk last mounted on SCSI 0 / IDE 0 (MiSTer1:
-  `macos922.img`; MiSTer2: whatever the last test mounted: mount the kit image in the OSD Disks page once and Save
+  `macos922.img`; MiSTer2: whatever the last test mounted: mount the kit image in the OSD CD & HDD page once and Save
   settings). Guest MAC changes from `02:47:33:xx` to `00:05:02:xx` (new macg3_net default): a DHCP server may hand out
   a new address. Scripted kit runs and chains keep working (`docs/osd_menu.md` §2 "Scripted runs").
 - **2026-12-10 (evening): seed-1 core + launcher fixes tested on both boards (test folders, not the kit).** MiSTer1
