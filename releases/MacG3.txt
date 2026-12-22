@@ -1,0 +1,2 @@
+v=loglevel=4 maxcpus=1
+scrtest=if test -e mmc 0:$mmc_boot /linux/u-boot.txt;then load mmc 0:$mmc_boot $loadaddr /linux/u-boot.txt;env import -t $loadaddr;setenv v $v maxcpus=1;fi

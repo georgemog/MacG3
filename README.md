@@ -39,11 +39,11 @@ needs your own 4 MB Beige G3 ROM image (`79D68D63`) and your own Mac OS installa
 - `MiSTer_MacG3` is a patched Main_MiSTer that this core alone switches to through a `MiSTer.ini` section. It
   provides a Minimig-style OSD and starts and stops Mac OS through the board launcher.
 
-## Status (2026-12-21)
+## Status (2026-12-22)
 
 | | |
 |---|---|
-| Kit core | `47b41a0f` (both boards); firmware `jitrom.bin` `895b2ae2` (JIT round 17) |
+| Kit (both boards, in [`releases/`](releases/)) | core `47b41a0f`, `MiSTer_MacG3` `a53dd9fd`, firmware `jitrom.bin` `895b2ae2` (JIT round 17), launcher `f33d19cd`, `run_main.sh` `8e9d7fd4` |
 | Mac OS 9.2.2 | Finder ~95-100 s from SCSI 0; CD on SCSI ID 3 or ATAPI on IDE1 |
 | Mac OS 8.6 | Finder ~42 s from SCSI 0; also from IDE 0 for disks with an ATA driver (`Apple_Driver_ATA`) |
 | Mac OS X 10.1 | Dock ~155-170 s from IDE 0; installer CD boots from ATAPI on IDE1 |
@@ -52,6 +52,40 @@ needs your own 4 MB Beige G3 ROM image (`79D68D63`) and your own Mac OS installa
 
 The current state, open items and rules for new work are in [`docs/HANDOFF.md`](docs/HANDOFF.md). The running log of
 decisions and results is [`.agents/progress.md`](.agents/progress.md) (append-only).
+
+## Not tested yet
+
+- **Mac OS versions other than 8.6, 9.2.2 and 10.1** (8.5, 9.0, 9.1, OS X 10.0 or 10.2): never booted.
+- **Sound inside Mac OS on 9.2.2 and OS X**: only Mac OS 8.6 (and the ROM startup chime) has been checked by ear.
+- **Other MiSTer setups**: only the author's two DE10-Nano boards (Linux 5.15 and 6.18 kernels, `g3mem.ko` built for
+  each), with disk images on a USB drive or the SD card.
+- **OSD cases** (`docs/osd_menu.md` §7.9): Restart Mac on a running Mac whose new OSD settings are refused; Load
+  configuration of a refused configuration; the 90 s refused-boot watch when the Linux clock is set late.
+- **Mac OS X left idle for 15 h or more**: one such run (2026-12-19) did not shut down cleanly; 25 min and 3 h idle
+  (with system sleep) shut down cleanly since, so it is neither fixed nor reproduced (`docs/net_wget_stress.md`).
+
+## Known issues and limits
+
+- One CPU (PowerPC 750 on the second ARM core, JIT): Speedometer 4.02 CPU about 0.30 of a real Beige G3/266.
+  Mac OS X 10.1 takes ~155-170 s to the Dock.
+- Rage Pro **2D only**: no 3D engine, so ATI RAVE / QuickDraw 3D / OpenGL run in software or not at all
+  (`docs/phase5.md`). No sound input, no CD audio, floppies as raw images only (no GCR 400K/800K).
+- A Mac OS 8/9 disk on **IDE 0** needs an ATA driver (`Apple_Driver_ATA`, as Drive Setup writes on an ATA Mac); a
+  SCSI-only disk there would show the flashing "?" disk, so the launcher refuses it (keep it on SCSI 0).
+- Mac OS X 10.1 needs `nvram_osx.bin` (Apple's Old World Open Firmware patch from your own OS X disk), not included.
+- Mac OS X goes to system sleep ~20 min after boot when idle; a mouse move wakes it.
+- Picking another core while Mac OS runs stops the PowerPC like pulling the plug: shut Mac OS down first.
+- Replace `MiSTer_MacG3` only while another core is loaded; replacing it under itself cold-reboots the board at the
+  next core load.
+- `waitmount=/media/usb0` in `MiSTer.ini` waits for ever if the USB drive is not plugged in.
+- The kit core's OSD still has the old IDE 0 heading `(Mac OS X)` in its CONF_STR; `MiSTer_MacG3` rewrites it, and
+  the next core build carries the new text.
+- A launcher boot of a 9.2.2 disk with no saved `nvram_<image>.bin` uses the NVRAM template (about 3 s slower once).
+- Restart Mac can lose `board.lock` to a scripted job queued on it.
+- Mac OS 8.6 networking: one HTTP transfer in 23 stalled in testing (UT-5); not seen since.
+
+User-reported issues and their status: [`docs/user_testing.md`](docs/user_testing.md). Open work, in order:
+[`docs/HANDOFF.md`](docs/HANDOFF.md) §6.02.
 
 ## Repository layout
 
@@ -64,6 +98,7 @@ decisions and results is [`.agents/progress.md`](.agents/progress.md) (append-on
 | `sw/kernel/g3mem/` | Linux module: core #1 control and guest RAM mapping |
 | `sw/main_mister/` | Patch series on Main_MiSTer for `MiSTer_MacG3` (launcher hooks, Ethernet, OSD stage 1 and 2) |
 | `docs/` | Design notes, phase reports, JIT rounds, board setup, test write-ups |
+| `releases/` | Kit snapshot: the core, `MiSTer_MacG3`, firmware, launcher and tools installed on the boards, with MD5s ([`releases/README.md`](releases/README.md)) |
 | `PLAN.md` | Original architecture plan and target-machine decision |
 
 ## Building
@@ -101,7 +136,48 @@ each board's own kernel.
 **Simulation**: `make -C sim` (Verilator). Block testbenches live in `sim/tb/`, e.g. `tb_blocks` and the interrupt
 race testbenches.
 
-## Running on a board
+## Installing on a MiSTer
+
+[`releases/`](releases/) holds the kit installed on the author's boards (MD5s and sources in
+[`releases/README.md`](releases/README.md)). You also need:
+
+- a MiSTer (DE10-Nano; no SDRAM module needed) with a stock Main_MiSTer from 2024-03-25 or later (`main=` key);
+- your own 4 MB Beige G3 ROM image (`79D68D63`);
+- a disk image with Mac OS 8.6 / 9.x, or Mac OS X 10.1 plus its `nvram_osx.bin` (`docs/boards.md`, Mac OS X);
+- `g3mem.ko` built for your MiSTer's kernel: `sw/kernel/g3mem/build.sh <config.gz> <Linux-Kernel_MiSTer tree> <out>`.
+
+Steps (paths on the MiSTer):
+
+1. **Core**: copy `releases/MacG3_47b41a0f.rbf` to `/media/fat/_Computer/MacG3.rbf` and `releases/MacG3.txt` next
+   to it. Picking **Computer → MacG3** then reboots Linux with `maxcpus=1`, leaving CPU core #1 to the PowerPC.
+   To undo, delete `MacG3.txt`.
+2. **Kit**: copy every other file in `releases/` (and `MacG3_47b41a0f.rbf` again, under that name, for the MGLs) plus
+   your `g3mem.ko` to `/media/fat/macg3/main/`, and `chmod +x MiSTer_MacG3 g3core g3disk macg3_net lowmem *.sh`.
+   `pram.bin` and `nvram_<image>.bin` are written there at the first Shut Down. Mac OS X: put `nvram_osx.bin` there too.
+3. **ROM**: `/media/fat/macg3/p1/beige.rom`.
+4. **`/media/fat/MiSTer.ini`**: add, at the end,
+
+   ```ini
+   [MacG3]
+   main=macg3/main/MiSTer_MacG3
+   waitmount=/media/usb0
+   ```
+
+   so Main_MiSTer switches to `MiSTer_MacG3` for this core only. Keep `waitmount` only when the disk images are on
+   a USB drive (without it the OSD shows `* no disk *` after the `maxcpus=1` reboot).
+5. **Disk images**, e.g. `/media/usb0/games/MacG3/`: Mac OS 8.6 / 9.x on **SCSI 0**, Mac OS X 10.1 on **IDE 0**; a
+   Mac OS 8/9 disk with an ATA driver can also go on IDE 0. Edit the paths in the `macg3_main_*.mgl` files if you use
+   them as named setups.
+6. Pick **Computer → MacG3** and open the OSD (F12): **CD & HDD** → mount the disk under its drive (a CD-ROM or
+   floppy image too); **System** → Mac OS (Auto picks it from the disk), CPU, RAM, Ethernet, Start at load. The
+   main page's `Mac OS:` line shows what will boot; **Power key** starts it (or shows the Shut Down dialog), **Restart
+   Mac** restarts it. To eject a disk: Enter on its line, then Backspace in the file browser. **Save configuration →
+   Startup** keeps settings and disks for the next load. Guide: [`docs/osd_menu.md`](docs/osd_menu.md).
+
+Check with `sh /media/fat/macg3/main/macg3_launch.sh status` over ssh; the launcher's log is
+`/media/fat/macg3/main/logs/launch.log` (it says why a boot was refused).
+
+## Running on a board (development)
 
 The board kit lives in `/media/fat/macg3/main/`: `MiSTer_MacG3`, `macg3_launch.sh`, `run_main.sh`, `jitrom.bin`,
 `g3core`, `g3disk`, `macg3_net`, `g3ossniff.py`, NVRAM templates and the core, with the ROM in
