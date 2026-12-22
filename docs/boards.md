@@ -382,7 +382,7 @@ loaded uncompressed with `insmod`.
   `[MacG3] main=macg3/main/MiSTer_MacG3` to `/media/fat/MiSTer.ini`. `osdkit_undo.sh` puts it all back and removes
   only the `[MacG3]` section. Untouched: jitrom, g3core, g3disk, g3mem.ko, lowmem, mmidle.so, NVRAM templates,
   `MacG3.txt`, `config/MacG3.*`. After it: Computer -> MacG3 boots the disk last mounted on SCSI 0 / IDE 0 (MiSTer1:
-  `macos922.img`; MiSTer2: whatever the last test mounted: mount the kit image in the OSD Disks page once and Save
+  `macos922.img`; MiSTer2: whatever the last test mounted: mount the kit image in the OSD CD & HDD page once and Save
   settings). Guest MAC changes from `02:47:33:xx` to `00:05:02:xx` (new macg3_net default): a DHCP server may hand out
   a new address. Scripted kit runs and chains keep working (`docs/osd_menu.md` §2 "Scripted runs").
 - **2026-12-10 (evening): seed-1 core + launcher fixes tested on both boards (test folders, not the kit).** MiSTer1
@@ -1146,6 +1146,13 @@ Fix (branch `claude/jovial-turing-646636`):
   load, launcher auto-boot, no lock held by the smoke): 8919314f running as Main on both; MiSTer1 9.2.2 from SCSI 0
   FINDER at 94 s, clean Shut Down 21 s, AXI 0, `sock drop 0`; MiSTer2 OS X from IDE 0 `MacOSPuma2.img` running at
   240 s (derr 0), clean Shut Down 31 s, AXI 0, `sock drop 0`. Both back at Menu, lock free.
+- 2026-12-22 both boards: launcher refusal texts (user 'fix the OSD disks text in the launcher', then 'Install on
+  kit'; `docs/osd_menu.md` §7.9): `sw/g3cpu/tests/lt7kit/lt7kit_install.sh` under board.lock (Menu core, 16:51)
+  replaced `main/macg3_launch.sh` f33d19cd -> ea1de161 (the three refusals say `(OSD CD & HDD)`, nothing else
+  changed); old one in `macg3/backup/lt7_20261222/`, line in `backup/README.txt`. Core, firmware, MiSTer_MacG3
+  8919314f unchanged. Smoke (`lt7kit/smoke.sh`): launcher ea1de161 ran the boots; MiSTer1 9.2.2 from SCSI 0 FINDER
+  at 95 s, clean Shut Down 21 s, AXI 0; MiSTer2 OS X from IDE 0 running at 240 s (derr 0), clean Shut Down 32 s,
+  AXI 0. Both back at Menu, lock free.
 - 2026-12-22 MiSTer1: `install_macg3.sh` real-`/media/fat` test of the release bundle (BeigeMacG3_MiSTer `abf594f`
   `releases/`, copied to `macg3/rel22inst/`; script `40dfe681`, bundle `765734c9`). Refusals, nothing written
   (no `backup/install_*`, no `.install_*`, `jitrom.bin` unchanged): MacG3 core loaded -> "the MacG3 core is loaded";
