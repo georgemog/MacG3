@@ -1,5 +1,7 @@
 # MacG3 — session handoff
 
+**Current state and next steps: §6.02 (2026-12-22).** The dated notes below and §6.01 and older are history.
+
 **Handover 2026-11-23 (afternoon):** in-flight branches, board state and what waits on the user are in
 [`docs/HANDOVER_2026-11-23.md`](HANDOVER_2026-11-23.md). Read it before merging `claude/recursing-cartwright-2b336e`.
 
@@ -225,7 +227,58 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.01 Next steps (updated 2026-12-10 evening, `main` at `849fc73`)
+### 6.02 Current state and next steps (2026-12-22, `main` at `3a145f2`)
+
+This block is the current picture; 6.01 and older are dated history. Full install history: `docs/boards.md`; running
+log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
+
+**Kit on both boards** (`/media/fat/macg3/main/`, MiSTer1 9.2.2 kit, MiSTer2 8.6 + OS X kit):
+
+| Part | Version | Since |
+|---|---|---|
+| Core (`_Computer/MacG3.rbf`, `main/MacG3_47b41a0f.rbf`) | `47b41a0f` (ATAPI IDENTIFY fix: 9.2.2 with a CD on IDE1; seed 5) | 2026-12-21 |
+| Firmware `jitrom.bin` | `895b2ae2` (f6, JIT round 17; default series ends at `jit/0284`) | 2026-12-15 |
+| `MiSTer_MacG3` | `a53dd9fd` (Main_MiSTer 20261203 + `sw/main_mister/0001-0006`) | 2026-12-21 |
+| `macg3_launch.sh` / `g3ossniff.py` | `f33d19cd` / `4deb77f0` (Mac OS 8/9 from IDE 0 with `Apple_Driver_ATA`) | 2026-12-21 |
+| `run_main.sh` / `macg3_net` | `8e9d7fd4` (`HDBUS`, `LOWMEM`) / `b0a7191f` (`sock drop`) | 2026-12-22 |
+
+Boot times on the kit: 9.2.2 Finder ~95 s (SCSI 0), 8.6 Finder ~42 s (SCSI 0; IDE 0 ATA disk ~74 s), OS X Dock
+~155-170 s (IDE 0). MiSTer2's OSD defaults: `MacG3.CFG` 0x1150 (256 MB, CD on IDE1, Mac OS Auto, CPU 7400, eth0),
+SCSI 0 `macos86_scsi.img`, IDE 0 `MacOSPuma2.img`, CD `OS10.1_Developer_Tools.iso`. Release repo
+`BeigeMacG3_MiSTer` pushed at `5efa69a`.
+
+**Closed since 6.01:** UT-1 to UT-4 and UT-6 (UT-5 works); OSD stage 2 and follow-ups (0004-0006); 9.2.2 hang with a
+CD on IDE1 (`rtl/atapi_cd.v`); Mac OS 8/9 from IDE 0 (`docs/osd_menu.md` §7.8); JIT rounds 13-18 (kept in the
+default series up to `jit/0284`; rejected work in `patches/jit-pending/`, `docs/jit_j5.md` §34-§40); loose ends
+(missed FINDER mark = no `lowmem` in a private folder; TCP out-of-order not reproduced on `47b41a0f`; OS X Shut Down
+after 3 h of system sleep clean, `docs/net_wget_stress.md` "Loose ends").
+
+Open, in order:
+
+1. **Release refresh #3** (in progress 2026-12-22, release session): bring the release to `main` `3a145f2`
+   (MiSTer_MacG3 rebuilt with patch 0006 from the release tree, UT-4 unmount line in the release README, run_main.sh /
+   macg3_net). Push only on the user's OK.
+2. **OSD 0006 cases not yet tested** (`docs/osd_menu.md` §7.9): Restart Mac on a running session whose new settings
+   are refused; Load configuration of a refused config; the 90 s refused-boot watch with a late Linux clock.
+3. **Next core build**: carries the new CONF_STR IDE 0 text `IDE 0   (X, 8/9 ATA driver)` (`fpga/MacG3.sv`;
+   MiSTer_MacG3 rewrites the old text meanwhile). Cosmetic: bundle with the next real RTL change, no fit for it alone.
+4. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
+   run on MiSTer2 can test it further.
+5. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear); UT-5's one stalled 8.6
+   HTTP serve in 23 (re-test only if it recurs).
+6. **Launcher small items**: a launcher 9.2.2 boot with no `nvram_<image>.bin` uses the NVRAM template (+3 s vs the
+   saved one); Restart Mac can lose `board.lock` to a queued job.
+7. **Parked**: JIT x1's KWhetstones loss (cause not found: profile before any new speed round; next ideas in
+   `docs/jit_j5.md` "Next", 18.1/18.2, and item 13 for OS X); OS X boot speed (guest-side or broad JIT work only);
+   Rage Pro 3D (Phase 5b; branch `claude/ragepro-3d-rave-a4edad`, 7 commits, kept unmerged: RAVE never engages
+   without ATI Resource Manager / ATISmartMemory, `docs/phase5b.md` §9 on that branch); sound input, CD audio, GCR floppies.
+
+Rules that bit recently: smoke scripts must not hold `board.lock` themselves (the launcher stands down and an old
+session log fakes a Finder line); private test folders need every kit tool they call (`lowmem`); restore OSD slot
+files after a test (`config/MacG3.s0-s3`); Mac-side ssh to the boards and the build box needs
+`IdentityAgent=none` (the agent hangs).
+
+### 6.01 Next steps (history; superseded by 6.02) (updated 2026-12-10 evening, `main` at `849fc73`)
 
 Kit on both boards: core `d0867093` (OS X Shut Down fix), `run_main.sh` `38a0e53f` (OS X as a 750), JIT firmware v7
 `b020ecd6`; release repo `d088dff` matches (firmware rebuilt from the release tree as `59678b49`).
@@ -663,7 +716,7 @@ read / 230 ns write, LW 332 ns, SO stores not posted). Next free phase2 patch af
 - **Placeholder core**: `/media/fat/_Computer/MacG3.rbf` is a copy of the NeXT core; replace with a minimal MacG3
   test core (no DDR traffic in the carve-out) or the Phase 3 core.
 
-## 7. Board state (last recorded 2026-11-12, ~15:30)
+## 7. Board state (last recorded 2026-11-12, ~15:30; current kit: §6.02 and `docs/boards.md`)
 
 - Booted through **Computer → MacG3** with `maxcpus=1` (core #1 held in reset); NeXT-based placeholder core;
   `g3mem.ko` unloaded.
