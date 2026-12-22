@@ -459,3 +459,17 @@ Release repo branch `readme-rom-20261222` commit **`45ea42c`** on top of `875ea7
 "The ROM" (as MacG3 README bfd426d: machine, size, checksum `79D68D63`, MD5/SHA-1, how to dump it from an owned
 Beige G3; no download links). README only, no tree or `releases/` change. **Pushed 2026-12-22** (user "Yes, push
 it"): `git push origin readme-rom-20261222:main` (fast-forward of `875ea79`).
+
+## 17. releases/ as core + kit bundle + installer (2026-12-22)
+
+Release repo branch `releases-bundle-20261222` commit `abf594f` on top of `45ea42c` (**not pushed**). `releases/` now holds
+`MacG3_20261221.rbf` (`47b41a0f`), `MacG3_kit_20261222.tar.gz` (`765734c9`: the release's own 17 kit files, paths
+under `/media/fat` = `_Computer/MacG3.txt` + `macg3/main/*`, with `macg3/main/KIT_MD5SUMS`; `jitrom.bin` `6b22753b`,
+`lowmem` `6eaa1ba7` as before), `install_macg3.sh` (same script as MacG3 `releases/`, release bundle MD5) and
+`README.md`; the loose files are gone. Top-level README Install steps 1-4 go through the script; licence line and
+layout row updated. Installer tested on MiSTer1 into a scratch `ROOT=/tmp/...`: fresh (20 files, MD5s, ini section
+once), re-run (replaced + backed up, `pram.bin`/ini kept), half-size bundle refused, nothing written. Audit: no
+IPs, user names, paths, Apple strings in the bundle, script or READMEs (the README's existing copyright line only).
+**Future refreshes:** rebuild the bundle from the refreshed kit files (stage `_Computer/` + `macg3/main/`, regenerate
+`KIT_MD5SUMS`, `tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 -czf`), then set `KIT_MD5` in `install_macg3.sh`
+and the MD5 table in `releases/README.md`; rename the core `MacG3_<build date>.rbf` and the MGLs' `<rbf>` with it.
