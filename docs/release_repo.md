@@ -421,7 +421,7 @@ Release repo branch `refresh-20261221b` commit **`5efa69a`** on top of pushed `1
 
 ## 15. Refresh to main 3a145f2 (2026-12-22): OSD patch 0006, unmount docs, loose ends
 
-Release repo branch `refresh-20261222` commit **`875ea79`** on top of pushed `5efa69a` (**not pushed**).
+Release repo branch `refresh-20261222` commit **`875ea79`** on top of pushed `5efa69a` (pushed 2026-12-22).
 
 - Tree: `git archive 3a145f2` -> §12's `release_scrub.py` -> `rsync -a --delete` with §13's excludes; outside the
   keeps it equals the scrubbed 3a145f2 (the top-level `README.md` differs by design: MacG3's own README since
@@ -450,5 +450,5 @@ Release repo branch `refresh-20261222` commit **`875ea79`** on top of pushed `5e
 - Audit of `875ea79` (800 files): no IPs/subnets (only the 0.0.0.0 bind), `/Volumes`, `/home/<user>`, personal
   e-mail (new: the 0006 patch's noreply `From:` and a Co-Authored-By noreply), board MACs, scratch paths, keys; `.bin`
   set as §13; no path / IP strings in MiSTer_MacG3 or macg3_net.
-- Push (after the user's OK): `git push origin refresh-20261222:main` from the release repo (fast-forward of
-  `5efa69a`).
+- **Pushed 2026-12-22** (user "push the release repo"): `git push origin refresh-20261222:main` from the release repo
+  (fast-forward of `5efa69a` to `875ea79`), by the coordinator.
