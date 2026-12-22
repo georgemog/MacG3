@@ -77,7 +77,9 @@ MacG3
   for 90 s (the launcher may wait up to 60 s for the Linux clock first); a new one is shown as an OSD message titled
   `No boot` for 10 s, once the OSD is free (the reason without the date, cause and ", not booting"; the `(...)`
   explanations dropped from the end until it fits 7 lines of 28). The main page shows ` ! Mac OS was not started`
-  on the blank line under Restart Mac while `state/last_error` exists (the launcher deletes it at the next boot).
+  on the blank line under Restart Mac while `state/last_error` exists (the launcher deletes it at the next boot). Tested
+  for all four triggers (§7.9); a backward clock step of 2 s or more in the under-a-second window between the
+  command and the refusal hides the message (the line still shows; fix proposed in §7.9).
   Pictures `docs/img/osd_followups2/`.
 - **ROM / JIT** lines (stage 2): `../p1/beige.rom` and `jitrom.bin` next to MiSTer_MacG3, with the first 8 hex digits of
   their md5 (as the kit names files), or "missing". The md5 is cached until the file changes.
@@ -705,6 +707,42 @@ Not installed in `main/`.
 - MiSTer2 put back: Menu core, `MiSTer.ini`, `config/MacG3.CFG` (0x1150), `MacG3.s0-s3` (SCSI 0
   `macos86_scsi.img`, IDE 0 `MacOSPuma2.img`, CD `OS10.1_Developer_Tools.iso`; mtimes kept) md5 = before,
   `main/` untouched (`MiSTer_MacG3` 1e1a00de, `pram.bin`), test folder and the throwaway image deleted, lock free.
-- Not tested: Restart Mac with a running session whose new settings are refused (same watch as Power key), Load
-  configuration of a refused config, the 90 s watch with a late Linux clock.
+- The three cases left open above, tested 2026-12-22 on MiSTer2 with the kit build (`a53dd9fd`, already in
+  `main/`) from a private folder `macg3/osdfu3` (same setup: own launcher test lock, real `board.lock` held
+  throughout, `MiSTer.ini main=` pointed there), a throwaway copy of `macos86_scsi.img` on SCSI 0, IDE 0 and CD
+  empty; keys through `osdkey.py`, pictures from osdbuf as above:
+  - **Restart Mac, new settings refused**: 8.6 session from SCSI 0 (core load, Auto, FINDER 42 s), then System →
+    Mac OS = X (main page at once: `Mac OS X? IDE 0 is empty`, `restart_x_before.png`), then Restart Mac. Launcher
+    15:48:41 `Restart: Mac OS X needs an image on IDE 0 (OSD Disks), not booting` and `restart: session 9091 killed
+    (core #1 stopped)` (the guest cut off, no Shut Down: why the throwaway copy); `No boot` message
+    (`restart_refused_popup.png`), main page ` ! Mac OS was not started` (`restart_refused_main.png`). After: core #1
+    STOPPED, no run_main.sh / g3disk / macg3_net left, launcher lock free. Next good boot: Mac OS back to Auto,
+    Power key: 8.6 from SCSI 0, FINDER 42 s, the ` ! ` line gone.
+  - **Load configuration, refused config**: the refused setup (X, SCSI 0 only) saved to an empty config slot (3),
+    Mac OS set back to Auto, then, with that good 8.6 session running, Load configuration → 3. MiSTer_MacG3 ran
+    `stop` (15:52:10 `stop: session 9767 killed`), set the options, then `power`: 15:52:11 `Power key: Mac OS X needs
+    an image on IDE 0 (OSD Disks), not booting`; `No boot` message (`loadcfg_refused_popup.png`), main page line
+    (`loadcfg_refused_main.png`), lock free. The config list shows a refused config as `7400/-/- 256M eth0` /
+    `* no disk *` although it names a SCSI 0 image (`loadcfg_list.png`; minor, see below).
+  - **Late / stepped Linux clock** (ntpd stopped for the test): every refusal in `mkenv` comes before its 60 s clock
+    wait, and the watch's timer is `CLOCK_MONOTONIC`, so only the `st_mtime < refuse_since` check
+    (`refuse_since = time(NULL) - 1` at watch start) can be hit:
+    - Clock at 1970 (Linux refuses a clock earlier than the uptime: `date -s` to 1970-02-01): Power key and core
+      load both refused and shown (`clock1970_load_popup.png`). `/media/fat` is exFAT, which stores no time before
+      1980: `last_error` got mtime 1980-01-01, later than any 1970 `refuse_since`.
+    - Step inside the window (Enter → `why()` is under 0.3 s: the step done by a loop that waits for
+      `macg3_launch.sh power` in `ps`, `last_error` not there yet at the step): forward (−2 h → real time, as NTP
+      after boot) shown (`clock_fwd_popup.png`). **Backward −1 h and backward −5 s: not shown**: `last_error`'s
+      mtime was older than `refuse_since`, the watch skipped it and ran out (osdbuf still the old menu,
+      `clock_back_no_popup.png`); the main page ` ! Mac OS was not started` line still shows, since it goes by the
+      file being there (`clock_back_main.png`). A backward step of 2 s or more landing in that window hides the
+      message. The window is well under a second and ntpd steps a board clock forward after boot, so it is
+      unlikely in use. Proposed fix (not built, needs the user's OK): at watch start keep `last_error`'s state
+      (there or not, mtime, size, inode) and take any change as new, instead of comparing with `time()`.
+  - Found: the launcher's refusal texts still say `(OSD Disks)` (`macg3_launch.sh` lines 114, 119, 127) for the
+    page now named `CD & HDD`.
+  - MiSTer2 put back: Menu core, `MiSTer.ini`, `MacG3.CFG`, `MacG3.s0-s3` (mtimes kept), `MacG3_cfg1/2.bin` md5 =
+    before, `MacG3_cfg3.bin` (test) deleted, `main/` untouched (`MiSTer_MacG3` a53dd9fd, `pram.bin` 1f04e49e),
+    clock set from the Mac and ntpd started again (`date` = Mac UTC), test folder and the throwaway image deleted,
+    `board.lock` free.
 
