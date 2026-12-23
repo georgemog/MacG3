@@ -227,7 +227,7 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.02 Current state and next steps (2026-12-22, `main` at `8b746a1`)
+### 6.02 Current state and next steps (2026-12-23, `main` at `7674aba`)
 
 This block is the current picture; 6.01 and older are dated history. Full install history: `docs/boards.md`; running
 log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
@@ -245,11 +245,12 @@ log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
 Boot times on the kit: 9.2.2 Finder ~95 s (SCSI 0), 8.6 Finder ~42 s (SCSI 0; IDE 0 ATA disk ~74 s), OS X Dock
 ~155-170 s (IDE 0). MiSTer2's OSD defaults: `MacG3.CFG` 0x1150 (256 MB, CD on IDE1, Mac OS Auto, CPU 7400, eth0),
 SCSI 0 `macos86_scsi.img`, IDE 0 `MacOSPuma2.img`, CD `OS10.1_Developer_Tools.iso`. Release repo
-`BeigeMacG3_MiSTer` pushed at `b68874e` (2026-12-22): release of `main` `3a145f2` (refresh #3, `875ea79`), README
-"The ROM" section, and `releases/` = `MacG3_20261221.rbf` (core `47b41a0f`) + `MacG3_kit_20261222.tar.gz`
-(`765734c9`, the release's own builds: `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7`) + `install_macg3.sh` (undo list `NEW_FILES.txt`, §18). The dev
-repo has the same `releases/` layout with the boards' kit snapshot (bundle `6142d934`). Bundle steps for future
-refreshes: `docs/release_repo.md` §17.
+`BeigeMacG3_MiSTer` pushed at `d875783` (2026-12-23, refresh #4, `docs/release_repo.md` §19): `releases/` =
+`MacG3_20261221.rbf` (core `47b41a0f`) + `MacG3_kit_20261223.tar.gz` (`108b7017`: MiSTer_MacG3 `ebcd3b60` rebuilt
+from the release tree with 0001-0007, launcher `ea1de161`, `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7`) +
+`install_macg3.sh` `02b09548` (argv process checks). The dev repo's `releases/` = the boards' kit snapshot of the
+same date (bundle `dcec03d5`, installer `1b9a403b`). Both are one step behind the kit (core `26b23114`, patch 0008):
+refresh #5 below. Bundle steps: `docs/release_repo.md` §17.
 
 **Closed since 6.01:** UT-1 to UT-4 and UT-6 (UT-5 works); OSD stage 2 and follow-ups (0004-0006); 9.2.2 hang with a
 CD on IDE1 (`rtl/atapi_cd.v`); Mac OS 8/9 from IDE 0 (`docs/osd_menu.md` §7.8); JIT rounds 13-18 (kept in the
@@ -260,17 +261,20 @@ bundle + installer (pushed 2026-12-22, `docs/release_repo.md` §15-§18), tested
 refusals write nothing, install + 9.2.2 FINDER 100 s, undo md5-exact; `docs/boards.md` 2026-12-22); OSD 0006 open
 cases (Restart Mac / Load configuration refused, clock steps; `docs/osd_menu.md` §7.9) and patch 0007 (refused-boot
 watch compares a `last_error` stat snapshot, not `time()`; installed); launcher refusal texts name `CD & HDD`
-(installed); launcher small items (NVRAM template is the faster boot, §7.10; Restart keeps the lock since `79f810f`).
+(installed); launcher small items (NVRAM template is the faster boot, §7.10; Restart keeps the lock since `79f810f`);
+release refresh #4 (pushed 2026-12-23, `d875783`, §19); IDE 0 label in the core (`26b23114`, seed 9 of 10, +0.011 ns,
+with MiSTer_MacG3 `eb585b04` = patch 0008; the comma label could not work: Main_MiSTer splits CONF_STR on `,`;
+`docs/osd_menu.md` §7.11; installed on both kits 2026-12-23).
 
 Open, in order:
 
-1. **Release refresh #4** (2026-12-22): bring both `releases/` to the kit above (`MiSTer_MacG3` 0001-0007 rebuilt
-   from the release tree, launcher `ea1de161`), new bundles and installer MD5s; the installer's process checks match
-   argv, not `ps w | grep` (a command line naming MiSTer_MacG3 tripped it).
-2. **Core timing margin**: done 2026-12-23, the IDE 0 text is in the core (`26b23114`, patch 0008; the comma label
-   could not work: Main_MiSTer splits CONF_STR on `,`; `docs/osd_menu.md` §7.11). Seeds 1-8 missed clk_sys setup, seed 9
-   passed by +0.011 ns. Every near path is DBDMA `stat` / SWIM3 `dma_ready` -> channel pick -> `m_addr` (`E_PICK`);
-   a registered pick (RTL, sim + DMA regressions) would end the seed hunting for future cores. Not started.
+1. **Release refresh #5** (session started 2026-12-23, `release-refresh-5`): both `releases/` to core `26b23114`
+   (`MacG3_20261223.rbf`) and MiSTer_MacG3 0001-0008 rebuilt from the release tree; new bundles, installer MD5s,
+   `docs/release_repo.md` §20.
+2. **DBDMA timing margin** (session started 2026-12-23, `dbdma-registered-channel`): the last three cores each needed
+   a seed hunt (seed 9 of 10 passed by +0.011 ns); every near path is DBDMA `stat` / SWIM3 `dma_ready` -> channel pick
+   -> `m_addr` in `E_PICK`. Register the pick (one more clock per DMA unit; `E_XWR`'s data captured at pick time must
+   move with it), then sim, several seeds, DMA regressions on both boards.
 3. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
    run on MiSTer2 can test it further.
 4. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear); UT-5's one stalled 8.6
@@ -280,7 +284,11 @@ Open, in order:
    Rage Pro 3D (Phase 5b; branch `claude/ragepro-3d-rave-a4edad`, 7 commits, kept unmerged: RAVE never engages
    without ATI Resource Manager / ATISmartMemory, `docs/phase5b.md` §9 on that branch); sound input, CD audio, GCR floppies.
 
-Rules that bit recently: smoke scripts must not hold `board.lock` themselves (the launcher stands down and an old
+`Main_MiSTer` (separate repo): patch 0008 is commit `3132dcb` on branch `macg3-ide0lbl` (worktree
+`~/Development/Main_MiSTer_ide0lbl`); `macg3-main` is still at 0007 (`9d38bec`): fast-forward it before the next
+MiSTer_MacG3 change. `sw/main_mister/0001-0008` is the source of truth.
+
+Rules that bit recently: CONF_STR text must not contain `,` (Main_MiSTer field separator); smoke scripts must not hold `board.lock` themselves (the launcher stands down and an old
 session log fakes a Finder line); private test folders need every kit tool they call (`lowmem`); restore OSD slot
 files after a test (`config/MacG3.s0-s3`); Mac-side ssh to the boards and the build box needs
 `IdentityAgent=none` (the agent hangs).
