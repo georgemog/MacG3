@@ -793,10 +793,23 @@ to `47b41a0f` into it and does nothing for newer cores (the text is already the 
 `0x17c5d0`, as 0007).
 
 **Core** (`fpga/MacG3.sv` `P1-,IDE 0   (X / 8/9 ATA drv);`, RTL otherwise = `47b41a0f`'s `35ea928`; box
-`~/Development/MacG3-ide0lbl`): seed 5 setup **−0.185 ns** (clk_sys, TNS −0.249), hold +0.245, recovery +2.912,
-removal +1.102, 29,753 ALMs, rbf **`c5b349cd`**; fitter-only sweep (`sweep.sh`, `fpga/seeds/`): seed 1 −0.427 /
-+0.183, seed 2 −0.042 / +0.254 (29,746 ALMs), seeds 3, 4, 6-10 running. No seed has passed yet: `c5b349cd` (the best
-at the time) was tested at the user's word ('test out the best one so far') and is **not a release core**.
+`~/Development/MacG3-ide0lbl`, full compile at seed 5 then a fitter-only sweep `sweep.sh`, reports in `fpga/seeds/`):
+
+| Seed | 5 | 1 | 2 | 3 | 4 | 6 | 7 | 8 | **9** |
+|---|---|---|---|---|---|---|---|---|---|
+| Setup (ns) | −0.185 | −0.427 | −0.042 | −0.544 | −0.136 | −0.432 | −0.005 | −0.013 | **+0.011** |
+| Hold (ns) | +0.245 | +0.183 | +0.254 | +0.197 | +0.207 | +0.247 | +0.237 | +0.210 | **+0.234** |
+
+**Seed 9 = core `26b23114`** (`fpga/seeds/MacG3_seed9.rbf`): setup +0.011, hold +0.234, recovery +3.899, removal
++1.066 ns, 29,758 ALMs; `fpga/MacG3.qsf` SEED 9. Seed 5 (`c5b349cd`) was tested first at the user's word ('test out
+the best one so far') and is not a release core. Every failing or near seed misses only `clk_sys` (the emu PLL);
+HDMI passes (+0.036 to +0.59 ns). `report_timing` on seed 9 (`paths.tcl`): the 30 worst paths (+0.011 to +0.252 ns)
+all end at DBDMA `m_addr` (bits 4, 18, 25, 29), from DBDMA `stat[1][10/11/15]` and SWIM3 `dma_ready` / `iqn[1]`:
+the channel status / device ready -> round-robin pick (`pick_c`) -> `m_addr <= cptr[pick_c]` cone in `E_PICK`,
+the same cone as the seed failures of 2026-12-09 (`docs/cdrom_boot.md`) and `ae1f670`. A one-cycle pick register
+(E_PICK registers `pick_c`, the next state muxes) would take it off the edge at one clock per DMA unit; `E_XWR`
+uses the data captured at pick time, so `dev_ready` / `dev_rdata` would need re-checking in the new state. Not done
+here (RTL change, needs the sim and DMA regressions).
 
 **Tests** from a private folder `macg3/ide0lbl` on each board (copy of `main/`'s top-level files + `state/`, this
 MiSTer_MacG3 in it, `MiSTer.ini [MacG3] main=` pointed there during the test and put back; the launcher there takes
@@ -808,6 +821,8 @@ got from the core (heap: the `P1-,IDE 0` form is only there). Pictures from osdb
 | MiSTer1 | `47b41a0f` (kit) | `IDE 0   (Mac OS X)` | `IDE 0   (X / 8/9 ATA drv)` (rewritten) | 9.2.2 SCSI 0, FINDER 99 s | clean 21 s, AXI 0 |
 | MiSTer1 | `c5b349cd` | `IDE 0   (X / 8/9 ATA drv)` | same (no rewrite) | 9.2.2 SCSI 0, FINDER 94 s | clean 21 s, AXI 0 |
 | MiSTer2 | `c5b349cd` | `IDE 0   (X / 8/9 ATA drv)` | same (no rewrite) | OS X IDE 0 (CD on IDE1), Finder + Dock at 440 s shot, derr 0 | clean 31 s, AXI 0 |
+| MiSTer1 | **`26b23114`** (seed 9) | `IDE 0   (X / 8/9 ATA drv)` | same (no rewrite) | 9.2.2 SCSI 0, FINDER 95 s | clean 21 s, AXI 0 |
+| MiSTer2 | **`26b23114`** (seed 9) | `IDE 0   (X / 8/9 ATA drv)` | same (no rewrite) | OS X IDE 0 (CD on IDE1), Finder + Dock at 440 s shot, derr 0 | clean 31 s, AXI 0 |
 
 Both boards put back: Menu core, `MiSTer.ini` / `MacG3.s0-s3` / `MacG3.CFG` md5 = before, `main/` untouched, lock
 free. One `osdkey.py` Enter was lost (new uinput device not picked up yet): dump after each key and repeat if needed.

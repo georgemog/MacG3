@@ -1171,7 +1171,9 @@ Fix (branch `claude/jovial-turing-646636`):
   in it, `MiSTer.ini [MacG3] main=` pointed there during each test; `sw/g3cpu/tests/ide0lbl/t.sh`). Not installed in
   `main/`. MiSTer1: kit core `47b41a0f` (OSD label rewritten) 9.2.2 FINDER 99 s, SD 21 s, AXI 0; core `c5b349cd`
   (seed 5, setup −0.185 ns: not a release core) 9.2.2 FINDER 94 s, SD 21 s, AXI 0. MiSTer2: `c5b349cd` OS X from IDE 0
-  (CD on IDE1) Finder + Dock, derr 0, SD 31 s, AXI 0. OSD CD & HDD page `IDE 0   (X / 8/9 ATA drv)` in all three.
+  (CD on IDE1) Finder + Dock, derr 0, SD 31 s, AXI 0. Then the timing-clean core **`26b23114`** (seed 9, setup
+  +0.011 / hold +0.234 ns, 29,758 ALMs): MiSTer1 9.2.2 FINDER 95 s, SD 21 s, AXI 0; MiSTer2 OS X Finder + Dock,
+  derr 0, SD 31 s, AXI 0. OSD CD & HDD page `IDE 0   (X / 8/9 ATA drv)` in all five.
   Both back at Menu, `MiSTer.ini` / slot files / `MacG3.CFG` md5 = before, lock free; `macg3/ide0lbl` left on both
   boards (test folder, delete when done). Earlier the same day: core `53f5595e` with the comma label showed
   `IDE 0   (X` (MiSTer1, 9.2.2 FINDER 100 s, SD 21 s).
