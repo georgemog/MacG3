@@ -497,7 +497,7 @@ command line naming them (the 2026-12-22 inline-ssh false refusal). MiSTer1: `ru
 shell naming both, yes/yes with a session up, yes/no after Shut Down, no/no back at Menu; scratch `ROOT` install of the
 new bundle 20 files, kit check 0 failures; real `/media/fat` from an ssh command line naming both, `board.lock` held:
 past the process checks, refused at the lock, nothing written. Release repo: branch `refresh-20261223` commit
-`d875783` on top of pushed `b68874e` (**not pushed**): scrub-sync of dev `066f745`; `MiSTer_MacG3` `ebcd3b60` rebuilt
+`d875783` on top of pushed `b68874e` (**pushed 2026-12-23**, `b68874e..d875783`): scrub-sync of dev `066f745`; `MiSTer_MacG3` `ebcd3b60` rebuilt
 from the release tree (0001-0007); bundle `MacG3_kit_20261223.tar.gz` `108b7017` (`MiSTer_MacG3` `ebcd3b60`, launcher
 `ea1de161`, `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7`), `install_macg3.sh` `02b09548` (= dev but `KIT_MD5`);
 MiSTer1 install test + 9.2.2 smoke passed (release session); coordinator check: bundle and `KIT_MD5SUMS` clean, scrub
