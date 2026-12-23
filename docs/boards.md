@@ -1174,6 +1174,16 @@ Fix (branch `claude/jovial-turing-646636`):
   (CD on IDE1) Finder + Dock, derr 0, SD 31 s, AXI 0. Then the timing-clean core **`26b23114`** (seed 9, setup
   +0.011 / hold +0.234 ns, 29,758 ALMs): MiSTer1 9.2.2 FINDER 95 s, SD 21 s, AXI 0; MiSTer2 OS X Finder + Dock,
   derr 0, SD 31 s, AXI 0. OSD CD & HDD page `IDE 0   (X / 8/9 ATA drv)` in all five.
-  Both back at Menu, `MiSTer.ini` / slot files / `MacG3.CFG` md5 = before, lock free; `macg3/ide0lbl` left on both
-  boards (test folder, delete when done). Earlier the same day: core `53f5595e` with the comma label showed
+  Both back at Menu, `MiSTer.ini` / slot files / `MacG3.CFG` md5 = before, lock free; `macg3/ide0lbl` deleted after
+  the install below (its log kept as `macg3/ide0kit/ide0lbl_t.log`). Earlier the same day: core `53f5595e` with the comma label showed
   `IDE 0   (X` (MiSTer1, 9.2.2 FINDER 100 s, SD 21 s).
+- 2026-12-23 both boards: IDE 0 label kit (user 'Install on kit'; `docs/osd_menu.md` §7.11):
+  `sw/g3cpu/tests/ide0kit/ide0kit_install.sh` under board.lock (Menu core; MiSTer1 16:33, MiSTer2 16:37) replaced
+  `_Computer/MacG3.rbf` 47b41a0f -> 26b23114 (also `main/MacG3_26b23114.rbf`; seed 9) and `main/MiSTer_MacG3`
+  8919314f -> eb585b04 (patch 0008); kit MGLs repointed to `MacG3_26b23114` (MiSTer1 `macg3_main_922.mgl`; MiSTer2
+  `macg3_boot_osx.mgl`, `macg3_main_86.mgl`, `macg3_main_osx.mgl`). Old ones in `macg3/backup/ide0_20261223/`, line
+  in `backup/README.txt`. Firmware, launcher ea1de161 unchanged. Smoke (`ide0kit/smoke.sh`, core-browser load,
+  launcher auto-boot, no lock held by the smoke): eb585b04 running as Main on both; MiSTer1 9.2.2 from SCSI 0 FINDER
+  at 95 s, clean Shut Down 21 s, AXI 0, `sock drop 0`; MiSTer2 OS X from IDE 0 `MacOSPuma2.img` running at 240 s
+  (derr 0), clean Shut Down 31 s, AXI 0, `sock drop 0`. OSD CD & HDD page `IDE 0   (X / 8/9 ATA drv)` on both.
+  Both back at Menu, lock free.
