@@ -236,9 +236,9 @@ log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
 
 | Part | Version | Since |
 |---|---|---|
-| Core (`_Computer/MacG3.rbf`, `main/MacG3_47b41a0f.rbf`) | `47b41a0f` (ATAPI IDENTIFY fix: 9.2.2 with a CD on IDE1; seed 5) | 2026-12-21 |
+| Core (`_Computer/MacG3.rbf`, `main/MacG3_26b23114.rbf`) | `26b23114` (`47b41a0f` RTL + CONF_STR IDE 0 text `IDE 0   (X / 8/9 ATA drv)`; seed 9, setup +0.011 ns) | 2026-12-23 |
 | Firmware `jitrom.bin` | `895b2ae2` (f6, JIT round 17; default series ends at `jit/0284`) | 2026-12-15 |
-| `MiSTer_MacG3` | `8919314f` (Main_MiSTer 20261203 + `sw/main_mister/0001-0007`) | 2026-12-22 |
+| `MiSTer_MacG3` | `eb585b04` (Main_MiSTer 20261203 + `sw/main_mister/0001-0008`) | 2026-12-23 |
 | `macg3_launch.sh` / `g3ossniff.py` | `ea1de161` / `4deb77f0` (Mac OS 8/9 from IDE 0 with `Apple_Driver_ATA`; refusal texts name `CD & HDD`) | 2026-12-22 |
 | `run_main.sh` / `macg3_net` | `8e9d7fd4` (`HDBUS`, `LOWMEM`) / `b0a7191f` (`sock drop`) | 2026-12-22 |
 
@@ -267,8 +267,10 @@ Open, in order:
 1. **Release refresh #4** (2026-12-22): bring both `releases/` to the kit above (`MiSTer_MacG3` 0001-0007 rebuilt
    from the release tree, launcher `ea1de161`), new bundles and installer MD5s; the installer's process checks match
    argv, not `ps w | grep` (a command line naming MiSTer_MacG3 tripped it).
-2. **Next core build**: carries the new CONF_STR IDE 0 text `IDE 0   (X, 8/9 ATA driver)` (`fpga/MacG3.sv`;
-   MiSTer_MacG3 rewrites the old text meanwhile). Cosmetic: bundle with the next real RTL change, no fit for it alone.
+2. **Core timing margin**: done 2026-12-23, the IDE 0 text is in the core (`26b23114`, patch 0008; the comma label
+   could not work: Main_MiSTer splits CONF_STR on `,`; `docs/osd_menu.md` §7.11). Seeds 1-8 missed clk_sys setup, seed 9
+   passed by +0.011 ns. Every near path is DBDMA `stat` / SWIM3 `dma_ready` -> channel pick -> `m_addr` (`E_PICK`);
+   a registered pick (RTL, sim + DMA regressions) would end the seed hunting for future cores. Not started.
 3. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
    run on MiSTer2 can test it further.
 4. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear); UT-5's one stalled 8.6
