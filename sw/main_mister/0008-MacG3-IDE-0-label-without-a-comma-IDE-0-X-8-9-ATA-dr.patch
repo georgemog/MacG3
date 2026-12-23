@@ -1,0 +1,47 @@
+From 3132dcb88a76748a52f4c021cc582ad038081b4a Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:58:07 +0000
+Subject: [PATCH] MacG3: IDE 0 label without a comma: ' IDE 0   (X / 8/9 ATA
+ drv)'
+
+Main_MiSTer's substrcpy() splits CONF_STR fields on every ',', so a core
+carrying 'IDE 0   (X, 8/9 ATA driver)' showed 'IDE 0   (X'. Cores after
+47b41a0f carry the comma-free text in CONF_STR (the rewrite is then a
+no-op); kit cores up to 47b41a0f still carry '(Mac OS X)', rewritten to it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ support/macg3/macg3.cpp | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/support/macg3/macg3.cpp b/support/macg3/macg3.cpp
+index 376fe72..bb982ce 100644
+--- a/support/macg3/macg3.cpp
++++ b/support/macg3/macg3.cpp
+@@ -42,9 +42,11 @@
+ #define BIT_SAVE_CFG  22     // CONF_STR R[22] Save configuration
+ #define OPT_PRAM_RESET "[15]" // CONF_STR O[15] PRAM / NVRAM: Keep / Reset at boot (one-shot, see pram_reset_poll)
+ #define PRAM_POLL_MS  1000
+-// CD & HDD page, IDE 0 drive header (CONF_STR "P1-,IDE 0   (Mac OS X);" up to kit core 47b41a0f): since
+-// 2026-12-21 the launcher also boots a Mac OS 8/9 disk from IDE 0 when it has an ATA driver partition
+-#define IDE0_LABEL    " IDE 0   (X, 8/9 ATA driver)"
++// CD & HDD page, IDE 0 drive header: since 2026-12-21 the launcher also boots a Mac OS 8/9 disk from IDE 0 when it
++// has an ATA driver partition. Cores after 47b41a0f carry this text in CONF_STR ("P1-,IDE 0   (X / 8/9 ATA drv);");
++// kit cores up to 47b41a0f carry "P1-,IDE 0   (Mac OS X);", rewritten to it. No comma: Main_MiSTer's substrcpy()
++// splits CONF_STR fields on every ',' (an earlier label with one showed as "IDE 0   (X").
++#define IDE0_LABEL    " IDE 0   (X / 8/9 ATA drv)"
+ 
+ static int macg3_type = 0;
+ static int left = 0;          // macg3_leave ran: never touch the core (or start the launcher) again
+@@ -840,7 +842,7 @@ void macg3_text_line(char *s, int len)
+ 		return;
+ 	}
+ 	status_line = 0;
+-	if (!strcmp(s, " IDE 0   (Mac OS X)")) snprintf(s, 29, "%s", IDE0_LABEL);   // kit cores up to 47b41a0f
++	if (!strcmp(s, " IDE 0   (Mac OS X)")) snprintf(s, 29, "%s", IDE0_LABEL);   // kit cores up to 47b41a0f; newer: no-op
+ 	else if (!strcmp(s, " ROM:"))
+ 	{
+ 		snprintf(path, sizeof(path), "%s../p1/beige.rom", kit_dir());
+-- 
+2.54.0 (Apple Git-157)
+
