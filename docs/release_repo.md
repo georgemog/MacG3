@@ -502,3 +502,41 @@ from the release tree (0001-0007); bundle `MacG3_kit_20261223.tar.gz` `108b7017`
 `ea1de161`, `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7`), `install_macg3.sh` `02b09548` (= dev but `KIT_MD5`);
 MiSTer1 install test + 9.2.2 smoke passed (release session); coordinator check: bundle and `KIT_MD5SUMS` clean, scrub
 audit clean.
+
+## 20. Release refresh #5: core 26b23114 (IDE 0 label), MiSTer_MacG3 0008 (2026-12-23)
+
+Dev repo `releases/` (this commit, branch `claude/release-refresh-5`): core `MacG3_20261223.rbf` **`26b23114`** (box
+`~/Development/MacG3-ide0lbl/fpga/seeds/MacG3_seed9.rbf`; its `rtl/` + `fpga/` sources md5-equal to main `7674aba`
+except `MacG3.qsf`, which differs only by Quartus's own rewrite: version line and expanded assignments, `SEED 9` in
+both) replaces `MacG3_20261221.rbf`. Bundle **`MacG3_kit_20261223b.tar.gz`** (`afbd9622`; `b`: the 2026-12-23 name was
+taken by refresh #4) = §19's `dcec03d5` with `macg3/main/MiSTer_MacG3` 8919314f -> **`eb585b04`** (copied from MiSTer1's
+kit; patch 0008) and the three MGLs repointed to `MacG3_20261223` (922 `443a113d`, 86 `3784156a`, osx `66a40ba4`);
+every other file checked against MiSTer1's kit `main/`, unchanged; `KIT_MD5SUMS` rebuilt (17 OK); tar with
+`--uname root --gname root` as well (bsdtar's default gname is `wheel`). `install_macg3.sh` **`6e6aeff3`**: names and
+MD5s only. Top-level README kit row and releases line, `releases/README.md` tables, the core row, the checked line.
+
+Release repo: branch `refresh-20261223b` commit **`30d9ed8`** on top of pushed `d875783` (**not pushed**).
+- Tree: `git archive 7674aba` -> §12's `release_scrub.py` (checked first: on `066f745` it gives `d875783`'s tree
+  outside the keeps) -> `rsync -a --delete` with §13's excludes; outside the keeps = scrubbed 7674aba (README by
+  design). New: `fpga/MacG3.sv` CONF_STR text, `MacG3.qsf` seed 9, `sw/main_mister/0008`, `tests/ide0kit/`,
+  `tests/ide0lbl/`, docs (boards, osd_menu §7.11).
+- `MiSTer_MacG3` **`b6efabac`** rebuilt on the box from the release tree (`~/w/rel24main`: `git archive 5aed6c8` + the
+  release `0001-0008`, the patched source `diff -r`-equal to the kit source `Main_MiSTer_ide0lbl` `3132dcb`; gcc 10.2,
+  `make -j2` under `~/macg3-box.lock`, 0 warnings); vs kit `eb585b04` 5 bytes differ, all `__TIME__` digits.
+- Bundle **`MacG3_kit_20261223b.tar.gz` `36a5184d`** (21 entries, root/root, no `._` files) = `108b7017` with
+  MiSTer_MacG3 `b6efabac` and the same three MGLs; `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7` as before;
+  `KIT_MD5SUMS` rebuilt. `install_macg3.sh` **`861ed1f2`** (= dev `6e6aeff3` except `KIT_MD5`). README tables, core
+  and MiSTer_MacG3 bullets (0008, IDE 0 text without the comma), test lines.
+- MiSTer1 installer (`macg3/rel24inst`, scratch `ROOT=/tmp/rt24`): fresh 20 new, kit check 0 failures; re-run 20
+  replaced, 0 new, `pram.bin` kept, ini section added once (and not again on a third run); a 1 MB cut bundle refused,
+  0 files written.
+- MiSTer1 smoke (private `/media/fat/macg3/rel24` = the release bundle's `macg3/main/*` + rbf + `g3mem.ko` /
+  `pram.bin` / `nvram_922.bin` copies, its 922 MGL pointed at `macg3/rel24`; `smoke24.sh` = §19's `smoke23.sh` plus
+  backup/restore of `config/MacG3.s0-s3` and `MacG3.CFG`, run by `wait24.sh` under `board.lock`, ini `main=` pointed
+  there and restored `6ea54e17`): main proc exe `rel24/MiSTer_MacG3`, core `26b23114`; Mac OS 9.2.2 **Finder 97 s**,
+  Cuda POWER_DOWN after **21 s**, STOPPED, **AXI errors 0**, `sock drop 0`; back at MENU, slots + CFG restored,
+  lock free, `main/` untouched.
+- Audit of `30d9ed8`: no IPs/subnets, `/Volumes`, `/home/<user>`, personal e-mail (new lines: the 0008 patch's noreply
+  `From:` and a Co-Authored-By noreply), board MACs, scratch paths (the word "scratchpad" in old prose only), keys;
+  > 1 MB only the rbf and the bundle; no path / IP / user strings in the bundle's binaries; MiSTer_MacG3's Apple
+  strings are upstream Main_MiSTer (as §19).

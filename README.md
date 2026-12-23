@@ -43,7 +43,7 @@ needs your own 4 MB Beige G3 ROM image (`79D68D63`) and your own Mac OS installa
 
 | | |
 |---|---|
-| Kit (both boards, in [`releases/`](releases/)) | core `47b41a0f`, `MiSTer_MacG3` `8919314f`, firmware `jitrom.bin` `895b2ae2` (JIT round 17), launcher `ea1de161`, `run_main.sh` `8e9d7fd4` |
+| Kit (both boards, in [`releases/`](releases/)) | core `26b23114`, `MiSTer_MacG3` `eb585b04`, firmware `jitrom.bin` `895b2ae2` (JIT round 17), launcher `ea1de161`, `run_main.sh` `8e9d7fd4` |
 | Mac OS 9.2.2 | Finder ~95-100 s from SCSI 0; CD on SCSI ID 3 or ATAPI on IDE1 |
 | Mac OS 8.6 | Finder ~42 s from SCSI 0; also from IDE 0 for disks with an ATA driver (`Apple_Driver_ATA`) |
 | Mac OS X 10.1 | Dock ~155-170 s from IDE 0; installer CD boots from ATAPI on IDE1 |
@@ -138,7 +138,7 @@ race testbenches.
 
 ## Installing on a MiSTer
 
-[`releases/`](releases/) holds the core `MacG3_20261221.rbf`, the kit bundle `MacG3_kit_20261223.tar.gz` (the
+[`releases/`](releases/) holds the core `MacG3_20261223.rbf`, the kit bundle `MacG3_kit_20261223b.tar.gz` (the
 files installed on the author's boards) and the installer `install_macg3.sh`; MD5s and sources are in
 [`releases/README.md`](releases/README.md). You also need:
 
