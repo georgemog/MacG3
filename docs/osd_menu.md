@@ -48,9 +48,10 @@ MacG3
 
 - The drives: each one is a text line with its name and which Mac OS belongs on it (UT-3), then the slot line with only the file name, indented. Under MiSTer_MacG3 an empty slot reads
   `* no disk *` (before: `-`). Under the stock Main the slot line shows the stock text (`SCSI 0: *.IMG`).
-  IDE 0 reads `IDE 0   (X, 8/9 ATA driver)` since 2026-12-21 (§7.9): Mac OS X, or a Mac OS 8/9 disk with an ATA
-  driver partition. Kit cores up to `47b41a0f` still carry the old CONF_STR text `IDE 0   (Mac OS X)`, which
-  MiSTer_MacG3 (patch 0006) rewrites; `fpga/MacG3.sv` has the new text for the next core build.
+  IDE 0 reads `IDE 0   (X / 8/9 ATA drv)` (patch 0008, 2026-12-23; `IDE 0   (X, 8/9 ATA driver)` with 0006, §7.9):
+  Mac OS X, or a Mac OS 8/9 disk with an ATA driver partition. Cores after `47b41a0f` carry this text in CONF_STR;
+  kit cores up to `47b41a0f` carry the old `IDE 0   (Mac OS X)`, which MiSTer_MacG3 rewrites. No comma in CONF_STR
+  text: Main_MiSTer's `substrcpy()` splits fields on every `,` (§7.11).
 - Eject (UT-4): Enter on a drive opens the file browser; Backspace there ejects the disk (stock Main_MiSTer).
   See "Mounting and unmounting disks" below.
 - **PRAM / NVRAM = Reset at boot** (bit 15, new): at the next boot the launcher sets aside `pram.bin` (Cuda PRAM +
@@ -402,10 +403,10 @@ run_main.sh's own `progress.txt`, `tty.N.log`, `run.N.log`.
 
 ## 5. Building MiSTer_MacG3
 
-Main_MiSTer Release 20261203 (`5aed6c8`) plus `sw/main_mister/0001-*.patch` to `0007-*.patch` (0003: Ethernet
+Main_MiSTer Release 20261203 (`5aed6c8`) plus `sw/main_mister/0001-*.patch` to `0008-*.patch` (0003: Ethernet
 modes; 0004: OSD stage 1, `* no disk *`, Reset settings, one-shot PRAM reset; 0005: stage 2, Load / Save
 configuration and the Mac OS / ROM / JIT lines; 0006: IDE 0 label, the Mac OS line's disk check, refused boot shown; 0007: the refused-boot watch is not fooled by a
-clock step). The patches add
+clock step; 0008: IDE 0 label without a comma, §7.11). The patches add
 the module `support/macg3/macg3.{h,cpp}` and one-line hooks in `fpga_io.cpp` (load/reboot/restart), `user_io.cpp`
 (poll), `input.cpp` (poll timeout), `file_io.cpp` (seek), `menu.cpp` (T/R entries, disk labels) and `support.h`.
 Local branch: `macg3-main` in `~/Development/Main_MiSTer` (worktree `~/Development/Main_MiSTer_macg3`).
@@ -776,3 +777,52 @@ to `nvram_macos922.bin`, removed after; script `macg3/nvab/nvab.sh`):
 
 The template is the faster one (OF 3 s sooner, Finder about the same or sooner, Shut Down 5 s sooner); the "+3 s"
 was the other way round. No launcher change. AXI errors 0 in all six; board back at Menu, lock free.
+
+### 7.11 Core with the IDE 0 text in CONF_STR, patch 0008 (2026-12-23, branch claude/core-ide0-label)
+
+**First build: the comma.** `fpga/MacG3.sv` had `P1-,IDE 0   (X, 8/9 ATA driver);` since §7.9. Core `53f5595e` (seed 5,
+setup +0.265 / hold +0.248 ns, 29,860 ALMs) booted 9.2.2 on MiSTer1 (FINDER 100 s, clean Shut Down), but the CD & HDD
+page showed `IDE 0   (X`: Main_MiSTer's `substrcpy()` (`user_io.cpp`) splits CONF_STR fields on every `,` (no
+escape), and MiSTer_MacG3's rewrite only matched the old `(Mac OS X)` text. Not usable; not kept. The user chose a
+comma-free label, `IDE 0   (X / 8/9 ATA drv)`.
+
+**Patch 0008** (`Main_MiSTer` worktree branch `macg3-ide0lbl` `3132dcb` on `macg3-main` 9d38bec; 0006 left as
+shipped): `IDE0_LABEL` = `" IDE 0   (X / 8/9 ATA drv)"`; the rewrite still turns the old `(Mac OS X)` of kit cores up
+to `47b41a0f` into it and does nothing for newer cores (the text is already the same). MiSTer_MacG3 **`eb585b04`**
+(box, gcc 10.2, 0001-0008 `git am` on `5aed6c8` = the branch tree, 0 warnings; osdbuf `0x1e4628`, osd_size
+`0x17c5d0`, as 0007).
+
+**Core** (`fpga/MacG3.sv` `P1-,IDE 0   (X / 8/9 ATA drv);`, RTL otherwise = `47b41a0f`'s `35ea928`; box
+`~/Development/MacG3-ide0lbl`, full compile at seed 5 then a fitter-only sweep `sweep.sh`, reports in `fpga/seeds/`):
+
+| Seed | 5 | 1 | 2 | 3 | 4 | 6 | 7 | 8 | **9** |
+|---|---|---|---|---|---|---|---|---|---|
+| Setup (ns) | −0.185 | −0.427 | −0.042 | −0.544 | −0.136 | −0.432 | −0.005 | −0.013 | **+0.011** |
+| Hold (ns) | +0.245 | +0.183 | +0.254 | +0.197 | +0.207 | +0.247 | +0.237 | +0.210 | **+0.234** |
+
+**Seed 9 = core `26b23114`** (`fpga/seeds/MacG3_seed9.rbf`): setup +0.011, hold +0.234, recovery +3.899, removal
++1.066 ns, 29,758 ALMs; `fpga/MacG3.qsf` SEED 9. Seed 5 (`c5b349cd`) was tested first at the user's word ('test out
+the best one so far') and is not a release core. Every failing or near seed misses only `clk_sys` (the emu PLL);
+HDMI passes (+0.036 to +0.59 ns). `report_timing` on seed 9 (`paths.tcl`): the 30 worst paths (+0.011 to +0.252 ns)
+all end at DBDMA `m_addr` (bits 4, 18, 25, 29), from DBDMA `stat[1][10/11/15]` and SWIM3 `dma_ready` / `iqn[1]`:
+the channel status / device ready -> round-robin pick (`pick_c`) -> `m_addr <= cptr[pick_c]` cone in `E_PICK`,
+the same cone as the seed failures of 2026-12-09 (`docs/cdrom_boot.md`) and `ae1f670`. A one-cycle pick register
+(E_PICK registers `pick_c`, the next state muxes) would take it off the edge at one clock per DMA unit; `E_XWR`
+uses the data captured at pick time, so `dev_ready` / `dev_rdata` would need re-checking in the new state. Not done
+here (RTL change, needs the sim and DMA regressions).
+
+**Tests** from a private folder `macg3/ide0lbl` on each board (copy of `main/`'s top-level files + `state/`, this
+MiSTer_MacG3 in it, `MiSTer.ini [MacG3] main=` pointed there during the test and put back; the launcher there takes
+`board.lock` as in `main/`; script `sw/g3cpu/tests/ide0lbl/t.sh`). `confgrep.py` reads the CONF_STR that MiSTer_MacG3
+got from the core (heap: the `P1-,IDE 0` form is only there). Pictures from osdbuf (`osddump.py`, `osdrender.py`):
+
+| Board | Core | CONF_STR from core | CD & HDD page | Boot | Shut Down |
+|---|---|---|---|---|---|
+| MiSTer1 | `47b41a0f` (kit) | `IDE 0   (Mac OS X)` | `IDE 0   (X / 8/9 ATA drv)` (rewritten) | 9.2.2 SCSI 0, FINDER 99 s | clean 21 s, AXI 0 |
+| MiSTer1 | `c5b349cd` | `IDE 0   (X / 8/9 ATA drv)` | same (no rewrite) | 9.2.2 SCSI 0, FINDER 94 s | clean 21 s, AXI 0 |
+| MiSTer2 | `c5b349cd` | `IDE 0   (X / 8/9 ATA drv)` | same (no rewrite) | OS X IDE 0 (CD on IDE1), Finder + Dock at 440 s shot, derr 0 | clean 31 s, AXI 0 |
+| MiSTer1 | **`26b23114`** (seed 9) | `IDE 0   (X / 8/9 ATA drv)` | same (no rewrite) | 9.2.2 SCSI 0, FINDER 95 s | clean 21 s, AXI 0 |
+| MiSTer2 | **`26b23114`** (seed 9) | `IDE 0   (X / 8/9 ATA drv)` | same (no rewrite) | OS X IDE 0 (CD on IDE1), Finder + Dock at 440 s shot, derr 0 | clean 31 s, AXI 0 |
+
+Both boards put back: Menu core, `MiSTer.ini` / `MacG3.s0-s3` / `MacG3.CFG` md5 = before, `main/` untouched, lock
+free. One `osdkey.py` Enter was lost (new uinput device not picked up yet): dump after each key and repeat if needed.

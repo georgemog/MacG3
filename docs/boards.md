@@ -1166,3 +1166,14 @@ Fix (branch `claude/jovial-turing-646636`):
   files (`KIT_MD5SUMS`, `MacG3_20261221.rbf`, `macg3_main_86.mgl`, `macg3_main_osx.mgl`): all 22 recorded kit files
   back to their pre-install md5s (`rel22inst/pre_kit.md5`); smoke on the restored kit (jitrom 895b2ae2, lowmem
   dd8f6fc6) FINDER at 99 s, clean Shut Down 21 s, AXI 0, Menu, lock free. Lines in `backup/README.txt`.
+- 2026-12-23 both boards: core with the IDE 0 text in CONF_STR + MiSTer_MacG3 patch 0008 (`docs/osd_menu.md` §7.11),
+  tested from a private folder `macg3/ide0lbl` (copy of `main/`'s top-level files + `state/`, MiSTer_MacG3 `eb585b04`
+  in it, `MiSTer.ini [MacG3] main=` pointed there during each test; `sw/g3cpu/tests/ide0lbl/t.sh`). Not installed in
+  `main/`. MiSTer1: kit core `47b41a0f` (OSD label rewritten) 9.2.2 FINDER 99 s, SD 21 s, AXI 0; core `c5b349cd`
+  (seed 5, setup −0.185 ns: not a release core) 9.2.2 FINDER 94 s, SD 21 s, AXI 0. MiSTer2: `c5b349cd` OS X from IDE 0
+  (CD on IDE1) Finder + Dock, derr 0, SD 31 s, AXI 0. Then the timing-clean core **`26b23114`** (seed 9, setup
+  +0.011 / hold +0.234 ns, 29,758 ALMs): MiSTer1 9.2.2 FINDER 95 s, SD 21 s, AXI 0; MiSTer2 OS X Finder + Dock,
+  derr 0, SD 31 s, AXI 0. OSD CD & HDD page `IDE 0   (X / 8/9 ATA drv)` in all five.
+  Both back at Menu, `MiSTer.ini` / slot files / `MacG3.CFG` md5 = before, lock free; `macg3/ide0lbl` left on both
+  boards (test folder, delete when done). Earlier the same day: core `53f5595e` with the comma label showed
+  `IDE 0   (X` (MiSTer1, 9.2.2 FINDER 100 s, SD 21 s).
