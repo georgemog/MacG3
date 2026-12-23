@@ -485,3 +485,15 @@ folder, `xargs rm -f < NEW_FILES.txt`; the old `MiSTer.ini` is there if the sect
 repo (`eafd396c`; release copy `20299b12`, only `KIT_MD5` differs). Bundles unchanged. Tested on MiSTer1 into a
 scratch `ROOT`: fresh install lists 20 new / 0 backed up, undo leaves no files outside the backup folder; a second
 install over a changed `run_main.sh` lists 0 new, its undo brings the changed file back exactly.
+
+## 19. Release refresh #4: MiSTer_MacG3 0007, launcher ea1de161, installer argv checks (2026-12-23)
+
+Dev repo `releases/` (this commit): bundle `MacG3_kit_20261223.tar.gz` (`dcec03d5`) = the 2026-12-22 snapshot with
+`macg3/main/MiSTer_MacG3` a53dd9fd -> `8919314f` (patch 0007) and `macg3_launch.sh` f33d19cd -> `ea1de161` (both copied
+from MiSTer1's kit, md5 = MiSTer2's; every other file checked against MiSTer1's kit, unchanged); `KIT_MD5SUMS` rebuilt.
+`install_macg3.sh` (`1b9a403b`): its MiSTer_MacG3 / run_main.sh checks use `runs()` (a process whose argv[0], or a
+shell's script argv[1], is that program, read from `/proc/*/cmdline`) instead of `ps w | grep`, which matched any
+command line naming them (the 2026-12-22 inline-ssh false refusal). MiSTer1: `runs()` gives no/no at Menu with a decoy
+shell naming both, yes/yes with a session up, yes/no after Shut Down, no/no back at Menu; scratch `ROOT` install of the
+new bundle 20 files, kit check 0 failures; real `/media/fat` from an ssh command line naming both, `board.lock` held:
+past the process checks, refused at the lock, nothing written. Release repo side: in progress (release session).

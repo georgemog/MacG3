@@ -227,7 +227,7 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.02 Current state and next steps (2026-12-22, `main` at `4ee66b9`)
+### 6.02 Current state and next steps (2026-12-22, `main` at `8b746a1`)
 
 This block is the current picture; 6.01 and older are dated history. Full install history: `docs/boards.md`; running
 log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
@@ -245,9 +245,9 @@ log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
 Boot times on the kit: 9.2.2 Finder ~95 s (SCSI 0), 8.6 Finder ~42 s (SCSI 0; IDE 0 ATA disk ~74 s), OS X Dock
 ~155-170 s (IDE 0). MiSTer2's OSD defaults: `MacG3.CFG` 0x1150 (256 MB, CD on IDE1, Mac OS Auto, CPU 7400, eth0),
 SCSI 0 `macos86_scsi.img`, IDE 0 `MacOSPuma2.img`, CD `OS10.1_Developer_Tools.iso`. Release repo
-`BeigeMacG3_MiSTer` pushed at `abf594f` (2026-12-22): release of `main` `3a145f2` (refresh #3, `875ea79`), README
+`BeigeMacG3_MiSTer` pushed at `b68874e` (2026-12-22): release of `main` `3a145f2` (refresh #3, `875ea79`), README
 "The ROM" section, and `releases/` = `MacG3_20261221.rbf` (core `47b41a0f`) + `MacG3_kit_20261222.tar.gz`
-(`765734c9`, the release's own builds: `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7`) + `install_macg3.sh`. The dev
+(`765734c9`, the release's own builds: `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7`) + `install_macg3.sh` (undo list `NEW_FILES.txt`, §18). The dev
 repo has the same `releases/` layout with the boards' kit snapshot (bundle `6142d934`). Bundle steps for future
 refreshes: `docs/release_repo.md` §17.
 
@@ -256,28 +256,24 @@ CD on IDE1 (`rtl/atapi_cd.v`); Mac OS 8/9 from IDE 0 (`docs/osd_menu.md` §7.8);
 default series up to `jit/0284`; rejected work in `patches/jit-pending/`, `docs/jit_j5.md` §34-§40); loose ends
 (missed FINDER mark = no `lowmem` in a private folder; TCP out-of-order not reproduced on `47b41a0f`; OS X Shut Down
 after 3 h of system sleep clean, `docs/net_wget_stress.md` "Loose ends"); release refresh #3 and the `releases/`
-bundle + installer (pushed 2026-12-22, `docs/release_repo.md` §15-§17).
+bundle + installer (pushed 2026-12-22, `docs/release_repo.md` §15-§18), tested on a real `/media/fat` (MiSTer1:
+refusals write nothing, install + 9.2.2 FINDER 100 s, undo md5-exact; `docs/boards.md` 2026-12-22); OSD 0006 open
+cases (Restart Mac / Load configuration refused, clock steps; `docs/osd_menu.md` §7.9) and patch 0007 (refused-boot
+watch compares a `last_error` stat snapshot, not `time()`; installed); launcher refusal texts name `CD & HDD`
+(installed); launcher small items (NVRAM template is the faster boot, §7.10; Restart keeps the lock since `79f810f`).
 
 Open, in order:
 
-1. **`install_macg3.sh` on a real `/media/fat`: done 2026-12-22** (MiSTer1, release bundle): both refusals (MacG3
-   loaded, `board.lock` held) wrote nothing; real install 20 files, kit check clean, 9.2.2 FINDER 100 s, clean Shut
-   Down; undo from `macg3/backup/install_<date>/` restored the kit md5-exact (the undo leaves the 4 files that were new,
-   remove them by hand). `docs/boards.md` 2026-12-22.
-2. **OSD 0006 cases not yet tested** (`docs/osd_menu.md` §7.9): Restart Mac on a running session whose new settings
-   are refused; Load configuration of a refused config; the 90 s refused-boot watch with a late Linux clock.
-3. **Next core build**: carries the new CONF_STR IDE 0 text `IDE 0   (X, 8/9 ATA driver)` (`fpga/MacG3.sv`;
+1. **Release refresh #4** (2026-12-22): bring both `releases/` to the kit above (`MiSTer_MacG3` 0001-0007 rebuilt
+   from the release tree, launcher `ea1de161`), new bundles and installer MD5s; the installer's process checks match
+   argv, not `ps w | grep` (a command line naming MiSTer_MacG3 tripped it).
+2. **Next core build**: carries the new CONF_STR IDE 0 text `IDE 0   (X, 8/9 ATA driver)` (`fpga/MacG3.sv`;
    MiSTer_MacG3 rewrites the old text meanwhile). Cosmetic: bundle with the next real RTL change, no fit for it alone.
-4. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
+3. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
    run on MiSTer2 can test it further.
-5. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear); UT-5's one stalled 8.6
+4. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear); UT-5's one stalled 8.6
    HTTP serve in 23 (re-test only if it recurs).
-6. **Launcher small items: closed 2026-12-22, no change needed.** NVRAM template: launcher 9.2.2 sessions boot from
-   the template (no `nvram_<image>.bin`; Shut Down does not save, `SDNVSAVE=0`), and that is the faster one: A/B on
-   MiSTer1, 3 boots each alternating, template OF ok 5 s / FINDER 94-100 s (median 95) / Shut Down 20-21 s vs the saved
-   `nvram_922.bin` 8 s / 97-98 s (median 97) / 26-27 s (`docs/osd_menu.md` §7.10). Restart Mac losing `board.lock`
-   (2026-12-10): fixed 2026-12-18 (`79f810f`, the wrapper keeps the lock through the restart; §7.5 test).
-7. **Parked**: JIT x1's KWhetstones loss (cause not found: profile before any new speed round; next ideas in
+5. **Parked**: JIT x1's KWhetstones loss (cause not found: profile before any new speed round; next ideas in
    `docs/jit_j5.md` "Next", 18.1/18.2, and item 13 for OS X); OS X boot speed (guest-side or broad JIT work only);
    Rage Pro 3D (Phase 5b; branch `claude/ragepro-3d-rave-a4edad`, 7 commits, kept unmerged: RAVE never engages
    without ATI Resource Manager / ATISmartMemory, `docs/phase5b.md` §9 on that branch); sound input, CD audio, GCR floppies.

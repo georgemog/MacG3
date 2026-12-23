@@ -1,7 +1,7 @@
 #!/bin/sh
 # install_macg3.sh - install the MacG3 core and kit on a MiSTer.
 #
-# Put this script, MacG3_20261221.rbf and MacG3_kit_20261222.tar.gz in one folder on the MiSTer (e.g.
+# Put this script, MacG3_20261221.rbf and MacG3_kit_20261223.tar.gz in one folder on the MiSTer (e.g.
 # /media/fat/macg3_install/), load any core but MacG3 (the menu is fine) and run, as root over ssh:
 #
 #   sh install_macg3.sh
@@ -28,7 +28,7 @@
 # the section, if you have not changed MiSTer.ini since).
 set -e
 RBF=MacG3_20261221.rbf;  RBF_MD5=47b41a0f28001a63c7becd3f9b6c3ada
-KIT=MacG3_kit_20261222.tar.gz; KIT_MD5=6142d934247c442c1f8042ec71194df7
+KIT=MacG3_kit_20261223.tar.gz; KIT_MD5=dcec03d56688242afe20e15ee2042e53
 ROM_MD5=b8612cc39a56d141feade9dc6361ba20
 ROOT=${ROOT:-/media/fat}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -39,6 +39,18 @@ T=$ROOT/macg3/.install_$TS
 INI=$ROOT/MiSTer.ini
 
 md() { md5sum < "$1" | cut -c1-32; }
+# true if a process runs program $1: as its argv[0], or as the script (argv[1]) of a shell. Not `ps w | grep`, which
+# also matches any command line that merely names it (an ssh command, an editor)
+runs() {
+	for c in /proc/[0-9]*/cmdline; do
+		a0=$(tr '\0' '\n' < "$c" 2>/dev/null | sed -n 1p); [ -n "$a0" ] || continue
+		[ "${a0##*/}" = "$1" ] && return 0
+		case "${a0##*/}" in sh|ash|bash|busybox)
+			a1=$(tr '\0' '\n' < "$c" 2>/dev/null | sed -n 2p); [ "${a1##*/}" = "$1" ] && return 0 ;;
+		esac
+	done
+	return 1
+}
 die() { echo "install_macg3: $*" >&2; [ -d "$T" ] && rm -rf "$T"; exit 1; }
 say() { echo "install_macg3: $*"; }
 
@@ -54,8 +66,8 @@ cd "$HERE"
 #    while it runs makes the next core load cold-reboot the board
 if [ "$ROOT" = /media/fat ]; then
 	[ "$(cat /tmp/CORENAME 2>/dev/null)" != MacG3 ] || die "the MacG3 core is loaded: load another core (e.g. the menu) first"
-	ps w | grep -q "[M]iSTer_MacG3" && die "MiSTer_MacG3 is running: load another core (e.g. the menu) first"
-	ps w | grep -q "[r]un_main.sh" && die "a Mac OS session (run_main.sh) is running: shut it down first"
+	runs MiSTer_MacG3 && die "MiSTer_MacG3 is running: load another core (e.g. the menu) first"
+	runs run_main.sh && die "a Mac OS session (run_main.sh) is running: shut it down first"
 	mkdir -p "$ROOT/macg3"
 	if command -v flock >/dev/null 2>&1; then
 		exec 9>"$ROOT/macg3/board.lock"

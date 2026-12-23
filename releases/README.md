@@ -1,10 +1,10 @@
-# MacG3 releases (2026-12-22)
+# MacG3 releases (2026-12-23)
 
 | File | MD5 | What |
 |---|---|---|
 | `MacG3_20261221.rbf` | `47b41a0f28001a63c7becd3f9b6c3ada` | FPGA core (built 2026-12-21: main 453f3da, Quartus 17.0, fitter seed 5, 29,672 ALMs, setup +0.203 ns, hold +0.189 ns; was named `MacG3_47b41a0f.rbf` on the boards) |
-| `MacG3_kit_20261222.tar.gz` | `6142d934247c442c1f8042ec71194df7` | everything else: `MiSTer_MacG3`, firmware, launcher, tools, templates, MGLs, `_Computer/MacG3.txt` (paths relative to `/media/fat`) |
-| `install_macg3.sh` | `eafd396c9ff7d775c021c86b7e13830f` | installer: puts the core and the kit in place on the MiSTer |
+| `MacG3_kit_20261223.tar.gz` | `dcec03d56688242afe20e15ee2042e53` | everything else: `MiSTer_MacG3`, firmware, launcher, tools, templates, MGLs, `_Computer/MacG3.txt` (paths relative to `/media/fat`) |
+| `install_macg3.sh` | `1b9a403ba925269578475836cdaa7dc6` | installer: puts the core and the kit in place on the MiSTer |
 
 ## Install
 
@@ -47,20 +47,22 @@ Then: ROM and `g3mem.ko` in place, disk images on the MiSTer, pick **Computer â†
 
 Tested 2026-12-22 on MiSTer1 into a scratch folder (`ROOT=/tmp/...`): fresh install (20 files, MD5s right,
 `MiSTer.ini` section added once), re-run (20 replaced and backed up; `pram.bin`, `g3mem.ko` and `MiSTer.ini` kept;
-no TODO with ROM and module present), damaged bundle (refused before any change). The checks against a loaded
-MacG3 core run only for the real `/media/fat` and were not exercised.
+no TODO with ROM and module present), damaged bundle (refused before any change), undo (`NEW_FILES.txt`). On the real
+`/media/fat` of MiSTer1 (2026-12-22): refused with the MacG3 core loaded and with `board.lock` held (nothing written),
+installed and booted 9.2.2 to the Finder, undone md5-exact. Its process checks match a program's argv[0] or a shell's
+script, not any command line that merely names `MiSTer_MacG3` or `run_main.sh` (2026-12-23).
 
 ## Bundle contents
 
-The files installed in `/media/fat/macg3/main/` on both of the author's boards on 2026-12-22 (copied from the
+The files installed in `/media/fat/macg3/main/` on both of the author's boards on 2026-12-23 (copied from the
 boards; the MGLs name the core `MacG3_20261221` instead of the boards' `MacG3_47b41a0f`). Kit change history:
 `docs/boards.md`.
 
 | File | MD5 | What | Source |
 |---|---|---|---|
 | `_Computer/MacG3.txt` | `41ed21518d5dd08bfe757ab1e0839336` | boot args next to the core (`maxcpus=1`: leaves CPU core #1 to the PowerPC) | kit |
-| `macg3/main/MiSTer_MacG3` | `a53dd9fd2a7f1a2d1ed6da1cedd1e539` | Main_MiSTer for this core only (`MiSTer.ini` `[MacG3] main=`) | Main_MiSTer Release 20261203 + `sw/main_mister/0001-0006`, Arm GNU 10.2 |
-| `macg3/main/macg3_launch.sh` | `f33d19cdd84215c20f7aaed12e504d94` | launcher: boots Mac OS from the OSD settings and mounted disks | `sw/g3cpu/tests/macg3_launch.sh` |
+| `macg3/main/MiSTer_MacG3` | `8919314f2543c42494f7b714c8a25b51` | Main_MiSTer for this core only (`MiSTer.ini` `[MacG3] main=`) | Main_MiSTer Release 20261203 + `sw/main_mister/0001-0007`, Arm GNU 10.2 |
+| `macg3/main/macg3_launch.sh` | `ea1de161e3c810be4b9c27cc19bd2f22` | launcher: boots Mac OS from the OSD settings and mounted disks | `sw/g3cpu/tests/macg3_launch.sh` |
 | `macg3/main/run_main.sh` | `8e9d7fd4883b110833cef3bd51217ba8` | kit run script (launcher back end, scripted runs) | `sw/g3cpu/tests/run_main.sh` |
 | `macg3/main/g3ossniff.py` | `4deb77f00fd10c36fdb30b0a9174bc80` | disk OS check (`osx` / `89` / `none` / `?`; `--ata`) | `sw/g3cpu/tests/g3ossniff.py` |
 | `macg3/main/jitrom.bin` | `895b2ae285409c6146dbb3807654c75d` | core #1 bare-metal PowerPC 750 firmware (ARMv7 JIT, ROM flavour, BE8) | f6: PearPC 2e27a1f + `patches/` through jit/0284, Arm GNU 10.2 |
@@ -81,8 +83,9 @@ Not included: the Apple ROM, disk images, `pram.bin` / `nvram_<image>.bin` (writ
 `sw/g3cpu/tools/nvram_gen.py`, `docs/boards.md`) and `g3mem.ko` (kernel-specific: build it for your MiSTer kernel
 with `sw/kernel/g3mem/build.sh`).
 
-Checked on both boards with these files (2026-12-22, `docs/boards.md`; the MGLs then named the core `MacG3_47b41a0f`): MiSTer1 Mac OS 9.2.2 from SCSI 0,
-Finder at 95 s, clean Shut Down; MiSTer2 Mac OS X 10.1 from IDE 0 running at 240 s, clean Shut Down; AXI errors 0.
+Checked on both boards with these files (2026-12-22, `docs/boards.md`, after the patch 0007 and launcher `ea1de161`
+installs; the MGLs then named the core `MacG3_47b41a0f`): MiSTer1 Mac OS 9.2.2 from SCSI 0, Finder at 94-95 s, clean
+Shut Down; MiSTer2 Mac OS X 10.1 from IDE 0 running at 240 s, clean Shut Down; AXI errors 0.
 
 `jitrom.bin` is the board build and carries four build-path strings (`__FILE__`); the public release
 (`BeigeMacG3_MiSTer`) ships a rebuild from its own tree without them, same JIT. A file here and the matching
