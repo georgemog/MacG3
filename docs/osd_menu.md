@@ -825,4 +825,5 @@ got from the core (heap: the `P1-,IDE 0` form is only there). Pictures from osdb
 | MiSTer2 | **`26b23114`** (seed 9) | `IDE 0   (X / 8/9 ATA drv)` | same (no rewrite) | OS X IDE 0 (CD on IDE1), Finder + Dock at 440 s shot, derr 0 | clean 31 s, AXI 0 |
 
 Both boards put back: Menu core, `MiSTer.ini` / `MacG3.s0-s3` / `MacG3.CFG` md5 = before, `main/` untouched, lock
-free. One `osdkey.py` Enter was lost (new uinput device not picked up yet): dump after each key and repeat if needed.
+free. **Installed on both kits 2026-12-23** (user 'Install on kit'; `sw/g3cpu/tests/ide0kit/`, `docs/boards.md`):
+core `26b23114`, MiSTer_MacG3 `eb585b04`. One `osdkey.py` Enter was lost (new uinput device not picked up yet): dump after each key and repeat if needed.
