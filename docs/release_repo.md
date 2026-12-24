@@ -550,7 +550,7 @@ Dev repo `releases/` (this commit): core `MacG3_20261224.rbf` **`142fa5c3`** (bo
 (922 `11f1bdf4`, 86 `f64bbcdb`, osx `0124a832`), `KIT_MD5SUMS` rebuilt (17 OK); every other file byte-equal.
 `install_macg3.sh` **`236df1ef`**: names and MD5s only. READMEs: core row, MGL rows, checked line, kit row.
 
-Release repo: branch `refresh-20261224` commit **`ae0a852`** on top of pushed `30d9ed8` (**not pushed**).
+Release repo: branch `refresh-20261224` commit **`ae0a852`** on top of pushed `30d9ed8` (**pushed 2026-12-24**, `30d9ed8..ae0a852`).
 - Tree: `git archive 98d68ad` -> §12's `release_scrub.py` -> `rsync -rcp --delete` with §13's anchored excludes.
   Checked first: the script on `7674aba` gives `30d9ed8`'s tree exactly outside the keeps (checksum dry-run, no
   content change). New: `rtl/dbdma.v` (E_PICK -> E_GO), `tests/dbpick/` (incl. `dbkit_install.sh`), docs (boards,
