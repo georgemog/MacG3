@@ -1,14 +1,14 @@
 #!/bin/sh
 # install_macg3.sh - install the MacG3 core and kit on a MiSTer.
 #
-# Put this script, MacG3_20261223.rbf and MacG3_kit_20261223b.tar.gz in one folder on the MiSTer (e.g.
+# Put this script, MacG3_20261224.rbf and MacG3_kit_20261224.tar.gz in one folder on the MiSTer (e.g.
 # /media/fat/macg3_install/), load any core but MacG3 (the menu is fine) and run, as root over ssh:
 #
 #   sh install_macg3.sh
 #
 # What it does (nothing is deleted; every file it replaces is copied to macg3/backup/install_<date>/ first):
 #   - checks the MD5 of the core and the kit bundle, and of every file in the bundle (KIT_MD5SUMS);
-#   - core:  MacG3_20261223.rbf -> /media/fat/_Computer/MacG3.rbf and /media/fat/macg3/main/MacG3_20261223.rbf
+#   - core:  MacG3_20261224.rbf -> /media/fat/_Computer/MacG3.rbf and /media/fat/macg3/main/MacG3_20261224.rbf
 #            (the MGLs load it under that name); _Computer/MacG3.txt (maxcpus=1 boot);
 #   - kit:   MiSTer_MacG3, launcher, run_main.sh, firmware, tools, templates, MGLs -> /media/fat/macg3/main/;
 #   - MiSTer.ini: adds the [MacG3] section (main=macg3/main/MiSTer_MacG3, plus waitmount=/media/usb0 when a USB
@@ -27,8 +27,8 @@
 # If it added the [MacG3] section, the MiSTer.ini from before is in that folder too (copy it back by hand, or delete
 # the section, if you have not changed MiSTer.ini since).
 set -e
-RBF=MacG3_20261223.rbf;  RBF_MD5=26b2311477646a2ff6e4b12ad2f58cee
-KIT=MacG3_kit_20261223b.tar.gz; KIT_MD5=afbd9622488fa5e42c365e66cb88ef64
+RBF=MacG3_20261224.rbf;  RBF_MD5=142fa5c39b2775322abb10c1ee6a2a96
+KIT=MacG3_kit_20261224.tar.gz; KIT_MD5=50ef244f2c13e4ab631acc3391e6ac64
 ROM_MD5=b8612cc39a56d141feade9dc6361ba20
 ROOT=${ROOT:-/media/fat}
 HERE=$(cd "$(dirname "$0")" && pwd)

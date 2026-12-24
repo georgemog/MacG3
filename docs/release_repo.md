@@ -515,7 +515,7 @@ every other file checked against MiSTer1's kit `main/`, unchanged; `KIT_MD5SUMS`
 `--uname root --gname root` as well (bsdtar's default gname is `wheel`). `install_macg3.sh` **`6e6aeff3`**: names and
 MD5s only. Top-level README kit row and releases line, `releases/README.md` tables, the core row, the checked line.
 
-Release repo: branch `refresh-20261223b` commit **`30d9ed8`** on top of pushed `d875783` (**not pushed**).
+Release repo: branch `refresh-20261223b` commit **`30d9ed8`** on top of pushed `d875783` (**pushed 2026-12-24**, `d875783..30d9ed8`).
 - Tree: `git archive 7674aba` -> §12's `release_scrub.py` (checked first: on `066f745` it gives `d875783`'s tree
   outside the keeps) -> `rsync -a --delete` with §13's excludes; outside the keeps = scrubbed 7674aba (README by
   design). New: `fpga/MacG3.sv` CONF_STR text, `MacG3.qsf` seed 9, `sw/main_mister/0008`, `tests/ide0kit/`,
@@ -540,3 +540,32 @@ Release repo: branch `refresh-20261223b` commit **`30d9ed8`** on top of pushed `
   `From:` and a Co-Authored-By noreply), board MACs, scratch paths (the word "scratchpad" in old prose only), keys;
   > 1 MB only the rbf and the bundle; no path / IP / user strings in the bundle's binaries; MiSTer_MacG3's Apple
   strings are upstream Main_MiSTer (as §19).
+
+## 21. Release refresh #6: core 142fa5c3 (DBDMA channel pick registered) (2026-12-24)
+
+Dev repo `releases/` (this commit): core `MacG3_20261224.rbf` **`142fa5c3`** (box
+`~/Development/MacG3-dbpick/fpga/seeds/MacG3_seed9.rbf`, the board-tested build, copied from MiSTer1
+`main/MacG3_142fa5c3.rbf`; `rtl/` + `fpga/` as main `3782ac0`, qsf `SEED 9`) replaces `MacG3_20261223.rbf`. Bundle
+**`MacG3_kit_20261224.tar.gz`** (`50ef244f`) = §20's `afbd9622` with the three MGLs repointed to `MacG3_20261224`
+(922 `11f1bdf4`, 86 `f64bbcdb`, osx `0124a832`), `KIT_MD5SUMS` rebuilt (17 OK); every other file byte-equal.
+`install_macg3.sh` **`236df1ef`**: names and MD5s only. READMEs: core row, MGL rows, checked line, kit row.
+
+Release repo: branch `refresh-20261224` commit **`ae0a852`** on top of pushed `30d9ed8` (**not pushed**).
+- Tree: `git archive 98d68ad` -> §12's `release_scrub.py` -> `rsync -rcp --delete` with §13's anchored excludes.
+  Checked first: the script on `7674aba` gives `30d9ed8`'s tree exactly outside the keeps (checksum dry-run, no
+  content change). New: `rtl/dbdma.v` (E_PICK -> E_GO), `tests/dbpick/` (incl. `dbkit_install.sh`), docs (boards,
+  phase2 §14). (zsh note: a `$X` holding the excludes is not word-split; inline them, or rsync syncs `.git` too.)
+- `releases/`: same core file `142fa5c3`; bundle **`057ac7e5`** = §20's `36a5184d` with the same three MGLs
+  (MiSTer_MacG3 `b6efabac`, `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7` unchanged), `KIT_MD5SUMS` rebuilt;
+  `install_macg3.sh` **`ca6233df`** (= dev `236df1ef` except `KIT_MD5`). README tables, core bullet (DBDMA pick),
+  test lines; top-level README Install line.
+- MiSTer1 installer (`macg3/rel26inst`, scratch `ROOT=/tmp/rt26`): fresh 20 new, kit check 0 failures, both rbf copies
+  `142fa5c3`, MGLs on `MacG3_20261224`, ini section added; re-run 20 replaced, 0 new, `pram.bin` kept, ini section
+  once; a 1 MB cut bundle refused, 0 files written.
+- MiSTer1 smoke (private `/media/fat/macg3/rel26` = the release bundle's `macg3/main/*` + rbf + `g3mem.ko` /
+  `pram.bin` / `nvram_*.bin` copies from `rel24`, 922 MGL pointed at `macg3/rel26`; `smoke26.sh` / `wait26.sh` =
+  §20's with the names changed): main proc exe `rel26/MiSTer_MacG3`, core `142fa5c3`, jitrom `6b22753b`; Mac OS 9.2.2
+  **Finder 97 s**, Cuda POWER_DOWN after **20 s**, STOPPED, **AXI errors 0**, `sock drop 0`; back at MENU, ini
+  (`6ea54e17`), slots + CFG restored, lock free, `main/` untouched.
+- Audit of the staged change: no IPs/subnets, `/Volumes`, `/home/<user>`, user names, personal e-mail, board MACs,
+  scratch paths, keys in the added lines; no path / IP / user strings in the bundle's files; tracked files clean.
