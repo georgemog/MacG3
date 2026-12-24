@@ -1187,3 +1187,13 @@ Fix (branch `claude/jovial-turing-646636`):
   at 95 s, clean Shut Down 21 s, AXI 0, `sock drop 0`; MiSTer2 OS X from IDE 0 `MacOSPuma2.img` running at 240 s
   (derr 0), clean Shut Down 31 s, AXI 0, `sock drop 0`. OSD CD & HDD page `IDE 0   (X / 8/9 ATA drv)` on both.
   Both back at Menu, lock free.
+- 2026-12-24 both boards: DBDMA pick kit (user 'Do 1, 2 & 3'; `docs/phase2.md` §14, merge `3782ac0`):
+  `sw/g3cpu/tests/dbpick/dbkit_install.sh` under board.lock (Menu core; 08:53) replaced `_Computer/MacG3.rbf`
+  26b23114 -> 142fa5c3 (also `main/MacG3_142fa5c3.rbf`; the board-tested seed 9 build) and repointed the same kit
+  MGLs to `MacG3_142fa5c3`. MiSTer_MacG3 eb585b04, firmware, launcher unchanged. Old ones in
+  `macg3/backup/dbpick_20261224/` (with the install script), line in `backup/README.txt`. Smoke (core-browser load of
+  `_Computer/MacG3.rbf`, launcher auto-boot, no lock held by the smoke): MiSTer1 9.2.2 from SCSI 0 OF ok 5 s, FINDER
+  at 99 s, clean Shut Down 21 s, AXI 0; MiSTer2 OS X from IDE 0 `MacOSPuma2.img` (CD on IDE1) clean guest Shut Down
+  31 s after ~8 min, derr 0, AXI 0 (OS X writes no Dock mark to `progress.txt`). `MiSTer.ini` / slot files /
+  `MacG3.CFG` md5 = before, both at Menu, lock free. Test folders `macg3/dbpick` deleted on both (`ide0lbl` was
+  already gone).

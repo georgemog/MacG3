@@ -227,7 +227,7 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.02 Current state and next steps (2026-12-23, `main` at `7674aba`)
+### 6.02 Current state and next steps (2026-12-24, `main` at `3782ac0`)
 
 This block is the current picture; 6.01 and older are dated history. Full install history: `docs/boards.md`; running
 log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
@@ -236,7 +236,7 @@ log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
 
 | Part | Version | Since |
 |---|---|---|
-| Core (`_Computer/MacG3.rbf`, `main/MacG3_26b23114.rbf`) | `26b23114` (`47b41a0f` RTL + CONF_STR IDE 0 text `IDE 0   (X / 8/9 ATA drv)`; seed 9, setup +0.011 ns) | 2026-12-23 |
+| Core (`_Computer/MacG3.rbf`, `main/MacG3_142fa5c3.rbf`) | `142fa5c3` (`26b23114` + DBDMA channel pick registered, `docs/phase2.md` §14; seed 9, clk_sys setup +0.787 ns, worst +0.567 ns HDMI) | 2026-12-24 |
 | Firmware `jitrom.bin` | `895b2ae2` (f6, JIT round 17; default series ends at `jit/0284`) | 2026-12-15 |
 | `MiSTer_MacG3` | `eb585b04` (Main_MiSTer 20261203 + `sw/main_mister/0001-0008`) | 2026-12-23 |
 | `macg3_launch.sh` / `g3ossniff.py` | `ea1de161` / `4deb77f0` (Mac OS 8/9 from IDE 0 with `Apple_Driver_ATA`; refusal texts name `CD & HDD`) | 2026-12-22 |
@@ -245,12 +245,11 @@ log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
 Boot times on the kit: 9.2.2 Finder ~95 s (SCSI 0), 8.6 Finder ~42 s (SCSI 0; IDE 0 ATA disk ~74 s), OS X Dock
 ~155-170 s (IDE 0). MiSTer2's OSD defaults: `MacG3.CFG` 0x1150 (256 MB, CD on IDE1, Mac OS Auto, CPU 7400, eth0),
 SCSI 0 `macos86_scsi.img`, IDE 0 `MacOSPuma2.img`, CD `OS10.1_Developer_Tools.iso`. Release repo
-`BeigeMacG3_MiSTer` pushed at `d875783` (2026-12-23, refresh #4, `docs/release_repo.md` §19): `releases/` =
-`MacG3_20261221.rbf` (core `47b41a0f`) + `MacG3_kit_20261223.tar.gz` (`108b7017`: MiSTer_MacG3 `ebcd3b60` rebuilt
-from the release tree with 0001-0007, launcher `ea1de161`, `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7`) +
-`install_macg3.sh` `02b09548` (argv process checks). The dev repo's `releases/` = the boards' kit snapshot of the
-same date (bundle `dcec03d5`, installer `1b9a403b`). Both are one step behind the kit (core `26b23114`, patch 0008):
-refresh #5 below. Bundle steps: `docs/release_repo.md` §17.
+`BeigeMacG3_MiSTer` pushed at `30d9ed8` (2026-12-24, refresh #5, `docs/release_repo.md` §20): `releases/` =
+`MacG3_20261223.rbf` (core `26b23114`) + `MacG3_kit_20261223b.tar.gz` (`36a5184d`: MiSTer_MacG3 `b6efabac` rebuilt
+from the release tree with 0001-0008, launcher `ea1de161`, `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7`) +
+`install_macg3.sh` `861ed1f2`. The dev repo's `releases/` = the boards' kit snapshot (bundle `afbd9622`, installer
+`6e6aeff3`). Both are one core behind the kit (`142fa5c3`): refresh #6 below. Bundle steps: `docs/release_repo.md` §17.
 
 **Closed since 6.01:** UT-1 to UT-4 and UT-6 (UT-5 works); OSD stage 2 and follow-ups (0004-0006); 9.2.2 hang with a
 CD on IDE1 (`rtl/atapi_cd.v`); Mac OS 8/9 from IDE 0 (`docs/osd_menu.md` §7.8); JIT rounds 13-18 (kept in the
@@ -264,29 +263,29 @@ watch compares a `last_error` stat snapshot, not `time()`; installed); launcher 
 (installed); launcher small items (NVRAM template is the faster boot, §7.10; Restart keeps the lock since `79f810f`);
 release refresh #4 (pushed 2026-12-23, `d875783`, §19); IDE 0 label in the core (`26b23114`, seed 9 of 10, +0.011 ns,
 with MiSTer_MacG3 `eb585b04` = patch 0008; the comma label could not work: Main_MiSTer splits CONF_STR on `,`;
-`docs/osd_menu.md` §7.11; installed on both kits 2026-12-23).
+`docs/osd_menu.md` §7.11; installed on both kits 2026-12-23); release refresh #5 (pushed 2026-12-24, `30d9ed8`, §20);
+DBDMA timing margin (channel pick registered `E_PICK` -> `E_GO`, one more clock per DMA step; sim 474/474; clk_sys
++0.787..+1.668 ns over seeds 9/1/2/5, no DBDMA path in any worst 30; core `142fa5c3` merged `3782ac0`, installed on
+both kits 2026-12-24 with `sw/g3cpu/tests/dbpick/dbkit_install.sh`, backup `macg3/backup/dbpick_20261224`).
 
 Open, in order:
 
-1. **Release refresh #5** (session started 2026-12-23, `release-refresh-5`): both `releases/` to core `26b23114`
-   (`MacG3_20261223.rbf`) and MiSTer_MacG3 0001-0008 rebuilt from the release tree; new bundles, installer MD5s,
-   `docs/release_repo.md` §20.
-2. **DBDMA timing margin** (session started 2026-12-23, `dbdma-registered-channel`): the last three cores each needed
-   a seed hunt (seed 9 of 10 passed by +0.011 ns); every near path is DBDMA `stat` / SWIM3 `dma_ready` -> channel pick
-   -> `m_addr` in `E_PICK`. Register the pick (one more clock per DMA unit; `E_XWR`'s data captured at pick time must
-   move with it), then sim, several seeds, DMA regressions on both boards.
-3. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
+1. **Release refresh #6**: both `releases/` to core `142fa5c3` (DBDMA pick; MiSTer_MacG3 and the rest unchanged from
+   refresh #5); new core file name, bundles with the MGLs repointed, installer MD5s, `docs/release_repo.md` §21.
+2. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
    run on MiSTer2 can test it further.
-4. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear); UT-5's one stalled 8.6
-   HTTP serve in 23 (re-test only if it recurs).
-5. **Parked**: JIT x1's KWhetstones loss (cause not found: profile before any new speed round; next ideas in
+3. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear; worth doing on `142fa5c3`,
+   whose DMA steps take one more clock); UT-5's one stalled 8.6 HTTP serve in 23 (re-test only if it recurs).
+4. **Parked**: JIT x1's KWhetstones loss (cause not found: profile before any new speed round; next ideas in
    `docs/jit_j5.md` "Next", 18.1/18.2, and item 13 for OS X); OS X boot speed (guest-side or broad JIT work only);
    Rage Pro 3D (Phase 5b; branch `claude/ragepro-3d-rave-a4edad`, 7 commits, kept unmerged: RAVE never engages
-   without ATI Resource Manager / ATISmartMemory, `docs/phase5b.md` §9 on that branch); sound input, CD audio, GCR floppies.
+   without ATI Resource Manager / ATISmartMemory, `docs/phase5b.md` §9 on that branch); sound input, CD audio, GCR floppies;
+   old private test folders under `/media/fat/macg3/` on both boards (dozens from earlier rounds; `main/`, `p1/`,
+   `backup/`, `sd/` and the `*kit/` install folders are not test folders).
 
-`Main_MiSTer` (separate repo): patch 0008 is commit `3132dcb` on branch `macg3-ide0lbl` (worktree
-`~/Development/Main_MiSTer_ide0lbl`); `macg3-main` is still at 0007 (`9d38bec`): fast-forward it before the next
-MiSTer_MacG3 change. `sw/main_mister/0001-0008` is the source of truth.
+`Main_MiSTer` (separate repo): `macg3-main` (worktree `~/Development/Main_MiSTer_macg3`) is at patch 0008 (`3132dcb`,
+fast-forwarded 2026-12-24; equal to `sw/main_mister/0008` apart from index lines). `sw/main_mister/0001-0008` is the
+source of truth.
 
 Rules that bit recently: CONF_STR text must not contain `,` (Main_MiSTer field separator); smoke scripts must not hold `board.lock` themselves (the launcher stands down and an old
 session log fakes a Finder line); private test folders need every kit tool they call (`lowmem`); restore OSD slot
