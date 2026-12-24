@@ -1197,3 +1197,11 @@ Fix (branch `claude/jovial-turing-646636`):
   31 s after ~8 min, derr 0, AXI 0 (OS X writes no Dock mark to `progress.txt`). `MiSTer.ini` / slot files /
   `MacG3.CFG` md5 = before, both at Menu, lock free. Test folders `macg3/dbpick` deleted on both (`ide0lbl` was
   already gone).
+
+- **2026-12-24: Mac OS X 10.2 Jaguar installed on MiSTer2** (`/media/usb0/games/MacG3/MacOSJaguar.img`, 6 GB, HFS
+  wrapper + HFS+ at APM entry 3; no kit change). Install CD `Jaguar_Disc1_noati.iso` (the user's Disc 1 with
+  ATIRagePro taken out of `Extensions.mkext`; `sw/g3cpu/tools/jaguar/noati.py`), the same kext moved to
+  `/System/Library/Extensions.disabled/` on the installed disk. Cold boot through the launcher: Dock ~277 s; OSD
+  Power key Shut Down clean (24 s). Panic cause (ATIRagePro 1.2.0 needs BAR2, OF lists BAR0 only), steps and
+  numbers: `docs/jaguar.md`. Test folder `/media/fat/macg3/jaguar`; OSD files, CFG, `pram.bin`, `MiSTer.ini`
+  restored (md5 = `jaguar/bak`).
