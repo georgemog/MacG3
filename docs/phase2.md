@@ -660,3 +660,44 @@ link, no traffic) 176/177 s, 26 s; `--poll-us 10000 --spin-us 0` 171/171 s, 26 s
 networking costs nothing; the polling did. macg3_net `309c5587` (branch `claude/bmac-poll`): 10 ms idle poll, spin
 only after the guest transmits (wire frames wake it through ppoll anyway): Finder 172/171 s, Shut Down 26 s, ping
 20/20, 1472-byte 10/10, 200 × 1000 B at 50/s 0 % loss (avg 8.2 ms).
+
+## 14. DBDMA channel pick registered (2026-12-23, branch `claude/dbdma-pick-split`)
+
+Every core build from 2026-12-09 to 2026-12-23 needed a fitter-seed hunt (12-09 seed 6 of 8, 12-19 seed 5 of 5, 12-23
+seed 9 of 10 at +0.011 ns), always on the same clk_sys cone: MESH / SWIM3 `dma_ready` (and DBDMA `stat[1]`) →
+channel eligibility → round-robin `pick_c` → `m_addr <= cptr[pick_c]` / `d_addr[pick_c]`, all in `E_PICK` in one clock.
+The devices drive `dma_ready = !dma_stb && ...` combinationally from the engine's own registered strobe, so the cone
+started at a DBDMA register, went through the device and back through the 16-way pick and the 16:1 muxes.
+
+**Change (`rtl/dbdma.v`):** `E_PICK` only registers the winner (`e_c`, `rr`, `touched`) and goes to a new state
+**`E_GO`**, which does the per-channel muxes by the registered `e_c` (`w_*` copies, `m_addr` from `cptr` / `d_addr`,
+flush write-back). Input data (`E_XWR` writes `p_din` without re-checking ready) is now taken in `E_GO` together with a
+fresh `dev_ready[e_c]` check in the same clock: `p_din`, `p_ni`, `p_eof`, `p_off`, `p_rem` are muxed by `e_c`; if the
+device is no longer ready the step is dropped back to `E_PICK`. Output units keep their existing ready check at
+`E_XRD`'s `m_ack`. A CPU write to the channel's control / CommandPtr during the pick clock (`touched`) drops the step in
+`E_GO` instead of running it to a discarded commit (a pending flush stays pending). Cost: one clock per DMA step.
+
+**Sim:** `make -C sim tb` 474/474 (AWACS ch 8, ATA ch 11, MESH ch 0 incl. the AppleMesh-style program, ATAPI ch 12,
+BMac ch 2/3, SWIM3 ch 1).
+
+**Timing** (box `~/Development/MacG3-dbpick`, full compile seed 9, fitter-only 1/2/5; script
+`sw/g3cpu/tests/dbpick/box_build.sh`):
+
+| Seed | worst setup (HDMI) | clk_sys setup | hold | ALMs | rbf |
+|------|-------------------:|--------------:|-----:|-----:|-----|
+| 9 | +0.567 | +0.787 | +0.185 | 30,120 | `142fa5c3` (board-tested) |
+| 1 | +0.790 | +1.668 | +0.170 | 30,156 | `8a553e48` |
+| 2 | +0.386 | +1.514 | +0.204 | 30,096 | `5ace327f` |
+| 5 | +0.333 | +1.288 | +0.248 | 30,098 | `f60ebd9a` |
+
+Before (same RTL otherwise, 10 seeds): clk_sys −0.544 … +0.011. No DBDMA path in any seed's worst 30 now; seed 9's
+worst clk_sys paths are grackle `h[*]` → heathrow (+0.787), the overall worst are HDMI OSD / ascal. +~360 ALMs.
+
+**Boards** (core `142fa5c3`, private folders `macg3/dbpick`, scripts `sw/g3cpu/tests/dbpick/t.sh` (run_main boot, cow
+overlay, screenshot, clean Shut Down, configs restored) and `f.sh` (private copy of the kit `fd/fdtest.sh`)):
+MiSTer1 9.2.2 FINDER 98 s; 8.6 (`cdb/macos86_scsi.img`) FINDER 42 s with the SCSI CD mounted; 9.2.2 + floppy: FDTEST
+inserted after the Finder (the ROM ejects a non-boot floppy at startup) mounts, the Finder writes Desktop DB/DF and
+TheVolumeSettingsFolder, `fsck_hfs -n` OK (the scripted duplicate did not run: type-select picked the OSD-mounted 9.2.2
+CD). MiSTer2 OS X 10.1 Finder + Dock, volume icon, Developer Tools CD over SCSI. Every run clean Shut Down (21-31 s),
+AXI errors 0, MiSTer.ini / `config/MacG3.s0-s3` / `MacG3.CFG` md5 = before. Sound not checked by ear (9.2.2 runs its
+ch 8/9 sound programs at startup and reaches the Finder; OS X loads the audio driver).

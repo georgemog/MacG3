@@ -117,7 +117,7 @@ localparam [3:0]  C_OUT_MORE = 4'd0, C_OUT_LAST = 4'd1, C_IN_MORE = 4'd2, C_IN_L
                   C_STORE_Q = 4'd4, C_LOAD_Q = 4'd5, C_NOP = 4'd6, C_STOP = 4'd7;
 localparam [3:0]  E_PICK = 4'd0, E_FETCH = 4'd1, E_DEC = 4'd2, E_XRD = 4'd3, E_XWR = 4'd4,
                   E_FIN = 4'd5, E_WB = 4'd6, E_QST = 4'd7, E_QLD = 4'd8, E_QWB = 4'd9,
-                  E_FLUSH = 4'd10;
+                  E_FLUSH = 4'd10, E_GO = 4'd11;
 
 function [31:0] bswap(input [31:0] v);
     bswap = {v[7:0], v[15:8], v[23:16], v[31:24]};
@@ -241,7 +241,7 @@ end
 
 /* next input unit for the picked channel. The unit length and frame tail are
    worked out for every channel in parallel with the pick and only the 3-bit
-   result is muxed by pick_c: a subtract + compare behind the round-robin mux
+   result is muxed (by e_c, in E_GO): a subtract + compare behind the round-robin mux
    missed timing at 66.67 MHz (2026-12-07, -0.4 / -0.7 ns on two seeds). */
 reg  [2:0]  c_ni   [0:NCH-1];
 reg  [NCH-1:0] c_eof;
@@ -256,11 +256,11 @@ always @* begin
         c_ni[kn]  = c_eof[kn] ? rc : n;
     end
 end
-wire [15:0] p_rem  = d_req[pick_c] - d_done[pick_c];
-wire [1:0]  p_off  = d_addr[pick_c][1:0];
-wire [31:0] p_din  = dev_rdata[pick_c * 32 +: 32];
-wire        p_eof  = c_eof[pick_c];
-wire [2:0]  p_ni   = c_ni[pick_c];
+wire [15:0] p_rem  = d_req[e_c] - d_done[e_c];
+wire [1:0]  p_off  = d_addr[e_c][1:0];
+wire [31:0] p_din  = dev_rdata[e_c * 32 +: 32];
+wire        p_eof  = c_eof[e_c];
+wire [2:0]  p_ni   = c_ni[e_c];
 
 /* output unit for the current channel */
 wire [15:0] w_rem  = w_req - w_done;
@@ -310,30 +310,42 @@ always @(posedge clk or negedge rst_n) begin
 
         /* ================= engine ================= */
         case (e_st)
+        /* E_PICK only registers the round-robin winner; E_GO does the
+           per-channel muxes (cptr / d_* / dev_rdata by the registered e_c).
+           Pick and mux in one clock was the clk_sys critical path on every
+           build (SWIM3/MESH dma_ready -> elig -> pick_c -> m_addr). */
         E_PICK: if (pick_ok) begin
             e_c     <= pick_c;
             rr      <= pick_c;
             touched <= cpu_ctl && (rch == pick_c);
-            w_cmd   <= d_cmd[pick_c];
-            w_req   <= d_req[pick_c];
-            w_done  <= d_done[pick_c];
-            w_addr  <= d_addr[pick_c];
-            w_dep   <= d_dep[pick_c];
-            w_ptr   <= cptr[pick_c];
-            if (flush_pend[pick_c]) begin
-                flush_pend[pick_c] <= 1'b0;
-                if (ph[pick_c] == PH_XFER && is_input(d_cmd[pick_c])) begin
-                    m_addr  <= cptr[pick_c] + 32'd12;
-                    m_wdata <= bswap({stat[pick_c] | ST_ACTIVE | ST_FLUSH, p_rem});
+            e_st    <= E_GO;
+        end
+
+        E_GO: begin
+            w_cmd   <= d_cmd[e_c];
+            w_req   <= d_req[e_c];
+            w_done  <= d_done[e_c];
+            w_addr  <= d_addr[e_c];
+            w_dep   <= d_dep[e_c];
+            w_ptr   <= cptr[e_c];
+            e_st    <= E_PICK;
+            if (touched) begin
+                /* CPU wrote this channel's control/CommandPtr during the pick:
+                   the step would be dropped anyway, redo it on a later visit */
+            end else if (flush_pend[e_c]) begin
+                flush_pend[e_c] <= 1'b0;
+                if (ph[e_c] == PH_XFER && is_input(d_cmd[e_c])) begin
+                    m_addr  <= cptr[e_c] + 32'd12;
+                    m_wdata <= bswap({stat[e_c] | ST_ACTIVE | ST_FLUSH, p_rem});
                     m_be    <= 4'hF;
                     m_we    <= 1'b1;
                     m_req   <= 1'b1;
                     e_st    <= E_FLUSH;
                 end
             end else begin
-                case (ph[pick_c])
+                case (ph[e_c])
                 PH_FETCH: begin
-                    m_addr <= cptr[pick_c];
+                    m_addr <= cptr[e_c];
                     m_we   <= 1'b0;
                     m_be   <= 4'hF;
                     m_req  <= 1'b1;
@@ -341,14 +353,18 @@ always @(posedge clk or negedge rst_n) begin
                     e_st   <= E_FETCH;
                 end
                 PH_XFER: begin
-                    if (!is_input(d_cmd[pick_c])) begin
-                        m_addr <= {d_addr[pick_c][31:2], 2'b00};
+                    if (!is_input(d_cmd[e_c])) begin
+                        /* readiness is re-checked at E_XRD's m_ack */
+                        m_addr <= {d_addr[e_c][31:2], 2'b00};
                         m_we   <= 1'b0;
                         m_be   <= 4'hF;
                         m_req  <= 1'b1;
                         e_st   <= E_XRD;
-                    end else begin
-                        m_addr  <= {d_addr[pick_c][31:2], 2'b00};
+                    end else if (dev_ready[e_c]) begin
+                        /* input data, unit length and frame tail are taken
+                           here, in the same clock as this ready check (the
+                           pick saw ready one clock earlier) */
+                        m_addr  <= {d_addr[e_c][31:2], 2'b00};
                         m_wdata <= p_din >> (8 * p_off);
                         m_be    <= lane_mask(p_ni) >> p_off;
                         m_we    <= 1'b1;
