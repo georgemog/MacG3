@@ -1,7 +1,8 @@
 # Mac OS X 10.2 Jaguar: ATIRagePro kext panic (root cause)
 
-Status 2026-12-24: diagnosis only. Nothing in RTL, firmware, launcher or `MiSTer_MacG3` changed.
-Kit core 142fa5c3, MiSTer2 (8.6 + OS X kit).
+Status 2026-12-25: **fixed on branch `claude/jaguar-ati`** (not in the kit): an `nvramrc` patch publishes BAR2 and
+Jaguar boots with ATIRagePro.kext loaded and attached (section "Fix: ATIRagePro running", below). The 2026-12-24
+diagnosis follows unchanged. Kit core 142fa5c3, MiSTer2 (8.6 + OS X kit).
 
 ## Symptom
 
@@ -140,6 +141,112 @@ enough to confirm this. The diagnosis of *our* panic does not depend on this.
 - **Fix 2:** with the nvramrc patch, the OF check shows the second `assigned-addresses` entry and BAR2 reads
   0x83000000. Booting the unmodified CD with `-v`: the kext's `start()` must not take the stop path. Watch for
   a GUI_STAT busy-wait (hang) once the accelerator starts, and keep the noati CD as the fallback.
+
+## Fix: ATIRagePro running (2026-12-25, branch `claude/jaguar-ati`)
+
+Result: Jaguar boots from IDE 0 to the Finder and Dock with `com.apple.ATIRagePro (1.2)` in `kextstat` and
+`ATIRagePro` attached in `ioreg`, with WindowServer's 2D client (`ATIR32DContext`, from `ATIRageProGA.plugin`) and
+an `ATIR3Surface` under it. No panic, no hang, display correct, clean Shut Down. Fix 2 above was enough to make the
+kext run on the **kit core**; one RTL change (CONFIG_CNTL) makes its VRAM address right.
+
+### 1. BAR2 in the device tree (`sw/g3cpu/tools/jaguar/atibar2.of`, `atibar2.py`)
+
+Checked at the OF prompt first: `assigned-addresses` has BAR0 only and BAR2 reads 0. Two things make the obvious
+nvramrc patch fail:
+
+- **nvramrc runs before the PCI FCode probe.** At that point `/pci/ATY,mach64_3DUPro` does not exist ("can't find
+  device"), and the probe then sizes and rewrites the BARs. So the patch redefines `bootr` (defined by Apple's OS X
+  nvramrc patch; the launcher and `run_main.sh` type `0 bootr`, `boot-command` is `0 bootr`), and the new `bootr`
+  patches the tree and then calls the old one, right before BootX loads.
+- **The OF block is 2 KB and Apple's OS X patch fills it**: 199 bytes are free, the patch is exactly 199. Hence the
+  terse Forth: the OS X patch's own `$D` (find-device) and `$p` (`0 to my-self property`), the `pci` alias
+  (`pci/@12` is the ATI node), and a `"(hex)"` literal for the whole property. Apple's `property` stores a pointer,
+  so the literal must go through `encode-bytes` (without it the next string overwrote the first byte).
+
+```
+: bootr 80009018 fec00000 rl! 83000000 fee00000 rl! " pci/@12" $D " "(8200901000000000820000000000000001000000
+8200901800000000830000000000000000001000)" encode-bytes " assigned-addresses" $p bootr ;
+```
+
+(one line in the image). `rl!`/`rl@` on Grackle CF8/CFC are little-endian-correct (`80009010 ... rl@` reads
+0x82000000). BAR2 = 0x83000000 lies inside the JIT's guest PCI window (0x80000000-0x83FFFFFF) and clear of BAR0
+(16 MB at 0x82000000). OF itself cannot read 0x83000000 (no OF mapping: DSI); the kernel maps it, and from the HPS
+`devmem 0xC30004E0` (H2F window) returns CHIP_ID through BAR2. `reg` is left as it is: IOPCIFamily 1.2 reads only
+`assigned-addresses`, and there is no room.
+
+`atibar2.py nvram_osx.bin nvram_jag.bin` appends the patch to the template's nvramrc (before its last
+`unselect-dev`) and rewrites the checksum; it refuses an image that is already patched or has no OS X patch.
+The result is byte-identical to the image tested. Neither image is in the repo (Apple's nvramrc patch).
+
+### 2. What the kext does once start() passes (disassembly of 1.2.0)
+
+- `start()` only *fetches and maps* BAR2 (`getDeviceMemoryWithRegister(0x18)`, `mapDeviceMemoryWithRegister`);
+  its own register I/O then goes through a 1 KB map of **BAR0 + 0x7FFC00 (register block 0)**, which overwrites the
+  BAR2 pointer at `this+0x43C`. Block 1 (3D setup regs) is never mapped by the kernel side.
+- `initialize_hardware` = `reset_GUI` + `set_display_mode_and_vram`:
+  - `reset_GUI`: GEN_TEST_CNTL bit 8 off/on, writes 0 to GUI_STAT/FIFO_STAT, BUS_CNTL |= 0x00A00000, DP_PIX_WIDTH
+    from CRTC_GEN_CNTL, DP_WRITE_MASK, scissors (0..0xFFF, 0..0x3FFF), CLR_CMP_*, DST/SRC_OFF_PITCH from
+    CRTC_OFF_PITCH, SRC_CNTL 0, DST_CNTL 0x23; waits for FIFO_STAT[15:0] <= 2, then **for GUI_STAT bit 0 = 0 with no
+    timeout** (`thread_block` loop). Our FIFO drains and GUI_STAT goes idle, so it returns.
+  - `set_display_mode_and_vram`: reads CRTC_H/V_TOTAL_DISP, CRTC_OFF_PITCH, CRTC_GEN_CNTL, MEM_CNTL[3:0] (VRAM size
+    table: 1/3/7/9/B/F = 1/2/4/6/8/16 MB; ours reads 7 = 4 MB at the OS X desktop), and **CONFIG_CNTL[13:4]**:
+    `IOMemoryDescriptor::withPhysicalAddress(CONFIG_CNTL << 18 & 0xFFC00000, vram)` is the VRAM descriptor that
+    `ATIR3Surface` hands to GL / full-screen surfaces. The LT Pro (0x4C49) overlay path is skipped for 0x4750.
+- `waitForTimeStamp` / `sleepForTimeStamp` poll GUI_STAT bit 0 (10 M tries, then give up); `submit_buffer`
+  writes (offset, value) pairs into block 0 after waiting for FIFO_STAT free entries. `ATIR32DContext::write_regs`
+  / `read_regs` take register offsets from the user client (the GA plugin): 2D engine registers.
+- On our card the GA plugin is used: at the desktop the 2D registers change between reads (scissors, DST pitch
+  0x0207A800 = 1152 px), i.e. WindowServer draws through `ragepro_2d.v`. Terminal scrolling, Finder windows and
+  the Dock looked right.
+
+### 3. RTL change: CONFIG_CNTL AP_LOC (`rtl/ragepro.v`, model `sim/ragepro/ragepro.cc`)
+
+CONFIG_CNTL was plain register RAM and read 0 (nothing writes it on our boot path), so the kext's VRAM descriptor
+pointed at **physical 0 (system RAM)**. On the PCI Rage Pro CFG_MEM_AP_LOC [13:4] is the linear aperture
+address [31:22]; it now reads BAR0[31:22] (0x208 for 0x82000000), read-only, the other bits from the RAM.
+Mac OS 8/9 are unaffected (the NDRV does not use it; smokes below). `tb_ragepro` (RTL vs model lock-step) both
+seeds PASS. On the kit core nothing used the wrong descriptor in our tests (it is for GL and full-screen
+surfaces), but GL would have mapped low RAM as VRAM.
+
+### Not covered
+
+- **3D / OpenGL (RAVE)**: the setup engine, texture paths and command-buffer bus mastering (`IOMallocContiguous`
+  "GART", block 1) are not modelled. Nothing at boot or in the Finder uses them; a GL application would. Not
+  tested. Earlier 3D notes: branch `claude/ragepro-3d-rave-a4edad`, `docs/phase5b.md` §9.
+- Real Beige G3: still open whether a real machine publishes BAR2 (see above).
+
+### Tests (MiSTer2, kit core 142fa5c3 unless noted)
+
+Test disk `MacOSJaguar_ati.img` = `MacOSJaguar.img.pristine` (new, md5 39539a3d = the working disk) with
+`ATIRagePro.kext` moved back from `Extensions.disabled` and `Extensions.mkext` / `Extensions.kextcache` deleted (edit
+on a Mac APFS clone, 28 changed 1 MB blocks sent as files; `fsck_hfs -n` clean; a modern `fsck_hfs -y` would
+rewrite the 10.2 hard-link records into the 10.5 chain format, so it was not used). The working disk is untouched.
+Board scripts in `/media/fat/macg3/jagati` (`jrun.sh`: holds board.lock, so the launcher stands down, loads the
+core, `run_main.sh` with `NVSAVE=1 NVF=nvram_jag.bin` (copy of the patched template) and a private PRAM).
+
+| Run | Result |
+|---|---|
+| t1: Jaguar, `-v`, first boot (no mkext) | no panic, Finder + Dock ~420 s; Terminal: `kextstat` ATIRagePro (1.2), `ioreg` ATIRagePro + ATIR32DContext + ATIR3Surface; TERM -> Shut Down, Cuda POWER_DOWN 51 s, AXI errors 0 |
+| t2: Jaguar, no `-v`, second boot | Finder + Dock by ~260 s (kext disabled: ~277 s); Shut Down 41 s, AXI 0 |
+| puma1: 10.1 `MacOSPuma2.img` + patched NVRAM | Finder + Dock by 230 s; Shut Down 31 s, AXI 0 (10.1's kext does not match 0x4750) |
+| **Core `04089f83`** (this branch: CONFIG_CNTL; Quartus 17.0 seed 9 as the kit: setup +0.221 ns, hold +0.208 ns, 30,285 ALMs; box `~/Development/MacG3-jagati`) | |
+| t3: Jaguar, no `-v` | Finder + Dock; CONFIG_CNTL reads 0x00002080 (AP_LOC 0x208 = 0x82000000); `kextstat` ATIRagePro (1.2), `ioreg` ATIRagePro + ATIR32DContext + ATIR3Surface (`img/jaguar_atiragepro_kextstat.png`) |
+| t4: Jaguar, no `-v` | scripted Shut Down (power key + Return): Cuda POWER_DOWN 42 s, AXI errors 0 |
+| s101: 10.1 `MacOSPuma2.img`, kit `nvram_osx.bin` | Finder + Dock by 245 s; Shut Down 31 s, AXI 0 |
+| s86b: 8.6 `macos86_scsi.img` (SCSI 0) | Finder 42 s (kit reference 42 s); Shut Down 21 s, AXI 0 |
+| s922: 9.2.2 on **MiSTer1** (`macos922.img`; MiSTer2 has no 9.2.2 disk) | Finder 97 s (kit reference 96-97 s); Shut Down 21 s, AXI 0 |
+
+Board notes: loading a MacG3 core makes the launcher boot Mac OS unless `board.lock` is held (`jrun.sh` and
+`smoke.sh` load the core inside their own `flock`). An 8.6 `run_main.sh` with a disc in the OSD CD slot boots the CD
+and saves `nvram_86.bin` (NVSAVE=1 is its default): smokes need `BOOT=hd` and a private `NVF=`.
+
+### Kit integration (needs the user's OK; not done)
+
+1. NVRAM: replace `main/nvram_osx.bin` with `atibar2.py main/nvram_osx.bin` output (keep the old one). It is the
+   template for every OS X boot (10.1 tested with it). Without it Jaguar needs the kext disabled as before.
+2. Core: the CONFIG_CNTL change (needed for a correct VRAM descriptor, not for booting).
+3. Then the installed Jaguar disk can get `ATIRagePro.kext` back (move it from `Extensions.disabled`, delete the
+   two caches), as on the test disk.
 
 ## Side findings (from the Jaguar session, not fixed)
 
