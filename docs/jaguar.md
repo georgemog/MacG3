@@ -174,8 +174,9 @@ Steps that worked:
 2. **Boot the CD** from IDE1 with the target on IDE 0 (OSD Boot from CD-ROM, or `jag_run.sh`): OF `0 bootr` with
    `boot-device ide1/@0:8,\\:tbxi`; the installer is up at ~150 s, 1152x870 through the ROM's NDRV (no panic).
 3. **Target volume**: **Mac OS Extended** as Jaguar's Disk Utility makes it (HFS wrapper `BD` + embedded `H+`).
-   The run that worked installed onto such a volume ("Macintosh HD1"), made in the installer between the
-   failed first attempt and the second (not scripted, not logged). A plain HFS+ volume made by a modern `newfs_hfs` mounts in the installer, takes the Old World
+   The run that worked installed onto such a volume ("Macintosh HD1"): the user ran the second install at the
+   board and, in the installer's destination-disk screen, used Options to erase and reformat the drive
+   (Mac OS Extended). A plain HFS+ volume made by a modern `newfs_hfs` mounts in the installer, takes the Old World
    StartupFile (BootX written into the HFS+ startup file and the APM boot fields) and then fails: "Disk (disk0s3)
    could not be mounted for installation" / "Couldn't prepare volume for installation". Keep the volume at APM
    entry 3 so the kit `nvram_osx.bin` (`boot-device ide0/disk@0:3`) boots it (`MacOSJaguar.img`: APM like
