@@ -1,6 +1,6 @@
 # MacG3 — session handoff
 
-**Current state and next steps: §6.02 (2026-12-22).** The dated notes below and §6.01 and older are history.
+**Current state and next steps: §6.02 (2026-12-26).** The dated notes below and §6.01 and older are history.
 
 **Handover 2026-11-23 (afternoon):** in-flight branches, board state and what waits on the user are in
 [`docs/HANDOVER_2026-11-23.md`](HANDOVER_2026-11-23.md). Read it before merging `claude/recursing-cartwright-2b336e`.
@@ -227,7 +227,7 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.02 Current state and next steps (2026-12-26, `main` at `6f9034f`)
+### 6.02 Current state and next steps (2026-12-26, `main` at `6624f89`)
 
 This block is the current picture; 6.01 and older are dated history. Full install history: `docs/boards.md`; running
 log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
@@ -236,17 +236,17 @@ log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
 
 | Part | Version | Since |
 |---|---|---|
-| Core (`_Computer/MacG3.rbf`, `main/MacG3_04089f83.rbf`) | `04089f83` (`142fa5c3` + Rage Pro CONFIG_CNTL [13:4] = BAR0 address, `docs/jaguar.md`; seed 9, setup +0.221 ns, hold +0.208 ns, 30,285 ALMs) | 2026-12-26 |
+| Core (`_Computer/MacG3.rbf`, `main/MacG3_4ed06e33.rbf`) | `4ed06e33` (`04089f83` + `macg3_blk` CFG bit2: a media change for an LW-owned unit, so a CD swapped in the OSD reaches Mac OS; `docs/cdrom_boot.md` §5; seed 9, setup +0.575 ns, hold +0.208 ns, 30,366 ALMs). Before: `04089f83` (Rage Pro CONFIG_CNTL = BAR0, `docs/jaguar.md`) | 2026-12-26 |
 | `nvram_osx.bin` (OS X NVRAM template, boards only) | `250627b1` (`dba56f03` + `atibar2.py` BAR2 patch: Jaguar's ATIRagePro 1.2 starts) | 2026-12-26 |
-| Firmware `jitrom.bin` | `895b2ae2` (f6, JIT round 17; default series ends at `jit/0284`) | 2026-12-15 |
+| Firmware `jitrom.bin` | `0796417e` (f6 + `jit/0291`: AltiVec opcodes raise a program exception when the PVR has no AltiVec; default series ends at `jit/0291`; lock-step `main/jitromls_nv1.bin` `73305af2`, 100 M clean on 9.2.2 and 8.6). Before: `895b2ae2` (f6, JIT round 17) | 2026-12-26 |
 | `MiSTer_MacG3` | `eb585b04` (Main_MiSTer 20261203 + `sw/main_mister/0001-0008`) | 2026-12-23 |
 | `macg3_launch.sh` / `g3ossniff.py` | `ea1de161` / `4deb77f0` (Mac OS 8/9 from IDE 0 with `Apple_Driver_ATA`; refusal texts name `CD & HDD`) | 2026-12-22 |
-| `run_main.sh` / `macg3_net` | `8e9d7fd4` (`HDBUS`, `LOWMEM`) / `b0a7191f` (`sock drop`) | 2026-12-22 |
+| `run_main.sh` / `macg3_net` | `171487b6` (image and CD names with spaces; passes `--cd-slot` when the CD is the OSD slot's) / `b0a7191f` (`sock drop`) | 2026-12-26 |
+| `g3disk` | `e57b48df` (`--cd-slot`: follows `config/MacG3.s2`, a new disc = SIZE + CFG bit2) | 2026-12-26 |
 
 Boot times on the kit: 9.2.2 Finder ~95 s (SCSI 0), 8.6 Finder ~42 s (SCSI 0; IDE 0 ATA disk ~74 s), OS X Dock
 ~155-170 s (IDE 0; 10.1 ~247 s with the CD drive on IDE1), Jaguar Finder + Dock ~260-400 s. MiSTer2's OSD now
-(2026-12-26): `MacG3.CFG` 0x1170, SCSI 0 `macos86_scsi.img`, IDE 0 `old/MacOSPuma.img`, CD `Jaguar_Disc1
-converted.iso` (see open item 1). Release repo `BeigeMacG3_MiSTer` pushed at `ae0a852` (2026-12-24, refresh #6,
+(2026-12-26): `MacG3.CFG` 0x1150, SCSI 0 empty, IDE 0 `MacOSJaguar.img`, CD `Jaguar_Disc1 converted.iso`. Release repo `BeigeMacG3_MiSTer` pushed at `ae0a852` (2026-12-24, refresh #6,
 `docs/release_repo.md` §21: core `142fa5c3`) and since 2026-12-26 at `18eeef1` (refresh #7, core `04089f83`, §22). The dev repo's `releases/` =
 the boards' kit snapshot: `MacG3_20261226.rbf` (`04089f83`), bundle `6805cdd6` (refresh #6's `50ef244f` with the MGLs
 repointed), installer `bdc56697`. Bundle steps: `docs/release_repo.md` §17.
@@ -275,15 +275,16 @@ ATIRagePro 1.2.0 needs BAR2 but the Beige OF ATI node's `assigned-addresses` lis
 `stop()` reads GUI_STAT through NULL, DAR 0x338; `rtl/ragepro.v` is fine); Jaguar's ATIRagePro 1.2 working (merge
 `6f9034f`, kit 2026-12-26: `nvram_osx.bin` patched by `sw/g3cpu/tools/jaguar/atibar2.py` so `bootr` adds BAR2
 0x83000000 to the ATI node, core `04089f83` returns BAR0 in CONFIG_CNTL; the real `MacOSJaguar.img` has the kext
-back: Finder + Dock with ATIRagePro attached, 10.1 / 8.6 / 9.2.2 unchanged; 2D only, no OpenGL/3D model).
+back: Finder + Dock with ATIRagePro attached, 10.1 / 8.6 / 9.2.2 unchanged; 2D only, no OpenGL/3D model); Jaguar follow-ups (merge `6624f89`, kit 2026-12-26 with
+`sw/g3cpu/tests/fukit/fukit_install.sh`, backup `macg3/backup/fukit_20261226`): MiSTer2's OSD restored (IDE 0
+`MacOSJaguar.img`, CFG 0x1150), `run_main.sh` quoting, `jit/0291` AltiVec trap under 750, OSD CD change reaches
+the guest (core `4ed06e33` + g3disk `--cd-slot`).
 
 Open, in order:
 
-1. **Jaguar follow-ups** (`docs/jaguar.md`): MiSTer2's OSD IDE 0 slot is `old/MacOSPuma.img` since a Dec 25 restore
-   from the wrong backup (`MacOSJaguar.img` before; `macg3/jagati/bak`) and the CD slot holds the Jaguar install CD:
-   user's call; `MacOSJaguar.img.pristine` is the kext-disabled install (the live disk now has the kext); Disc 2 not
-   installed (g3disk opens the CD once, no media change in a live session); `run_main.sh:342` quoting bug; JIT trap
-   on AltiVec instructions with the CPU set to 750; OpenGL / Rage Pro 3D (setup engine, bus-master command buffers).
+1. **Jaguar left** (`docs/jaguar.md`): install Disc 2 (OSD disc changes now reach the guest: `docs/cdrom_boot.md`
+   §5); OpenGL / Rage Pro 3D on branch `claude/ragepro-3d-gl` (HPS rasteriser + capture path, 9 commits, unmerged;
+   capture hooks cost nothing measurable on a 2D guest; no GL consumer in 10.2 yet: `docs/ragepro_3d.md` there).
 2. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
    run on MiSTer2 can test it further.
 3. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear; worth doing on `142fa5c3`,
