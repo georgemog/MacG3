@@ -37,6 +37,7 @@ module macg3_hpsdisk (
 
     /* LW block server (macg3_blk) */
     input  wire [2:0]  lw_present,
+    input  wire [2:0]  lw_blip,            /* one-clock media change from the LW server (CFG bit2) */
     input  wire        lw_wp,
     input  wire [95:0] lw_size,
     output wire [2:0]  lw_req,             /* dev_req of the LW-owned units */
@@ -70,7 +71,8 @@ reg         cd_blip;               /* CD-ROM (unit 2) remounted: present low for
 
 wire [2:0] lw_own = lw_present;
 assign lw_req      = dev_req & lw_own;
-assign dev_present = lw_present | (h_present & ~lw_own & {~cd_blip, 2'b11});
+/* lw_blip: g3disk's media change (macg3_blk CFG bit2) while it keeps the unit */
+assign dev_present = (lw_present & ~lw_blip) | (h_present & ~lw_own & {~cd_blip, 2'b11});
 assign dev_wp      = lw_own[1] ? lw_wp : h_wp;
 assign dev_ack     = (lw_ack & lw_own) | (h_ack & ~lw_own);
 

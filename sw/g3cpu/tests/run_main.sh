@@ -339,8 +339,19 @@ if [ "$RESTORE" = cow ] || [ "$DISK" = ddr ]; then   # before the first boot: th
   GDI="$IMG.pristine"; GDW=; [ "$RESTORE" = cow ] || { GDI=$IMG; GDW=-w; }
   GDD=; [ "$DISK" = ddr ] && GDD=--ddr
   GDL=; [ "${G3DLOG:-0}" = 1 ] && GDL="--log disk.req"   # one line per request with g3disk's service time
-  GDC=; [ -n "$CD" ] && GDC="-c $CD"   # the CD too (read only: the drive is write protected)
-  nice -n $G3DNICE $G3DISK $GDU $GDI $GDC $GDW $GDD $GDL $G3DX --stats 30 > disk.log 2>&1 & GD=$!   # G3DX: extra args (tests)
+  GDC=; [ -n "$CD" ] && GDC=1   # the CD too (read only: the drive is write protected)
+  # the OSD's CD: g3disk follows its slot file, so a disc change in the OSD reaches the guest (media change)
+  CDSLOTF=/media/fat/config/MacG3.s2; GDS=
+  if [ -n "$CD" ] && [ -f "$CDSLOTF" ]; then   # path up to the first NUL (Main_MiSTer rewrites the 1 KB buffer in place); retry 5 s
+    k=0; while [ $k -lt 10 ]; do
+      sp=$(tr '\000' '\n' < "$CDSLOTF" | head -1); case "$sp" in /*) ;; ?*) sp=/media/fat/$sp ;; esac
+      [ -n "$sp" ] && [ "$CD" -ef "$sp" ] && { GDS=$CDSLOTF; break; }
+      sleep 0.5; k=$((k+1))
+    done
+    [ -n "$GDS" ] || log "g3disk: the CD is not the OSD slot's ($sp): no disc changes from the OSD"
+  fi
+  # "$GDI" and ${CD:+-c "$CD"} stay one argument each: image and CD names may contain spaces
+  nice -n $G3DNICE $G3DISK $GDU "$GDI" ${CD:+-c "$CD"} ${GDS:+--cd-slot "$GDS"} $GDW $GDD $GDL $G3DX --stats 30 > disk.log 2>&1 & GD=$!   # G3DX: extra args (tests)
   i=0; while ! $G3DISK --status | grep -q 'present \[LW/g3disk\]' && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
   gdok=1; $G3DISK --status | grep -q 'present \[LW/g3disk\]' || gdok=; [ "$DISK" = ddr ] && ! grep -q 'DDR buffer' disk.log && gdok=
   if [ -z "$gdok" ]; then
@@ -350,7 +361,7 @@ if [ "$RESTORE" = cow ] || [ "$DISK" = ddr ]; then   # before the first boot: th
   fi
 fi
 if [ -n "$GD" ]; then
-  log "g3disk: $GDI on $([ $GDU = -a ] && echo IDE0 || echo SCSI 0)$([ -n "$GDC" ] && echo ", $CD on CD-ROM ID 3")$([ -n "$GDW" ] && echo ', write-through' || echo ', read only, writes to RAM')$([ -n "$GDD" ] && echo ', data through DDR')"
+  log "g3disk: $GDI on $([ $GDU = -a ] && echo IDE0 || echo SCSI 0)$([ -n "$GDC" ] && echo ", $CD on CD-ROM ID 3")$([ -n "$GDW" ] && echo ', write-through' || echo ', read only, writes to RAM')$([ -n "$GDD" ] && echo ', data through DDR')$([ -n "$GDS" ] && echo ', CD follows the OSD slot')"
 fi
 
 net_off() {   # NET=1: after the guest is off (the daemon sets the link down as it exits)

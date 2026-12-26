@@ -142,7 +142,7 @@ int main(int argc, char **argv)
 
     /* seam still there, version bumped, block ID */
     check(rd(0x00) == 0x4D473353, "seam ID", rd(0x00), 0x4D473353);
-    check(rd(0x04) == 0x0003000B, "seam VERSION", rd(0x04), 0x0003000B);
+    check(rd(0x04) == 0x0003000C, "seam VERSION", rd(0x04), 0x0003000C);
     check(rd(0x94) == 0x000000A5, "seam OSD", rd(0x94), 0x000000A5);
     check(rd(0x98) == 0, "seam CFG reset 0", rd(0x98), 0);
     wr(0x98, 1);
@@ -202,6 +202,12 @@ int main(int argc, char **argv)
     check(t->t_wp == 1, "wp", t->t_wp, 1);
     check(t->t_size0 == 8388608 && t->t_size1 == 1300000 && t->t_size2 == 2600000, "sizes");
     check(rd(ureg(1, 0)) == 3 && rd(ureg(2, 4)) == 2600000, "cfg readback");
+    /* CFG bit2: media change while the unit stays LW-owned (g3disk --cd-slot): present low one clock, back high */
+    { uint8_t r0 = t->t_cd_rise; wr(ureg(2, 0), 5);
+      check((uint8_t)(t->t_cd_rise - r0) == 1, "CFG bit2: one CD present rising edge", t->t_cd_rise - r0, 1);
+      check(t->t_present == 7 && rd(ureg(2, 0)) == 1, "CFG bit2: present again, reads back 1", t->t_present, 7);
+      r0 = t->t_cd_rise; wr(ureg(2, 0), 1);
+      check(t->t_cd_rise == r0, "CFG rewrite without bit2: no edge", t->t_cd_rise - r0, 0); }
     wr(ureg(2, 0), 3);
     check(t->t_wp == 1 && rd(ureg(2, 0)) == 1, "wp only on unit 1");
     check(rd(REGS + 0x64) == 0, "nothing pending");

@@ -237,7 +237,7 @@ wire [95:0] dv_size, dv_lba;
 wire [14:0] dv_cnt;
 wire [35:0] dv_baddr;
 wire [47:0] dv_bwdata, dv_rdata;
-wire [2:0]  lw_present, lw_req, lw_ack, lw_bwe;
+wire [2:0]  lw_present, lw_blip, lw_req, lw_ack, lw_bwe;
 wire        lw_wp;
 wire [31:0] lw_size0, lw_size1, lw_size2;
 wire [11:0] lw_baddr;
@@ -433,7 +433,7 @@ macg3_blk u_blk (
     .clk(clk), .rst_n(bridge_rst_n),
     .bk_req(sb_req && !sb_sel), .bk_we(sb_we), .bk_addr(sb_addr), .bk_wdata(sb_wdata),
     .bk_ack(blk_ack), .bk_rdata(blk_rdata),
-    .present(lw_present), .wp(lw_wp), .size0(lw_size0), .size1(lw_size1), .size2(lw_size2),
+    .present(lw_present), .blip(lw_blip), .wp(lw_wp), .size0(lw_size0), .size1(lw_size1), .size2(lw_size2),
     .req(lw_req), .wr(dv_wr), .lba0(dv_lba[31:0]), .lba1(dv_lba[63:32]), .lba2(dv_lba[95:64]),
     .cnt0(dv_cnt[4:0]), .cnt1(dv_cnt[9:5]), .cnt2(dv_cnt[14:10]), .ack(lw_ack),
     .buf_addr(lw_baddr), .buf_wdata(lw_bwdata), .buf_we(lw_bwe),
@@ -450,7 +450,7 @@ macg3_hpsdisk u_hpsdisk (
     .dev_req(dv_req), .dev_wr(dv_wr), .dev_lba(dv_lba), .dev_cnt(dv_cnt), .dev_rdata(dv_rdata),
     .dev_present(dv_present), .dev_wp(dv_wp), .dev_size(dv_size), .dev_ack(dv_ack),
     .dev_buf_addr(dv_baddr), .dev_buf_wdata(dv_bwdata), .dev_buf_we(dv_bwe),
-    .lw_present(lw_present), .lw_wp(lw_wp), .lw_size({lw_size2, lw_size1, lw_size0}), .lw_req(lw_req),
+    .lw_present(lw_present), .lw_blip(lw_blip), .lw_wp(lw_wp), .lw_size({lw_size2, lw_size1, lw_size0}), .lw_req(lw_req),
     .lw_ack(lw_ack), .lw_buf_addr(lw_baddr), .lw_buf_wdata(lw_bwdata), .lw_buf_we(lw_bwe),
     .img_mounted(img_mounted), .img_readonly(img_readonly), .img_size(img_size),
     .sd_lba(sd_lba), .sd_blk_cnt(sd_blk_cnt), .sd_rd(sd_rd), .sd_wr(sd_wr), .sd_ack(sd_ack),
