@@ -43,7 +43,7 @@ needs your own 4 MB Beige G3 ROM image (`79D68D63`) and your own Mac OS installa
 
 | | |
 |---|---|
-| Kit (both boards, in [`releases/`](releases/)) | core `142fa5c3`, `MiSTer_MacG3` `eb585b04`, firmware `jitrom.bin` `895b2ae2` (JIT round 17), launcher `ea1de161`, `run_main.sh` `8e9d7fd4` |
+| Kit (both boards, in [`releases/`](releases/)) | core `04089f83`, `MiSTer_MacG3` `eb585b04`, firmware `jitrom.bin` `895b2ae2` (JIT round 17), launcher `ea1de161`, `run_main.sh` `8e9d7fd4` |
 | Mac OS 9.2.2 | Finder ~95-100 s from SCSI 0; CD on SCSI ID 3 or ATAPI on IDE1 |
 | Mac OS 8.6 | Finder ~42 s from SCSI 0; also from IDE 0 for disks with an ATA driver (`Apple_Driver_ATA`) |
 | Mac OS X 10.1 | Dock ~155-170 s from IDE 0; installer CD boots from ATAPI on IDE1 |
@@ -73,6 +73,8 @@ decisions and results is [`.agents/progress.md`](.agents/progress.md) (append-on
 - A Mac OS 8/9 disk on **IDE 0** needs an ATA driver (`Apple_Driver_ATA`, as Drive Setup writes on an ATA Mac); a
   SCSI-only disk there would show the flashing "?" disk, so the launcher refuses it (keep it on SCSI 0).
 - Mac OS X 10.1 needs `nvram_osx.bin` (Apple's Old World Open Firmware patch from your own OS X disk), not included.
+  Mac OS X 10.2 also needs the BAR2 patch added to it (`sw/g3cpu/tools/jaguar/atibar2.py`) for its ATI driver
+  (`docs/jaguar.md`).
 - Mac OS X goes to system sleep ~20 min after boot when idle; a mouse move wakes it.
 - Picking another core while Mac OS runs stops the PowerPC like pulling the plug: shut Mac OS down first.
 - Replace `MiSTer_MacG3` only while another core is loaded; replacing it under itself cold-reboots the board at the
@@ -138,7 +140,7 @@ race testbenches.
 
 ## Installing on a MiSTer
 
-[`releases/`](releases/) holds the core `MacG3_20261224.rbf`, the kit bundle `MacG3_kit_20261224.tar.gz` (the
+[`releases/`](releases/) holds the core `MacG3_20261226.rbf`, the kit bundle `MacG3_kit_20261226.tar.gz` (the
 files installed on the author's boards) and the installer `install_macg3.sh`; MD5s and sources are in
 [`releases/README.md`](releases/README.md). You also need:
 

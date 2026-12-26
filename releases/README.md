@@ -1,10 +1,10 @@
-# MacG3 releases (2026-12-24)
+# MacG3 releases (2026-12-26)
 
 | File | MD5 | What |
 |---|---|---|
-| `MacG3_20261224.rbf` | `142fa5c39b2775322abb10c1ee6a2a96` | FPGA core (built 2026-12-23: `fpga/` + `rtl/` as in this commit, DBDMA channel pick registered (`docs/phase2.md` §14), OSD IDE 0 label `IDE 0   (X / 8/9 ATA drv)` in CONF_STR, Quartus 17.0, fitter seed 9, 30,120 ALMs, worst setup +0.567 ns (clk_sys +0.787 ns), hold +0.185 ns; named `MacG3_142fa5c3.rbf` on the boards) |
-| `MacG3_kit_20261224.tar.gz` | `50ef244f2c13e4ab631acc3391e6ac64` | everything else: `MiSTer_MacG3`, firmware, launcher, tools, templates, MGLs, `_Computer/MacG3.txt` (paths relative to `/media/fat`) |
-| `install_macg3.sh` | `236df1ef4c497471fcc956055668f51d` | installer: puts the core and the kit in place on the MiSTer |
+| `MacG3_20261226.rbf` | `04089f83c5a8b06e1d85f9796a29df6d` | FPGA core (built 2026-12-25: `fpga/` + `rtl/` as in this commit, Rage Pro CONFIG_CNTL [13:4] returns BAR0's address so Mac OS X 10.2's ATIRagePro.kext gets a correct VRAM descriptor (`docs/jaguar.md`), DBDMA channel pick registered (`docs/phase2.md` §14), OSD IDE 0 label `IDE 0   (X / 8/9 ATA drv)` in CONF_STR, Quartus 17.0, fitter seed 9, 30,285 ALMs, worst setup +0.221 ns, hold +0.208 ns; named `MacG3_04089f83.rbf` on the boards) |
+| `MacG3_kit_20261226.tar.gz` | `6805cdd640cfb605b2925847a6ff4b07` | everything else: `MiSTer_MacG3`, firmware, launcher, tools, templates, MGLs, `_Computer/MacG3.txt` (paths relative to `/media/fat`) |
+| `install_macg3.sh` | `bdc566973cdb7677f5188f9dca4a5810` | installer: puts the core and the kit in place on the MiSTer |
 
 ## Install
 
@@ -19,7 +19,7 @@ The script:
 
 1. checks the MD5 of the core, the bundle and every file in it (`macg3/main/KIT_MD5SUMS`), and refuses to run while
    the MacG3 core or `MiSTer_MacG3` is loaded, a Mac OS session runs, or `macg3/board.lock` is held;
-2. copies the core to `/media/fat/_Computer/MacG3.rbf` and `/media/fat/macg3/main/MacG3_20261224.rbf` (the name the
+2. copies the core to `/media/fat/_Computer/MacG3.rbf` and `/media/fat/macg3/main/MacG3_20261226.rbf` (the name the
    MGLs load), `MacG3.txt` next to the first, and the kit to `/media/fat/macg3/main/`;
 3. adds the `[MacG3]` section to `/media/fat/MiSTer.ini` if there is none (`main=macg3/main/MiSTer_MacG3`, plus
    `waitmount=/media/usb0` when a USB drive is mounted);
@@ -53,14 +53,15 @@ installed and booted 9.2.2 to the Finder, undone md5-exact. Its process checks m
 script, not any command line that merely names `MiSTer_MacG3` or `run_main.sh` (2026-12-23). The 2026-12-23 bundle (core
 `26b23114`, MiSTer_MacG3 `eb585b04`) on MiSTer1 into a scratch folder: fresh install 20 files, kit check 0 failures,
 re-run 20 replaced (`pram.bin` kept, `MiSTer.ini` section added once), a cut bundle refused with nothing written.
-This bundle (2026-12-24, core `142fa5c3`): its public-release twin (same files except `MiSTer_MacG3`, rebuilt from
+The 2026-12-24 bundle (core `142fa5c3`): its public-release twin (same files except `MiSTer_MacG3`, rebuilt from
 the release tree) passed the same installer checks on MiSTer1 and a 9.2.2 boot from its files (`docs/release_repo.md`
-§21); `KIT_MD5SUMS` 0 failures here.
+§21). This bundle (2026-12-26, core `04089f83`): the 2026-12-24 bundle with the three MGLs naming `MacG3_20261226`;
+`KIT_MD5SUMS` 0 failures here (`docs/release_repo.md` §22).
 
 ## Bundle contents
 
-The files installed in `/media/fat/macg3/main/` on both of the author's boards on 2026-12-24 (copied from the
-boards; the MGLs name the core `MacG3_20261224` instead of the boards' `MacG3_142fa5c3`). Kit change history:
+The files installed in `/media/fat/macg3/main/` on both of the author's boards on 2026-12-26 (copied from the
+boards; the MGLs name the core `MacG3_20261226` instead of the boards' `MacG3_04089f83`). Kit change history:
 `docs/boards.md`.
 
 | File | MD5 | What | Source |
@@ -79,19 +80,22 @@ boards; the MGLs name the core `MacG3_20261224` instead of the boards' `MacG3_14
 | `macg3/main/dfa_alert.py` | `a4fc8a0d71518b0a1d36ef810506d4a1` | presses Return on the finished Disk First Aid alert | `sw/g3cpu/tests/dfa_alert.py` |
 | `macg3/main/nvram_ab_false.bin` | `ae483c19549431fadfceef6105a15a1d` | NVRAM template (Open Firmware block only, `auto-boot? false`) | `sw/g3cpu/tools/nvram_gen.py` |
 | `macg3/main/xpram_beige.bin` | `a985cde7807727dfaafd880b61339959` | Mac OS PRAM block used while a CD is in the drive (startup device) | `sw/g3cpu/tools/xpram_beige.bin` |
-| `macg3/main/macg3_main_922.mgl` | `11f1bdf4c7f480cb707cb5a52d1d73fe` | MGL: Mac OS 9.2.2 disk on SCSI 0 (edit the path) | kit |
-| `macg3/main/macg3_main_86.mgl` | `f64bbcdb8fd32ab09dc2816d2d202689` | MGL: Mac OS 8.6 disk on SCSI 0 (edit the path) | kit |
-| `macg3/main/macg3_main_osx.mgl` | `0124a83214259b9e45f7d0c0e13c376f` | MGL: Mac OS X 10.1 disk on IDE 0 (edit the path) | kit |
+| `macg3/main/macg3_main_922.mgl` | `603836a9c22c81b47353e03d3af8ab93` | MGL: Mac OS 9.2.2 disk on SCSI 0 (edit the path) | kit |
+| `macg3/main/macg3_main_86.mgl` | `2f064dbf599cef07305cba8dd8b3fd0e` | MGL: Mac OS 8.6 disk on SCSI 0 (edit the path) | kit |
+| `macg3/main/macg3_main_osx.mgl` | `2f617313c6abc223051ec8ba38a17e48` | MGL: Mac OS X 10.1 disk on IDE 0 (edit the path) | kit |
 
 Not included: the Apple ROM, disk images, `pram.bin` / `nvram_<image>.bin` (written by the kit at Shut Down),
 `nvram_osx.bin` (holds Apple's Old World Open Firmware patch from your own Mac OS X disk; build it with
-`sw/g3cpu/tools/nvram_gen.py`, `docs/boards.md`) and `g3mem.ko` (kernel-specific: build it for your MiSTer kernel
+`sw/g3cpu/tools/nvram_gen.py`, `docs/boards.md`; for Mac OS X 10.2 with its ATI driver, then add the BAR2 patch
+with `sw/g3cpu/tools/jaguar/atibar2.py`, `docs/jaguar.md`) and `g3mem.ko` (kernel-specific: build it for your MiSTer kernel
 with `sw/kernel/g3mem/build.sh`).
 
-Checked on both boards with these files (2026-12-24, `docs/boards.md`, after the DBDMA pick install: core
-`142fa5c3`; the MGLs then named the core `MacG3_142fa5c3`): MiSTer1 Mac OS 9.2.2 from SCSI 0, Finder at 99 s, clean
-Shut Down 21 s; MiSTer2 Mac OS X 10.1 from IDE 0, clean Shut Down 31 s; AXI errors 0. The same core passed 8.6 from
-SCSI 0 with the SCSI CD, a floppy mount and write, and OS X with the Developer Tools CD (`docs/phase2.md` §14).
+Checked on both boards with these files (2026-12-26, `docs/boards.md`, after the Jaguar ATI install: core
+`04089f83`; the MGLs then named the core `MacG3_04089f83`): MiSTer1 Mac OS 9.2.2 from SCSI 0, Finder at 97 s, clean
+Shut Down 22 s; MiSTer2 Mac OS X 10.1 from IDE 0, Dock at ~247 s, clean Shut Down 31 s, and Mac OS X 10.2 with
+ATIRagePro 1.2 loaded (BAR2-patched `nvram_osx.bin`), clean Shut Down 41 s; AXI errors 0. The previous core
+`142fa5c3` passed 8.6 from SCSI 0 with the SCSI CD, a floppy mount and write, and OS X with the Developer Tools CD
+(`docs/phase2.md` §14); `04089f83` changes only the Rage Pro CONFIG_CNTL read (8.6 Finder 42 s, `docs/jaguar.md`).
 
 `jitrom.bin` is the board build and carries four build-path strings (`__FILE__`); the public release
 (`BeigeMacG3_MiSTer`) ships a rebuild from its own tree without them, same JIT. A file here and the matching

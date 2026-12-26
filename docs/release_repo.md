@@ -569,3 +569,34 @@ Release repo: branch `refresh-20261224` commit **`ae0a852`** on top of pushed `3
   (`6ea54e17`), slots + CFG restored, lock free, `main/` untouched.
 - Audit of the staged change: no IPs/subnets, `/Volumes`, `/home/<user>`, user names, personal e-mail, board MACs,
   scratch paths, keys in the added lines; no path / IP / user strings in the bundle's files; tracked files clean.
+
+## 22. Release refresh #7: core 04089f83 (Rage Pro CONFIG_CNTL, Mac OS X 10.2 ATI driver) (2026-12-26)
+
+Dev repo `releases/` (this commit): core `MacG3_20261226.rbf` **`04089f83`** (box
+`~/Development/MacG3-jagati/fpga/output_files/MacG3.rbf`, the board-tested build, copied from MiSTer1
+`main/MacG3_04089f83.rbf`; `rtl/` as main `6f9034f`, qsf `SEED 9`) replaces `MacG3_20261224.rbf`. Bundle
+**`MacG3_kit_20261226.tar.gz`** (`6805cdd6`) = §21's `50ef244f` with the three MGLs repointed to `MacG3_20261226`
+(922 `603836a9`, 86 `2f064dbf`, osx `2f617313`), `KIT_MD5SUMS` rebuilt; every other file byte-equal (`diff -r` of the
+unpacked bundles: only those four files). `install_macg3.sh` **`bdc56697`**: names and MD5s only. READMEs: core row,
+MGL rows, checked line, kit row; `nvram_osx.bin` note names `sw/g3cpu/tools/jaguar/atibar2.py` for 10.2.
+
+Release repo: branch `refresh-20261226` commit **`18eeef1`** on top of pushed `ae0a852` (not pushed).
+- Tree: `git archive b4f7f4b` -> §12's `release_scrub.py` -> `rsync -rcp --delete` with §13's anchored excludes.
+  Checked first: the script on `98d68ad` gives `ae0a852`'s tree exactly outside the keeps. New: `rtl/ragepro.v` and
+  `sim/ragepro/ragepro.cc` (CONFIG_CNTL), `docs/jaguar.md`, `docs/boards.md`, `sw/g3cpu/tools/jaguar/` (`atibar2.py`,
+  `atibar2.of`, `mkext.py`, `noati.py`), `sw/g3cpu/tests/osxui.py` + cursor, `sw/g3cpu/tests/jagati/atikit_install.sh`
+  (`docs/img/` pictures are scrubbed as before).
+- `releases/`: same core file `04089f83`; bundle **`5602143b`** = §21's `057ac7e5` with the same three MGLs
+  (MiSTer_MacG3 `b6efabac`, `jitrom.bin` `6b22753b`, `lowmem` `6eaa1ba7` unchanged), `KIT_MD5SUMS` rebuilt;
+  `install_macg3.sh` **`fedd7d94`** (= dev `bdc56697` except `KIT_MD5`). README tables, core bullet (CONFIG_CNTL),
+  test lines, `nvram_osx.bin` / 10.2 notes; top-level README (10.2 boots, Install line).
+- MiSTer1 installer (`macg3/rel27inst`, scratch `ROOT=/tmp/rt27`): fresh 20 new, kit check 0 failures, both rbf copies
+  `04089f83`, MGLs on `MacG3_20261226`; re-run 20 replaced, 0 new, `pram.bin` kept; with a `MiSTer.ini` in the root
+  the section is added once and a re-run says it is there; a 1 MB cut bundle refused, 0 files written.
+- MiSTer1 smoke (private `/media/fat/macg3/rel27` = the release bundle's `macg3/main/*` + rbf + `g3mem.ko` /
+  `pram.bin` / `nvram_922.bin` / `nvram_boot.bin` copies from `rel26`, 922 MGL pointed at `macg3/rel27`; `smoke27.sh` /
+  `wait27.sh` = §21's with the names changed): main proc exe `rel27/MiSTer_MacG3`, core `04089f83`, jitrom `6b22753b`;
+  Mac OS 9.2.2 **Finder 98 s**, Cuda POWER_DOWN after **21 s**, STOPPED, **AXI errors 0**, `sock drop 0`; back at MENU,
+  ini (`6ea54e17`), slots + CFG restored, lock free, `main/` untouched.
+- Audit of the staged change: no IPs, `/Volumes`, `/home/<user>`, user names, personal e-mail, MACs, scratch paths in
+  the added lines; no path / IP / user strings in the bundle's files.
