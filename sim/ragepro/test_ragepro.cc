@@ -17,6 +17,7 @@
 #include "ragepro.h"
 #include "ragepro_3d_draw.h"
 #include "ragepro_3d_engine.h"
+#include "r3d_capture.h"
 #include <cstdio>
 #include <cstring>
 
@@ -501,6 +502,178 @@ static void test_3d_engine()
     check("engine: triangles drawn", (uint32_t)e.stats().tris, 2u);
 }
 
+/* ---- capture path (firmware side, sw/g3cpu/platform/baremetal/r3d_capture.h) with a fake ring ---- */
+namespace capt {
+static uint32_t ring[r3dcap::RING_BYTES / 4];
+static uint64_t ticks;
+static bool cons_on;
+static uint32_t batch = 1000;
+struct Env {
+    enum : uint64_t { TICKS_PER_MS = 10 };
+    static uint32_t ld(uint32_t w) { return ring[w]; }
+    static void st(uint32_t w, uint32_t v) { ring[w] = v; }
+    static void mb() {}
+    static uint64_t now() { return ticks; }
+    static void idle();
+};
+static uint8_t vram[64 * 64 * 4], vref[64 * 64 * 4];
+static R3DEngine eng(vram, sizeof vram, 64);
+static r3dcap::Consumer<Env, R3DEngine> cons;
+static r3dcap::Capture<Env> cap;
+void Env::idle() { ticks++; if (cons_on) cons.run(eng, batch); }
+}
+
+static void test_3d_capture()
+{
+    using namespace capt;
+    using namespace r3dcap;
+    printf("\n3D capture path (firmware ring, fake DDR):\n");
+    uint32_t bad = 0;
+    for (uint32_t o = 0; o < 0x800; o += 4) {
+        if (is_3d(o) != RagePro3D::is_3d_reg(o)) bad++;
+        if (r3dcap::forwarded(o) != R3DEngine::forwarded(o)) bad++;
+        if (needs_drain(o) && r3dcap::forwarded(o)) bad++;
+    }
+    check("forwarded set = R3DEngine::forwarded, 3D set = is_3d_reg", bad, 0u);
+
+    memset(ring, 0xA5, sizeof ring);                   /* DDR after power-up: anything */
+    cap.init();
+    check("init: counters zeroed", ring[W_DROPS] | ring[W_WAITS] | ring[W_BUSY] | ring[W_BAR0], 0u);
+    check("init: firmware magic", ring[W_FW_MAGIC], (uint32_t)FW_MAGIC);
+    check("init: epoch 1", ring[W_FW_EPOCH], 1u);
+    /* the guest's PCI configuration of device 0x12: BAR0 0x81000000, BAR2 0x83000000 (sized first) */
+    auto cfg = [&](uint32_t reg, uint32_t val) {
+        cap.cfg_write(0xFEC00000u, bswap32(0x80000000u | (0x12u << 11) | reg), 4);
+        cap.cfg_write(0xFEE00000u, bswap32(val), 4);
+    };
+    cfg(0x10, 0xFFFFFFFFu);
+    check("BAR0 being sized: unassigned", cap.m_bar0_hi, 0u);
+    cfg(0x10, 0x81000000u);
+    cfg(0x18, 0x83000000u);
+    cap.cfg_write(0xFEC00000u, bswap32(0x80000000u | (0x10u << 11) | 0x10), 4);  /* Heathrow BAR0: ignored */
+    cap.cfg_write(0xFEE00000u, bswap32(0x82000000u), 4);
+    check("BAR0 snooped", cap.m_bar0_hi, 0x81u);
+    check("BAR2 snooped", cap.m_bar2_pg, 0x83000u);
+    uint32_t off = 0;
+    check("BAR0 block 0 Z_CNTL", cap.classify(0x817FFC00u + 0x14C, off) == cap.REG && off == 0x14C ? 1u : 0u, 1u);
+    check("BAR0 BE aperture block 1 VERTEX_1_S", cap.classify(0x81FFF800u + 0x240, off) == cap.REG && off == 0x640 ? 1u : 0u, 1u);
+    check("BAR2 block 1 VERTEX_1_S", cap.classify(0x83000240u, off) == cap.REG && off == 0x640 ? 1u : 0u, 1u);
+    check("BAR2 block 0 GUI_STAT", cap.classify(0x83000738u, off) == cap.REG && off == 0x338 ? 1u : 0u, 1u);
+    check("BAR0 framebuffer", cap.classify(0x81123456u, off), (uint32_t)cap.FB);
+    check("other PCI memory", cap.classify(0x82000000u, off), (uint32_t)cap.NONE);
+
+    /* guest register write / read through BAR2 (model offset -> BAR2 offset XOR 0x400) */
+    auto gw = [&](uint32_t o, uint32_t v) {
+        uint32_t pa = 0x83000000u | (o ^ 0x400u);
+        cap.before_write(pa);
+        cap.after_write(pa, bswap32(v), 4);
+    };
+    R3DEngine ref(vref, sizeof vref, 64);
+    auto both = [&](uint32_t o, uint32_t v) { gw(o, v); if (R3DEngine::forwarded(o)) ref.write(o, v); };
+    auto vtx = [&](int n, int x4, int y4, uint32_t argb, uint32_t z16) {
+        const uint32_t b = R3_VERTEX_1_S + 0x20u * n;
+        both(b + 0x10, z16 << 15);
+        both(b + 0x14, argb);
+        both(b + 0x18, ((uint32_t)(x4 & 0xFFFF) << 16) | (uint32_t)(y4 & 0xFFFF));
+    };
+    memset(vram, 0, sizeof vram); memset(vref, 0, sizeof vref);
+    /* 2D-only guest, no consumer: nothing in the ring, no waits */
+    both(0x000, 7u << 16);                             /* CRTC_H_TOTAL_DISP: 64 wide */
+    both(0x100, 0);                                    /* DST_OFF_PITCH: offset 0, pitch 0 = display width */
+    both(0x2D0, 0x00040404u);                          /* DP_PIX_WIDTH 565 */
+    both(0x2A8, 1u | 50u << 16);                       /* SC_LEFT_RIGHT */
+    both(0x2B4, 0u | 60u << 16);
+    gw(0x118, 0x00100010u);                            /* DST_HEIGHT_WIDTH: a 2D trigger */
+    both(R3_Z_CNTL, 0);                                /* a 3D write with no consumer: shadow only */
+    check("2D only / no consumer: ring empty", ring[W_WR], 0u);
+    check("2D only / no consumer: no waits", ring[W_WAITS], 0u);
+    check("no consumer: inactive", cap.m_active ? 1u : 0u, 0u);
+
+    /* the consumer starts late: acks; the next 3D write replays the shadow */
+    cons.init();
+    cons_on = true;
+    cons.run(eng, batch);
+    check("consumer acked the epoch", ring[W_HPS_EPOCH] == 1u && ring[W_HPS_MAGIC] == HPS_MAGIC ? 1u : 0u, 1u);
+    /* from here the consumer only runs while the firmware waits (Env::idle) */
+    both(R3_SETUP_CNTL, 0);                            /* Gouraud */
+    check("first 3D write: active", cap.m_active ? 1u : 0u, 1u);
+    check("replay: 2D state + Z_CNTL + SETUP_CNTL in the ring", ring[W_WR] >= 9u ? 1u : 0u, 1u);
+    vtx(0, 4 * 2, 4 * 3, 0xFFF80000u, 0);
+    vtx(1, 4 * 60, 4 * 5, 0xFF00FC00u, 0);
+    vtx(2, 4 * 7, 4 * 58, 0xFF0000F8u, 0);
+    both(R3_ONE_OVER_AREA_UC, fbits(1.0f / 1500.0f));
+    check("pending before the barrier", cap.pending() ? 1u : 0u, 1u);
+    check("nothing drawn yet (consumer idle)", eng.stats().tris, 0u);
+    uint32_t gs = bswap32(0x00800000u);                /* GUI_STAT idle as the card reads */
+    cap.after_read(0x83000738u, 4, gs);
+    check("GUI_STAT while pending: active", bswap32(gs) & 1u, 1u);
+    check("GUI_STAT while pending: < 128 free", ((bswap32(gs) >> 16) & 0xFF) < 128u ? 1u : 0u, 1u);
+    uint32_t fs = 0;
+    cap.after_read(0x83000710u, 4, fs);
+    check("FIFO_STAT while pending: top slot used", bswap32(fs), 0x8000u);
+    /* a blit (2D trigger) waits for the triangle */
+    cap.before_write(0x83000000u | (0x118u ^ 0x400u));
+    check("2D trigger drained the ring", cap.pending() ? 1u : 0u, 0u);
+    check("one triangle drawn by the consumer", (uint32_t)eng.stats().tris, 1u);
+    check("VRAM = direct engine (Gouraud tri, replayed state)", memcmp(vram, vref, sizeof vram) == 0 ? 1u : 0u, 1u);
+    gs = bswap32(0x00800000u);
+    cap.after_read(0x83000738u, 4, gs);
+    check("GUI_STAT drained: untouched", gs, bswap32(0x00800000u));
+    check("barrier counted", ring[W_WAITS], 1u);
+
+    /* 2D state change between triangles goes in just before the next 3D write; a byte write merges */
+    both(0x2A8, 0u | 20u << 16);
+    uint32_t pa = 0x83000000u | (0x2D0u ^ 0x400u);    /* DP_PIX_WIDTH byte 0 = 6 (8888) */
+    cap.before_write(pa);
+    cap.after_write(pa, 0x06u, 1);
+    ref.write(0x2D0, 0x00040406u);
+    uint32_t wr0 = ring[W_WR];
+    check("2D state alone: not in the ring", ring[W_WR], wr0);
+    vtx(2, 4 * 7, 4 * 30, 0xFFFFFFFFu, 0);
+    check("3D write pushes the dirty 2D state first", ring[W_WR] - wr0 >= 4u ? 1u : 0u, 1u);
+    both(R3_ONE_OVER_AREA_UC, fbits(1.0f / 1000.0f));
+    cap.before_read(0x81000100u);                      /* a framebuffer read waits too */
+    check("framebuffer read drained", cap.pending() ? 1u : 0u, 0u);
+    check("VRAM = direct engine (8888, narrower scissor)", memcmp(vram, vref, sizeof vram) == 0 ? 1u : 0u, 1u);
+
+    /* ring full: many triangles, the consumer only runs while the firmware waits */
+    batch = 777;
+    for (int k = 0; k < 8000; k++) {
+        vtx(0, 4 * (k % 50), 4 * 2, 0xFF000000u | (uint32_t)k * 2654435761u >> 8, 0);
+        vtx(1, 4 * 63, 4 * (k % 60), 0xFF102030u, 0);
+        vtx(2, 4 * (k % 40), 4 * 63, 0xFF808080u, 0);
+        both(R3_ONE_OVER_AREA_UC, fbits(1.0f / 1000.0f));
+    }
+    cap.drain();
+    check("ring wrapped (> ENTRIES entries)", ring[W_WR] > (uint32_t)ENTRIES ? 1u : 0u, 1u);
+    check("ring full: no drop", ring[W_DROPS], 0u);
+    check("VRAM = direct engine after 8000 tris", memcmp(vram, vref, sizeof vram) == 0 ? 1u : 0u, 1u);
+
+    /* a consumer that stops: dropped after TIMEOUT_MS, the guest goes on */
+    cons_on = false;
+    vtx(0, 0, 0, 0xFF00FF00u, 0);
+    cap.drain();
+    check("dead consumer: dropped", ring[W_DROPS], 1u);
+    check("dead consumer: new epoch", ring[W_FW_EPOCH], 2u);
+    check("dead consumer: inactive, not pending", !cap.m_active && !cap.pending() ? 1u : 0u, 1u);
+    both(R3_ONE_OVER_AREA_UC, fbits(1.0f / 1000.0f));   /* lost (as on a hung card); keep ref in step below */
+    /* it comes back: acks epoch 2, the next 3D write replays the whole state */
+    cons_on = true;
+    cons.run(eng, batch);
+    memset(vram, 0, sizeof vram); memset(vref, 0, sizeof vref);
+    vtx(0, 4 * 3, 4 * 3, 0xFFFF0000u, 0);
+    vtx(1, 4 * 40, 4 * 9, 0xFF00FF00u, 0);
+    vtx(2, 4 * 9, 4 * 50, 0xFF0000FFu, 0);
+    both(R3_ONE_OVER_AREA_UC, fbits(1.0f / 1000.0f));
+    cap.drain();
+    check("consumer back: active again", cap.m_active ? 1u : 0u, 1u);
+    check("VRAM = direct engine after the restart (replayed state)", memcmp(vram, vref, sizeof vram) == 0 ? 1u : 0u, 1u);
+    cons.quit();
+    vtx(0, 0, 0, 0xFF00FF00u, 0);
+    cap.drain();
+    check("consumer quit: dropped at once", ring[W_DROPS], 2u);
+}
+
 static void test_3d()
 {
     printf("\n3D register block (Phase 5b):\n");
@@ -705,6 +878,7 @@ int main(void)
     test_3d();
     test_3d_draw();
     test_3d_engine();
+    test_3d_capture();
 
     /* ---- Summary ---- */
     printf("\n===================================\n");

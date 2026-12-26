@@ -22,6 +22,7 @@
 #include "io/bus/bus.h"
 #include "cpu/cpu.h"
 #include "seam.h"
+#include "r3d_capture.h"
 #ifdef MACG3_JITC
 #include "cpu/cpu_jitc_armv7/ppc_cpu.h"
 #include "cpu/cpu_jitc_armv7/ppc_mmu.h"
@@ -346,6 +347,25 @@ static inline void ring_slow(uint32 pa, uint64 t0, bool w)
 	}
 }
 
+/*
+ * Rage Pro 3D on the HPS (docs/ragepro_3d.md §8.2, r3d_capture.h): the guest's
+ * 3D register writes go into a DDR ring for the HPS engine as well as to the
+ * card; while the ring is not drained, 2D triggers, page flips and
+ * framebuffer accesses wait for it and GUI_STAT / FIFO_STAT read busy.
+ * Nothing goes into the ring until an HPS consumer has acked (sim/ragepro/hps/
+ * r3dd), so without one the cost is the PCI-window decode of card accesses.
+ */
+static_assert(r3dcap::RING_PA == G3_R3D_RING_BASE, "ring address");
+struct R3dEnvBm {
+	enum : uint64 { TICKS_PER_MS = A9_GT_HZ / 1000 };
+	static uint32 ld(uint32 w) { return le32_read(G3_R3D_RING_BASE + 4 * w); }
+	static void st(uint32 w, uint32 v) { le32_write(G3_R3D_RING_BASE + 4 * w, v); }
+	static void mb() { dmb(); }
+	static uint64 now() { return gt_read(); }
+	static void idle() {}
+};
+static r3dcap::Capture<R3dEnvBm> gR3d;
+
 static int bm_mister_read(uint32 pa, uint64 &data, int size)
 {
 	prof_mmio(pa);
@@ -355,10 +375,17 @@ static int bm_mister_read(uint32 pa, uint64 &data, int size)
 		data = size == 8 ? ~0ULL : ((1ULL << (size * 8)) - 1);
 		return BUS_OK;
 	}
+	bool pci = pa - G3H2F_PCI_MIN < G3H2F_PCI_END - G3H2F_PCI_MIN;
+	if (pci) gR3d.before_read(pa);
 	if (size == 8)
 		data = ((uint64)mister_rd(pa, 4) << 32) | mister_rd(pa + 4, 4);
 	else
 		data = mister_rd(pa, size);
+	if (pci && size == 4) {
+		uint32 d = (uint32)data;
+		gR3d.after_read(pa, 4, d);
+		data = d;
+	}
 	if (__builtin_expect(gIdeEmpty, 0) && size == 1 && data == 0 &&
 	    (pa & 0xFFFFE000u) == 0xF3020000u && ((pa & 0xfff) == 0x70 || (pa & 0xfff) == 0x160))
 		data = 0x7F;
@@ -437,6 +464,8 @@ static int bm_mister_write(uint32 pa, uint64 data, int size)
 	if (jitcInvalidatePA && pa - DBDMA_BASE < 0x1000) dbdma_snoop(pa, (uint32)data, size);
 	if (pa - 0xF3021000u < 0x1000u) ide1_snoop(pa, (uint32)data);
 	ring_dev(pa, (uint32)data, true);
+	bool pci = pa - G3H2F_PCI_MIN < G3H2F_PCI_END - G3H2F_PCI_MIN;
+	if (pci) gR3d.before_write(pa);
 	uint64 t0 = gRingOn ? gt_read() : 0;
 	if (size == 8) {
 		mister_wr(pa, (uint32)(data >> 32), 4);
@@ -444,6 +473,14 @@ static int bm_mister_write(uint32 pa, uint64 data, int size)
 	} else
 		mister_wr(pa, (uint32)data, size);
 	ring_slow(pa, t0, true);
+	if (pci) {
+		if (size == 8) {
+			gR3d.after_write(pa, (uint32)(data >> 32), 4);
+			gR3d.after_write(pa + 4, (uint32)data, 4);
+		} else
+			gR3d.after_write(pa, (uint32)data, size);
+	} else if (pa - 0xFEC00000u < 0x00300000u)	/* Grackle CONFIG_ADDR / CONFIG_DATA: BAR0 / BAR2 of the card */
+		gR3d.cfg_write(pa, (uint32)data, size);
 	return BUS_OK;
 }
 
@@ -475,6 +512,8 @@ static void mister_init(uint32 rom_base, uint32 rom_size)
 	seam_wr(G3SEAM_ROM_SIZE, rom_size);
 	seam_wr(G3SEAM_IRQ_ADDR, G3_CTRL_BASE);
 	ring_init();
+	gR3d.init();
+	fw_printf("[MacG3] Rage Pro 3D capture ring at %08x, epoch %u\n", G3_R3D_RING_BASE, gR3d.m_epoch);
 	for (uint32 off = G3SEAM_MMIO_CNT; off <= G3SEAM_IRQ_WR; off += 4) seam_wr(off, 0);
 
 	volatile uint32 *word = (volatile uint32 *)G3_CTRL_BASE;

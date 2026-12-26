@@ -27,7 +27,11 @@ would it take for OpenGL / 3D to use the emulated ATI Rage Pro (`rtl/ragepro.v`)
 - **Update (user decision): the HPS draws.** § 8: rasteriser + register-stream engine in portable C++ (model tests
   146/146, exact coverage), measured on MiSTer2 HPS core 0 into the card's VRAM: 8-15 Mpixel/s Gouraud, 4-8 with
   16-bit Z, 50-110k small triangles/s; triangles drawn by the HPS shown on the live Jaguar desktop. Remaining: the
-  capture path in the JIT firmware (§ 8.2) and the Mac OS 9 gate (§ 6 step 1) before any guest drives it.
+  Mac OS 9 gate (§ 6 step 1) before any real guest driver uses it.
+- **Update: capture path implemented and checked end to end (§ 8.2, § 8.4).** The core-1 firmware forwards the
+  guest's 3D register writes through a DDR ring to `r3dd` on the HPS, with drain-before-blit / page-flip /
+  framebuffer access and busy status reads; nothing changes for a 2D-only guest. Board run c2 (MiSTer2): 1001
+  triangles written by the guest CPU from Open Firmware drawn by the HPS, VRAM identical to the model reference.
 - **Recommendation: no-go for OpenGL under Jaguar** (nothing to accelerate; would need a new user-space
   CGL renderer bundle written against private, undocumented Apple interfaces). **Conditional go for Mac OS 9
   RAVE**, only as the staged plan in § 6, starting with the zero-ALM step: find and fix the `ATISmartMemory`
@@ -251,31 +255,57 @@ The arithmetic is a clean-room approximation (no golden vectors yet, § 6 step 2
 rule; colour/Z rounding, `LOG_MAX_INC_ADJ` and the Rage Pro's sub-pixel conventions are to be matched against real
 driver streams later.
 
-### 8.2 Capture path (design; not implemented: it is in the JIT firmware)
+### 8.2 Capture path (implemented, branch `claude/ragepro-3d-gl`)
 
 Every guest access to the card's PCI window (0x80000000-0x83FFFFFF) already goes through the core-1 firmware's
-MMIO path (`bus_bm.cc`, H2F at PA + 0x40000000), and the firmware already writes DDR rings that Linux reads
-(`ring_put`, `gRings`). So the capture needs **no RTL**:
+MMIO path (`bus_bm.cc`, H2F at PA + 0x40000000), so the capture needs **no RTL**. The logic is one header-only file,
+`sw/g3cpu/platform/baremetal/r3d_capture.h`, shared by the firmware, the HPS daemon and the model test; the
+firmware change itself is a few hooks in `bm_mister_read` / `bm_mister_write`, one 1 MB section in `mmu.c` and one
+define in `memmap.h`.
 
-1. **Forward**: on a guest write whose register offset is in `R3DEngine::forwarded()` (block 1 and the 3D / 2D
-   state registers of block 0; the offset from `pa & 0x7FF` of either aperture or BAR2), the firmware still does
-   the H2F write (the register RAM stays the reference for reads) and appends `{offset, value}` to a command ring
-   in reserved DDR (2 words an entry, value in register byte order, write index in the ring header). Cost: a
-   compare and two stores per card register write; card writes that are not forwarded pay one table lookup.
-2. **Busy**: while the ring is not drained (firmware-local "pending" flag, cleared when it sees the HPS read
-   index catch up), guest reads of `GUI_STAT` return bit 0 = 1 and `FIFO_STAT` reports the FIFO full, so the
-   driver's waits (`waitForTimeStamp`, the RAVE engine's FIFO waits) see an engine at work.
-3. **Ordering barrier**: before a write that starts a 2D operation (`DST_HEIGHT_WIDTH`, `DST_Y_X`, ... the
-   card's trigger set), a `HOST_DATA` write, or any framebuffer-aperture access, the firmware waits until the HPS
-   has drained the ring, so blits (buffer swaps) and CPU reads see the triangles. Nothing to wait for while no
-   3D is used (flag clear), so 2D-only Mac OS is unchanged.
-4. **Consumer** on HPS core 0: a thread (in `MiSTer_MacG3` or a small daemon) maps the ring and the 6 MB VRAM
-   (`/dev/mem` at 0x3C000000), polls the ring, runs `R3DEngine::write` per entry, stores the read index after a
-   `dsb`. The ring and the read index sit in uncached DDR on both sides.
+| Piece | What it does |
+|---|---|
+| Ring | 1 MB at PA **0x3A100000** (after `G3_DISKBUF`, below the VRAM), Normal non-cacheable in the firmware, `/dev/mem` on Linux. LE words: firmware header (magic `R3DF`, epoch, size, write index, drops, waits, busy reads, active, snooped BAR0/BAR2), consumer header on its own line (magic `R3DH`, acked epoch, read index, heartbeat, tris, pixels), then 65,536 entries of {model offset, register value} |
+| BAR decode | The firmware snoops the guest's Grackle `CONFIG_ADDR` / `CONFIG_DATA` writes to device 0x12 and keeps BAR0[31:24] and BAR2[31:12]. Register accesses: the top 2 KB of either BAR0 aperture or BAR2; model offset = `(pa & 0x7FF) ^ 0x400`. Value = `bswap32(bus data)` (bus data has the lowest byte most significant, `rtl/ragepro.v`); sub-dword writes merge into the shadow by lane |
+| Forwarding | Every 3D register write (`is_3d`, = `RagePro3D::is_3d_reg`) goes into the ring. The 2D state a triangle uses (`CRTC_H_TOTAL_DISP`, `DST_OFF_PITCH`, the four scissors with the alias split, `DP_FRGD_CLR`, `DP_PIX_WIDTH`) is only kept in a shadow and pushed, if changed, right before the next 3D write: **a 2D-only guest (OS X) never writes the ring and never waits** |
+| Hand-shake | Nothing is forwarded until a consumer has acked the firmware's epoch. At the first 3D write after the ack the firmware replays its shadow of every forwarded register written so far (no triggers, no duplicate windows), so a consumer that starts late or restarts gets the full state |
+| Ordering | While entries are pending: writes that start a 2D operation or show VRAM (`DST_WIDTH`, `DST_HEIGHT_WIDTH`, `DST_X_WIDTH`, `DST_X_Y`, `DST_WIDTH_HEIGHT`, `DP_SET_GUI_ENGINE`, `HOST_DATA0-F`, `CRTC_OFF_PITCH`) and every framebuffer read or write wait until the ring is drained: blits, buffer swaps and CPU pixel accesses see the triangles |
+| Busy | While pending, `GUI_STAT` reads engine active (bit 0) with the free FIFO entries [23:16] reduced by the ring fill, `FIFO_STAT` one used slot per 1/16 of the ring (bits 15 down): driver idle waits spin with interrupts on instead of blocking in the firmware |
+| Failure | A consumer that makes no progress for 1 s while entries are pending, or clears its magic (`r3dd` on exit), is dropped: new epoch, ring emptied, `drops`++; the guest goes on without 3D (lost triangles, as on a hung card) until a consumer acks again |
+| Consumer | `sim/ragepro/hps/r3dd`: maps the ring and the 6 MB VRAM, acks, runs `R3DEngine::write` per entry (up to 4096 a pass), `dsb`, stores the read index; polls while busy, sleeps 100 us-2 ms when idle; `-v` stats every 5 s |
 
-Alternative if the firmware cannot take it: the card pushes the forwarded writes into a DDR ring itself through
-`ragepro_vram.v`'s Avalon port and holds `GUI_STAT` busy until the HPS acks through a seam register (~0.5-1k ALMs,
-no change to the guest-visible register file).
+Cost when no 3D is used: an inline PCI-window compare and, for card register writes, the decode and a shadow
+store; no ring, no uncached access. Model test (`test_ragepro`, fake ring, consumer run from the firmware's wait
+loop): late consumer and replay, barrier at a blit, busy reads, byte write merge, 2D state pushed before the next
+3D write, ring wrap past 80k entries with the consumer only draining when the firmware waits, dead / returning /
+quitting consumer. Every case compares the VRAM with the engine fed directly: identical.
+
+**End-to-end test from Open Firmware** (`sim/ragepro/hps/r3dof.cc` prints the Forth and computes the expected
+VRAM; board script `ctest.sh`): at the OF `ok` prompt the guest CPU maps the register page and writes the 3D
+registers with `l!`: one large Gouraud triangle and a 1000-triangle loop into a 256 x 256 ARGB8888 target at VRAM
++ 4 MB. Results: § 8.4.
+
+### 8.4 Board result (MiSTer2, 2026-12-26, run c2)
+
+Test firmware = this branch's `jitrom` (box `~/w/r3dcap`), kit core 04089f83, OS X profile of `run_main.sh` stopped
+at the OF prompt (`OFCMD`, `BOOT=hd`, private NVRAM and PRAM, the scratch `MacOSJaguar_ati.img` attached but not
+read), `r3dd -v` on the HPS, `ctest.sh` typing `r3dof forth` over the OF serial console.
+
+- The firmware snooped BAR0 = 0x82000000 from OF's PCI assignment (BAR2 is not assigned by OF); `r3dd` acked
+  epoch 1 within a second of starting.
+- **10,021 ring entries** (7 replayed / 2D state + 10 per triangle + the pushes) -> **1001 triangles, 161,808
+  pixels**; the 256 KB VRAM dump equals `r3dof ref` (the same stream fed to `R3DEngine` on the Mac): **0 pixels
+  differ**. No drops; one busy `GUI_STAT` read seen right after the loop (`-F0001` = active, FIFO free reduced).
+- Guest side: OF's interpreted Forth issued the 1000-triangle loop (10,000 register writes) in **30 ms**.
+- OF has no translation for PCI memory: the test maps the register page 1:1 first (`" map" mmuih $call-method`,
+  WIMG I+G); without it every `l!` takes a DSI (run c1). The card itself master-aborts at the prompt (memory
+  decode off, reads -1); the capture does not depend on it.
+- Board hygiene: run c1 hung MiSTer2 at the Menu core load after the test (the script killed `run_main.sh` and
+  loaded the core 5 s later while its readers were still exiting; power cycle). `ctest.sh` now waits for
+  `run_main.sh` and checks no `g3disk` / `g3core` / `r3dd` is left before a core load; c2 came back to the Menu core
+  cleanly. Kit files, OSD slots, CFG, MiSTer.ini and pram.bin md5s unchanged (checked before and after).
+- Not measured yet: the firmware overhead for a 2D-only guest (A/B boot against the same tree without the hooks,
+  built: `~/w/r3dbase`), and a real guest driver's stream (Mac OS 9 gate).
 
 ### 8.3 HPS fill rate (MiSTer2, measured)
 

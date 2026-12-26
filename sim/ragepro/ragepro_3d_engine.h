@@ -14,7 +14,7 @@
  * the register value (as the register file holds it; the capture path
  * undoes the guest's byte order). Full-dword writes only. The forwarded
  * set: every 3D register (RagePro3D::is_3d_reg) and the 2D state a 3D
- * triangle uses: DST_OFF_PITCH, DP_PIX_WIDTH, DP_FRGD_CLR (fog colour),
+ * triangle uses: CRTC_H_TOTAL_DISP (display width = pitch 0), DST_OFF_PITCH, DP_PIX_WIDTH, DP_FRGD_CLR (fog colour),
  * SC_LEFT / SC_RIGHT / SC_TOP / SC_BOTTOM and their write aliases
  * SC_LEFT_RIGHT / SC_TOP_BOTTOM (split here, as the card does).
  *
