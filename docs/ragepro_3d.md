@@ -30,8 +30,9 @@ would it take for OpenGL / 3D to use the emulated ATI Rage Pro (`rtl/ragepro.v`)
   Mac OS 9 gate (§ 6 step 1) before any real guest driver uses it.
 - **Update: capture path implemented and checked end to end (§ 8.2, § 8.4).** The core-1 firmware forwards the
   guest's 3D register writes through a DDR ring to `r3dd` on the HPS, with drain-before-blit / page-flip /
-  framebuffer access and busy status reads; nothing changes for a 2D-only guest. Board run c2 (MiSTer2): 1001
-  triangles written by the guest CPU from Open Firmware drawn by the HPS, VRAM identical to the model reference.
+  framebuffer access and busy status reads. Board run c2 (MiSTer2): 1001 triangles written by the guest CPU from
+  Open Firmware drawn by the HPS, VRAM identical to the model reference. Cost for a 2D-only guest (§ 8.5, run
+  ab1): ~0.2 us per card register store, Mac OS 8.6 boot to the Finder unchanged (25.70 s mean both firmwares).
 - **Recommendation: no-go for OpenGL under Jaguar** (nothing to accelerate; would need a new user-space
   CGL renderer bundle written against private, undocumented Apple interfaces). **Conditional go for Mac OS 9
   RAVE**, only as the staged plan in § 6, starting with the zero-ALM step: find and fix the `ATISmartMemory`
@@ -304,8 +305,30 @@ read), `r3dd -v` on the HPS, `ctest.sh` typing `r3dof forth` over the OF serial 
   loaded the core 5 s later while its readers were still exiting; power cycle). `ctest.sh` now waits for
   `run_main.sh` and checks no `g3disk` / `g3core` / `r3dd` is left before a core load; c2 came back to the Menu core
   cleanly. Kit files, OSD slots, CFG, MiSTer.ini and pram.bin md5s unchanged (checked before and after).
-- Not measured yet: the firmware overhead for a 2D-only guest (A/B boot against the same tree without the hooks,
-  built: `~/w/r3dbase`), and a real guest driver's stream (Mac OS 9 gate).
+- Not measured yet: a real guest driver's stream (Mac OS 9 gate). The cost for a 2D-only guest: § 8.5.
+
+### 8.5 Cost for a guest that never uses 3D (MiSTer2, 2026-12-26, run ab1)
+
+Base firmware = the same tree without the hooks (box `~/w/r3dbase`, ad03acb2) against the capture firmware
+(`~/w/r3dcap`, 2bde2044), kit core 04089f83, no `r3dd` running, alternating runs. Script `sim/ragepro/hps/abtest.sh`
+(private kit folder `/media/fat/macg3/abkit` next to `p1/`, `NVSAVE=0`, private PRAM, copy-on-write disk: no kit
+file, NVRAM or image written).
+
+Open Firmware micro-benchmark (`bench.fs`): ms per 100,000 guest accesses from a Forth loop (the loop itself
+included), 2 runs x 3 rounds per firmware:
+
+| Access | Base | Capture | Hook cost |
+|---|---|---|---|
+| RAM store (loop cost) | 56-59 | 54-56 | none |
+| 2D register store (DP_FRGD_CLR) | 150-151 | 167-173 | ~0.2 us per store (+11-15 %) |
+| GUI_STAT load | 123-124 | 124-129 | 0-0.05 us |
+| Framebuffer store | 74-75 | 77-81 | 0.03-0.07 us |
+
+Mac OS 8.6 boot (`macos86_scsi.img.pristine`, copy-on-write), Finder seen by a 0.5 s low-memory poll, timed from
+`bye`: base 26.3 / 25.6 / 25.3 / 25.6 s, capture 25.4 / 25.7 / 25.8 / 25.9 s, **mean 25.70 s both**. The
+register-write cost is real but small next to the MMIO trap itself (~1.5 us per card register store) and does not
+show at boot. With no consumer the firmware forwards nothing (ring `wr` 0, `drops` 0: the counter-zeroing fix holds
+on the board).
 
 ### 8.3 HPS fill rate (MiSTer2, measured)
 
