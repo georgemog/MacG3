@@ -90,7 +90,7 @@ $(VOBJ_DIR)/sim_top.o: sim_top.cpp sim_top.h ragepro/ragepro_bus.h $(VOBJ_DIR)/l
 		-isystem $(VERILATOR_ROOT)/include/vltstd -c -o $@ sim_top.cpp
 
 # ATI Rage Pro C++ model (the PCI target behind macg3_top's pci_* port)
-RAGEPRO_SRCS := ragepro/ragepro.cc ragepro/ragepro_2d.cc ragepro/ragepro_fb.cc ragepro/ragepro_bus.cc \
+RAGEPRO_SRCS := ragepro/ragepro.cc ragepro/ragepro_2d.cc ragepro/ragepro_3d.cc ragepro/ragepro_fb.cc ragepro/ragepro_bus.cc \
                 ragepro/ragepro_rtl.cc
 RAGEPRO_OBJS := $(patsubst ragepro/%.cc,$(VOBJ_DIR)/rp_%.o,$(RAGEPRO_SRCS))
 $(VOBJ_DIR)/rp_%.o: ragepro/%.cc ragepro/ragepro.h ragepro/ragepro_bus.h ragepro/ragepro_rtl.h \

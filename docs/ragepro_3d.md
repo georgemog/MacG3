@@ -206,7 +206,7 @@ What could run on the HPS instead (VRAM is DDR at 0x3C000000, visible to the ARM
 | 1 | **Mac OS 9 gate**: find why `ATI Resource Manager` (`ATISmartMemory`) makes 8.6 fall into the NanoKernel debugger at start-up (Phase 5b §9.4): an exception logger (SRR0/SRR1/DAR/LR on fatal exceptions) in the JIT firmware, 1-2 board runs, fix the missing device behaviour | firmware only (JIT owner), 0 ALMs | 8.6 boots with the library at 16 bpp; card log shows `QARegisterEngine` and the engine's init |
 | 2 | Card-log firmware on today's tree (§ 3.3) + a QD3D teapot / RAVE sample at 16 bpp | firmware only | log has vertex windows + `ONE_OVER_AREA_UC` writes (golden vectors); bus-master DMA yes/no settled. **Until step 4 lands the library must stay off kit disks**: with it, RAVE apps pick the ATI engine and draw nothing |
 | 3 | C++ reference rasteriser behind `set_3d` (Phase 5b `ragepro_3d.cc` + draw), replay of the step-2 logs | 0 ALMs | model frames match the software-rendered screenshots |
-| 4 | Engine choice: **HPS rasteriser first** (< 1k ALMs, § 5) using the step-3 code, or RTL cut A | < 1k / 6-8k | teapot drawn by "the card" on the board; no 2D/scanout regression (kit smokes) |
+| 4 | **Engine: the HPS draws** (decided 2026-12-26, § 8): firmware forwards the 3D register stream to a DDR ring, `R3DEngine` on HPS core 0 draws into VRAM | 0-1k ALMs | teapot drawn by "the card" on the board; no 2D/scanout regression (kit smokes) |
 | 5 | Textures (cut B) only if step 4 shows real apps (Mac OS 9 OpenGL games) need them and the fit allows | +2-3k | — |
 
 **Go / no-go**
@@ -228,3 +228,51 @@ What could run on the HPS instead (VRAM is DDR at 0x3C000000, visible to the ARM
   overflow) run on MiSTer2 against `MacOSJaguar_ati.img`; extracted kext `Info.plist`, `ATIRageProGA.plugin`,
   `ATIRage128GLDriver` `Info.plist`, `GLDriver.bundle` (string "Generic").
 - Board run g1: `macg3/gl3d/res/g1/` on MiSTer2 (`regs0/1/2.txt`, `run_main.out`, `progress.txt`, logs).
+
+## 8. Decision: the HPS draws (2026-12-26)
+
+User decision: the 3D engine runs on the HPS, not in the RTL. What exists now (branch `claude/ragepro-3d-gl`):
+
+### 8.1 Code (portable C++, model and HPS build from the same files)
+
+| File | What |
+|---|---|
+| `sim/ragepro/ragepro_3d.{h,cc}` | Phase 5b's setup-engine decoder (from `claude/ragepro-3d-rave-a4edad`), scissor latch fixed to the four edge registers (`SC_LEFT_RIGHT` / `SC_TOP_BOTTOM` are write aliases) |
+| `sim/ragepro/ragepro_3d_draw.{h,cc}` | `r3d_draw_tri`: integer edge functions on the 14.2 vertex grid, pixel centres, top-left fill rule (shared edges drawn once, either winding), Gouraud or flat (`SETUP_CNTL[4:3]`) in 16.16, 16-bit Z (`Z_CNTL` enable, 8 tests, write enable; `Z_OFF_PITCH`), RGB332 / ARGB1555 / RGB565 / ARGB8888 at `DST_OFF_PITCH`, scissor, VRAM bounds. Not yet: textures, blend, alpha test, fog, specular, dither |
+| `sim/ragepro/ragepro_3d_engine.{h,cc}` | `R3DEngine`: the consumer of the forwarded register stream (offset, value): keeps the 2D state a triangle uses (`DST_OFF_PITCH`, `DP_PIX_WIDTH`, scissors with the alias split, fog colour), feeds the decoder, draws each started triangle. `forwarded(off)` is the set the capture path must send |
+| `sim/ragepro/hps/r3dbench.cc` | ARM benchmark / demo (Linaro 6.5, `-O3 -mcpu=cortex-a9 -mfpu=neon`, static): random triangles into a cached buffer or the VRAM DDR via `/dev/mem`, and a Gouraud + Z demo scene |
+| `sim/ragepro/test_ragepro.cc` | +44 checks (144/144): diagonal split and an off-grid fan cover each pixel once with no gaps; Gouraud end points; flat shading; 1555/565/332/8888 packing; Z LESS/ALWAYS/NEVER and write enable; scissor; winding; zero area; VRAM bound; engine: alias split, trigger draws, strip via the duplicate window, `DONT_START_TRI` |
+
+The arithmetic is a clean-room approximation (no golden vectors yet, § 6 step 2): coverage is exact for the stated
+rule; colour/Z rounding, `LOG_MAX_INC_ADJ` and the Rage Pro's sub-pixel conventions are to be matched against real
+driver streams later.
+
+### 8.2 Capture path (design; not implemented: it is in the JIT firmware)
+
+Every guest access to the card's PCI window (0x80000000-0x83FFFFFF) already goes through the core-1 firmware's
+MMIO path (`bus_bm.cc`, H2F at PA + 0x40000000), and the firmware already writes DDR rings that Linux reads
+(`ring_put`, `gRings`). So the capture needs **no RTL**:
+
+1. **Forward**: on a guest write whose register offset is in `R3DEngine::forwarded()` (block 1 and the 3D / 2D
+   state registers of block 0; the offset from `pa & 0x7FF` of either aperture or BAR2), the firmware still does
+   the H2F write (the register RAM stays the reference for reads) and appends `{offset, value}` to a command ring
+   in reserved DDR (2 words an entry, value in register byte order, write index in the ring header). Cost: a
+   compare and two stores per card register write; card writes that are not forwarded pay one table lookup.
+2. **Busy**: while the ring is not drained (firmware-local "pending" flag, cleared when it sees the HPS read
+   index catch up), guest reads of `GUI_STAT` return bit 0 = 1 and `FIFO_STAT` reports the FIFO full, so the
+   driver's waits (`waitForTimeStamp`, the RAVE engine's FIFO waits) see an engine at work.
+3. **Ordering barrier**: before a write that starts a 2D operation (`DST_HEIGHT_WIDTH`, `DST_Y_X`, ... the
+   card's trigger set), a `HOST_DATA` write, or any framebuffer-aperture access, the firmware waits until the HPS
+   has drained the ring, so blits (buffer swaps) and CPU reads see the triangles. Nothing to wait for while no
+   3D is used (flag clear), so 2D-only Mac OS is unchanged.
+4. **Consumer** on HPS core 0: a thread (in `MiSTer_MacG3` or a small daemon) maps the ring and the 6 MB VRAM
+   (`/dev/mem` at 0x3C000000), polls the ring, runs `R3DEngine::write` per entry, stores the read index after a
+   `dsb`. The ring and the read index sit in uncached DDR on both sides.
+
+Alternative if the firmware cannot take it: the card pushes the forwarded writes into a DDR ring itself through
+`ragepro_vram.v`'s Avalon port and holds `GUI_STAT` busy until the HPS acks through a seam register (~0.5-1k ALMs,
+no change to the guest-visible register file).
+
+### 8.3 HPS fill rate
+
+See § 8.4 (board measurements).

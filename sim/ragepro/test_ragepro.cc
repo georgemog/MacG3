@@ -15,6 +15,8 @@
  */
 
 #include "ragepro.h"
+#include "ragepro_3d_draw.h"
+#include "ragepro_3d_engine.h"
 #include <cstdio>
 #include <cstring>
 
@@ -261,6 +263,287 @@ static void engine_checks(RagePro &rp)
     rp.reg_write(R_HOST_CNTL, 0);
 }
 
+
+/*
+ * Phase 5b: 3D register block (ragepro_3d.h). One triangle written the way
+ * the 8.6 ATI 3D Accelerator does it (three 8-dword vertex windows, then
+ * ONE_OVER_AREA_UC), one through the duplicate windows, DONT_START_TRI, and
+ * the same writes with the 3D block off (plain register storage, no record).
+ */
+static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+
+static void write_vertex(RagePro &rp, int n, float s, float t, float w, uint32_t spec,
+                         uint32_t z, uint32_t argb, int x4, int y4)
+{
+    uint32_t b = R3_VERTEX_1_S + 0x20u * n;
+    rp.reg_write(b + 0x00, fbits(s));
+    rp.reg_write(b + 0x04, fbits(t));
+    rp.reg_write(b + 0x08, fbits(w));
+    rp.reg_write(b + 0x0C, spec);
+    rp.reg_write(b + 0x10, z);
+    rp.reg_write(b + 0x14, argb);
+    rp.reg_write(b + 0x18, ((uint32_t)(x4 & 0xFFFF) << 16) | (uint32_t)(y4 & 0xFFFF));
+}
+
+/* ---- software rasteriser (ragepro_3d_draw, docs/ragepro_3d.md section 8) ---- */
+static Tri3D mk_tri(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                    uint32_t fmt, uint32_t pitch8)
+{
+    Tri3D t;
+    memset(&t, 0, sizeof t);
+    const int32_t xs[3] = { x0, x1, x2 }, ys[3] = { y0, y1, y2 };
+    for (int i = 0; i < 3; i++) {
+        t.v[i].x4 = xs[i]; t.v[i].y4 = ys[i];
+        t.v[i].a = 0xFF; t.v[i].r = 0x80; t.v[i].g = 0x40; t.v[i].b = 0x20;
+    }
+    t.st.dp_pix_width = fmt;
+    t.st.dst_off_pitch = pitch8 << 22;
+    t.st.sc_left_right = 4095u << 16;
+    t.st.sc_top_bottom = 16383u << 16;
+    return t;
+}
+
+static void test_3d_draw()
+{
+    printf("\n3D software rasteriser:\n");
+    const uint32_t W = 64, H = 64, SZ = W * H * 4;
+    static uint8_t a[64 * 64 * 4], b[64 * 64 * 4];
+    auto px16 = [&](const uint8_t *m, int x, int y) { return (uint32_t)m[(y * W + x) * 2] | (uint32_t)m[(y * W + x) * 2 + 1] << 8; };
+
+    {   /* square 16x16 at (4,4) split on the diagonal: every pixel once */
+        memset(a, 0, SZ); memset(b, 0, SZ);
+        Tri3D t1 = mk_tri(16, 16, 80, 16, 80, 80, 4, W / 8);
+        Tri3D t2 = mk_tri(16, 16, 80, 80, 16, 80, 4, W / 8);
+        uint32_t n1 = r3d_draw_tri(t1, a, SZ, W), n2 = r3d_draw_tri(t2, b, SZ, W);
+        uint32_t both = 0, none = 0;
+        for (int y = 4; y < 20; y++)
+            for (int x = 4; x < 20; x++) {
+                bool ia = px16(a, x, y) != 0, ib = px16(b, x, y) != 0;
+                both += ia && ib; none += !ia && !ib;
+            }
+        check("diag split: pixels written total", n1 + n2, 256u);
+        check("diag split: overlap", both, 0u);
+        check("diag split: gaps", none, 0u);
+        check("diag split: nothing outside", px16(a, 20, 10) | px16(b, 3, 10) | px16(a, 10, 20), 0u);
+    }
+    {   /* fan of 4 around an off-grid centre: watertight, no overlap */
+        static uint8_t cnt[64 * 64];
+        memset(cnt, 0, sizeof cnt);
+        const int32_t cx = 4 * 12 + 1, cy = 4 * 11 + 3;
+        const int32_t cx4[5] = { 16, 80, 80, 16, 16 }, cy4[5] = { 16, 16, 80, 80, 16 };
+        uint32_t tot = 0;
+        for (int k = 0; k < 4; k++) {
+            memset(a, 0, SZ);
+            Tri3D t = mk_tri(cx, cy, cx4[k], cy4[k], cx4[k + 1], cy4[k + 1], 4, W / 8);
+            tot += r3d_draw_tri(t, a, SZ, W);
+            for (int y = 0; y < (int)H; y++)
+                for (int x = 0; x < (int)W; x++) cnt[y * W + x] += px16(a, x, y) != 0;
+        }
+        uint32_t ones = 0, more = 0;
+        for (uint32_t i = 0; i < W * H; i++) { ones += cnt[i] == 1; more += cnt[i] > 1; }
+        check("fan: pixels written", tot, 256u);
+        check("fan: covered once", ones, 256u);
+        check("fan: overlap", more, 0u);
+    }
+    {   /* Gouraud at 32 bpp: vertex pixels carry their colours, byte order B G R A */
+        memset(a, 0, SZ);
+        Tri3D t = mk_tri(4 * 2 + 2, 4 * 2 + 2, 4 * 40 + 2, 4 * 2 + 2, 4 * 2 + 2, 4 * 40 + 2, 6, W / 8);
+        t.v[0].r = 255; t.v[0].g = 0;   t.v[0].b = 0;
+        t.v[1].r = 0;   t.v[1].g = 255; t.v[1].b = 0;
+        t.v[2].r = 0;   t.v[2].g = 0;   t.v[2].b = 255;
+        r3d_draw_tri(t, a, SZ, W);
+        auto px32 = [&](int x, int y) { const uint8_t *p = a + (y * W + x) * 4; return (uint32_t)p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; };
+        check("gouraud: vertex 1 pixel ARGB", px32(2, 2), 0xFFFF0000u);
+        uint32_t m = px32(21, 2);                       /* halfway along the top edge */
+        uint32_t r = (m >> 16) & 0xFF, g = (m >> 8) & 0xFF;
+        check("gouraud: top edge midpoint ~half red/green", (r >= 120 && r <= 136 && g >= 120 && g <= 136) ? 1u : 0u, 1u);
+        /* (2,40) is vertex 3 itself (bottom corner: excluded by the fill rule); one row up */
+        check("gouraud: next to vertex 3: red, green <= 8", (((px32(2, 39) >> 16) & 0xFF) <= 8 && ((px32(2, 39) >> 8) & 0xFF) <= 8) ? 1u : 0u, 1u);
+        check("gouraud: next to vertex 3: blue >= 0xF0", (px32(2, 39) & 0xFF) >= 0xF0 ? 1u : 0u, 1u);
+    }
+    {   /* flat shade vertex 2, 565 packing */
+        memset(a, 0, SZ);
+        Tri3D t = mk_tri(0, 0, 4 * 30, 0, 0, 4 * 30, 4, W / 8);
+        t.v[1].r = 0xF8; t.v[1].g = 0xFC; t.v[1].b = 0x08;
+        t.st.setup_cntl = 2u << 3;
+        r3d_draw_tri(t, a, SZ, W);
+        check("flat vertex 2: 565 pixel", px16(a, 5, 5), 0xFFE1u);
+        check("flat vertex 2: same far pixel", px16(a, 20, 3), 0xFFE1u);
+    }
+    {   /* ARGB1555 and RGB332 packing */
+        memset(a, 0, SZ);
+        Tri3D t = mk_tri(0, 0, 4 * 10, 0, 0, 4 * 10, 3, W / 8);
+        t.st.setup_cntl = 1u << 3;
+        t.v[0].a = 0x80; t.v[0].r = 0xFF; t.v[0].g = 0x00; t.v[0].b = 0x80;
+        r3d_draw_tri(t, a, SZ, W);
+        check("1555 pixel", px16(a, 1, 1), 0xFC10u);
+        memset(a, 0, SZ);
+        t.st.dp_pix_width = 2;
+        t.v[0].r = 0xE0; t.v[0].g = 0x1C; t.v[0].b = 0xC0;
+        r3d_draw_tri(t, a, SZ, W);
+        check("332 pixel", a[1 * W + 1], 0xE3u);
+    }
+    {   /* Z buffer: near then far with LESS; ALWAYS; write mask */
+        memset(a, 0, SZ);
+        const uint32_t zoff = W * H * 2;               /* Z after the colour buffer, offset / 8 */
+        auto tz = [&](uint32_t z, uint32_t fn, bool wr, uint8_t r) {
+            Tri3D t = mk_tri(0, 0, 4 * 20, 0, 0, 4 * 20, 4, W / 8);
+            for (int i = 0; i < 3; i++) { t.v[i].z = z << 15; t.v[i].r = r; t.v[i].g = 0; t.v[i].b = 0; }
+            t.st.z_cntl = Z3_EN | (fn << 4) | (wr ? Z3_MASK_EN : 0);
+            t.st.z_off_pitch = (W / 8) << 22 | (zoff / 8);
+            return r3d_draw_tri(t, a, SZ, W);
+        };
+        for (uint32_t i = zoff; i < zoff + W * H * 2; i += 2) { a[i] = 0xFF; a[i + 1] = 0xFF; }
+        check("Z LESS near: written", tz(0x1000, 1, true, 0xF8) > 0 ? 1u : 0u, 1u);
+        check("Z buffer holds near Z", (uint32_t)a[zoff + 2 * (2 * W + 2)] | a[zoff + 2 * (2 * W + 2) + 1] << 8, 0x1000u);
+        check("Z LESS far: nothing", tz(0x2000, 1, true, 0x08), 0u);
+        check("Z LESS far: colour kept", px16(a, 2, 2), 0xF800u);
+        check("Z ALWAYS no write: drawn", tz(0x3000, 7, false, 0x08) > 0 ? 1u : 0u, 1u);
+        check("Z ALWAYS no write: Z kept", (uint32_t)a[zoff + 2 * (2 * W + 2)] | a[zoff + 2 * (2 * W + 2) + 1] << 8, 0x1000u);
+        check("Z NEVER: nothing", tz(0x0, 0, true, 0x08), 0u);
+    }
+    {   /* scissor, winding, zero area, VRAM bound */
+        memset(a, 0, SZ);
+        Tri3D t = mk_tri(0, 0, 4 * 40, 0, 0, 4 * 40, 4, W / 8);
+        t.st.sc_left_right = 5u | 9u << 16;
+        t.st.sc_top_bottom = 3u | 4u << 16;
+        check("scissor 5..9 x 3..4", r3d_draw_tri(t, a, SZ, W), 10u);
+        check("scissor: outside untouched", px16(a, 4, 3) | px16(a, 10, 3) | px16(a, 5, 2) | px16(a, 5, 5), 0u);
+        Tri3D cw = mk_tri(4, 6, 4 * 13 + 1, 4 * 31 + 3, 4 * 29, 10, 4, W / 8);
+        Tri3D ccw = mk_tri(4, 6, 4 * 29, 10, 4 * 13 + 1, 4 * 31 + 3, 4, W / 8);
+        memset(a, 0, SZ); memset(b, 0, SZ);
+        uint32_t n1 = r3d_draw_tri(cw, a, SZ, W), n2 = r3d_draw_tri(ccw, b, SZ, W);
+        check("winding: same pixel count", n1, n2);
+        check("winding: same pixels", memcmp(a, b, SZ) == 0 ? 1u : 0u, 1u);
+        check("zero area: nothing", r3d_draw_tri(mk_tri(0, 0, 40, 40, 80, 80, 4, W / 8), a, SZ, W), 0u);
+        Tri3D big = mk_tri(0, 0, 4 * 4000, 0, 0, 4 * 4000, 4, W / 8);
+        R3DStats st = {};
+        uint32_t n = r3d_draw_tri(big, a, 1024, W, &st);
+        /* 8 rows of 128 bytes fit; x past the pitch runs into later rows, as on the card:
+         * sum over y = 0..7 of (1024 - 128 y) / 2 */
+        check("VRAM bound: only in-range pixels", n, 2304u);
+        check("stats: covered > written", st.covered > st.written ? 1u : 0u, 1u);
+    }
+}
+
+/* ---- HPS 3D engine front end: forwarded register stream -> VRAM ---- */
+static void test_3d_engine()
+{
+    printf("\n3D engine (register stream):\n");
+    const uint32_t W = 64, SZ = 64 * 64 * 4;
+    static uint8_t m[64 * 64 * 4];
+    memset(m, 0, SZ);
+    R3DEngine e(m, SZ, W);
+    auto px16 = [&](int x, int y) { return (uint32_t)m[(y * W + x) * 2] | (uint32_t)m[(y * W + x) * 2 + 1] << 8; };
+    auto vtx = [&](int n, int x4, int y4, uint32_t argb, uint32_t z16) {
+        const uint32_t b = R3_VERTEX_1_S + 0x20u * n;
+        e.write(b + 0x10, z16 << 15);
+        e.write(b + 0x14, argb);
+        e.write(b + 0x18, ((uint32_t)(x4 & 0xFFFF) << 16) | (uint32_t)(y4 & 0xFFFF));
+    };
+    check("forwarded: VERTEX_1_X_Y", R3DEngine::forwarded(R3_VERTEX_1_S + 0x18) ? 1u : 0u, 1u);
+    check("forwarded: SC_LEFT_RIGHT", R3DEngine::forwarded(0x2A8) ? 1u : 0u, 1u);
+    check("forwarded: not CRTC_GEN_CNTL", R3DEngine::forwarded(0x1C) ? 1u : 0u, 0u);
+    check("forwarded: not DST_Y_X (2D trigger)", R3DEngine::forwarded(0x10C) ? 1u : 0u, 0u);
+    e.write(0x100, (W / 8) << 22);                     /* DST_OFF_PITCH: offset 0, pitch 64 */
+    e.write(0x2D0, 0x00040404u);                       /* DP_PIX_WIDTH 565 */
+    e.write(0x2A8, 2u | 30u << 16);                    /* SC_LEFT_RIGHT alias */
+    e.write(0x2B4, 0u | 40u << 16);                    /* SC_TOP_BOTTOM alias */
+    check("SC_LEFT_RIGHT split: SC_RIGHT", e.reg(0x2A4), 30u);
+    e.write(R3_SETUP_CNTL, 1u << 3);                   /* flat, vertex 1 */
+    vtx(0, 0, 0, 0xFFF80000u, 0);
+    vtx(1, 4 * 60, 0, 0xFF00FC00u, 0);
+    vtx(2, 0, 4 * 60, 0xFF0000F8u, 0);
+    check("no trigger yet: nothing drawn", px16(5, 5), 0u);
+    check("ONE_OVER_AREA_UC draws", e.write(R3_ONE_OVER_AREA_UC, fbits(1.0f / 1800.0f)) ? 1u : 0u, 1u);
+    check("engine: flat red pixel", px16(5, 5), 0xF800u);
+    check("engine: scissor left kept", px16(1, 5), 0u);
+    check("engine: scissor right kept", px16(31, 5), 0u);
+    check("engine: over 1000 pixels written", (uint32_t)e.stats().written > 1000u ? 1u : 0u, 1u);
+    /* strip: rewrite vertex 3 X_Y through its duplicate window (idx 0x1BF) and trigger again */
+    e.write(R3_SETUP_CNTL, 3u << 3);                   /* flat, vertex 3 */
+    e.write(0x6FC, (uint32_t)(4 * 60) << 16 | (4 * 60));
+    e.write(R3_ONE_OVER_AREA_UC, fbits(-1.0f / 1800.0f));
+    check("strip tri: vertex 3 colour (blue) over the first", px16(29, 10), 0x001Fu);
+    check("strip tri: below the diagonal still red", px16(10, 29), 0xF800u);
+    e.write(R3_SETUP_CNTL, SETUP_DONT_START_TRI);
+    check("DONT_START_TRI: no draw", e.write(R3_ONE_OVER_AREA_UC, fbits(0.001f)) ? 1u : 0u, 0u);
+    check("engine: triangles drawn", (uint32_t)e.stats().tris, 2u);
+}
+
+static void test_3d()
+{
+    printf("\n3D register block (Phase 5b):\n");
+    {   /* off (default): stored, nothing recorded */
+        RagePro rp;
+        rp.init();
+        rp.set_3d(false);
+        write_vertex(rp, 0, 0.5f, 0.25f, 1.0f, 0, 100u << 15, 0xFF102030u, 40, 8);
+        rp.reg_write(R3_ONE_OVER_AREA_UC, fbits(0.01f));
+        check("3D off: VERTEX_1_ARGB stored", rp.reg_read(R3_VERTEX_1_S + 0x14), 0xFF102030u);
+        check("3D off: no triangle recorded", (uint32_t)rp.engine3d().tris().size(), 0u);
+    }
+    RagePro rp;
+    rp.init();
+    rp.set_3d(true);
+    rp.reg_write(R_DST_OFF_PITCH, 0x14000000u);
+    rp.reg_write(R3_SCALE_3D_CNTL, 0x00000080u | S3D_DITHER_EN | (1u << 22) | S3D_BILINEAR); /* texture, modulate */
+    rp.reg_write(R3_TEX_CNTL, 0x00000000u);
+    rp.reg_write(R3_TEX_SIZE_PITCH, 0x00000077u);
+    rp.reg_write(R3_TEX_0_OFF, 0x00100000u);
+    rp.reg_write(R3_TEX_0_OFF + 4 * 7, 0x00104000u);
+    rp.reg_write(R3_Z_OFF_PITCH, 0x14012C00u);
+    rp.reg_write(R3_Z_CNTL, Z3_EN | (2u << 4) | Z3_MASK_EN);           /* LEQUAL, write */
+    rp.reg_write(R3_ALPHA_TST_CNTL, AT3_EN | (5u << 4) | (0x80u << 16));
+    rp.reg_write(R3_SETUP_CNTL, 0u);
+    write_vertex(rp, 0, 0.0f, 0.0f, 1.0f, 0xFF000000u, 0x1234u << 15, 0xFFFF0000u, 4 * 10, 4 * 10);
+    write_vertex(rp, 1, 1.0f, 0.0f, 1.0f, 0xFF000000u, 0x2345u << 15, 0xFF00FF00u, 4 * 100, 4 * 12);
+    write_vertex(rp, 2, 0.0f, 1.0f, 0.5f, 0xFF000000u, 0x3456u << 15, 0xFF0000FFu, -4 * 3, 4 * 90 + 2);
+    check("ONE_OVER_AREA_UC not yet: 0 tris", (uint32_t)rp.engine3d().tris().size(), 0u);
+    rp.reg_write(R3_ONE_OVER_AREA_UC, fbits(1.0f / 4000.0f));
+    const std::vector<Tri3D> &tr = rp.engine3d().tris();
+    check("ONE_OVER_AREA_UC starts a triangle", (uint32_t)tr.size(), 1u);
+    if (tr.size() == 1) {
+        const Tri3D &t = tr[0];
+        check("tri v1 x4", (uint32_t)t.v[0].x4, 40u);
+        check("tri v2 y4", (uint32_t)t.v[1].y4, 48u);
+        check("tri v3 x4 (negative)", (uint32_t)t.v[2].x4, (uint32_t)-12);
+        check("tri v3 y4 (quarter pixel)", (uint32_t)t.v[2].y4, 362u);
+        check("tri v2 z (16.15)", t.v[1].z >> 15, 0x2345u);
+        check("tri v2 g", t.v[1].g, 0xFFu);
+        check("tri v3 b", t.v[2].b, 0xFFu);
+        check("tri v3 w", fbits(t.v[2].w), fbits(0.5f));
+        check("tri v2 s", fbits(t.v[1].s), fbits(1.0f));
+        check("tri 1/area", fbits(t.one_over_area), fbits(1.0f / 4000.0f));
+        check("tri UC flag", t.uc ? 1u : 0u, 1u);
+        check("tri SCALE_3D_CNTL fcn texture", S3D_FCN(t.st.scale_3d_cntl), 2u);
+        check("tri SCALE_3D_CNTL modulate", S3D_TEX_LIGHT(t.st.scale_3d_cntl), 1u);
+        check("tri Z test LEQUAL", Z3_TEST(t.st.z_cntl), 2u);
+        check("tri Z_OFF_PITCH", t.st.z_off_pitch, 0x14012C00u);
+        check("tri alpha ref", AT3_REF(t.st.alpha_tst_cntl), 0x80u);
+        check("tri TEX_7_OFF", t.st.tex_off[7], 0x00104000u);
+        check("tri DST_OFF_PITCH latched", t.st.dst_off_pitch, 0x14000000u);
+    }
+    /* duplicate windows (idx 0x1AB-0x1BF): V2 X_Y = idx 0x1BE, V3 Z = idx 0x1B9, V1 T = idx 0x1AC */
+    rp.reg_write(0x6F8, (uint32_t)(4 * 200) << 16 | (4 * 20));
+    rp.reg_write(0x6E4, 0x7777u << 15);
+    rp.reg_write(0x6B0, fbits(0.75f));
+    check("dup window: V2 X_Y", (uint32_t)rp.engine3d().vertex(1).x4, 800u);
+    check("dup window: V3 Z", rp.engine3d().vertex(2).z >> 15, 0x7777u);
+    check("dup window: V1 T", fbits(rp.engine3d().vertex(0).t), fbits(0.75f));
+    /* VERTEX_1_ONE_OVER_AREA slot (idx 0x197): stored, no trigger */
+    rp.reg_write(R3_VERTEX_1_S + 0x1C, fbits(0.5f));
+    check("ONE_OVER_AREA slot: no trigger", (uint32_t)rp.engine3d().tris().size(), 1u);
+    rp.reg_write(R3_SETUP_CNTL, SETUP_DONT_START_TRI);
+    rp.reg_write(R3_ONE_OVER_AREA_UC, fbits(0.001f));
+    check("DONT_START_TRI: no new triangle", (uint32_t)rp.engine3d().tris().size(), 1u);
+    check("DONT_START_TRI: trigger counted", (uint32_t)rp.engine3d().triggers(), 2u);
+    rp.reg_write(R3_SETUP_CNTL, SETUP_FLAT_SHADE(0) | (3u << 3));
+    rp.reg_write(R3_ONE_OVER_AREA_UC, fbits(0.001f));
+    check("flat shade vertex 3 latched", SETUP_FLAT_SHADE(rp.engine3d().tris().back().st.setup_cntl), 3u);
+    check("3D regs still in the register file", rp.reg_read(R3_Z_CNTL), Z3_EN | (2u << 4) | Z3_MASK_EN);
+}
+
 int main(void)
 {
     printf("ATI 3D Rage Pro model test harness\n");
@@ -388,6 +671,10 @@ int main(void)
     check("I/O decode off -> master abort", rp.bus_read(true, 0x1000, 4, v) ? 1u : 0u, 0u);
     check("mem decode off -> master abort", rp.bus_read(false, 0x81000000u, 4, v) ? 1u : 0u, 0u);
     rp.pci_write(0x04, 0x0007u, 2);
+
+    test_3d();
+    test_3d_draw();
+    test_3d_engine();
 
     /* ---- Summary ---- */
     printf("\n===================================\n");
