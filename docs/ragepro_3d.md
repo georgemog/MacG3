@@ -24,6 +24,10 @@ would it take for OpenGL / 3D to use the emulated ATI Rage Pro (`rtl/ragepro.v`)
   ~6-8k ALMs, textured ~8-10k, full ~10-13k, against **11.6k free** (30,285 / 41,910) with setup slack only
   +0.221 ns on clk_sys. The full pipe does not fit next to the rest; the first cut fits with timing risk. An HPS
   rasteriser (VRAM is plain DDR at 0x3C000000, visible to the ARM) costs < 1k ALMs.
+- **Update (user decision): the HPS draws.** § 8: rasteriser + register-stream engine in portable C++ (model tests
+  146/146, exact coverage), measured on MiSTer2 HPS core 0 into the card's VRAM: 8-15 Mpixel/s Gouraud, 4-8 with
+  16-bit Z, 50-110k small triangles/s; triangles drawn by the HPS shown on the live Jaguar desktop. Remaining: the
+  capture path in the JIT firmware (§ 8.2) and the Mac OS 9 gate (§ 6 step 1) before any guest drives it.
 - **Recommendation: no-go for OpenGL under Jaguar** (nothing to accelerate; would need a new user-space
   CGL renderer bundle written against private, undocumented Apple interfaces). **Conditional go for Mac OS 9
   RAVE**, only as the staged plan in § 6, starting with the zero-ALM step: find and fix the `ATISmartMemory`
@@ -300,6 +304,15 @@ HPS engine is ~5-10x slower on fill and ~10-20x on setup. For the Mac OS 9 clien
 model of 1-3k triangles at 16 bpp with Z in a 640x480 window (~0.3 Mpixel of depth complexity 1) is ~20-60 ms a
 frame. While a guest runs, core 0 is shared with `g3disk` and `MiSTer_MacG3` (g3disk polls: ~60 % of the core in a
 busy 8.6 session), so expect less during disk activity.
+
+**On-screen check (run g2, MiSTer2)**: Jaguar on the scratch `MacOSJaguar_ati.img` (as g1), at the desktop the
+CRTC reads base 0x1400, pitch 1152, 32 bpp; `r3dbench demo 6 1 0 0 0x2347E0 1152` on the HPS drew a Gouraud
+background quad and two Z-tested Gouraud triangles (16-bit Z, LESS) at (760, 500) straight into the live
+framebuffer: 99,170 pixels, shown by the card's scanout next to the Finder (VRAM read back with `memdump`; the
+Main_MiSTer screenshot command did not answer in this run). Scripted Shut Down 41 s, AXI errors 0; board back on
+the Menu core, all kit/config md5s unchanged.
+
+![HPS-drawn triangles on the Jaguar desktop](img/jaguar_hps_r3d_demo.png)
 
 Headroom left (not done): fixed-point setup instead of doubles; NEON for 4 pixels at a time (colour planes and
 packing); a cached VRAM mapping (a small kernel driver or `memremap` with explicit cache cleans before the
