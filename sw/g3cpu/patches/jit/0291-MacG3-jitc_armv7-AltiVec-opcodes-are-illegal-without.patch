@@ -1,0 +1,64 @@
+From cea74bdb91cdb1da53cc7c6836c8ec89a65e2baf Mon Sep 17 00:00:00 2001
+From: Nigel Shearman <georgemog@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 10:54:13 +0000
+Subject: [PATCH] MacG3 jitc_armv7: AltiVec opcodes are illegal without AltiVec
+ (PVR 750)
+
+With a 750 PVR the decoder left primary opcode 4 and the vector loads, stores
+and stream hints of primary 31 on ppc_opc_invalid, which logs and carries on:
+a real 750 takes a program exception (illegal instruction) there. Code that
+probes for AltiVec by trapping (or runs a G4 path by mistake) then saw a no-op.
+ppc_opc_novec raises PPC_EXC_PROGRAM / PPC_EXC_PROGRAM_ILL; the 7400 tables
+are unchanged.
+---
+ src/cpu/cpu_jitc_armv7/ppc_dec.cc | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/src/cpu/cpu_jitc_armv7/ppc_dec.cc b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+index aed5c0c..b4da408 100644
+--- a/src/cpu/cpu_jitc_armv7/ppc_dec.cc
++++ b/src/cpu/cpu_jitc_armv7/ppc_dec.cc
+@@ -57,6 +57,21 @@ static JITCFlow ppc_opc_gen_invalid(JITC &jitc)
+     return flowEndBlockUnreachable;
+ }
+ 
++/* jit/0291: without AltiVec (PVR not 7400) the AltiVec opcodes (primary 4, and the vector loads, stores and
++ * stream hints in primary 31) are illegal instructions, as on a real 750: program exception, SRR1 bit 12 (ILL),
++ * instead of a logged no-op. */
++static int ppc_opc_novec(PPC_CPU_State &aCPU)
++{
++    ppc_exception(aCPU, PPC_EXC_PROGRAM, PPC_EXC_PROGRAM_ILL);
++    return 0;
++}
++
++static JITCFlow ppc_opc_gen_novec(JITC &jitc)
++{
++    ppc_opc_gen_interpret(jitc, ppc_opc_novec);
++    return flowEndBlock;
++}
++
+ /*
+  *  Naive gen_ wrappers: emit a call to the C++ interpreter function.
+  *  Non-branch opcodes return flowContinue (execution continues to next insn).
+@@ -697,6 +712,12 @@ static void ppc_opc_init_group2()
+         ppc_opc_table_gen_group2[374] = ppc_opc_gen_dstst;
+         ppc_opc_table_gen_group2[487] = ppc_opc_gen_stvxl;
+         ppc_opc_table_gen_group2[822] = ppc_opc_gen_dss;
++    } else {   /* jit/0291 */
++        static const uint16 vx[] = {6, 7, 38, 39, 71, 103, 135, 167, 199, 231, 342, 359, 374, 487, 822};
++        for (uint i = 0; i < sizeof vx / sizeof vx[0]; i++) {
++            ppc_opc_table_group2[vx[i]] = ppc_opc_novec;
++            ppc_opc_table_gen_group2[vx[i]] = ppc_opc_gen_novec;
++        }
+     }
+ }
+ 
+@@ -1892,5 +1913,8 @@ void ppc_dec_init()
+         ppc_opc_table_main[4] = ppc_opc_group_v;
+         ppc_opc_table_gen_main[4] = ppc_opc_gen_group_v;
+         ppc_opc_init_groupv();
++    } else {   /* jit/0291 */
++        ppc_opc_table_main[4] = ppc_opc_novec;
++        ppc_opc_table_gen_main[4] = ppc_opc_gen_novec;
+     }
+ }
