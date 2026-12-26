@@ -247,7 +247,7 @@ Boot times on the kit: 9.2.2 Finder ~95 s (SCSI 0), 8.6 Finder ~42 s (SCSI 0; ID
 ~155-170 s (IDE 0; 10.1 ~247 s with the CD drive on IDE1), Jaguar Finder + Dock ~260-400 s. MiSTer2's OSD now
 (2026-12-26): `MacG3.CFG` 0x1170, SCSI 0 `macos86_scsi.img`, IDE 0 `old/MacOSPuma.img`, CD `Jaguar_Disc1
 converted.iso` (see open item 1). Release repo `BeigeMacG3_MiSTer` pushed at `ae0a852` (2026-12-24, refresh #6,
-`docs/release_repo.md` §21: core `142fa5c3`); refresh #7 to core `04089f83` in §22. The dev repo's `releases/` =
+`docs/release_repo.md` §21: core `142fa5c3`) and since 2026-12-26 at `18eeef1` (refresh #7, core `04089f83`, §22). The dev repo's `releases/` =
 the boards' kit snapshot: `MacG3_20261226.rbf` (`04089f83`), bundle `6805cdd6` (refresh #6's `50ef244f` with the MGLs
 repointed), installer `bdc56697`. Bundle steps: `docs/release_repo.md` §17.
 

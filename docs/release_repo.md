@@ -580,7 +580,7 @@ Dev repo `releases/` (this commit): core `MacG3_20261226.rbf` **`04089f83`** (bo
 unpacked bundles: only those four files). `install_macg3.sh` **`bdc56697`**: names and MD5s only. READMEs: core row,
 MGL rows, checked line, kit row; `nvram_osx.bin` note names `sw/g3cpu/tools/jaguar/atibar2.py` for 10.2.
 
-Release repo: branch `refresh-20261226` commit **`18eeef1`** on top of pushed `ae0a852` (not pushed).
+Release repo: branch `refresh-20261226` commit **`18eeef1`** on top of pushed `ae0a852` (**pushed 2026-12-26**, `ae0a852..18eeef1`).
 - Tree: `git archive b4f7f4b` -> §12's `release_scrub.py` -> `rsync -rcp --delete` with §13's anchored excludes.
   Checked first: the script on `98d68ad` gives `ae0a852`'s tree exactly outside the keeps. New: `rtl/ragepro.v` and
   `sim/ragepro/ragepro.cc` (CONFIG_CNTL), `docs/jaguar.md`, `docs/boards.md`, `sw/g3cpu/tools/jaguar/` (`atibar2.py`,
