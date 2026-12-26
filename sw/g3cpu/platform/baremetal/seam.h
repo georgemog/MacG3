@@ -72,6 +72,7 @@
 #define G3BLK_DATA(u)		(0x10000 + (u) * 0x2000)	/* 8 KB, byte 4k in lane 0 */
 #define G3BLK_REG(u, r)		(0x18000 + (u) * 0x20 + (r))
 #define  G3BLK_CFG		0x00	/* bit0 present, bit1 write protect (unit 1) */
+#define  G3BLK_CFG_CHANGE	0x4	/* CFG write: media change (present low one clock; macg3_blk) */
 #define  G3BLK_SIZE		0x04	/* 512-byte sectors */
 #define  G3BLK_REQ		0x08	/* bit31 pending, bit8 write, [4:0] sectors */
 #define  G3BLK_LBA		0x0C

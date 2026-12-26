@@ -22,9 +22,9 @@
  *     --cd-slot FILE      follow the OSD's CD-ROM slot: FILE is Main_MiSTer's slot
  *                         file (config/MacG3.s2, rewritten at every mount or
  *                         unmount). When it changes, the CD image is closed and
- *                         the new one opened (or none: no disc), and the drive
- *                         sees the disc go and come back (present low, then
- *                         high: a media change, as hps_io's remount blip).
+ *                         the new one opened (or none: no disc); a new disc is
+ *                         a media change for the drive (CFG bit 2, core with
+ *                         macg3_blk's change pulse; an older core ignores it).
  *                         Without it the CD given with -c stays in for the run.
  *     --ddr[=PA]          move the sector data through the disk DDR buffer
  *                         (default PA 0x3A000000, G3_DISKBUF_BASE) instead of
@@ -338,19 +338,23 @@ static int cd_slot_read(char *out, size_t n)
 	return 0;
 }
 
-/* the CD unit (2): open PATH and show it to the drive, or "" = no disc. The drive sees present drop first. */
+/* the CD unit (2): open PATH and show it to the drive, or "" = no disc. A new disc is a media change: SIZE first,
+   then CFG present + bit2 (macg3_blk: present low for one clock, so the drive sees a disc arrive even while the
+   hps_io mount of the same slot keeps its present high). An older core ignores bit2: no media change there. */
 static void cd_set(const char *path)
 {
 	struct unit *u = &units[2];
-	wr(G3BLK_REG(2, G3BLK_CFG), 0);
 	if (u->fd >= 0) { close(u->fd); u->fd = -1; }
 	u->nsect = 0;
-	if (!path[0]) { fprintf(stderr, "[g3disk %.1fs] cd: no disc (slot emptied)\n", now()); return; }
-	struct timespec gap = { 0, 50 * 1000000L };   /* 50 ms without a disc: the drive's media-change edge */
-	nanosleep(&gap, NULL);
+	if (!path[0]) {
+		wr(G3BLK_REG(2, G3BLK_CFG), 0);
+		fprintf(stderr, "[g3disk %.1fs] cd: no disc (slot emptied)\n", now());
+		return;
+	}
 	int fd = open(path, O_RDONLY);
 	struct stat st;
 	if (fd < 0 || fstat(fd, &st) < 0 || st.st_size < 2048) {
+		wr(G3BLK_REG(2, G3BLK_CFG), 0);
 		fprintf(stderr, "[g3disk %.1fs] cd: %s: %s, no disc\n", now(), path, fd < 0 ? strerror(errno) : "not an image");
 		if (fd >= 0) close(fd);
 		return;
@@ -360,7 +364,7 @@ static void cd_set(const char *path)
 	u->nsect = (uint64_t)st.st_size / 512;
 	if (u->nsect > 0xFFFFFFFFull) u->nsect = 0xFFFFFFFFull;
 	wr(G3BLK_REG(2, G3BLK_SIZE), (uint32_t)u->nsect);
-	wr(G3BLK_REG(2, G3BLK_CFG), 1);
+	wr(G3BLK_REG(2, G3BLK_CFG), 1 | G3BLK_CFG_CHANGE);
 	fprintf(stderr, "[g3disk %.1fs] cd: disc changed to %s, %llu sectors (%llu MB)\n", now(), path,
 		(unsigned long long)u->nsect, (unsigned long long)(u->nsect / 2048));
 }

@@ -58,6 +58,7 @@ module tb_blk_top (
     output reg  [31:0] t_acks1,
     output reg  [31:0] t_acks2,
     output wire [2:0]  t_present,
+    output reg  [7:0]  t_cd_rise,       /* unit 2 present rising edges (media changes the drive sees) */
     output wire        t_wp,
     output wire [31:0] t_size0,
     output wire [31:0] t_size1,
@@ -153,7 +154,7 @@ macg3_seam u_seam (
     .cfg()
 );
 
-wire [2:0]  ack, bwe, lw_present, lw_req, lw_ack, lw_bwe;
+wire [2:0]  ack, bwe, lw_present, lw_blip, lw_req, lw_ack, lw_bwe;
 wire        lw_wp;
 wire [31:0] lw_size0, lw_size1, lw_size2;
 wire [11:0] lw_baddr;
@@ -171,7 +172,7 @@ macg3_blk u_blk (
     .clk(clk), .rst_n(rst_n),
     .bk_req(bk_req), .bk_we(bk_we), .bk_addr(bk_addr), .bk_wdata(bk_wdata),
     .bk_ack(bk_ack), .bk_rdata(bk_rdata),
-    .present(lw_present), .wp(lw_wp), .size0(lw_size0), .size1(lw_size1), .size2(lw_size2),
+    .present(lw_present), .blip(lw_blip), .wp(lw_wp), .size0(lw_size0), .size1(lw_size1), .size2(lw_size2),
     .req(lw_req), .wr(wrq), .lba0(lba[0]), .lba1(lba[1]), .lba2(lba[2]),
     .cnt0(cnt[0]), .cnt1(cnt[1]), .cnt2(cnt[2]), .ack(lw_ack),
     .buf_addr(lw_baddr), .buf_wdata(lw_bwdata), .buf_we(lw_bwe),
@@ -221,13 +222,18 @@ tb_acp_mem #(.BASE(32'h3A000000)) u_mem (
     .perr(x_perr), .n_wbursts(x_wbursts), .n_rbursts(x_rbursts), .n_wbeats(x_wbeats), .n_rbeats(x_rbeats)
 );
 
+reg cd_pq;
+always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin cd_pq <= 1'b0; t_cd_rise <= 8'h0; end
+    else begin cd_pq <= t_present[2]; if (t_present[2] && !cd_pq) t_cd_rise <= t_cd_rise + 8'h1; end
+
 macg3_hpsdisk u_hd (
     .clk(clk), .rst_n(rst_n),
     .dev_req(t_req), .dev_wr(wrq), .dev_lba({lba[2], lba[1], lba[0]}), .dev_cnt({cnt[2], cnt[1], cnt[0]}),
     .dev_rdata({rd2, rd1, rd0}),
     .dev_present(t_present), .dev_wp(t_wp), .dev_size(dsize), .dev_ack(ack),
     .dev_buf_addr(baddr), .dev_buf_wdata(bwdata), .dev_buf_we(bwe),
-    .lw_present(lw_present), .lw_wp(lw_wp), .lw_size({lw_size2, lw_size1, lw_size0}), .lw_req(lw_req),
+    .lw_present(lw_present), .lw_blip(lw_blip), .lw_wp(lw_wp), .lw_size({lw_size2, lw_size1, lw_size0}), .lw_req(lw_req),
     .lw_ack(lw_ack), .lw_buf_addr(lw_baddr), .lw_buf_wdata(lw_bwdata), .lw_buf_we(lw_bwe),
     .img_mounted(img_mounted), .img_readonly(img_readonly), .img_size(img_size),
     .sd_lba(sd_lba), .sd_blk_cnt(sd_blk_cnt), .sd_rd(sd_rd), .sd_wr(sd_wr), .sd_ack(sd_ack),

@@ -12,7 +12,9 @@
  *                            unit's 8 KB buffer, byte 4k in lane 0
  *                            (buffer words {byte 2i, byte 2i+1})
  *   0x8000 + u*0x20          unit registers:
- *     +0x00 CFG   rw  bit0 present, bit1 write protect (unit 1 only)
+ *     +0x00 CFG   rw  bit0 present, bit1 write protect (unit 1 only),
+ *                     bit2 (write only) media change: present low for one
+ *                     clock (a new disc while the unit stays LW-owned)
  *     +0x04 SIZE  rw  sectors
  *     +0x08 REQ   ro  bit31 req pending, bit8 write, [4:0] sectors
  *     +0x0C LBA   ro
@@ -52,6 +54,7 @@ module macg3_blk (
     output reg  [31:0] bk_rdata,
 
     output reg  [2:0]  present,
+    output reg  [2:0]  blip,             /* CFG bit2 write: one-clock media change pulse per unit */
     output reg         wp,
     output reg  [31:0] size0,
     output reg  [31:0] size1,
@@ -203,7 +206,7 @@ always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         st <= B_IDLE; unit <= 2'd0; wsave <= 16'h0; lo <= 16'h0;
         bk_ack <= 1'b0; bk_rdata <= 32'h0;
-        present <= 3'b000; wp <= 1'b0;
+        present <= 3'b000; wp <= 1'b0; blip <= 3'b000;
         size0 <= 32'h0; size1 <= 32'h0; size2 <= 32'h0;
         ack <= 3'b000;
         buf_addr <= 12'h0; buf_wdata <= 16'h0; buf_we <= 3'b000;
@@ -217,6 +220,7 @@ always @(posedge clk or negedge rst_n) begin
     end else begin
         bk_ack <= 1'b0;
         ack    <= 3'b000;
+        blip   <= 3'b000;
         buf_we <= 3'b000;
         if (dev_ack[0]) nreq0 <= nreq0 + 32'd1;
         if (dev_ack[1]) nreq1 <= nreq1 + 32'd1;
@@ -234,6 +238,7 @@ always @(posedge clk or negedge rst_n) begin
                 if (bk_we && ru != 2'd3) case (ri)
                     3'd0: begin
                         present[ru] <= bk_wdata[0];
+                        blip[ru]    <= bk_wdata[2];
                         if (ru == 2'd1) wp <= bk_wdata[1];
                     end
                     3'd1: case (ru)
