@@ -240,13 +240,29 @@ Board notes: loading a MacG3 core makes the launcher boot Mac OS unless `board.l
 `smoke.sh` load the core inside their own `flock`). An 8.6 `run_main.sh` with a disc in the OSD CD slot boots the CD
 and saves `nvram_86.bin` (NVSAVE=1 is its default): smokes need `BOOT=hd` and a private `NVF=`.
 
-### Kit integration (needs the user's OK; not done)
+### Kit integration (done 2026-12-26, user "Do the ship it tasks")
 
-1. NVRAM: replace `main/nvram_osx.bin` with `atibar2.py main/nvram_osx.bin` output (keep the old one). It is the
-   template for every OS X boot (10.1 tested with it). Without it Jaguar needs the kext disabled as before.
-2. Core: the CONFIG_CNTL change (needed for a correct VRAM descriptor, not for booting).
-3. Then the installed Jaguar disk can get `ATIRagePro.kext` back (move it from `Extensions.disabled`, delete the
-   two caches), as on the test disk.
+Merged as `6f9034f`; installed on both boards with `sw/g3cpu/tests/jagati/atikit_install.sh` (board.lock, Menu
+core; old files in `macg3/backup/jagati_20261226/`):
+
+1. NVRAM: `main/nvram_osx.bin` `dba56f03` -> **`250627b1`** (`atibar2.py` of the old one; byte-equal to the tested
+   `nvram_jag.master`). It is the template for every OS X boot.
+2. Core: `_Computer/MacG3.rbf` and `main/MacG3_04089f83.rbf` **`04089f83`** (CONFIG_CNTL), kit MGLs repointed.
+3. The real `MacOSJaguar.img` (checked equal to `.pristine` `39539a3d` first) got the 28 `blk_ati` 1 MB blocks
+   (`ATIRagePro.kext` back in `/System/Library/Extensions`, both caches deleted), each block md5-checked after the
+   write: `6eb4637d` before its first boot.
+
+Checks after the install (kit core, a copy of the kit `nvram_osx.bin`, private PRAM, `BOOT=hd`, board.lock held):
+
+| Run | Result |
+|---|---|
+| MiSTer1 9.2.2 kit smoke (launcher auto-boot from the OSD) | Finder 97 s, Shut Down 22 s, AXI errors 0, configs unchanged |
+| MiSTer2 k1: real `MacOSJaguar.img`, first boot (rebuilds the caches) | desktop picture ~284 s, Finder + Dock ~403 s, no panic; `kextstat` ATIRagePro (1.2), `ioreg` ATIRagePro + ATIR32DContext + ATIR3Surface, `Extensions.mkext` rebuilt; Shut Down 41 s, AXI 0 |
+| MiSTer2 p1: 10.1 `MacOSPuma2.img` | Dock ~247 s; Shut Down 31 s, AXI 0 |
+
+A MiSTer2 launcher smoke from the OSD did not test this: the OSD then booted the Jaguar install CD (CD slot
+`Jaguar_Disc1 converted.iso`, CFG 0x1170, and IDE 0 left on `old/MacOSPuma.img` by a restore from the wrong
+backup), and that installer CD did not honour the power key within 600 s (unclean g3core stop).
 
 ## Side findings (from the Jaguar session, not fixed)
 

@@ -1205,3 +1205,15 @@ Fix (branch `claude/jovial-turing-646636`):
   Power key Shut Down clean (24 s). Panic cause (ATIRagePro 1.2.0 needs BAR2, OF lists BAR0 only), steps and
   numbers: `docs/jaguar.md`. Test folder `/media/fat/macg3/jaguar`; OSD files, CFG, `pram.bin`, `MiSTer.ini`
   restored (md5 = `jaguar/bak`).
+- **2026-12-26 both boards: Jaguar ATI kit** (user 'Do the ship it tasks'; `docs/jaguar.md` "Kit integration",
+  merge `6f9034f`): `sw/g3cpu/tests/jagati/atikit_install.sh` under board.lock (Menu core; 08:33) replaced
+  `_Computer/MacG3.rbf` 142fa5c3 -> 04089f83 (also `main/MacG3_04089f83.rbf`; Rage Pro CONFIG_CNTL = BAR0, seed 9),
+  `main/nvram_osx.bin` dba56f03 -> 250627b1 (`atibar2.py`: BAR2 0x83000000 in the ATI node at `bootr`) and repointed
+  the kit MGLs to `MacG3_04089f83`. MiSTer_MacG3 eb585b04, firmware, launcher unchanged. Old ones in
+  `macg3/backup/jagati_20261226/`, line in `backup/README.txt`. MiSTer1 9.2.2 kit smoke: Finder 97 s, Shut Down 22 s,
+  AXI 0, configs same. MiSTer2: real `MacOSJaguar.img` given `ATIRagePro.kext` back (28 blocks, `6eb4637d`); Jaguar
+  Finder + Dock ~403 s (first boot) with ATIRagePro 1.2 attached, Shut Down 41 s; 10.1 `MacOSPuma2.img` Dock ~247 s,
+  Shut Down 31 s; AXI 0. MiSTer2's OSD: IDE 0 slot `old/MacOSPuma.img` (a Dec 25 restore from the older
+  `jaguar/bak`; before that `MacOSJaguar.img`, kept in `jagati/bak`), CD slot the Jaguar install CD (CFG 0x1170):
+  the launcher then boots the CD. Kit `pram.bin` f287c704 (2ca7d240 on Dec 25; changed by a launcher smoke that
+  booted that CD and was stopped uncleanly).
