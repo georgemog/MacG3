@@ -264,12 +264,15 @@ A MiSTer2 launcher smoke from the OSD did not test this: the OSD then booted the
 `Jaguar_Disc1 converted.iso`, CFG 0x1170, and IDE 0 left on `old/MacOSPuma.img` by a restore from the wrong
 backup), and that installer CD did not honour the power key within 600 s (unclean g3core stop).
 
-## Side findings (from the Jaguar session, not fixed)
+## Side findings (from the Jaguar session)
 
-- `run_main.sh:342`: `GDC="-c $CD"` is unquoted, so a CD file name with a space breaks `g3disk` and the run
-  falls back to hps_io.
-- JIT: AltiVec opcodes under PVR 750 log "unknown opcode" and do not raise a program exception
-  (`ppc_opc_invalid` returns 0); a real 750 traps.
+- `run_main.sh:342`: `GDC="-c $CD"` was unquoted, so a CD file name with a space broke `g3disk` and the run fell
+  back to hps_io. Fixed 2026-12-26 (`"$GDI"` and `${CD:+-c "$CD"}`; MiSTer1 9.2.2 with `Mac OS 922 test.iso`).
+- JIT: AltiVec opcodes under PVR 750 logged "unknown opcode" and did not raise a program exception
+  (`ppc_opc_invalid` returns 0); a real 750 traps. Fixed by `jit/0291` (program exception, illegal instruction;
+  firmware `0796417e`; gates in the commit; OS X as a 750 boots as before, no AltiVec opcode reached in those boots).
+- Disc 2: g3disk kept the first CD for the run, so no disc change in a live session. Fixed 2026-12-26 by
+  g3disk `--cd-slot` + core `4ed06e33` (`docs/cdrom_boot.md` §5); Disc 2 itself still not installed.
 - Kernel console output during a panic goes to VRAM (BAR0) while HDMI shows BootX's grey screen, so panics
   look like hangs.
 

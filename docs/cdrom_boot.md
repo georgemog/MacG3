@@ -26,6 +26,10 @@ Plus two hint lines: "Boot/RAM: read at each boot" and "Keep: System > Save sett
 - Changing discs with the guest running (core with the follow-up RTL, `43fef1a9`; not yet the kit core): eject the
   disc in Mac OS first (Special > Eject / drag to the Trash), then pick the next image in the OSD's CD-ROM entry; the
   guest mounts it within a couple of seconds. The drive must have had a disc at boot.
+  With the kit's DDR disk path the CD is served by `g3disk -c`, which used to keep the first image for the whole run
+  (the OSD change never reached the drive). Since core `4ed06e33` + g3disk `e57b48df` (2026-12-26, §5) g3disk
+  follows the OSD's CD slot (`--cd-slot config/MacG3.s2`, passed by `run_main.sh` when the run's CD is the slot's)
+  and signals the new disc to the drive, so the same eject-then-pick works there too.
 
 ## 2. How it works
 
@@ -356,6 +360,25 @@ reset/diagnostic signature (`EB14`) is unchanged, and the ROM, OF 2.0f1, 8.6, 9.
 it with `0xA1` after the signature (none of them sends `0xEC` in the traces). The DriveIdentify then succeeds; the
 Iomega INIT sees no Iomega drive and goes on. tb_blocks 474/474 (EC: DRQ, INTRQ, the IDENTIFY PACKET words, cylinders
 kept, status `0x50` after the data). Board results: `docs/osd_menu.md` §7.3.
+
+## 5. Disc change with g3disk (2026-12-26)
+
+While g3disk owns the CD (`macg3_blk` CFG present bit), the drive's present is `lw_present | (h_present & ~lw_own)`:
+dropping the LW bit leaves the hps_io mount of the same slot holding it high, and hps_io's own remount blip is masked
+for an LW-owned unit, so `scsi_disk.v` never saw the rising edge it takes as a new disc (UNIT ATTENTION, clears the
+guest's eject). Fix: a CFG write with **bit 2** drives that unit's present low for one clock (`macg3_blk` `blip` ->
+`macg3_hpsdisk` `dev_present`), the unit staying LW-owned (`tb_blk` checks the single edge). g3disk `--cd-slot FILE`
+polls Main_MiSTer's slot file once a second (path up to the first NUL: the 1 KB buffer is rewritten in place and
+keeps stale bytes) and on a change writes SIZE then CFG `1|4` (an empty slot: CFG 0). An older core ignores bit 2.
+
+| Test (MiSTer1, 9.2.2 from SCSI 0, private folder, core `4ed06e33`, g3disk `e57b48df`) | Result |
+|---|---|
+| blank 8 MB "CD" in the slot at boot | Mac OS: "This disk is unreadable" (Eject / Initialize); ADB Return = Eject |
+| slot file -> `Mac-OS-9.2.2.iso` | g3disk "disc changed"; guest CD reads 14 -> 37 -> 70 requests within 45 s, "Mac OS 9.2.2" window open (screenshot) |
+| same test on the kit core `04089f83` | g3disk changes the disc, the guest never mounts it (no present edge): the RTL bit is needed |
+| regression, core `4ed06e33` with the kit tools (MiSTer2) | Jaguar from IDE 0 clean Shut Down 41 s; 8.6 from SCSI 0 clean Shut Down 21 s; AXI 0; slots, CFG, kit `pram.bin` unchanged |
+
+Core `4ed06e33`: Quartus 17.0 seed 9, 30,366 ALMs, worst setup +0.575 ns, hold +0.208 ns.
 
 ## 4. Not done
 
