@@ -393,6 +393,12 @@ uint32_t RagePro::reg_read_be(uint32_t off, uint32_t be)
             if (++m_dac_r_comp == 3) { m_dac_r_comp = 0; ++m_dac_r_idx; }
         }
         break;
+    case R_CNFG_CNTL:
+        /* CFG_MEM_AP_LOC [13:4] = linear aperture (BAR0) address bits
+         * [31:22], read-only as on the PCI Rage Pro: Mac OS X 10.2's
+         * ATIRagePro takes the VRAM physical address from it */
+        v = (v & ~0x3FF0u) | ((bar0_base() >> 22) << 4);
+        break;
     case R_FIFO_STAT:
         v = RAGEPRO_FIFO_EMPTY;
         break;

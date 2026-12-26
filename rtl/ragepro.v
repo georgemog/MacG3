@@ -26,7 +26,9 @@
  * hardware uses. Computed reads: CRTC_VLINE_CRNT, CRTC_INT_CNTL (bit 0 =
  * vertical blank), CLOCK_CNTL (PLL data byte), GP_IO (Apple monitor sense),
  * DAC_REGS (index/mask, palette data popped on a lane-1 read), FIFO_STAT,
- * GUI_STAT, CONFIG_CHIP_ID, CONFIG_STAT0.
+ * GUI_STAT, CONFIG_CNTL (CFG_MEM_AP_LOC [13:4] = BAR0[31:22], read-only:
+ * OS X 10.2's ATIRagePro takes the VRAM address from it), CONFIG_CHIP_ID,
+ * CONFIG_STAT0.
  *
  * Ordering: as on the mach64, only draw-engine registers are queued.
  * Writes to block 0 dwords 0x40-0xFF and to block 1 go into a 16-entry
@@ -123,7 +125,7 @@ localparam [8:0] I_H_TOTAL = 9'h000, I_H_SYNC = 9'h001, I_V_TOTAL = 9'h002, I_V_
                  I_CUR_CLR0 = 9'h018, I_CUR_CLR1 = 9'h019, I_CUR_OFFSET = 9'h01A,
                  I_CUR_POSN = 9'h01B, I_CUR_OFF = 9'h01C, I_GP_IO = 9'h01E,
                  I_CLOCK_CNTL = 9'h024, I_MEM_CNTL = 9'h02C, I_DAC_REGS = 9'h030, I_DAC_CNTL = 9'h031,
-                 I_GEN_TEST = 9'h034, I_CHIP_ID = 9'h038, I_STAT0 = 9'h039,
+                 I_GEN_TEST = 9'h034, I_CNFG_CNTL = 9'h037, I_CHIP_ID = 9'h038, I_STAT0 = 9'h039,
                  I_DST_OFF_PITCH = 9'h040, I_DST_X = 9'h041, I_DST_Y = 9'h042, I_DST_Y_X = 9'h043,
                  I_DST_WIDTH = 9'h044, I_DST_HEIGHT = 9'h045, I_DST_HEIGHT_WIDTH = 9'h046,
                  I_DST_X_WIDTH = 9'h047, I_DST_CNTL = 9'h04C,
@@ -915,6 +917,7 @@ always @(*) begin
     I_CLOCK_CNTL: rd_dword = (reg_q & 32'hFF00FFFF) | {8'b0, pll[reg_q[15:10]], 16'b0};
     I_GP_IO:      rd_dword = gpio_pins(reg_q, sense_std, sense_ext);
     I_DAC_REGS:   rd_dword = {dac_ridx, dac_mask, 8'h00, dac_widx};
+    I_CNFG_CNTL:  rd_dword = {reg_q[31:14], bar0_hi, 2'b00, reg_q[3:0]};   /* AP_LOC = BAR0[31:22] */
     I_CHIP_ID:    rd_dword = CHIP_ID;
     I_STAT0:      rd_dword = STAT0;
     default:      rd_dword = reg_q;
