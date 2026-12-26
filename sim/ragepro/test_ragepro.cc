@@ -345,6 +345,36 @@ static void test_3d_draw()
         check("fan: covered once", ones, 256u);
         check("fan: overlap", more, 0u);
     }
+    {   /* random triangles vs the per-pixel definition (centre 4x+2, edge functions, top-left rule) */
+        uint32_t seed = 12345, bad = 0, tot = 0;
+        auto rnd = [&](int m) { seed = seed * 1103515245u + 12345u; return (int)((seed >> 8) % (uint32_t)m); };
+        for (int k = 0; k < 300; k++) {
+            int32_t x[3], y[3];
+            for (int i = 0; i < 3; i++) { x[i] = rnd(4 * 80) - 40; y[i] = rnd(4 * 80) - 40; }
+            if (k % 5 == 0) { x[2] = x[1] + rnd(3) - 1; y[2] = y[1] + rnd(200); }      /* slivers */
+            Tri3D t = mk_tri(x[0], y[0], x[1], y[1], x[2], y[2], 4, W / 8);
+            const uint32_t sl = rnd(20), sr = 40 + rnd(24), stp = rnd(20), sb = 40 + rnd(24);
+            t.st.sc_left_right = sl | sr << 16; t.st.sc_top_bottom = stp | sb << 16;
+            memset(a, 0, SZ);
+            tot += r3d_draw_tri(t, a, SZ, W);
+            int64_t ar = (int64_t)(x[1] - x[0]) * (y[2] - y[0]) - (int64_t)(x[2] - x[0]) * (y[1] - y[0]);
+            if (ar < 0) { int32_t tx = x[1], ty = y[1]; x[1] = x[2]; y[1] = y[2]; x[2] = tx; y[2] = ty; }
+            for (int py = 0; py < (int)H; py++)
+                for (int px = 0; px < (int)W; px++) {
+                    bool in = ar != 0 && px >= (int)sl && px <= (int)sr && py >= (int)stp && py <= (int)sb;
+                    for (int i = 0; i < 3 && in; i++) {
+                        const int a0 = (i + 1) % 3, b0 = (i + 2) % 3;
+                        const int64_t dx = x[b0] - x[a0], dy = y[b0] - y[a0];
+                        const int64_t e = dx * (4 * py + 2 - y[a0]) - dy * (4 * px + 2 - x[a0]);
+                        const bool tl = dy < 0 || (dy == 0 && dx > 0);
+                        in = tl ? e >= 0 : e > 0;
+                    }
+                    if (in != (px16(a, px, py) != 0)) bad++;
+                }
+        }
+        check("random tris: coverage = definition (300)", bad, 0u);
+        check("random tris: drew something", tot > 10000u ? 1u : 0u, 1u);
+    }
     {   /* Gouraud at 32 bpp: vertex pixels carry their colours, byte order B G R A */
         memset(a, 0, SZ);
         Tri3D t = mk_tri(4 * 2 + 2, 4 * 2 + 2, 4 * 40 + 2, 4 * 2 + 2, 4 * 2 + 2, 4 * 40 + 2, 6, W / 8);

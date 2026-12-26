@@ -24,7 +24,8 @@
  * pixels, 0 = display width), DP_PIX_WIDTH[3:0] 2 = RGB332, 3 = ARGB1555,
  * 4 = RGB565, 6 = ARGB8888 (others: nothing drawn). Pixels little-endian
  * in VRAM, as the CRTC reads them. A pixel (colour or Z) that does not fit
- * in VRAM is skipped.
+ * in VRAM is skipped. Each span is formed in a cached buffer and copied to
+ * VRAM with memcpy (the HPS maps VRAM uncached): see ragepro_3d_draw.cc.
  *
  * Not modelled yet (drawn as plain shaded colour): textures
  * (SCALE_3D_CNTL fcn 2 / TEX_MAP_AEN), alpha blend, alpha test, fog,

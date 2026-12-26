@@ -241,7 +241,7 @@ User decision: the 3D engine runs on the HPS, not in the RTL. What exists now (b
 | `sim/ragepro/ragepro_3d_draw.{h,cc}` | `r3d_draw_tri`: integer edge functions on the 14.2 vertex grid, pixel centres, top-left fill rule (shared edges drawn once, either winding), Gouraud or flat (`SETUP_CNTL[4:3]`) in 16.16, 16-bit Z (`Z_CNTL` enable, 8 tests, write enable; `Z_OFF_PITCH`), RGB332 / ARGB1555 / RGB565 / ARGB8888 at `DST_OFF_PITCH`, scissor, VRAM bounds. Not yet: textures, blend, alpha test, fog, specular, dither |
 | `sim/ragepro/ragepro_3d_engine.{h,cc}` | `R3DEngine`: the consumer of the forwarded register stream (offset, value): keeps the 2D state a triangle uses (`DST_OFF_PITCH`, `DP_PIX_WIDTH`, scissors with the alias split, fog colour), feeds the decoder, draws each started triangle. `forwarded(off)` is the set the capture path must send |
 | `sim/ragepro/hps/r3dbench.cc` | ARM benchmark / demo (Linaro 6.5, `-O3 -mcpu=cortex-a9 -mfpu=neon`, static): random triangles into a cached buffer or the VRAM DDR via `/dev/mem`, and a Gouraud + Z demo scene |
-| `sim/ragepro/test_ragepro.cc` | +44 checks (144/144): diagonal split and an off-grid fan cover each pixel once with no gaps; Gouraud end points; flat shading; 1555/565/332/8888 packing; Z LESS/ALWAYS/NEVER and write enable; scissor; winding; zero area; VRAM bound; engine: alias split, trigger draws, strip via the duplicate window, `DONT_START_TRI` |
+| `sim/ragepro/test_ragepro.cc` | +46 checks (146/146): 300 random triangles match the per-pixel definition exactly; diagonal split and an off-grid fan cover each pixel once with no gaps; Gouraud end points; flat shading; 1555/565/332/8888 packing; Z LESS/ALWAYS/NEVER and write enable; scissor; winding; zero area; VRAM bound; engine: alias split, trigger draws, strip via the duplicate window, `DONT_START_TRI` |
 
 The arithmetic is a clean-room approximation (no golden vectors yet, § 6 step 2): coverage is exact for the stated
 rule; colour/Z rounding, `LOG_MAX_INC_ADJ` and the Rage Pro's sub-pixel conventions are to be matched against real
@@ -273,6 +273,34 @@ Alternative if the firmware cannot take it: the card pushes the forwarded writes
 `ragepro_vram.v`'s Avalon port and holds `GUI_STAT` busy until the HPS acks through a seam register (~0.5-1k ALMs,
 no change to the guest-visible register file).
 
-### 8.3 HPS fill rate
+### 8.3 HPS fill rate (MiSTer2, measured)
 
-See § 8.4 (board measurements).
+`r3dbench` on HPS core 0 (Linux sees one Cortex-A9 core; core 1 is the JIT), kit core 04089f83 loaded, no guest
+running, board.lock held (`macg3/gl3d/hbench.sh`). Random right triangles with legs 8/32/128 px (28/496/8128
+pixels), Gouraud, `vram` = the card's VRAM DDR at 0x3C000000 through `/dev/mem` (Linux maps it strongly-ordered
+uncached), `mem` = a cached malloc buffer. Z = 16-bit Z read + test + write. Mpixel/s written, triangles/s:
+
+| Target, format | no Z: 8 / 32 / 128 px legs | 16-bit Z: 8 / 32 / 128 px legs |
+|---|---|---|
+| VRAM, RGB565 | 2.5 / 8.1 / 15.5 Mpix/s (90k / 16k / 1.9k tri/s) | 1.4 / 4.0 / 7.7 Mpix/s (51k / 8.0k / 950 tri/s) |
+| VRAM, ARGB8888 | 3.0 / 8.5 / 13.7 (108k / 17k / 1.7k) | 1.6 / 4.0 / 6.8 (55k / 8.0k / 835) |
+| cached RAM, RGB565 | 3.6 / 8.3 / 14.0 | 3.0 / 10.3 / 16.6 |
+| cached RAM, ARGB8888 | 3.5 / 11.8 / 24.7 | 2.9 / 9.3 / 14.9 |
+
+How it got there (same machine, same scene): the first version (edge tests over the bounding box, 64-bit
+accumulators, byte stores) gave 2-3.7 Mpix/s to cached RAM and 0.9-2.5 to VRAM; per-row exact spans with 32-bit
+accumulators and one loop instance per format/Z mode gave 3-29 to cached RAM; drawing each span in a cached
+buffer and moving it with `memcpy` (the Z span in, passing runs and the Z span out) brought VRAM up to the cached
+figures without Z and to about half with Z (the Z read is the remaining uncached cost). A randomized test checks
+the span solver against the per-pixel edge-function definition (300 triangles, slivers, scissors: 0 differences).
+
+Reading: small triangles are bound by per-triangle setup (~10 us: doubles for 5 planes, three divisions per row),
+big ones by fill. For comparison a real Rage Pro fills ~45-75 Mpixel/s and sets up roughly 1M triangles/s, so the
+HPS engine is ~5-10x slower on fill and ~10-20x on setup. For the Mac OS 9 clients that is still useful: a QD3D
+model of 1-3k triangles at 16 bpp with Z in a 640x480 window (~0.3 Mpixel of depth complexity 1) is ~20-60 ms a
+frame. While a guest runs, core 0 is shared with `g3disk` and `MiSTer_MacG3` (g3disk polls: ~60 % of the core in a
+busy 8.6 session), so expect less during disk activity.
+
+Headroom left (not done): fixed-point setup instead of doubles; NEON for 4 pixels at a time (colour planes and
+packing); a cached VRAM mapping (a small kernel driver or `memremap` with explicit cache cleans before the
+"drained" handshake) would remove the uncached Z read; a dedicated core is not available (core 1 runs the JIT).
