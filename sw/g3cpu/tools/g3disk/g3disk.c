@@ -19,6 +19,13 @@
  *     --spin-us N         busy-poll this long after a request (default 3000;
  *                         100000 with --ddr, docs/disk_ddr.md phase 2)
  *     --exit-after SEC    stop after SEC seconds (default: run until a signal)
+ *     --cd-slot FILE      follow the OSD's CD-ROM slot: FILE is Main_MiSTer's slot
+ *                         file (config/MacG3.s2, rewritten at every mount or
+ *                         unmount). When it changes, the CD image is closed and
+ *                         the new one opened (or none: no disc), and the drive
+ *                         sees the disc go and come back (present low, then
+ *                         high: a media change, as hps_io's remount blip).
+ *                         Without it the CD given with -c stays in for the run.
  *     --ddr[=PA]          move the sector data through the disk DDR buffer
  *                         (default PA 0x3A000000, G3_DISKBUF_BASE) instead of
  *                         the LW data window: the core copies it to/from the
@@ -308,10 +315,78 @@ static void status(void)
 		       d >> (8 + i) & 1 ? " (hps_io busy)" : "");
 }
 
+/* --cd-slot: Main_MiSTer's slot file holds the image path relative to /media/fat (or absolute), NUL-padded */
+static const char *cd_slot;
+static struct timespec cd_slot_mtime;
+static int cd_slot_known;
+static char cd_path[1100];
+
+static int cd_slot_read(char *out, size_t n)
+{
+	char b[1025];
+	int fd = open(cd_slot, O_RDONLY);
+	if (fd < 0) return -1;
+	ssize_t r = read(fd, b, sizeof b - 1);
+	close(fd);
+	if (r < 0) return -1;
+	b[r] = 0;
+	char *q = b;
+	while (*q == ' ') q++;
+	if (!*q) { out[0] = 0; return 0; }
+	if (*q == '/') snprintf(out, n, "%s", q);
+	else snprintf(out, n, "/media/fat/%s", q);
+	return 0;
+}
+
+/* the CD unit (2): open PATH and show it to the drive, or "" = no disc. The drive sees present drop first. */
+static void cd_set(const char *path)
+{
+	struct unit *u = &units[2];
+	wr(G3BLK_REG(2, G3BLK_CFG), 0);
+	if (u->fd >= 0) { close(u->fd); u->fd = -1; }
+	u->nsect = 0;
+	if (!path[0]) { fprintf(stderr, "[g3disk %.1fs] cd: no disc (slot emptied)\n", now()); return; }
+	struct timespec gap = { 0, 50 * 1000000L };   /* 50 ms without a disc: the drive's media-change edge */
+	nanosleep(&gap, NULL);
+	int fd = open(path, O_RDONLY);
+	struct stat st;
+	if (fd < 0 || fstat(fd, &st) < 0 || st.st_size < 2048) {
+		fprintf(stderr, "[g3disk %.1fs] cd: %s: %s, no disc\n", now(), path, fd < 0 ? strerror(errno) : "not an image");
+		if (fd >= 0) close(fd);
+		return;
+	}
+	u->fd = fd;
+	u->path = path;
+	u->nsect = (uint64_t)st.st_size / 512;
+	if (u->nsect > 0xFFFFFFFFull) u->nsect = 0xFFFFFFFFull;
+	wr(G3BLK_REG(2, G3BLK_SIZE), (uint32_t)u->nsect);
+	wr(G3BLK_REG(2, G3BLK_CFG), 1);
+	fprintf(stderr, "[g3disk %.1fs] cd: disc changed to %s, %llu sectors (%llu MB)\n", now(), path,
+		(unsigned long long)u->nsect, (unsigned long long)(u->nsect / 2048));
+}
+
+/* poll the slot file (about once a second, while unit 2 has no request in flight) */
+static void cd_slot_poll(void)
+{
+	struct stat st;
+	if (stat(cd_slot, &st) < 0) return;
+	if (cd_slot_known && st.st_mtim.tv_sec == cd_slot_mtime.tv_sec && st.st_mtim.tv_nsec == cd_slot_mtime.tv_nsec)
+		return;
+	int first = !cd_slot_known;
+	cd_slot_mtime = st.st_mtim; cd_slot_known = 1;
+	if (first) return;                            /* the run's -c image came from this file */
+	if (rd(G3BLK_PENDING) & 4) { cd_slot_known = 0; return; }   /* retry next time */
+	char p[sizeof cd_path];
+	if (cd_slot_read(p, sizeof p) < 0) return;
+	memcpy(cd_path, p, sizeof cd_path);
+	cd_set(cd_path);
+}
+
 static void usage(void)
 {
 	fprintf(stderr, "usage: g3disk [-a ATA.img] [-s SCSI.img] [-c CD.iso] [--wp] [-w] [--log FILE]\n"
-			"              [--stats SEC] [--poll-us N] [--spin-us N] [--exit-after SEC] [--ddr[=PA]]\n");
+			"              [--stats SEC] [--poll-us N] [--spin-us N] [--exit-after SEC] [--ddr[=PA]]\n"
+			"              [--cd-slot FILE]\n");
 	exit(2);
 }
 
@@ -325,12 +400,12 @@ int main(int argc, char **argv)
 	int want_status = 0;
 	const char *ata_arg = NULL;
 	unsigned long ddr_pa = 0;
-	enum { O_WP = 256, O_LOG, O_STATS, O_POLL, O_SPIN, O_EXIT, O_STATUS, O_ATARD, O_DDR };
+	enum { O_WP = 256, O_LOG, O_STATS, O_POLL, O_SPIN, O_EXIT, O_STATUS, O_ATARD, O_DDR, O_CDSLOT };
 	static const struct option lo[] = {
 		{ "ata", 1, 0, 'a' }, { "scsi", 1, 0, 's' }, { "cd", 1, 0, 'c' }, { "write", 0, 0, 'w' },
 		{ "wp", 0, 0, O_WP }, { "log", 1, 0, O_LOG }, { "stats", 1, 0, O_STATS },
 		{ "poll-us", 1, 0, O_POLL }, { "spin-us", 1, 0, O_SPIN }, { "exit-after", 1, 0, O_EXIT }, { "status", 0, 0, O_STATUS }, { "ata-read", 1, 0, O_ATARD },
-		{ "ddr", 2, 0, O_DDR },
+		{ "ddr", 2, 0, O_DDR }, { "cd-slot", 1, 0, O_CDSLOT },
 		{ 0, 0, 0, 0 } };
 	int c;
 	while ((c = getopt_long(argc, argv, "a:s:c:wh", lo, NULL)) != -1) switch (c) {
@@ -349,6 +424,7 @@ int main(int argc, char **argv)
 	case O_DDR: ddr_pa = optarg ? strtoul(optarg, NULL, 0) : G3_DISKBUF_BASE;
 		if (!ddr_pa || (ddr_pa & 0xFFFF)) die("--ddr=PA: PA must be 64 KB aligned");
 		break;
+	case O_CDSLOT: cd_slot = optarg; break;
 	default: usage();
 	}
 	if (optind != argc || (!want_status && !ata_arg && !units[0].path && !units[1].path && !units[2].path)) usage();
@@ -407,7 +483,8 @@ int main(int argc, char **argv)
 	signal(SIGTERM, on_sig);
 	signal(SIGHUP, on_sig);
 	clock_gettime(CLOCK_MONOTONIC, &t0);
-	double last_act = -1, next_stats = stats_s;
+	double last_act = -1, next_stats = stats_s, next_slot = 0;
+	if (cd_slot) cd_slot_poll();                  /* remember the slot file as it is now */
 	struct timespec nap = { 0, poll_us * 1000 };
 	while (!stop) {
 		uint32_t pend = rd(G3BLK_PENDING) & 7;
@@ -419,6 +496,7 @@ int main(int argc, char **argv)
 			continue;
 		}
 		if (stats_s > 0 && t >= next_stats) { stats(); next_stats = t + stats_s; }
+		if (cd_slot && t >= next_slot) { cd_slot_poll(); next_slot = t + 1; }
 		if (exit_after > 0 && t >= exit_after) break;
 		if (last_act >= 0 && (t - last_act) * 1e6 < spin_us) continue;
 		nanosleep(&nap, NULL);
