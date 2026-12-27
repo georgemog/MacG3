@@ -600,3 +600,34 @@ Release repo: branch `refresh-20261226` commit **`18eeef1`** on top of pushed `a
   ini (`6ea54e17`), slots + CFG restored, lock free, `main/` untouched.
 - Audit of the staged change: no IPs, `/Volumes`, `/home/<user>`, user names, personal e-mail, MACs, scratch paths in
   the added lines; no path / IP / user strings in the bundle's files.
+
+## 23. Release refresh #8: core 4ed06e33 (OSD CD change), g3disk --cd-slot, run_main quoting, jit/0291 (2026-12-27)
+
+Dev repo `releases/` (this commit): core `MacG3_20261227.rbf` **`4ed06e33`** (box `~/Development/MacG3-cdchg`, the
+board-tested build; `rtl/` as main `6624f89`, qsf `SEED 9`; 30,366 ALMs, setup +0.575 ns, hold +0.208 ns) replaces
+`MacG3_20261226.rbf`. Bundle **`MacG3_kit_20261227.tar.gz`** (`3e8c45b8`) = §22's `6805cdd6` with `g3disk` e7f62edb
+-> `e57b48df`, `run_main.sh` 8e9d7fd4 -> `171487b6`, `jitrom.bin` 895b2ae2 -> `0796417e` (nv1 = f6 + jit/0291) and
+the three MGLs repointed to `MacG3_20261227` (922 `62f4c40d`, 86 `78a4cdaf`, osx `1c130ee0`); `KIT_MD5SUMS` rebuilt;
+the other files byte-equal. `install_macg3.sh` **`ad68b410`**: names and MD5s only. READMEs: core row, kit rows,
+checked line, top-level kit row.
+
+Release repo: branch `refresh-20261227` commit **`f2c3ea2`** on top of pushed `18eeef1` (**pushed 2026-12-27**, `18eeef1..f2c3ea2`).
+- Tree: `git archive 7d88ec4` -> §12's `release_scrub.py` -> `rsync -rcp --delete` with §13's anchored excludes.
+  Checked first: the script on `b4f7f4b` gives `18eeef1`'s tree exactly outside the keeps (checksum dry-run, no
+  content change). New: `rtl/macg3_blk.v`, `macg3_hpsdisk.v`, `macg3_fpga.v` (CFG bit 2), `sim/tb/tb_blk*`,
+  `seam.h`, `g3disk.c`, `run_main.sh`, `patches/jit/0291`, `tests/fukit/`, docs (boards, cdrom_boot §5, jaguar).
+- Firmware **`jitrom.bin` `a99ffbad`** (243,164 bytes) built on the box from the release `sw/g3cpu`
+  (`~/w/rel28/build_rel28.sh` = rel21's with `X=~/w/s18/nv1`), 0 warnings, 0 path strings; patched PearPC tree
+  identical (`diff -r`) to the kit nv1 build `0796417e`, 72 bytes shorter (no `__FILE__` paths).
+- `releases/`: same core file `4ed06e33`; bundle **`f195f99a`** = §22's `5602143b` with the same `g3disk`,
+  `run_main.sh`, MGLs and `jitrom.bin` `a99ffbad` (MiSTer_MacG3 `b6efabac`, `lowmem` `6eaa1ba7` unchanged);
+  `install_macg3.sh` **`126f15ac`** (= dev `ad68b410` except `KIT_MD5`). README tables, core / run_main + g3disk /
+  firmware bullets, test lines.
+- MiSTer1 installer (`macg3/rel28inst`, scratch `ROOT=/tmp/rt28`): fresh 20 new, kit check 0 failures, both rbf copies
+  `4ed06e33`, MGLs on `MacG3_20261227`; re-run 20 replaced, 0 new, `pram.bin` kept; with a `MiSTer.ini` in the root
+  the section is added once and a re-run says it is there; a 1 MB cut bundle refused, 0 files written.
+- MiSTer1 smoke (private `/media/fat/macg3/rel28` = the release bundle's `macg3/main/*` + rbf + `g3mem.ko` /
+  `pram.bin` / `nvram_922.bin` / `nvram_boot.bin` copies from `attic_20261226/rel27`, 922 MGL pointed at `macg3/rel28`;
+  `smoke28.sh` / `wait28.sh` = §22's with the names changed): main proc exe `rel28/MiSTer_MacG3`, core `4ed06e33`,
+  jitrom `a99ffbad`; Mac OS 9.2.2 **Finder 97 s**, Cuda POWER_DOWN after **20 s**, STOPPED, **AXI errors 0**,
+  `sock drop 0`; back at MENU, ini (`6ea54e17`), slots + CFG restored, lock free, `main/` untouched.
