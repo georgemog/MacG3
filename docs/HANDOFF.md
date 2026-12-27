@@ -227,7 +227,7 @@ Still open (PLAN.md §9): RAM size default; JIT FP mode default; VRAM backing.
 
 The user wants **each phase run as its own session**, each in its own worktree cut from `main`.
 
-### 6.02 Current state and next steps (2026-12-26, `main` at `6624f89`)
+### 6.02 Current state and next steps (2026-12-27, `main` at `5175633`)
 
 This block is the current picture; 6.01 and older are dated history. Full install history: `docs/boards.md`; running
 log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
@@ -247,9 +247,9 @@ log: `.agents/progress.md`; user-reported issues: `docs/user_testing.md`.
 Boot times on the kit: 9.2.2 Finder ~95 s (SCSI 0), 8.6 Finder ~42 s (SCSI 0; IDE 0 ATA disk ~74 s), OS X Dock
 ~155-170 s (IDE 0; 10.1 ~247 s with the CD drive on IDE1), Jaguar Finder + Dock ~260-400 s. MiSTer2's OSD now
 (2026-12-26): `MacG3.CFG` 0x1150, SCSI 0 empty, IDE 0 `MacOSJaguar.img`, CD `Jaguar_Disc1 converted.iso`. Release repo `BeigeMacG3_MiSTer` pushed at `ae0a852` (2026-12-24, refresh #6,
-`docs/release_repo.md` §21: core `142fa5c3`) and since 2026-12-26 at `18eeef1` (refresh #7, core `04089f83`, §22). The dev repo's `releases/` =
-the boards' kit snapshot: `MacG3_20261226.rbf` (`04089f83`), bundle `6805cdd6` (refresh #6's `50ef244f` with the MGLs
-repointed), installer `bdc56697`. Bundle steps: `docs/release_repo.md` §17.
+`docs/release_repo.md` §21: core `142fa5c3`) since 2026-12-26 at `18eeef1` (refresh #7, core `04089f83`, §22) and since 2026-12-27 at `f2c3ea2` (refresh #8, core
+`4ed06e33`, release firmware `a99ffbad` = nv1 rebuilt from the release tree, §23). The dev repo's `releases/` = the
+boards' kit snapshot: `MacG3_20261227.rbf` (`4ed06e33`), bundle `3e8c45b8`, installer `ad68b410`. Bundle steps: `docs/release_repo.md` §17.
 
 **Closed since 6.01:** UT-1 to UT-4 and UT-6 (UT-5 works); OSD stage 2 and follow-ups (0004-0006); 9.2.2 hang with a
 CD on IDE1 (`rtl/atapi_cd.v`); Mac OS 8/9 from IDE 0 (`docs/osd_menu.md` §7.8); JIT rounds 13-18 (kept in the
@@ -282,9 +282,12 @@ the guest (core `4ed06e33` + g3disk `--cd-slot`).
 
 Open, in order:
 
-1. **Jaguar left** (`docs/jaguar.md`): install Disc 2 (OSD disc changes now reach the guest: `docs/cdrom_boot.md`
-   §5); OpenGL / Rage Pro 3D on branch `claude/ragepro-3d-gl` (HPS rasteriser + capture path, 9 commits, unmerged;
-   capture hooks cost nothing measurable on a 2D guest; no GL consumer in 10.2 yet: `docs/ragepro_3d.md` there).
+1. **Jaguar Disc 2** (`docs/jaguar.md`): 2026-12-27 MiSTer2 runs the real `MacOSJaguar.img` with
+   `Jaguar_Disc2.iso` on IDE1 (`macg3/disc2/d2run.sh`, board.lock held, up to 3 h from 11:01, then a clean Shut
+   Down); the disc mounted and its window shows the 8 packages. Installing them needs the admin password: user at the
+   board. Afterwards restore the OSD slots from `macg3/backup/disc2_20261227/` (CD slot was Disc 1). OpenGL / Rage Pro
+   3D: merged into main (`5175633`, `docs/ragepro_3d.md`): HPS rasteriser + capture path, not in the kit firmware
+   (main's firmware with it builds clean, `~/w/m29`, 247,880 bytes); no GL consumer in 10.2 yet.
 2. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
    run on MiSTer2 can test it further.
 3. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear; worth doing on `142fa5c3`,
