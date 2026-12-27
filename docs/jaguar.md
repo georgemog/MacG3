@@ -272,7 +272,7 @@ backup), and that installer CD did not honour the power key within 600 s (unclea
   (`ppc_opc_invalid` returns 0); a real 750 traps. Fixed by `jit/0291` (program exception, illegal instruction;
   firmware `0796417e`; gates in the commit; OS X as a 750 boots as before, no AltiVec opcode reached in those boots).
 - Disc 2: g3disk kept the first CD for the run, so no disc change in a live session. Fixed 2026-12-26 by
-  g3disk `--cd-slot` + core `4ed06e33` (`docs/cdrom_boot.md` §5); Disc 2 itself still not installed.
+  g3disk `--cd-slot` + core `4ed06e33` (`docs/cdrom_boot.md` §5). Disc 2 installed 2026-12-27 (below).
 - Kernel console output during a panic goes to VRAM (BAR0) while HDMI shows BootX's grey screen, so panics
   look like hangs.
 
@@ -338,4 +338,11 @@ Results (kit, no kit file changed):
 Jaguar's Dock (~277 s) is ~110 s behind 10.1's on the same kit (~155-170 s); first boots after the install
 do extra work (kext cache rebuild without `Extensions.mkext`), so a later boot may be faster. `g3ossniff.py`
 reports the installed Jaguar disk as `osx` (CoreServices blessed), so OSD Mac OS = Auto picks it from IDE 0.
-Open: Disc 2 (Additional Applications, printer drivers) not installed; the 3D accelerator stays disabled.
+Disc 2, 2026-12-27, MiSTer2, kit core `4ed06e33`: `run_main` with the real `MacOSJaguar.img` on IDE 0 and
+`Jaguar_Disc2.iso` on IDE1 (`macg3/disc2/d2run.sh`: `OS=osx BOOT=hd CDBUS=ide1 NET=1`, board.lock held). The
+"Mac OS X Install Disc 2" window opened in the Finder at ~7 min with its 8 packages; the user installed from it
+at the board (admin password). Session ended with SIGTERM to `run_main`: guest Shut Down (Cuda POWER_DOWN) after
+42 s at 4549 s, ATA W 2008 req / 29985 sectors, AXI errors 0, exit 0. OSD slots + `MacG3.CFG` restored from
+`macg3/backup/disc2_20261227/` (CD slot back to Disc 1, md5s match). With OSD Mac OS = Auto the launcher booted
+SCSI 0 (8.6) on this board, not the Jaguar IDE 0 disk, so Disc 2 used `run_main` directly.
+Open: the 3D accelerator stays disabled.

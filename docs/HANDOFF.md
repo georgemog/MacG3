@@ -282,10 +282,8 @@ the guest (core `4ed06e33` + g3disk `--cd-slot`).
 
 Open, in order:
 
-1. **Jaguar Disc 2** (`docs/jaguar.md`): 2026-12-27 MiSTer2 runs the real `MacOSJaguar.img` with
-   `Jaguar_Disc2.iso` on IDE1 (`macg3/disc2/d2run.sh`, board.lock held, up to 3 h from 11:01, then a clean Shut
-   Down); the disc mounted and its window shows the 8 packages. Installing them needs the admin password: user at the
-   board. Afterwards restore the OSD slots from `macg3/backup/disc2_20261227/` (CD slot was Disc 1). OpenGL / Rage Pro
+1. **Jaguar Disc 2**: installed 2026-12-27 on MiSTer2 (`docs/jaguar.md`); clean Shut Down, OSD slots restored.
+   OpenGL / Rage Pro
    3D: merged into main (`5175633`, `docs/ragepro_3d.md`): HPS rasteriser + capture path, not in the kit firmware
    (main's firmware with it builds clean, `~/w/m29`, 247,880 bytes); no GL consumer in 10.2 yet.
 2. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
