@@ -286,8 +286,10 @@ Open, in order:
    OpenGL / Rage Pro
    3D: merged into main (`5175633`, `docs/ragepro_3d.md`): HPS rasteriser + capture path, not in the kit firmware
    (main's firmware with it builds clean, `~/w/m29`, 247,880 bytes); no GL consumer in 10.2 yet.
-2. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep; only a 15 h+ overnight
-   run on MiSTer2 can test it further.
+2. **OS X 15 h idle failure (2026-12-19)**: not reproduced by 25 min or 3 h of system sleep. 15.5 h run started
+   2026-12-27 12:26 on MiSTer2 (`macg3/idle15/idle15.sh`, no board.lock of its own): kit `macg3_main_osx.mgl` from
+   the menu, launcher boots 10.1 from IDE 0, idle 55800 s, then `macg3_launch.sh shutdown`; slots restored with
+   `cp -p` after; result in `macg3/idle15/idle.log` (~04:00 2026-12-28).
 3. **User testing left**: sound inside Mac OS on 9.2.2 and OS X (only 8.6 checked by ear; worth doing on `142fa5c3`,
    whose DMA steps take one more clock); UT-5's one stalled 8.6 HTTP serve in 23 (re-test only if it recurs).
 4. **Parked**: JIT x1's KWhetstones loss (cause not found: profile before any new speed round; next ideas in
@@ -305,7 +307,7 @@ source of truth.
 
 Rules that bit recently: CONF_STR text must not contain `,` (Main_MiSTer field separator); smoke scripts must not hold `board.lock` themselves (the launcher stands down and an old
 session log fakes a Finder line); private test folders need every kit tool they call (`lowmem`); restore OSD slot
-files after a test (`config/MacG3.s0-s3`); Mac-side ssh to the boards and the build box needs
+files after a test (`config/MacG3.s0-s3`) with `cp -p` (OSD Mac OS = Auto boots the slot mounted last, by mtime); Mac-side ssh to the boards and the build box needs
 `IdentityAgent=none` (the agent hangs).
 
 ### 6.01 Next steps (history; superseded by 6.02) (updated 2026-12-10 evening, `main` at `849fc73`)

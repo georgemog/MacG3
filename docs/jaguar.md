@@ -337,12 +337,15 @@ Results (kit, no kit file changed):
 
 Jaguar's Dock (~277 s) is ~110 s behind 10.1's on the same kit (~155-170 s); first boots after the install
 do extra work (kext cache rebuild without `Extensions.mkext`), so a later boot may be faster. `g3ossniff.py`
-reports the installed Jaguar disk as `osx` (CoreServices blessed), so OSD Mac OS = Auto picks it from IDE 0.
+reports the installed Jaguar disk as `osx` (CoreServices blessed), so OSD Mac OS = Auto can boot it from IDE 0
+(when IDE 0 was mounted after SCSI 0, or SCSI 0 is empty).
 Disc 2, 2026-12-27, MiSTer2, kit core `4ed06e33`: `run_main` with the real `MacOSJaguar.img` on IDE 0 and
 `Jaguar_Disc2.iso` on IDE1 (`macg3/disc2/d2run.sh`: `OS=osx BOOT=hd CDBUS=ide1 NET=1`, board.lock held). The
 "Mac OS X Install Disc 2" window opened in the Finder at ~7 min with its 8 packages; the user installed from it
 at the board (admin password). Session ended with SIGTERM to `run_main`: guest Shut Down (Cuda POWER_DOWN) after
 42 s at 4549 s, ATA W 2008 req / 29985 sectors, AXI errors 0, exit 0. OSD slots + `MacG3.CFG` restored from
-`macg3/backup/disc2_20261227/` (CD slot back to Disc 1, md5s match). With OSD Mac OS = Auto the launcher booted
-SCSI 0 (8.6) on this board, not the Jaguar IDE 0 disk, so Disc 2 used `run_main` directly.
+`macg3/backup/disc2_20261227/` (CD slot back to Disc 1, md5s match). With OSD Mac OS = Auto and both disks
+mounted the launcher boots the one mounted last (newer `config/MacG3.sN` mtime, whole seconds; a tie = SCSI 0).
+Test restores had rewritten s0-s3 in the same second, so it booted 8.6 from SCSI 0; Disc 2 used `run_main`
+directly. Restore slot files with `cp -p` (backups too) so the mounted-last order survives.
 Open: the 3D accelerator stays disabled.
