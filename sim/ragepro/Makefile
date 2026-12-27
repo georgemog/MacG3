@@ -9,9 +9,9 @@
 #   make clean     — remove build products
 
 CXX      ?= g++
-CXXFLAGS  = -std=c++14 -Wall -Wextra -O2 -g
+CXXFLAGS  = -std=c++14 -Wall -Wextra -O2 -g -I../../sw/g3cpu/platform/baremetal
 
-SRCS = ragepro.cc ragepro_2d.cc ragepro_fb.cc
+SRCS = ragepro.cc ragepro_2d.cc ragepro_fb.cc ragepro_3d.cc ragepro_3d_draw.cc ragepro_3d_engine.cc
 OBJS = $(SRCS:.cc=.o)
 TEST_SRC = test_ragepro.cc
 TEST_BIN = test_ragepro
@@ -21,7 +21,7 @@ all: $(TEST_BIN)
 $(TEST_BIN): $(OBJS) $(TEST_SRC:.cc=.o)
 	$(CXX) $(CXXFLAGS) -o $@ $^
 
-%.o: %.cc ragepro.h
+%.o: %.cc ragepro.h ragepro_3d.h ragepro_3d_draw.h ragepro_3d_engine.h ../../sw/g3cpu/platform/baremetal/r3d_capture.h
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 run: $(TEST_BIN)

@@ -64,6 +64,14 @@
 #define G3_DISKBUF_BASE		0x3A000000
 #define G3_DISKBUF_SIZE		0x10000
 
+/*
+ * Rage Pro 3D capture ring (docs/ragepro_3d.md §8.2, r3d_capture.h): the
+ * firmware forwards the guest's 3D register writes here for the HPS engine.
+ * 1 MB, Normal non-cacheable in the firmware (mmu.c), /dev/mem on Linux.
+ */
+#define G3_R3D_RING_BASE	0x3A100000
+#define G3_R3D_RING_SIZE	G3_MB(1)
+
 #define G3_CARVE_BASE		G3_FW_BASE
 #define G3_CARVE_END		(G3_JIT_BASE + G3_JIT_SIZE)	/* 0x3A000000 */
 

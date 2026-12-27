@@ -26,7 +26,9 @@
  * BAR2, 4 KB memory: wraps at 2 KB; [0x400, 0x7FF] block 0, [0, 0x3FF] block 1.
  * No expansion ROM (onboard chip: the Beige ROM carries the driver).
  *
- * 3D engine (Phase 5b, post-v1): absent/idle — returns 0 on reads.
+ * 3D engine (Phase 5b): register block only (ragepro_3d.h), off by default:
+ * set_3d(true) or MACG3_RAGEPRO_3D=1 decodes the 3D registers and records
+ * triangle triggers; nothing is drawn. Off = the 2D card as before.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
@@ -38,6 +40,8 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+
+#include "ragepro_3d.h"
 
 /* ---- PCI identity ---- */
 #define RAGEPRO_PCI_VENDOR      0x1002u         /* ATI Technologies */
@@ -279,6 +283,12 @@ public:
     bool crtc_enabled() const;
     bool engine_waiting() const { return m_eng.hd_active; }   /* host-data operation open */
 
+    /* Phase 5b 3D register block (decode + triangle record, no drawing). */
+    void set_3d(bool on) { m_3d_on = on; }
+    bool has_3d() const { return m_3d_on; }
+    const RagePro3D &engine3d() const { return m_3d; }
+    RagePro3D &engine3d() { return m_3d; }
+
     /* Current display parameters (decoded from CRTC registers) */
     uint32_t disp_width()  const;
     uint32_t disp_height() const;
@@ -311,6 +321,9 @@ private:
     uint64_t vblank_count() const;
     uint64_t m_vb_seen;
     uint32_t pci_bar_base(int n) const;
+
+    RagePro3D m_3d;
+    bool      m_3d_on = false;
 
     uint8_t  *m_vram;
     uint32_t  m_vram_sz;

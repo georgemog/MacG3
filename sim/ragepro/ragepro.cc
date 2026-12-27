@@ -66,6 +66,8 @@ RagePro::~RagePro()
 
 bool RagePro::init(uint8_t *vram_buf, uint32_t vram_sz)
 {
+    if (const char *e = getenv("MACG3_RAGEPRO_3D")) m_3d_on = *e && *e != '0';
+    m_3d.reset();
     if (vram_buf) {
         m_vram       = vram_buf;
         m_vram_sz    = vram_sz;
@@ -477,6 +479,7 @@ void RagePro::reg_write_be(uint32_t off, uint32_t val, uint32_t be)
         break;
     }
     m_reg[off >> 2] = nv;
+    if (m_3d_on && be == 0xF && m_3d.write(off, nv, m_reg)) return;
     if (be == 0xF) on_reg_write(off, nv);
     else if (off >= R_HOST_DATA0 && off <= R_HOST_DATAF) on_reg_write(off, nv);
 }
